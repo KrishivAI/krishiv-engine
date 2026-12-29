@@ -24,6 +24,8 @@ use super::sink::{io_clock, random_uuid};
 use super::storage::StorageRegistration;
 use super::view::{IcebergViewMetadata, load_json};
 
+static NO_PROPERTIES: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+
 /// Java's `ViewProperties.VERSION_HISTORY_SIZE` and its default.
 const HISTORY_SIZE: &str = "version.history.num-entries";
 const DEFAULT_HISTORY_SIZE: i32 = 10;
@@ -604,9 +606,13 @@ impl ViewDocument {
     }
 
     fn properties(&self) -> Result<&Map<String, Value>, KrishivError> {
-        self.doc["properties"]
-            .as_object()
-            .ok_or_else(|| malformed(&self.view, "properties"))
+        match &self.doc["properties"] {
+            // The member is optional; a catalog may leave it out.
+            Value::Null => Ok(&NO_PROPERTIES),
+            other => other
+                .as_object()
+                .ok_or_else(|| malformed(&self.view, "properties")),
+        }
     }
 
     fn version(&self, id: i64) -> Option<&Value> {

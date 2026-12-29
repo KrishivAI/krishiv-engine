@@ -80,7 +80,8 @@ pub(crate) fn never_raising(e: &Expr, scan: &[BoundColumn], ansi: bool) -> Optio
 fn padded_not_null(c: &Expr, scan: &[BoundColumn]) -> Option<PushdownExpr> {
     let (b, args) = builtin(c)?;
     let (b, args) = match (b, args.as_slice()) {
-        (Builtin::Not, [x]) => builtin(x)?,
+        // NOT keeps a comparison's NULL but turns `IS NOT NULL` into `IS NULL`.
+        (Builtin::Not, [x]) => builtin(x).filter(|(b, _)| *b != Builtin::IsNotNull)?,
         _ => (b, args),
     };
     if !matches!(
@@ -621,5 +622,12 @@ mod tests {
             translate(&a_is_1, &scan)
         );
         assert_eq!(never_raising(&a_is_1, &scan, true), Some(a1));
+    }
+
+    #[test]
+    fn a_negated_null_test_of_a_padded_column_prunes_nothing_by_that_form() {
+        let (a, scan) = col();
+        let pad = call(Builtin::Not, vec![call(Builtin::IsNotNull, vec![a])]);
+        assert_eq!(padded_not_null(&pad, &scan), None);
     }
 }

@@ -93,11 +93,14 @@ impl<'a> CatalogViewSource<'a> {
     /// Whether the reader's SQL path looks in the current namespace, where a bare name is a catalog's view.
     fn path_has_current(&self) -> bool {
         let namespace = self.catalogs.current_namespace();
-        self.catalogs.sql_path().iter().any(|entry| {
-            entry.split_first().is_some_and(|(catalog, rest)| {
+        // An earlier entry may hold the name, so only the first one that can hold a table counts.
+        let path = self.catalogs.sql_path();
+        path.iter()
+            .filter_map(|entry| entry.split_first())
+            .find(|(catalog, _)| !crate::system::is_system(catalog))
+            .is_some_and(|(catalog, rest)| {
                 catalog == self.catalogs.current_catalog() && rest == namespace
             })
-        })
     }
 
     /// The table `name` means, when its catalog can store views. `in_session_view` is the text of a view of the
@@ -258,15 +261,15 @@ impl Expander<'_> {
         };
         let failure = match answer {
             Ok(None) => return Ok(Some(Arc::clone(plan))),
-            Ok(Some(view)) => match refused()
-                .map_or_else(|| self.inline_catalog_view(plan, name, &ident, view), Err)
-            {
-                Ok(read) => {
-                    self.inlined_catalog_views += 1;
-                    return Ok(Some(read));
+            Ok(Some(view)) => {
+                match refused().map_or_else(|| self.inline_catalog_view(plan, &ident, view), Err) {
+                    Ok(read) => {
+                        self.inlined_catalog_views += 1;
+                        return Ok(Some(read));
+                    }
+                    Err(error) => error,
                 }
-                Err(error) => error,
-            },
+            }
             Err(error) => error.clone(),
         };
         self.inlined_catalog_views += 1;
@@ -280,7 +283,6 @@ impl Expander<'_> {
     fn inline_catalog_view(
         &mut self,
         plan: &Arc<LogicalPlan>,
-        name: &[String],
         ident: &TableIdent,
         view: &Arc<StoredView>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
@@ -380,7 +382,7 @@ impl Expander<'_> {
             )
         };
         self.views.push(view_read(
-            name.to_vec(),
+            ident.parts(),
             &alias,
             plan.origin,
             ViewSecurity::Invoker,

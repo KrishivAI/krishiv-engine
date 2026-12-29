@@ -536,6 +536,30 @@ fn views_of_the_session_and_of_the_catalog_nest() {
 }
 
 #[test]
+fn a_replacement_that_reads_itself_by_a_bare_name_is_refused() {
+    let state = Arc::new(State::with(&[("v", "SELECT 7 AS n")]));
+    let s = admin(&state);
+    run(&s, "USE lake.db");
+    assert_eq!(
+        class(&s, "CREATE OR REPLACE VIEW v AS SELECT n FROM v"),
+        "RECURSIVE_VIEW"
+    );
+    assert_eq!(int(&s, "SELECT n FROM v"), 7);
+}
+
+#[test]
+fn a_view_of_the_current_namespace_waits_for_earlier_sql_path_entries() {
+    let state = Arc::new(State::with(&[("v", "SELECT 7 AS n")]));
+    let s = admin(&state);
+    run(&s, "USE lake.db");
+    run(&s, "SET spark.sql.path.enabled = true");
+    run(&s, "SET PATH = lake.other, lake.db, system.builtin");
+    assert_eq!(class(&s, "SELECT n FROM v"), "TABLE_OR_VIEW_NOT_FOUND");
+    run(&s, "SET PATH = system.builtin, lake.db");
+    assert_eq!(int(&s, "SELECT n FROM v"), 7);
+}
+
+#[test]
 fn a_temporary_view_of_the_name_wins_outside_a_view_only() {
     let state = Arc::new(State::with(&[
         ("v", "SELECT 1 AS n"),
