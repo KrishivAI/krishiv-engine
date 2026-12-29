@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 345
     strategy:
       fail-fast: false
+      # The nightly run can start as the morning merges do: leave runners for the merge queues.
+      max-parallel: 6
       matrix:
         include:
           - target: sql_parse

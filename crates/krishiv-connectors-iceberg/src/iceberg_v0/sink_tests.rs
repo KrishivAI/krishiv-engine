@@ -220,19 +220,7 @@ impl ExecNode for Write {
 
 /// The compute threads of a test's query, whatever the machine has: a query runs at most this many
 /// drivers.
-const DRIVERS: usize = 4;
-
-/// `batches` joined in order into at most [`DRIVERS`], for a [`PerDriver`] over a scan that may
-/// return a batch for each of more files.
-pub(super) fn for_drivers(batches: Vec<RecordBatch>) -> Vec<RecordBatch> {
-    if batches.len() <= DRIVERS {
-        return batches;
-    }
-    batches
-        .chunks(batches.len().div_ceil(DRIVERS))
-        .map(|c| arrow_select::concat::concat_batches(&c[0].schema(), c).unwrap())
-        .collect()
-}
+pub(super) const DRIVERS: usize = 4;
 
 /// A source of `batches`, one per driver (so as many drivers as batches, at most [`DRIVERS`]),
 /// that never ends after them when `stall`.
