@@ -22,6 +22,8 @@
 )]
 
 mod build;
+#[cfg(test)]
+mod cover_tests;
 mod decode;
 mod desc;
 mod encode;
