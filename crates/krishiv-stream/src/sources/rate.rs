@@ -219,6 +219,17 @@ impl StreamSource for RateMicroBatchSource {
         ready(self.cut(start)).boxed()
     }
 
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        Some(cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((Position::decode(at), Position::decode(head)), (Ok(at), Ok(head)) if at.value >= head.value)
+    }
+
     fn read_units(
         &self,
         split: SplitId,

@@ -45,5 +45,6 @@
   "run-krishiv-in-docker": "Run Krishiv in Docker",
   "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
   "incremental-views": "Incremental materialized views",
-  "pipelines": "Declarative pipelines"
+  "pipelines": "Declarative pipelines",
+  "late-rows": "Late rows in streaming queries"
 }
