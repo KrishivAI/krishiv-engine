@@ -31,6 +31,7 @@ use super::super::append::{NewManifests, WriteIds, prepare_attempt, write_new_ma
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
 use super::super::scan::snapshot_refs;
 use super::super::sink::{random_uuid, snapshot_id};
+use super::super::storage::delete_or_warn;
 
 /// The branch every table has (Java's `SnapshotRef.MAIN_BRANCH`).
 const MAIN: &str = "main";
@@ -201,7 +202,7 @@ fn with_retention(
 
 /// The snapshot ids from `from` back to the first ancestor the metadata still has, `from` first.
 /// A parent chain that repeats (broken metadata) ends at the repeat.
-fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
+pub(super) fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut at = from.and_then(|id| meta.snapshot_by_id(id));
@@ -515,7 +516,7 @@ impl EmptyAppend {
             .and_then(|m| m.snapshot_by_id(self.new.snapshot_id))
             .map(|s| s.manifest_list());
         for list in self.lists.iter().filter(|l| Some(l.as_str()) != kept) {
-            let _ = io.delete(list).await;
+            delete_or_warn(io, list).await;
         }
     }
 }

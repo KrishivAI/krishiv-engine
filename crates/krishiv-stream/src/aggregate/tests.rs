@@ -91,9 +91,11 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
         exec: exec.expect("a task context"),
+        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -218,12 +220,18 @@ impl Run {
 
     async fn try_push(&mut self, batch: RecordBatch) -> Result<OperatorOutput> {
         let batch = Batch::new(batch);
-        while let PrefetchStep::More = self
-            .op
-            .prefetch(0, &batch, 1 << 20, &mut self.local)
-            .await?
-        {}
-        self.op.process(0, &batch, &mut self.local)
+        self.try_push_within(&batch, 1 << 20).await
+    }
+
+    /// Offers `batch` as the driver does: each prefetched slice is processed before the next one.
+    async fn try_push_within(&mut self, batch: &Batch, budget: usize) -> Result<OperatorOutput> {
+        loop {
+            let step = self.op.prefetch(0, batch, budget, &mut self.local).await?;
+            let output = self.op.process(0, batch, &mut self.local)?;
+            if step == PrefetchStep::Ready || !matches!(output, OperatorOutput::NeedMoreInput(_)) {
+                return Ok(output);
+            }
+        }
     }
 
     async fn push(&mut self, batch: RecordBatch) {
@@ -554,4 +562,49 @@ proptest! {
     fn complete_matches_the_reference(keyed in any::<bool>(), epochs in epochs()) {
         check_against_the_reference(keyed, Complete, &epochs)?;
     }
+}
+
+#[tokio::test]
+async fn a_batch_over_the_prefetch_budget_is_folded_in_slices() {
+    let mut run = Run::new(spec(&Arc::new(MemoryBackend::new()), true, Complete)).await;
+    let keys: Vec<String> = (0..PREFETCH_ROWS).map(|n| format!("k{n}")).collect();
+    let input: Vec<Row<'_>> = (keys.iter().chain(&keys))
+        .map(|key| (Some(key.as_str()), Some(1)))
+        .collect();
+    run.begin().await;
+    run.barrier(BarrierKind::Checkpoint).await;
+    run.begin().await;
+    run.push(rows(&input)).await;
+    run.barrier(BarrierKind::Checkpoint).await;
+    run.begin().await;
+    let batch = Batch::new(rows(&input));
+    let first = run.op.prefetch(0, &batch, 1, &mut run.local).await;
+    assert_eq!(first.expect("a prefetch"), PrefetchStep::More);
+    assert!(run.task().pinned.size() > 0);
+    run.try_push_within(&batch, 1).await.expect("every slice");
+    assert_eq!(run.task().pinned.size(), 0);
+    let out = json_rows(&run.barrier(BarrierKind::Checkpoint).await.batches);
+    assert_eq!(out.len(), PREFETCH_ROWS);
+    assert!(
+        out.iter().all(|row| row["c"] == 4 && row["s"] == 4),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_collated_grouping_key_is_refused() {
+    let ty = "string collate utf8_lcase"
+        .parse::<DataType>()
+        .expect("a type");
+    let input: SchemaRef = Arc::new(arrow_schema::Schema::new(vec![
+        ty.to_arrow_field("k", true),
+    ]));
+    let count = vec![AggregateExpr::count_star("c")];
+    let spec = spec_of(&Arc::new(MemoryBackend::new()), input, &[0], count, Update);
+    let refused = StreamAggregate::new(spec).map(|_| ());
+    let class = refused.expect_err("refused").error_class();
+    assert_eq!(
+        class,
+        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
+    );
 }

@@ -303,14 +303,6 @@ const ROWS: &[Row] = &[
         everywhere: None,
         reasons: &[
             (
-                "cli-release",
-                "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",
-            ),
-            (
-                "docker",
-                "`mcp` is not in the image's `KRISHIV_FEATURES` yet",
-            ),
-            (
                 "cargo-install",
                 "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
             ),
@@ -416,14 +408,6 @@ const ROWS: &[Row] = &[
             (
                 "wheel-cp314t",
                 "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
-            ),
-            (
-                "cli-release",
-                "`telemetry-logs` is not in `RELEASE_FEATURES` yet",
-            ),
-            (
-                "docker",
-                "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet",
             ),
             ("cargo-install", "opt-in feature `telemetry-logs`"),
             ("crate", "opt-in feature `telemetry-logs`"),

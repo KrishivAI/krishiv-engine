@@ -26,7 +26,7 @@ pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
     if case_sensitive {
         Cow::Borrowed(name)
     } else {
-        Cow::Owned(name.to_lowercase())
+        Cow::Owned(krishiv_types::fold_name(name))
     }
 }
 
@@ -44,6 +44,7 @@ impl SessionCatalog {
         Self {
             tables: RwLock::default(),
             sources: std::sync::Mutex::default(),
+            frozen: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(0),
             global,
@@ -84,6 +85,7 @@ impl SessionCatalog {
         Self {
             tables: RwLock::new(tables),
             sources: std::sync::Mutex::default(),
+            frozen: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(self.hidden.load(Ordering::Acquire)),
             global: Arc::clone(&self.global),
@@ -184,10 +186,19 @@ impl SessionCatalog {
         tables: &mut BTreeMap<String, (String, Arc<TempTable>)>,
     ) -> Vec<(String, Arc<TempTable>)> {
         let mut live = BTreeSet::new();
-        for (_, table) in tables.values() {
+        // A hidden copy no frame holds goes now, and its pins with it, unless a view pins it.
+        let mut unheld = Vec::new();
+        for (key, (_, table)) in tables.iter() {
             if let TempTable::View { pins, .. } = &**table {
-                live.extend(pins.iter().cloned());
+                if script_results::is_unheld(key, table) {
+                    unheld.push((key, pins));
+                } else {
+                    live.extend(pins.iter().cloned());
+                }
             }
+        }
+        while let Some(at) = unheld.iter().position(|(key, _)| live.contains(*key)) {
+            live.extend(unheld.swap_remove(at).1.iter().cloned());
         }
         script_results::retain(tables, &live)
     }
@@ -225,7 +236,7 @@ impl SessionCatalog {
     /// gives when nothing holds it yet: the holders share the first one's entry.
     pub(crate) fn hold_source(&self, name: &str, table: TempTable) {
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = sources.entry(name.to_lowercase()).or_insert(0);
+        let held = sources.entry(krishiv_types::fold_name(name)).or_insert(0);
         *held += 1;
         let dropped = if *held == 1 {
             self.put_collecting(name, table, Vec::new(), false, false).1
@@ -239,7 +250,7 @@ impl SessionCatalog {
 
     /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
     pub(crate) fn release_source(&self, name: &str) {
-        let key = name.to_lowercase();
+        let key = krishiv_types::fold_name(name);
         let (removed, dropped) = {
             let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(held) = sources.get_mut(&key) else {
@@ -506,6 +517,8 @@ impl SessionCatalog {
     /// [`names`](Self::names) stays the user-visible count.
     #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
+        // Dropped frames' hidden copies go at the next change: make that change.
+        self.sweep_hidden();
         // One lock at a time: the session's map, then the shared one.
         let own = self
             .tables

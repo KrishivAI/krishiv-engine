@@ -19,7 +19,9 @@ use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_common::error::{
+    CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivUnsupportedFeature,
+};
 use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
@@ -48,6 +50,9 @@ const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
 /// The first byte of every value: no time-to-live (S14).
 const NO_TTL: u8 = 0x00;
+
+/// The rows whose groups one state read of a prefetch looks up.
+const PREFETCH_ROWS: usize = 1_024;
 
 /// The most groups one step of a barrier emits.
 const OUTPUT_ROWS: usize = 8_192;
@@ -104,6 +109,10 @@ struct Task {
     scratch: Scratch,
     epoch: Option<EpochId>,
     cursor: Option<Cursor>,
+    /// Holds the bytes of `cursor`.
+    pinned: Reservation,
+    /// The first row of the batch the next prefetch reads.
+    resume: usize,
     /// The groups the epoch touched; their state rows are in `overlay`, which only a checkpoint empties.
     touched: BTreeSet<Bytes>,
     /// Whether the group of an aggregate without grouping keys is known to exist.
@@ -114,6 +123,11 @@ struct Task {
 /// A prefetched batch.
 struct Cursor {
     num_rows: usize,
+    /// The rows of the batch this slice holds; the next slice starts at `end`.
+    start: usize,
+    end: usize,
+    /// The bytes of `found`.
+    bytes: usize,
     /// The committed state rows of the batch's groups that `overlay` does not hold.
     found: BTreeMap<Bytes, Option<Bytes>>,
 }
@@ -175,6 +189,15 @@ impl StreamAggregate {
         }
         let keyed = KeyedAggregate::new(spec.aggregate.clone())?;
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
+        // `KeyedAggregate` groups by the keys' bytes: two keys the state holds as one would overwrite each other.
+        if encoder.collated() || spec.aggregate.unsorted_map_keys_from < spec.key_types.len() {
+            return Err(KrishivUnsupportedFeature {
+                feature:
+                    "a streaming aggregate grouped by a collated key or by a map with unsorted keys"
+                        .to_owned(),
+            }
+            .into());
+        }
         Ok(Self {
             spec,
             keyed,
@@ -205,7 +228,12 @@ impl StreamAggregate {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(
+                &namespace,
+                ctx.generation,
+                groups.clone(),
+                from.map_or(&[], std::slice::from_ref),
+            )
             .await?;
         Ok(Task {
             groups,
@@ -218,6 +246,8 @@ impl StreamAggregate {
             },
             epoch: None,
             cursor: None,
+            pinned: ctx.exec.consumer().reservation(),
+            resume: 0,
             touched: BTreeSet::new(),
             seeded: false,
             emission: None,
@@ -250,8 +280,8 @@ impl StreamAggregate {
             .collect()
     }
 
-    /// Reads the state rows of the groups of `batch`.
-    async fn look_up(&self, batch: &Batch, task: &mut Task) -> Result<()> {
+    /// Reads the state rows of the groups of the next rows of `batch`, until they hold `budget` bytes.
+    async fn look_up(&self, batch: &Batch, budget: usize, task: &mut Task) -> Result<PrefetchStep> {
         if task.epoch.is_none() {
             return Err(internal(
                 "a batch reached a stream aggregate before its epoch",
@@ -270,7 +300,7 @@ impl StreamAggregate {
             )));
         }
         let num_rows = batch.num_rows();
-        let wanted = if self.spec.key_types.is_empty() {
+        let keys = if self.spec.key_types.is_empty() {
             if num_rows == 0 && !task.owns_empty_key() {
                 Vec::new()
             } else {
@@ -282,12 +312,48 @@ impl StreamAggregate {
                 .collect::<Result<Vec<_>>>()?;
             self.state_keys(&columns, num_rows, &task.groups)?
         };
-        let wanted: BTreeSet<Bytes> = (wanted.into_iter())
-            .filter(|key| task.overlay.get(key).is_none())
-            .collect();
-        let found = read(task.handle.as_mut(), wanted).await?;
-        task.cursor = Some(Cursor { num_rows, found });
-        Ok(())
+        // Without grouping keys one state key stands for every row.
+        let chunk = if self.spec.key_types.is_empty() {
+            1
+        } else {
+            PREFETCH_ROWS
+        };
+        let start = task.resume;
+        let mut end = start;
+        let mut found = BTreeMap::new();
+        let mut bytes = 0;
+        for rows in keys.get(start..).unwrap_or_default().chunks(chunk) {
+            end += rows.len();
+            let wanted: BTreeSet<Bytes> = (rows.iter())
+                .filter(|key| task.overlay.get(key).is_none() && !found.contains_key(*key))
+                .cloned()
+                .collect();
+            for (key, value) in read(task.handle.as_mut(), wanted).await? {
+                bytes += key.len() + value.as_ref().map_or(0, Bytes::len) + TOUCHED_BYTES;
+                found.insert(key, value);
+            }
+            if bytes >= budget {
+                break;
+            }
+        }
+        if self.spec.key_types.is_empty() || end >= num_rows {
+            end = num_rows;
+        }
+        // A refusal is reported by `process`, which charges the bytes again.
+        task.pinned.shrink(task.pinned.size());
+        let _refused = task.pinned.try_grow(bytes);
+        task.cursor = Some(Cursor {
+            num_rows,
+            start,
+            end,
+            bytes,
+            found,
+        });
+        Ok(if end < num_rows {
+            PrefetchStep::More
+        } else {
+            PrefetchStep::Ready
+        })
     }
 
     /// Folds the prefetched `batch` into the state rows of its groups.
@@ -300,13 +366,20 @@ impl StreamAggregate {
             task.cursor = None;
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        let folded = self.fold_rows(
-            batch,
-            cursor,
-            &task.overlay,
-            &task.groups,
-            &mut task.scratch,
-        );
+        let missing = cursor.bytes.saturating_sub(task.pinned.size());
+        if task.pinned.try_grow(missing).is_err() {
+            return Ok(OperatorOutput::NeedMemory { bytes: missing });
+        }
+        let end = cursor.end;
+        let slice;
+        let part = if cursor.start == 0 && end == batch.num_rows() {
+            batch
+        } else {
+            let length = end.saturating_sub(cursor.start);
+            slice = Batch::new(batch.data().slice(cursor.start, length));
+            &slice
+        };
+        let folded = self.fold_rows(part, cursor, &task.overlay, &task.groups, &mut task.scratch);
         let Some(rows) = folded? else {
             return Ok(OperatorOutput::NeedMemory {
                 bytes: task.scratch.refused,
@@ -320,6 +393,8 @@ impl StreamAggregate {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
         task.cursor = None;
+        task.pinned.shrink(task.pinned.size());
+        task.resume = if end < batch.num_rows() { end } else { 0 };
         for (key, value) in rows {
             task.touched.insert(key.clone());
             task.overlay.put(key, value);
@@ -337,9 +412,7 @@ impl StreamAggregate {
         groups: &Range<u32>,
         scratch: &mut Scratch,
     ) -> Result<Option<Vec<(Bytes, Bytes)>>> {
-        let read: usize = cursor.found.values().flatten().map(Bytes::len).sum();
-        let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(read + total))?
-        else {
+        let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(total))? else {
             return Ok(None);
         };
         if new.num_rows() == 0 {
@@ -357,7 +430,7 @@ impl StreamAggregate {
             };
             stored.extend(value.map(|value| (key, value)));
         }
-        let held = read + new.get_array_memory_size();
+        let held = new.get_array_memory_size();
         let Some(stored) = self.decode(&stored, held, scratch)? else {
             return Ok(None);
         };
@@ -451,7 +524,13 @@ impl StreamAggregate {
             if found.values().all(Option::is_none) {
                 let input = Arc::clone(&self.spec.aggregate.input);
                 let empty = Batch::new(RecordBatch::new_empty(input));
-                task.cursor = Some(Cursor { num_rows: 0, found });
+                task.cursor = Some(Cursor {
+                    num_rows: 0,
+                    start: 0,
+                    end: 0,
+                    bytes: 0,
+                    found,
+                });
                 let folded = self.fold(&empty, task);
                 let held = task.scratch.memory.size();
                 task.scratch.release();
@@ -612,13 +691,10 @@ impl StreamStateOp for StreamAggregate {
         &'a self,
         _input: u32,
         batch: &'a Batch,
-        _budget: usize,
+        budget: usize,
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<PrefetchStep>> {
-        Box::pin(async move {
-            self.look_up(batch, task_of(local)?).await?;
-            Ok(PrefetchStep::Ready)
-        })
+        Box::pin(async move { self.look_up(batch, budget, task_of(local)?).await })
     }
 
     fn process(
@@ -629,8 +705,15 @@ impl StreamStateOp for StreamAggregate {
     ) -> Result<OperatorOutput> {
         let task = task_of(local)?;
         let output = self.fold(batch, task);
+        let held = task.scratch.memory.size();
         task.scratch.release();
-        output
+        Ok(match output? {
+            // The retry asks again for what was released here.
+            OperatorOutput::NeedMemory { bytes } => OperatorOutput::NeedMemory {
+                bytes: held.saturating_add(bytes),
+            },
+            output => output,
+        })
     }
 
     fn emit<'a>(

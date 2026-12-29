@@ -35,6 +35,9 @@ pub trait ContextHost: Send + Sync {
     /// Add `delta` to the metric `connector.<name>`.
     fn add_metric(&self, name: &str, delta: u64);
     /// Reserve `bytes` of query memory.
+    ///
+    /// # Errors
+    /// The engine refused the reservation.
     fn reserve(&self, bytes: usize) -> Result<Lease, ConnectorError>;
 }
 

@@ -153,7 +153,7 @@ impl KeyVariants {
     /// The weight of a state key, `norm(key)` ‖ `RowValue(key)`; `0` when there is no entry.
     #[must_use]
     pub fn weight(&self, state_key: &[u8]) -> i64 {
-        self.rows.weight(state_key)
+        self.rows.weight(state_key).unwrap_or(0)
     }
 
     /// The representative of `norm_key`, if the key has a row.

@@ -13,6 +13,8 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch, WatermarkView};
 
 use crate::context::StreamTaskContext;
+use crate::key_load::KeyLoad;
+use crate::late_rows::LateRows;
 
 /// A stateful streaming operator. Only the owning driver touches its `LocalState` (ADR 0007).
 pub trait StreamStateOp: Send + Sync {
@@ -26,9 +28,11 @@ pub trait StreamStateOp: Send + Sync {
     /// Async, before [`process`](Self::process): reads the committed state that `batch` (of input
     /// `input`) touches, a sorted `multi_get` or a range scan, and pins it in `local`.
     ///
-    /// `budget` is the bytes this call may pin; the task driver passes a fixed slice size. An operator
-    /// whose state for one batch can pass it stops there and returns [`PrefetchStep::More`]; one
-    /// that needs no slices ignores the budget and returns [`PrefetchStep::Ready`].
+    /// `budget` is the bytes this call may pin. The driver reserves them from the task's memory
+    /// before the call and holds them until the slice is processed; it is 0 when the pool has no
+    /// room. An operator whose state for one batch can pass the budget stops there and returns
+    /// [`PrefetchStep::More`]; one that needs no slices ignores it and returns
+    /// [`PrefetchStep::Ready`].
     ///
     /// The sliced-batch contract (S0 §3.2). The driver:
     /// - repeats `prefetch`, then `process`, with the same `(input, batch)` while `prefetch`
@@ -51,6 +55,10 @@ pub trait StreamStateOp: Send + Sync {
     /// Sync and bounded (krishiv-exec rules: `NeedMemory` returns with the state unchanged, never
     /// half-applied). Filters late rows with the context's [`WatermarkView`]. Consumes the slice the
     /// last [`prefetch`](Self::prefetch) pinned; the batch is finished only after a `Ready` one.
+    ///
+    /// # Errors
+    /// The operator cannot process the batch (an evaluation or state error of its
+    /// own).
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput>;
 
     /// Stepped emission, called until [`EmitStep::Done`]: closing windows and timers on a
@@ -75,6 +83,21 @@ pub trait StreamStateOp: Send + Sync {
     /// [`NoDataEpoch::Never`].
     fn no_data_epoch(&self) -> NoDataEpoch {
         NoDataEpoch::Never
+    }
+
+    /// The late input rows dropped since the last call, one entry per operator that dropped
+    /// some. The step asks after each [`StreamStateOp::process`] that took its input, never
+    /// after one that asked for memory, so an operator counts rows when it takes the batch.
+    /// Counted are input rows, before any partial aggregation; Spark's
+    /// `numRowsDroppedByWatermark` is a separate count.
+    fn take_late(&self, _local: &mut LocalState) -> Vec<LateRows> {
+        Vec::new()
+    }
+
+    /// Takes the hot and wide keys of the epoch, one [`KeyLoad`] per stateful operator in the
+    /// chain. The task calls it once per barrier, after the last `emit` step.
+    fn take_key_load(&self, _local: &mut LocalState) -> Vec<KeyLoad> {
+        Vec::new()
     }
 }
 
@@ -124,3 +147,8 @@ pub enum EmitStep {
 
 #[cfg(test)]
 mod tests;
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+}

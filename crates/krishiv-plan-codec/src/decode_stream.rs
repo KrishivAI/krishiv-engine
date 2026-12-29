@@ -332,6 +332,13 @@ impl Decoder {
         if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
             return Err(corrupt(format!("a lookup join with {problem}")));
         }
+        if j.relation.is_empty() {
+            return Err(corrupt("a lookup join without a relation"));
+        }
+        let source_schema = schema_from(&j.source_schema)?;
+        if source_schema.fields().is_empty() {
+            return Err(corrupt("a lookup join whose source has no column"));
+        }
         let join_type = match pb::LookupJoinType::try_from(j.join_type) {
             Ok(pb::LookupJoinType::Inner) => LookupJoinType::Inner,
             Ok(pb::LookupJoinType::LeftOuter) => LookupJoinType::LeftOuter,
@@ -362,7 +369,7 @@ impl Decoder {
                 max_bytes: c.max_bytes,
                 missing_keys: c.missing_keys,
             }),
-            source_schema: schema_from(&j.source_schema)?,
+            source_schema,
         })))
     }
 }

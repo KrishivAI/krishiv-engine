@@ -25,10 +25,13 @@
 //! future, as the file catalog is "local and cheap" (ADR 0037).
 
 mod functions;
+#[cfg(feature = "mv-store")]
+mod mvs;
 mod store;
 mod write;
 
 pub use functions::{FunctionChange, StoredPythonFunction};
+pub use store::FORMAT_VERSION;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -171,7 +174,7 @@ impl SqliteCatalog {
         if self.case_sensitive {
             text.to_owned()
         } else {
-            text.to_lowercase()
+            krishiv_types::fold_name(text)
         }
     }
 

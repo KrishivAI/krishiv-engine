@@ -32,6 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
+- `write_outcome.rs` what a commit did, as the sinks' `write.outcome` metrics
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
@@ -59,6 +60,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `strict.rs` the overwrite row filter: `Pred`, `RowFilter::rows_must_match`/`rows_might_match` on the residual after the partition
 - `prune.rs` `Pruner`, the might-match evaluator over summaries, partition tuples and metrics
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
+- `iceberg_v0/stream_source.rs` the Iceberg streaming source, tests in `stream_source_tests.rs`
 - `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes
 
 ## Write conformance and round trip (PR-53b)
@@ -67,7 +69,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 Spark 4.1.0 + Iceberg 1.12.0 (`gen_iceberg_write_readback.py`) reads and appends on top, Krishiv compares and reads Spark's
 result. `roundtrip_tests.rs`: two `#[ignore]`d steps of `tests/scripts/iceberg_roundtrip.sh` (nightly `iceberg-roundtrip`):
 Spark makes `mor2`/`mor3`/`evolved` (position deletes, a DV, a promoted and a renamed column, a spec added), Krishiv
-reads them, appends, runs copy-on-write DELETE/UPDATE and, on `mor2`/`mor3`, merge-on-read DELETE (v2 also UPDATE) (`cow_tests`' `Dml`, over `sink_tests`' `Catalog::with_metadata` on
+reads them, appends, runs copy-on-write DELETE/UPDATE and, on `mor2`/`mor3`, merge-on-read DELETE (v2 also UPDATE), on `evolved` a copy-on-write MERGE (`cow_tests`' `Dml`, over `sink_tests`' `Catalog::with_metadata` on
 Spark's metadata), Spark lists Krishiv's delete files and time travels to Krishiv's snapshots and runs merge-on-read DML on top, Krishiv reads the
 result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (two Krishiv writers pinned at one base) and `race_s` (Krishiv pinned before Spark's `DELETE`, committing onto it; `Dml::open_at`), `race_tables`/`check_races`. See
 `tests/scripts/iceberg_write_conformance.README.md`.
@@ -91,6 +93,7 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   a corrupt DV fail with Java's texts (class `KRISHIV_ICEBERG_INVALID_DELETES`, SQLSTATE KD001). An equality delete
   whose partition tuple, or its data file's, cannot be read is refused (`KRISHIV_UNSUPPORTED_FEATURE`), never
   offered to every file of the spec (review N4).
+- A file no table names is deleted through `storage::delete_or_warn`, never `let _ = io.delete(..)`: a failure is logged.
 - Commits (`commit.rs`) are **never retried blind**: a request whose outcome is unknown is probed, and only a resend of
   the same attempt (same snapshot id, base and manifest list) or a rebase after the branch moved off its base follows;
   every attempt of a write carries one snapshot id. A write that ends with any outcome unresolved is
@@ -120,6 +123,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   which then fails with the partial-match error).
 - A row-level rewrite of a v3 table writes `_row_id` and `_last_updated_sequence_number` for every row it moves; a
   rewrite that does not carry them is refused, never new row ids for untouched rows (design note §8 item 3).
+- A compaction (`rewrite_data_files`, `Removals::compaction`) commits as operation `replace`, never `overwrite` (a
+  concurrent serializable statement would read its files as added rows). Under `use-starting-sequence-number` (default)
+  its files carry the starting snapshot's data sequence number, concurrent equality deletes are no conflict, and that
+  number counts in `dropDeleteFilesOlderThan`'s minimum. **Deliberate divergence from Java**, which leaves it out and so
+  loses an equality delete followed by an append, both committed during the rewrite: the deleted rows come back
+  (golden `true_equality_delete_then_append`; test `an_equality_delete_stays_for_the_compacted_file_after_a_later_append`).
 - Manifest merging (`merge.rs`) runs on a write's first attempt only; a merged manifest is derived from that
   attempt's base and never reused by a later attempt. Its merged manifests are cleaned up with the attempt's files
   (deleted when the committed list does not name them or the write fails with every outcome known, kept otherwise);
@@ -138,14 +147,18 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Row-level DML: the session's planner does not select the lineage columns, so DML on a v3 table through SQL is refused until it carries them (`table_commands/row_level.rs`)
 - Merge-on-read memory: `MorTask` charges the `iceberg-mor` consumer 8 bytes per deleted position, the absorbed positions, and each delete file before it is built; an estimate, as `delete_write.rs` builds each file whole in memory
 - Row-level DML through merge-on-read: the statement reports a hit count of 0
-- Merge-on-read v2 → v3 first attempt: the first commit attempt is built on the base pinned at open and `check_rebase` runs only on a rebase
+- Format upgrade v2 → v3 during a write: a merge-on-read statement loads the table before its first attempt and refuses it; an append or copy-on-write commit still checks only on a rebase
 - Merge-on-read drops: a `MorTask::finish` dropped midway deletes its delete files and finished data files in the background (`write.rs`)
 - Expire cleanup memory: `maintenance/expire.rs` `cleanup` holds the paths every removed snapshot reached
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
-- `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
+- `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
+- `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
+- `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
+- `compute_table_stats`: argument checks, sketches over the session's scan, the `set-statistics` commit loop (`maintenance/table_stats.rs`, `table_stats_tests.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- Expire and ingest streams: `main`'s history is kept down to the oldest `krishiv_cdc_*` tag, which never ages out (`maintenance/expire.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)

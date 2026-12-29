@@ -31,7 +31,7 @@
 //! The output is the input's columns, then the source's (nullable in a left outer join), each row with its input
 //! row's weight; the planner projects it. One input row matching `n` source rows gives `n` output rows.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry as Slot};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -411,19 +411,27 @@ impl<I: FrameInput> LookupJoinInput<I> {
             .converter
             .convert_columns(&columns)
             .map_err(|e| self.arrow(&e))?;
+        // A dictionary's NULL values and a NULL array have no validity buffer of their own.
+        let nulls: Vec<_> = columns
+            .iter()
+            .filter_map(arrow_array::Array::logical_nulls)
+            .collect();
         let mut seen: HashMap<&[u8], u32> = HashMap::new();
         let mut firsts: Vec<u32> = Vec::new();
         let mut key_of_row = Vec::with_capacity(rows);
         for row in 0..rows {
-            if columns.iter().any(|c| c.is_null(row)) {
+            if nulls.iter().any(|n| n.is_null(row)) {
                 key_of_row.push(None);
                 continue;
             }
             let next = u32::try_from(firsts.len()).map_err(|_| self.too_many())?;
-            let id = *seen.entry(key_rows.row(row).data()).or_insert_with(|| {
-                firsts.push(u32::try_from(row).unwrap_or(u32::MAX));
-                next
-            });
+            let id = match seen.entry(key_rows.row(row).data()) {
+                Slot::Occupied(entry) => *entry.get(),
+                Slot::Vacant(entry) => {
+                    firsts.push(u32::try_from(row).map_err(|_| self.too_many())?);
+                    *entry.insert(next)
+                }
+            };
             key_of_row.push(Some(id));
         }
         let distinct = firsts.len();
@@ -532,7 +540,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
                         .sent_bytes
                         .get(start..start + done.keys)
                         .unwrap_or(&[]);
-                    fill_cache(cache, keys, &answer, done.asked_at)
+                    fill_cache(cache, keys, &answer, done.asked_at, self.clock.now())
                         .map_err(|e| lookup_error(&self.config, &e))?;
                 }
                 *a = Some(answer);
@@ -758,6 +766,7 @@ fn fill_cache(
     keys: &[Arc<[u8]>],
     answer: &LookupAnswer,
     read_at: Instant,
+    now: Instant,
 ) -> Result<(), ArrowError> {
     let mut rows_of_key: Vec<Vec<u32>> = vec![Vec::new(); keys.len()];
     for (row, key) in (0_u32..).zip(answer.key_index.values().iter()) {
@@ -778,9 +787,28 @@ fn fill_cache(
                 .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
             Some(copy.data().clone())
         };
-        cache.insert(Arc::clone(key), rows, read_at);
+        cache.insert(Arc::clone(key), rows, read_at, now);
     }
     Ok(())
+}
+
+/// Whether an answer's columns are the source's: as many, of the same types, and without a NULL where the source
+/// has none.
+fn check_columns(rows: &RecordBatch, schema: &Schema) -> Result<(), String> {
+    let fits = rows.num_columns() == schema.fields().len()
+        && (rows.columns().iter().zip(schema.fields())).all(|(column, field)| {
+            column.data_type() == field.data_type()
+                && (field.is_nullable() || column.logical_null_count() == 0)
+        });
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid lookup answer: columns {:?} do not fit the source's {:?}",
+            rows.schema().fields(),
+            schema.fields()
+        ))
+    }
 }
 
 /// One call with its retries under one timeout; `'static`, so it owns what it reads.
@@ -799,18 +827,24 @@ fn call(
             Err(e) => Err(e),
             Ok(mut expiry) => {
                 let mut found = Found::new(&keys);
+                let deadline = asked_at + config.timeout;
                 loop {
                     let start = clock.now();
                     // The call's future ends here: it borrows `found`. `None` is the timeout.
-                    let asked = match select(source.lookup(&found.asking), &mut expiry).await {
-                        Either::Left((answer, _)) => Some(answer),
-                        Either::Right(((), _)) => None,
+                    // The timer is polled first: a call that resolves at once must not outlast it.
+                    let asked = match select(&mut expiry, source.lookup(&found.asking)).await {
+                        Either::Left(((), _)) => None,
+                        Either::Right((answer, _)) => Some(answer),
                     };
                     // `None` when only misses are left to retry.
                     let cause = match asked {
                         Some(Ok(answer)) => {
-                            if let Err(e) = answer.validate(found.asking.num_rows()) {
-                                break Err(failed(&config, attempt, &e.to_string()));
+                            let checked = answer
+                                .validate(found.asking.num_rows())
+                                .map_err(|e| e.to_string())
+                                .and_then(|()| check_columns(&answer.rows, &source.schema()));
+                            if let Err(e) = checked {
+                                break Err(failed(&config, attempt, &e));
                             }
                             if found.parts.is_empty() {
                                 asked_at = start;
@@ -850,6 +884,13 @@ fn call(
                                 None => found.answer(&config),
                             };
                         }
+                    }
+                    // The timer may not have run when a retry without a delay is due.
+                    if clock.now() >= deadline {
+                        break match cause {
+                            Some(cause) => Err(failed(&config, attempt, &cause)),
+                            None => found.answer(&config),
+                        };
                     }
                     attempt += 1;
                 }

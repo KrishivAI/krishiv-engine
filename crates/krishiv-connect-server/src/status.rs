@@ -110,6 +110,12 @@ const SPARK_ILLEGAL_ARGUMENT_EXCEPTION: &[&str] = classes!(
     "java.lang.IllegalArgumentException",
     "java.lang.RuntimeException",
 );
+/// `SparkIllegalStateException`.
+const SPARK_ILLEGAL_STATE_EXCEPTION: &[&str] = classes!(
+    "org.apache.spark.SparkIllegalStateException",
+    "java.lang.IllegalStateException",
+    "java.lang.RuntimeException",
+);
 /// A classless `java.lang.IllegalArgumentException`: what a Scala `require` throws, with no Spark error
 /// class (PySpark raises `IllegalArgumentException`, not a `SparkRuntimeException`).
 const ILLEGAL_ARGUMENT_EXCEPTION: &[&str] = classes!(
@@ -271,6 +277,7 @@ pub(crate) fn exception_classes(
         // (`QueryExecutionErrors.cannotReadFilesError`, v4.3.0); so is
         // Krishiv's own class for a store that refused the read.
         ("FAILED_READ_FILE", SPARK_EXCEPTION),
+        ("KRISHIV_OBJECT_STORE_ACCESS_DENIED", SPARK_EXCEPTION),
         ("KRISHIV_OBJECT_STORE_REQUEST_FAILED", SPARK_EXCEPTION),
         ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
         ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
@@ -293,6 +300,25 @@ pub(crate) fn exception_classes(
         ),
         // `StatFunctions.multipleApproxQuantiles`' `require`s (the class is Krishiv's).
         ("KRISHIV_STATISTICS_REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `PipelinesHandler` and `GraphRegistrationContext`.
+        ("DATAFLOW_GRAPH_NOT_FOUND", SPARK_EXCEPTION),
+        ("MULTIPART_FLOW_NAME_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
+        ("DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
+        (
+            "KRISHIV_PIPELINE_SELECTION_INVALID",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
+        (
+            "KRISHIV_PIPELINE_STORAGE_REQUIRED",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
+        // A graph started twice (exception class from the wire golden, `tests/spark-golden/pipelines/`).
+        (
+            "SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH",
+            SPARK_ILLEGAL_STATE_EXCEPTION,
+        ),
+        ("PIPELINE_STORAGE_ROOT_INVALID", SPARK_EXCEPTION),
+        ("PIPELINE_DATASET_WITHOUT_FLOW", ANALYSIS_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),
@@ -311,6 +337,40 @@ pub(crate) fn exception_classes(
         Some("0A000") => SPARK_UNSUPPORTED_OPERATION_EXCEPTION,
         Some(s) if s.starts_with("42") => ANALYSIS_EXCEPTION,
         _ => SPARK_RUNTIME_EXCEPTION,
+    }
+}
+
+/// `java.lang.IllegalArgumentException` and its superclasses.
+const ILLEGAL_ARGUMENT_CHAIN: &[&str] = classes!(
+    "java.lang.IllegalArgumentException",
+    "java.lang.RuntimeException",
+);
+
+/// The Java exception Spark raises without an error class where Krishiv
+/// has a `KRISHIV_*` class standing for it: its class chain and its message
+/// (the `reason` parameter carries Java's message). Spark 4.2.0
+/// `buildStatusFromThrowable` sends such an exception's message alone and
+/// only `classes` in the metadata.
+pub(crate) fn java_exception(error: &KrishivError) -> Option<(Vec<&str>, String)> {
+    let parameter = |name: &str| {
+        error
+            .message_parameters()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    match error.error_class() {
+        ErrorClass::KrishivInvalidFormatString => {
+            let exception = parameter("exception")?;
+            let mut chain = vec![exception, "java.util.IllegalFormatException"];
+            chain.extend_from_slice(ILLEGAL_ARGUMENT_CHAIN);
+            Some((chain, parameter("reason")?.to_owned()))
+        }
+        ErrorClass::KrishivInvalidBase64Input => Some((
+            ILLEGAL_ARGUMENT_CHAIN.to_vec(),
+            parameter("reason")?.to_owned(),
+        )),
+        _ => None,
     }
 }
 
@@ -356,18 +416,25 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
     log_hidden(error.error_id(), full);
     let error = error.error();
     let class = error.error_class();
-    let classes = exception_classes(class, error.message_parameters());
+    let java = java_exception(error);
+    let classes: Vec<&str> = match &java {
+        Some((chain, _)) => chain.clone(),
+        None => exception_classes(class, error.message_parameters()).to_vec(),
+    };
     let mut metadata = BTreeMap::new();
-    metadata.insert("classes".to_owned(), json_array(classes));
-    if let Some(state) = error.sql_state() {
-        metadata.insert("sqlState".to_owned(), state.to_owned());
-    }
-    // Spark leaves both out when the parameters exceed
-    // `spark.connect.grpc.maxMetadataSize` (1024 by default).
-    let parameters = json_object(error.message_parameters());
-    if utf16_len(&parameters) <= MAX_METADATA_SIZE {
-        metadata.insert("errorClass".to_owned(), class.name().to_owned());
-        metadata.insert("messageParameters".to_owned(), parameters);
+    metadata.insert("classes".to_owned(), json_array(&classes));
+    // A Java exception has no SQLSTATE, error class or parameters.
+    if java.is_none() {
+        if let Some(state) = error.sql_state() {
+            metadata.insert("sqlState".to_owned(), state.to_owned());
+        }
+        // Spark leaves both out when the parameters exceed
+        // `spark.connect.grpc.maxMetadataSize` (1024 by default).
+        let parameters = json_object(error.message_parameters());
+        if utf16_len(&parameters) <= MAX_METADATA_SIZE {
+            metadata.insert("errorClass".to_owned(), class.name().to_owned());
+            metadata.insert("messageParameters".to_owned(), parameters);
+        }
     }
     if let Some(id) = error_id {
         metadata.insert("errorId".to_owned(), id.to_owned());
@@ -392,17 +459,57 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         ErrorClass::KrishivComputeAccessCheckUnavailable => Code::Unavailable,
         _ => Code::Internal,
     };
-    let message = abbreviate(&error.to_string(), MAX_MESSAGE);
+    let message = match &java {
+        Some((_, text)) => abbreviate(text, MAX_MESSAGE),
+        None => abbreviate(&client_message(error), MAX_MESSAGE),
+    };
     let details = RpcStatus {
         code: code as i32,
         message: message.clone(),
         details: vec![prost_types::Any {
-            type_url: "type.googleapis.com/google.rpc.ErrorInfo".to_owned(),
+            type_url: ERROR_INFO_TYPE.to_owned(),
             value: info.encode_to_vec(),
         }],
     };
     Status::with_details(code, message, details.encode_to_vec().into())
 }
+
+/// `details`, the encoded `google.rpc.Status` of a gRPC status, with `traceId` in its `ErrorInfo`
+/// metadata; `None` when it holds no `ErrorInfo` (Flight SQL errors carry no details).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn details_with_trace_id(details: &[u8], trace_id: &str) -> Option<Vec<u8>> {
+    let mut status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter_mut()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    let mut info = ErrorInfo::decode(any.value.as_slice()).ok()?;
+    info.metadata
+        .insert("traceId".to_owned(), trace_id.to_owned());
+    any.value = info.encode_to_vec();
+    Some(status.encode_to_vec())
+}
+
+/// The `ErrorInfo` metadata of an encoded `google.rpc.Status`; `None` when it holds none.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "decodes this server's own flat status messages, never a client's bytes"
+)]
+pub(crate) fn error_info_metadata(details: &[u8]) -> Option<BTreeMap<String, String>> {
+    let status = RpcStatus::decode(details).ok()?;
+    let any = status
+        .details
+        .iter()
+        .find(|any| any.type_url == ERROR_INFO_TYPE)?;
+    Some(ErrorInfo::decode(any.value.as_slice()).ok()?.metadata)
+}
+
+/// The `Any` type URL of [`ErrorInfo`].
+const ERROR_INFO_TYPE: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 
 /// Spark's `spark.connect.grpc.maxMetadataSize` default, in UTF-16 units
 /// (Java string length).
@@ -410,6 +517,24 @@ const MAX_METADATA_SIZE: usize = 1024;
 
 /// The longest status message Spark sends (`extractErrorMessage`).
 const MAX_MESSAGE: usize = 2048;
+
+/// The message a client gets: the error's own, and for a refused path the settings that open paths
+/// on a server. The sentence is fixed, so it tells nothing about the path.
+pub(crate) fn client_message(error: &KrishivError) -> String {
+    let mut message = error.to_string();
+    let refused_path = error.error_class() == ErrorClass::KrishivInsufficientPermissions
+        && error
+            .message_parameters()
+            .iter()
+            .any(|(name, value)| *name == "securable" && value.starts_with("path '"));
+    if refused_path {
+        message.push_str(
+            " A server also refuses, for every role, a path outside krishiv.io.local.allowedRoots \
+             and krishiv.io.objectStore.allowedPrefixes.",
+        );
+    }
+    message
+}
 
 fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
@@ -451,3 +576,27 @@ fn json_object(pairs: &[(&'static str, String)]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod client_message_tests {
+    use krishiv_common::error::{KrishivError, KrishivInsufficientPermissions};
+
+    use super::client_message;
+
+    fn refusal(securable: &str) -> KrishivError {
+        KrishivInsufficientPermissions {
+            principal: "`ann`".to_owned(),
+            privilege: "MODIFY".to_owned(),
+            securable: securable.to_owned(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn a_refused_path_names_the_settings_that_open_paths() {
+        let path = client_message(&refusal("path 'file:/data/out'"));
+        assert!(path.contains("krishiv.io.local.allowedRoots"), "{path}");
+        let table = client_message(&refusal("TABLE `t`"));
+        assert!(!table.contains("krishiv.io."), "{table}");
+    }
+}

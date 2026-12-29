@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -289,8 +289,11 @@ pub mod node {
         /// feature: ivm_v1
         #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
-        /// feature: stream_join_v1
+        /// feature: nested_loop_split
         #[prost(message, tag = "43")]
+        UnmatchedBuild(super::UnmatchedBuildNode),
+        /// feature: stream_join_v1
+        #[prost(message, tag = "49")]
         StreamSymmetricJoin(super::StreamSymmetricJoinNode),
         /// feature: stream_dedup_v1
         #[prost(message, tag = "44")]
@@ -308,6 +311,26 @@ pub mod node {
         #[prost(message, tag = "48")]
         StreamWindow(super::StreamWindowNode),
     }
+}
+/// feature: nested_loop_split
+/// The build rows of a split nested-loop join, chosen by the OR of the
+/// bitmaps its local tasks published: a leaf reading the join's broadcast
+/// exchange again, in exchange order.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnmatchedBuildNode {
+    #[prost(uint64, tag = "1")]
+    pub marks: u64,
+    #[prost(enumeration = "JoinType", tag = "2")]
+    pub join_type: i32,
+    /// The join's broadcast build exchange.
+    #[prost(uint64, tag = "3")]
+    pub exchange: u64,
+    /// The join's probe columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub probe_schema: ::prost::alloc::vec::Vec<u8>,
+    /// The exchange's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "5")]
+    pub build_schema: ::prost::alloc::vec::Vec<u8>,
 }
 /// feature: table_write
 /// The rows of `input` written into a table provider's sink: `table` names the
@@ -404,6 +427,15 @@ pub struct RowLevelWriteRequest {
     /// As `TableWriteRequest.read`.
     #[prost(message, optional, tag = "9")]
     pub read: ::core::option::Option<ReadContext>,
+    /// feature: table_write_conflict
+    /// The resolved condition the commit's conflict check reads (an expression table index);
+    /// absent: every row was read. Never without `conflict_columns`.
+    #[prost(uint32, optional, tag = "10")]
+    pub conflict_filter: ::core::option::Option<u32>,
+    /// feature: table_write_conflict
+    /// The target's columns as `conflict_filter` reads them, matched by id, under the table's names.
+    #[prost(message, repeated, tag = "11")]
+    pub conflict_columns: ::prost::alloc::vec::Vec<BoundColumn>,
 }
 /// feature: table_write_base
 /// The table state a write was planned against (commit protocol §4).
@@ -1198,6 +1230,9 @@ pub struct SubqueryPlan {
     pub data_type: ::prost::alloc::vec::Vec<u8>,
     #[prost(uint32, tag = "4")]
     pub plan: u32,
+    /// ignorable: a reader that skips it raises the same errors without their SQL position.
+    #[prost(message, optional, tag = "5")]
+    pub site: ::core::option::Option<SqlSpan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LimitNode {
@@ -1394,7 +1429,7 @@ pub mod window_function_plan {
         #[prost(int32, tag = "6")]
         Ntile(i32),
         #[prost(message, tag = "7")]
-        Aggregate(super::AggregateExpr),
+        Aggregate(::prost::alloc::boxed::Box<super::AggregateExpr>),
         /// feature: window_offset_functions
         #[prost(message, tag = "11")]
         OffsetValue(super::OffsetFunction),
@@ -1589,6 +1624,22 @@ pub struct AggregateExpr {
     /// combine without one).
     #[prost(int32, tag = "24")]
     pub top_k_max_items: i32,
+    /// feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
+    /// In preorder: each entry is followed by its parts.
+    #[prost(message, repeated, tag = "25")]
+    pub mode_value: ::prost::alloc::vec::Vec<ModeValue>,
+}
+/// How the value of a `mode` is made in its call: Spark hashes a struct or an
+/// array it has just made otherwise than one it reads. One entry of
+/// `AggregateExpr.mode_value`; a flat table, so decoding does not recurse.
+/// feature: mode_built_values
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ModeValue {
+    #[prost(enumeration = "ModeValueKind", tag = "1")]
+    pub kind: i32,
+    /// How many parts follow, one a field or an element; 0 unless PARTS.
+    #[prost(uint32, tag = "2")]
+    pub parts: u32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -1808,6 +1859,16 @@ pub struct NestedLoopJoinNode {
     pub join_type: i32,
     #[prost(message, optional, tag = "4")]
     pub residual: ::core::option::Option<Residual>,
+    /// feature: nested_loop_split
+    /// The local half of a split join: the build-match bitmap it publishes
+    /// instead of emitting build rows.
+    #[prost(uint64, optional, tag = "5")]
+    pub marks: ::core::option::Option<u64>,
+    /// ignorable: the planner's probe columns of a join that returns build
+    /// rows (Arrow IPC `Schema` flatbuffer); a reader without it learns them
+    /// by instantiating.
+    #[prost(bytes = "vec", optional, tag = "6")]
+    pub probe_schema: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct JoinFilter {
@@ -1980,7 +2041,7 @@ pub mod partitioning {
 pub struct HashPartitioning {
     #[prost(uint64, repeated, tag = "1")]
     pub keys: ::prost::alloc::vec::Vec<u64>,
-    /// feature: key_group_hash (when not UNPINNED)
+    /// feature: key_group_hash (V1), key_group_hash_v2 (V2)
     /// The routing function. Absent in plans written before it was named.
     #[prost(enumeration = "HashScheme", tag = "2")]
     pub scheme: i32,
@@ -2238,7 +2299,7 @@ pub mod expr {
 /// and the raw argument type the states were built from. Only a whole `Project`
 /// item.
 /// feature: finalize_state
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FinalizeStateExpr {
     #[prost(message, optional, tag = "1")]
     pub function: ::core::option::Option<Function>,
@@ -2302,7 +2363,7 @@ pub struct Cast {
     #[prost(enumeration = "CastMode", tag = "3")]
     pub mode: i32,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Function {
     #[prost(enumeration = "FunctionKind", tag = "3")]
     pub kind: i32,
@@ -2327,7 +2388,7 @@ pub struct Function {
 pub mod function {
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Id {
         #[prost(string, tag = "1")]
         Builtin(::prost::alloc::string::String),
@@ -2363,7 +2424,7 @@ pub struct UdfFunction {
 /// A session-registered Python UDF, by name and registration version; the
 /// worker resolves the callable through its UDF runtime.
 /// feature: python_udf
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PythonUdfFunction {
     #[prost(string, tag = "1")]
     pub name: ::prost::alloc::string::String,
@@ -2374,6 +2435,17 @@ pub struct PythonUdfFunction {
     pub eval_type: i32,
     #[prost(bool, tag = "4")]
     pub thread_safe: bool,
+    /// The names of the call's arguments, one per argument (unset for one
+    /// passed by position); empty when every argument is positional.
+    /// feature: python_udf_named_args
+    #[prost(message, repeated, tag = "5")]
+    pub arg_names: ::prost::alloc::vec::Vec<PythonUdfArgName>,
+}
+/// feature: python_udf_named_args
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PythonUdfArgName {
+    #[prost(string, optional, tag = "1")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A Spark type.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3361,6 +3433,11 @@ pub enum AggregateFunction {
     /// `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
     /// feature: approx_top_k_aggregates
     ApproxTopKCombine = 73,
+    /// feature: product_aggregate
+    Product = 74,
+    /// `mode` of a struct or an array that the call makes: how is in `mode_value`.
+    /// feature: mode_built_values
+    ModeBuilt = 75,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3447,6 +3524,8 @@ impl AggregateFunction {
             Self::ApproxTopK => "AGGREGATE_FUNCTION_APPROX_TOP_K",
             Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
             Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
+            Self::Product => "AGGREGATE_FUNCTION_PRODUCT",
+            Self::ModeBuilt => "AGGREGATE_FUNCTION_MODE_BUILT",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3542,6 +3621,8 @@ impl AggregateFunction {
                 Some(Self::ApproxTopKAccumulate)
             }
             "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
+            "AGGREGATE_FUNCTION_PRODUCT" => Some(Self::Product),
+            "AGGREGATE_FUNCTION_MODE_BUILT" => Some(Self::ModeBuilt),
             _ => None,
         }
     }
@@ -3571,6 +3652,42 @@ impl AggregateInput {
             "AGGREGATE_INPUT_UNSPECIFIED" => Some(Self::Unspecified),
             "AGGREGATE_INPUT_RAW" => Some(Self::Raw),
             "AGGREGATE_INPUT_STATE" => Some(Self::State),
+            _ => None,
+        }
+    }
+}
+/// feature: mode_built_values
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ModeValueKind {
+    Unspecified = 0,
+    /// Not a struct or an array, or one read from a column.
+    Read = 1,
+    /// A literal struct or array.
+    Literal = 2,
+    /// A struct or an array made of `parts`.
+    Parts = 3,
+}
+impl ModeValueKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "MODE_VALUE_KIND_UNSPECIFIED",
+            Self::Read => "MODE_VALUE_KIND_READ",
+            Self::Literal => "MODE_VALUE_KIND_LITERAL",
+            Self::Parts => "MODE_VALUE_KIND_PARTS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "MODE_VALUE_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "MODE_VALUE_KIND_READ" => Some(Self::Read),
+            "MODE_VALUE_KIND_LITERAL" => Some(Self::Literal),
+            "MODE_VALUE_KIND_PARTS" => Some(Self::Parts),
             _ => None,
         }
     }
@@ -3739,6 +3856,10 @@ pub enum HashScheme {
     /// Key-group ranges of the routing hash H_kg version 1: XXH64, seed 0, of
     /// the normalized key bytes, folded over several key columns.
     KeyGroupV1 = 1,
+    /// feature: key_group_hash_v2
+    /// Version 2: version 1, bit for bit, on the keys version 1 covers, and also
+    /// TIME, array, map and struct keys. Written only for such a key.
+    KeyGroupV2 = 2,
 }
 impl HashScheme {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3749,6 +3870,7 @@ impl HashScheme {
         match self {
             Self::Unpinned => "HASH_SCHEME_UNPINNED",
             Self::KeyGroupV1 => "HASH_SCHEME_KEY_GROUP_V1",
+            Self::KeyGroupV2 => "HASH_SCHEME_KEY_GROUP_V2",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3756,6 +3878,7 @@ impl HashScheme {
         match value {
             "HASH_SCHEME_UNPINNED" => Some(Self::Unpinned),
             "HASH_SCHEME_KEY_GROUP_V1" => Some(Self::KeyGroupV1),
+            "HASH_SCHEME_KEY_GROUP_V2" => Some(Self::KeyGroupV2),
             _ => None,
         }
     }

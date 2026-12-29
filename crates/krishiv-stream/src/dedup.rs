@@ -40,7 +40,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochId, QueryId, WatermarkView};
+use krishiv_types::stream::{EpochId, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
@@ -337,9 +337,10 @@ impl StreamDedup {
         })
     }
 
-    async fn open(&self, query: QueryId, name: String, groups: &Range<u32>) -> Result<Table> {
+    async fn open(&self, ctx: &StreamTaskContext, name: String) -> Result<Table> {
+        let groups = &ctx.key_groups;
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.into(),
         };
@@ -355,7 +356,12 @@ impl StreamDedup {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(
+                &namespace,
+                ctx.generation,
+                groups.clone(),
+                from.map_or(&[], std::slice::from_ref),
+            )
             .await?;
         Ok(Table {
             handle,
@@ -364,14 +370,12 @@ impl StreamDedup {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DedupTask> {
-        let entries = self
-            .open(ctx.query, self.entries_name(), &ctx.key_groups)
-            .await?;
+        let entries = self.open(ctx, self.entries_name()).await?;
         let index = match self.spec.kind {
             DedupKind::Keys => None,
             DedupKind::WithinWatermark { .. } => {
                 let name = self.encoder.state_name("dedup_expiry_index");
-                Some(self.open(ctx.query, name, &ctx.key_groups).await?)
+                Some(self.open(ctx, name).await?)
             }
         };
         Ok(DedupTask {

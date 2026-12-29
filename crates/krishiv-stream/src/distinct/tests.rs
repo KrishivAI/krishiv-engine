@@ -50,15 +50,17 @@ fn context(memory: Option<usize>) -> StreamTaskContext {
         None => standalone_task_context(),
     };
     StreamTaskContext {
-        query: QueryId(1),
+        query: krishiv_types::stream::QueryId(1),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
         exec: exec.expect("a task context"),
+        released: crate::ReleasedThrough::default(),
     }
 }
 
@@ -354,11 +356,13 @@ async fn loading_a_keys_variants_is_charged_to_the_pool() {
         loop {
             match op.emit(&barrier, &mut local).await {
                 Ok(EmitStep::Done(_)) => break,
-                Ok(_) => {}
-                Err(error) => {
-                    failed = Some((epoch, error.to_string()));
+                // The pool cannot grant it: the driver fails the epoch.
+                Ok(EmitStep::NeedMemory { bytes }) => {
+                    failed = Some((epoch, format!("{bytes} bytes short")));
                     break;
                 }
+                Ok(_) => {}
+                Err(error) => panic!("{error}"),
             }
         }
         if failed.is_some() {

@@ -47,6 +47,8 @@ struct Fake {
     late: Vec<(usize, i64, &'static str)>,
     block: bool,
     invalid: bool,
+    /// Answers without the source's second column.
+    narrow: bool,
     calls: Mutex<Vec<Vec<i64>>>,
     key: Vec<String>,
 }
@@ -154,7 +156,11 @@ impl LookupSource for Fake {
             // Built by field, unchecked, so the fake can return an invalid answer.
             let mut answer = LookupAnswer::empty(right_schema());
             answer.key_index = UInt32Array::from(index);
-            answer.rows = rows;
+            answer.rows = if self.narrow {
+                rows.project(&[0]).unwrap()
+            } else {
+                rows
+            };
             Ok(answer)
         })
     }
@@ -186,6 +192,7 @@ fn cut_for(epoch: u64) -> SourceCut {
             source: SourceId(1),
             split: SplitId(Arc::from(format!("s{epoch}"))),
         }],
+        gaps: Vec::new(),
     }
 }
 
@@ -886,4 +893,18 @@ fn a_key_type_that_could_change_value_is_refused() {
         let error = new(key.clone()).expect_err("a lossy key type").to_string();
         assert!(error.contains("can change value"), "{key}: {error}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_a_column_of_the_source_fails_the_lookup() {
+    let mut fake = Fake::new(table());
+    fake.narrow = true;
+    let (mut j, _) = join(
+        vec![left(&[1], &[Some(3)]), StreamFrame::End],
+        Arc::new(fake),
+        config(LookupJoinType::Inner, LookupOutputMode::Ordered),
+    );
+    let err = drain(&mut j).await.unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
+    assert!(err.to_string().contains("do not fit"), "{err}");
 }

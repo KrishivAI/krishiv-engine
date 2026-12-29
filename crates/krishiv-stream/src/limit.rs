@@ -146,7 +146,12 @@ impl StreamLimit {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(
+                &namespace,
+                ctx.generation,
+                groups.clone(),
+                from.map_or(&[], std::slice::from_ref),
+            )
             .await?;
         let key = count_key()?;
         let found = handle.multi_get(&[KeyRef(&key)], LAST_COMMIT).await?;

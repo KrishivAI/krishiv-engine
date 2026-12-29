@@ -26,7 +26,8 @@ use iceberg::io::{
     StorageConfig, StorageFactory,
 };
 use iceberg::{Error, ErrorKind, Runtime};
-use krishiv_common::error::{FailedReadFileFileNotExist, InternalError, KrishivError};
+use krishiv_common::error::{ErrorClass, FailedReadFileFileNotExist, InternalError, KrishivError};
+use krishiv_common::redact::redact;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::{FileRef, IoContext};
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,28 @@ pub(crate) fn from_iceberg(e: Error) -> KrishivError {
     .into()
 }
 
+/// Deletes `path`, a file no table names, best effort: a failure leaves an orphan, never a wrong
+/// table, so it is logged and does not fail the caller. Whether the file is gone: a file that is
+/// already missing (its write failed) is, without a warning.
+pub(crate) async fn delete_or_warn(io: &FileIO, path: &str) -> bool {
+    let Err(error) = io.delete(path).await.map_err(from_iceberg) else {
+        return true;
+    };
+    if error.error_class() == ErrorClass::FailedReadFileFileNotExist {
+        return true;
+    }
+    warn_left(path, &error);
+    false
+}
+
+/// Logs that `path`, a file no table names, could not be deleted. Both texts go through `redact`: a
+/// path or a store's answer can carry a signed URL.
+pub(crate) fn warn_left(path: &str, error: &KrishivError) {
+    let (path, error) = (redact(path), error.to_string());
+    let error = redact(&error);
+    tracing::warn!(%path, %error, "a file left by an Iceberg write could not be deleted");
+}
+
 /// The factory iceberg-rust builds [`KrishivStorage`] from: a registration name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct KrishivStorageFactory {
@@ -289,7 +312,7 @@ impl Storage for KrishivStorage {
 
     async fn write(&self, path: &str, bs: Bytes) -> iceberg::Result<()> {
         let (r, at) = self.locate(path)?;
-        r.io.put_object(&at.store, &at.path, bs)
+        r.io.create_object(&at.store, &at.path, bs)
             .await
             .map_err(to_iceberg)
     }
@@ -397,7 +420,7 @@ impl FileWrite for KrishivFileWrite {
         let bytes = std::mem::take(&mut self.buf).freeze();
         let size = bytes.len() as u64;
         self.io
-            .put_object(&self.at.store, &self.at.path, bytes)
+            .create_object(&self.at.store, &self.at.path, bytes)
             .await
             .map_err(to_iceberg)?;
         Ok(FileMetadata { size })

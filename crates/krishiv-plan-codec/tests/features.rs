@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -174,15 +178,20 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     for name in ["stream_window_changes", "stream_window_append"] {
-        let features = message(name).features;
-        assert!(
-            features.iter().any(|f| f == "stream_window_v1"),
-            "{features:?}"
+        assert_eq!(
+            message(name).features,
+            ["stream_window_v1", "window"],
+            "{name}"
         );
     }
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
+    );
+    // The scheme is not on the wire: a reader that knows version 1 only must refuse the plan.
+    assert_eq!(
+        message("stream_exchange_nested_key").features,
+        ["key_group_hash_v2", "nested_types", "stream_exchange"]
     );
     assert_eq!(
         message("stream_exchange_source").features,
@@ -209,6 +218,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
+    assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
         message("collated_exchange_source").features,
@@ -495,6 +513,10 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             krishiv_exec::physical::HashScheme::KeyGroupV1,
             Some(Feature::KeyGroupHash),
         ),
+        (
+            krishiv_exec::physical::HashScheme::KeyGroupV2,
+            Some(Feature::KeyGroupHashV2),
+        ),
     ] {
         assert_eq!(
             feature_of(Construct::Partitioning(
@@ -560,6 +582,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
@@ -1400,6 +1430,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
+        ("aggregate_product", "product_aggregate"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
     ] {
@@ -2148,6 +2179,41 @@ fn an_unknown_hash_scheme_is_corrupt() {
     corrupt(&m, "an unknown hash scheme");
 }
 
+/// Version 2 of the routing hash is a feature of its own: a reader that knows version 1 only would
+/// send the rows of one nested key to another task, so it refuses both kinds of exchange by name.
+#[test]
+fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::KeyGroupHashV2),
+    );
+    for name in ["exchange_hash_key_group_v2", "stream_exchange_nested_key"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["key_group_hash_v2".to_owned()]
+            },
+            "{name}"
+        );
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+    }
+    // Version 1 plans stay readable by it.
+    for name in ["exchange_hash_key_group", "stream_exchange"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap(),
+            plan,
+            "{name}"
+        );
+    }
+    assert_eq!(Feature::KeyGroupHashV2.kind(), FeatureKind::Semantic);
+}
+
 /// A `Subquery` expression's `IN` values are entered when scanning for UDF
 /// calls, so a UDF hiding there still needs the feature.
 #[test]
@@ -2873,6 +2939,28 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
+        }
+    );
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]
@@ -3521,16 +3609,19 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
     });
     assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
 
-    for change in [
-        (|t| t.output = 0) as fn(&mut Wire),
-        |t| t.output = 99,
-        |t| t.function = 0,
+    for (change, expected) in [
+        (
+            (|t| t.output = 0) as fn(&mut Wire),
+            "an unknown stream top-N output",
+        ),
+        (|t| t.output = 99, "an unknown stream top-N output"),
+        (|t| t.function = 0, "an unknown rank-like function"),
     ] {
         let e = corrupted("stream_topn_append", |k| match k {
             pb::node::Kind::StreamTopN(t) => change(t),
             other => panic!("not a stream top-N: {other:?}"),
         });
-        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
     }
 }
 
@@ -3577,8 +3668,10 @@ fn malformed_stream_windows_are_refused() {
         CodecError::Corrupt("a stream operator with id 0".to_owned())
     );
     for change in [(|w| w.output = 0) as OnWire, |w| w.output = 99] {
-        let e = wire(change);
-        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+        assert_eq!(
+            wire(change),
+            CodecError::Corrupt("an unknown stream window output".to_owned())
+        );
     }
 }
 
@@ -3975,6 +4068,62 @@ fn a_pinned_table_write_needs_its_feature() {
             "{name}: {features:?}"
         );
     }
+}
+
+/// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
+/// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
+#[test]
+fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
+    use krishiv_exec::physical::TableWriteRequest;
+    assert_eq!(
+        Feature::TableWriteConflict.kind(),
+        FeatureKind::Optimization
+    );
+    assert_eq!(
+        feature_of(Construct::TableWriteConflict),
+        Some(Feature::TableWriteConflict)
+    );
+    let id = "table_write_conflict".to_owned();
+    assert!(message("table_write_conflict").features.contains(&id));
+    assert!(!message("table_write_row_level").features.contains(&id));
+    let case = |name: &str| cases().into_iter().find(|(n, _)| *n == name).unwrap().1;
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TableWriteConflict),
+    );
+    let root = case("table_write_conflict");
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &older).unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec![id]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+
+    let mut node = root.root().clone();
+    let PhysNode::TableWrite {
+        request: TableWriteRequest::RowLevel(r),
+        ..
+    } = &mut node
+    else {
+        panic!("{node:?}");
+    };
+    *r = r.clone().with_conflict_filter(None, Vec::new());
+    let root = krishiv_exec::physical::PhysicalPlan::new(
+        node,
+        std::sync::Arc::clone(root.schema()),
+        root.explain().clone(),
+        root.env().clone(),
+    )
+    .with_warnings(root.warnings().to_vec());
+    let masked = encode(&root).unwrap();
+    assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
+    assert_eq!(
+        decode_with(&masked, &Limits::default(), &older).unwrap(),
+        root
+    );
 }
 
 /// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
@@ -4390,6 +4539,21 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
     }
 }
 
+#[test]
+fn an_unknown_binary_output_style_is_refused_at_encode() {
+    for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {
+        let plan = plan_of_env(inventory::scan(), {
+            let mut env = inventory::env();
+            env.binary_output_style = Some(std::sync::Arc::from(style));
+            env
+        });
+        assert!(
+            matches!(to_message(&plan), Err(CodecError::Unsupported(_))),
+            "{style:?}"
+        );
+    }
+}
+
 // ---- the stream lookup join (lookup_join_v1) -------------------------------
 
 const LOOKUP_CASES: [&str; 3] = [
@@ -4493,4 +4657,22 @@ fn the_encoder_refuses_an_invalid_lookup_join() {
             CodecError::Unsupported(format!("a lookup join with {problem}")),
         );
     }
+}
+
+/// A lookup join must say which relation it reads and which columns the source has.
+#[test]
+fn the_encoder_refuses_a_lookup_join_without_its_source() {
+    let base = inventory::nodes()
+        .into_iter()
+        .find(|(n, _)| *n == "lookup_join_uncached")
+        .unwrap()
+        .1;
+    let PhysNode::StreamLookupJoin(mut base) = base else {
+        unreachable!("the case is a lookup join")
+    };
+    base.relation.clear();
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamLookupJoin(base))).unwrap_err(),
+        CodecError::Unsupported("a lookup join without a relation or a source column".to_owned()),
+    );
 }

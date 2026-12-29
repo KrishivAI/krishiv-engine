@@ -90,15 +90,17 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
         None => standalone_task_context(),
     };
     StreamTaskContext {
-        query: QueryId(1),
+        query: krishiv_types::stream::QueryId(1),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
         exec: exec.expect("a task context"),
+        released: crate::ReleasedThrough::default(),
     }
 }
 

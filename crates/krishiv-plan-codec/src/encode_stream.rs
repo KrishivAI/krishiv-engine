@@ -293,6 +293,11 @@ impl Encoder {
                 "a lookup join with {problem}"
             )));
         }
+        if j.relation.is_empty() || j.source_schema.fields().is_empty() {
+            return Err(CodecError::Unsupported(
+                "a lookup join without a relation or a source column".to_owned(),
+            ));
+        }
         Ok(pb::StreamLookupJoinNode {
             input: self.node_index(&j.input)?,
             relation: j.relation.clone(),
