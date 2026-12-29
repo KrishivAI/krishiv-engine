@@ -48,10 +48,9 @@ use krishiv_types::batch::Batch;
 
 use super::build::BuildGlobal;
 use super::{FilterPublisher, HashJoin, Shared};
-use crate::ExecConfig;
 use crate::context::{QueryContext, QueryId, TaskContext};
 use crate::error::{Result, internal};
-use crate::executor::{Executor, WorkloadClass};
+use crate::executor::Executor;
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::physical::ExchangeId;
 use crate::pipeline::{ExecNode, PipelineBuilder};
@@ -198,7 +197,7 @@ impl BroadcastTables {
             }
         };
         if let Some(job) = start {
-            self.start(key, &slot, job, query.config(), query.class());
+            self.start(key, &slot, job, query);
         }
         loop {
             let listener = slot.done.listen();
@@ -209,25 +208,23 @@ impl BroadcastTables {
         }
     }
 
-    fn start(
-        &self,
-        key: BroadcastKey,
-        slot: &Arc<Slot>,
-        job: BuildJob,
-        config: &ExecConfig,
-        class: WorkloadClass,
-    ) {
+    fn start(&self, key: BroadcastKey, slot: &Arc<Slot>, job: BuildJob, task: &QueryContext) {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let class = task.class();
         let query = QueryContext::new(
             // Apart from the worker's task queries (diagnostics only).
             QueryId(u64::MAX - n),
             class,
-            config.clone(),
+            task.config().clone(),
             Arc::new(NoAbortPool(
                 self.pool
                     .child(&format!("broadcast-{}", key.exchange.0), None),
             )),
         );
+        // The build is a part of the task's query, so it runs on that query's cores.
+        if let Some(budget) = task.core_budget() {
+            query.set_core_budget(Arc::clone(budget));
+        }
         *lock(&slot.query) = Some(Arc::clone(&query));
         let runner = QueryRunner::new(Arc::clone(&self.executor));
         let guard = FinishOnDrop(Arc::clone(slot));
@@ -963,6 +960,7 @@ mod tests {
     use krishiv_memory::{MemoryConfig, TreePool};
 
     use super::*;
+    use crate::{ExecConfig, WorkloadClass};
 
     /// A query's pool under a 1 MiB root, with another consumer of the
     /// query holding 768 KiB that cannot spill.
