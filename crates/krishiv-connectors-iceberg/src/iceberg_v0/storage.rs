@@ -312,7 +312,7 @@ impl Storage for KrishivStorage {
 
     async fn write(&self, path: &str, bs: Bytes) -> iceberg::Result<()> {
         let (r, at) = self.locate(path)?;
-        r.io.put_object(&at.store, &at.path, bs)
+        r.io.create_object(&at.store, &at.path, bs)
             .await
             .map_err(to_iceberg)
     }
@@ -420,7 +420,7 @@ impl FileWrite for KrishivFileWrite {
         let bytes = std::mem::take(&mut self.buf).freeze();
         let size = bytes.len() as u64;
         self.io
-            .put_object(&self.at.store, &self.at.path, bytes)
+            .create_object(&self.at.store, &self.at.path, bytes)
             .await
             .map_err(to_iceberg)?;
         Ok(FileMetadata { size })

@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+import krishiv
 from krishiv.errors import AnalysisException, PySparkException
 from krishiv.sql import SparkSession
 
@@ -173,6 +174,20 @@ def test_reader_options_pick_a_version_of_an_iceberg_table(stub_uri: str) -> Non
         assert e.value.getCondition() == "KRISHIV_TIME_TRAVEL_NOT_FOUND"
     finally:
         s.stop()
+
+
+def test_start_local_takes_a_catalog_declaration(stub_uri: str) -> None:
+    keys = {"type": "iceberg-rest", "uri": stub_uri, "storage": "allowed-prefixes"}
+    with krishiv.start_local({f"krishiv.catalog.lake.{k}": v for k, v in keys.items()}) as server:
+        assert server.running
+        pytest.importorskip("pyspark.sql.connect.session")
+        from pyspark.sql import SparkSession as ConnectSession  # ty: ignore[unresolved-import]
+
+        client = ConnectSession.builder.remote(server.url).getOrCreate()
+        try:
+            assert [r[0] for r in client.sql("SHOW NAMESPACES IN lake").collect()] == ["rc"]
+        finally:
+            client.stop()
 
 
 def test_the_default_catalog_and_spark_s_form(stub_uri: str) -> None:

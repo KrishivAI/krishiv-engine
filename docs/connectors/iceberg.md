@@ -23,7 +23,8 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, `writeTo(...).overwritePartitions()` and `.overwrite(condition)` | yes, with `option.write = true`; see [Overwriting part of an Iceberg table](../guides/lakehouse-tables.md#overwriting-part-of-an-iceberg-table) |
 | `INSERT`, `UPDATE`, `DELETE` and `writeTo(...).append()` on a branch | yes, with `option.write = true`; see [Writing to a branch](../guides/lakehouse-tables.md#writing-to-a-branch-of-an-iceberg-table) |
 | A multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create or replace | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `CREATE TABLE` (columns), `DROP TABLE`, schema DDL | yes, with `option.write = true`: see [Schemas and tables](iceberg-rest-catalog.md#schemas-and-tables) |
+| `REPLACE TABLE`, a writer's create or replace | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | yes, with `option.write = true`: copy-on-write, or merge-on-read (position delete files) where the table's `write.merge.mode` says so, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
@@ -35,6 +36,13 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no |
 | Time travel on a view | no |
 | Streaming | no |
+
+**Safe writes.** A table file the engine writes is created only if no object has its name (`If-None-Match: *`): a manifest, a
+manifest list and a statistics file always, a data file when it is small enough to be sent in one request. A data file sent as a
+multipart upload, and every file on a store without conditional creation, is written without that condition. A file that
+was written but not committed and then could not be deleted is logged as a warning and does not fail the statement.
+On a catalog with `storage = vended`, a write outside the prefixes the catalog vended is refused with
+`KRISHIV_CATALOG_LOCATION_REFUSED`.
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog

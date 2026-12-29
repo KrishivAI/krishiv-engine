@@ -57,8 +57,8 @@ use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableM
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerSqlViews, CallerViews, CatalogCaller, DeclaredTable, IdentityKey,
-    LoadedDeclared, ScanInputs,
+    CallerCatalog, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller, DeclaredTable,
+    IdentityKey, LoadedDeclared, ScanInputs,
 };
 
 use super::iceberg_read::{
@@ -125,6 +125,9 @@ struct Loaded {
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
 }
+
+mod create;
+mod ddl;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);
@@ -614,6 +617,10 @@ impl RestCatalog {
 }
 
 impl CallerCatalog for RestCatalog {
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
+    }
+
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }

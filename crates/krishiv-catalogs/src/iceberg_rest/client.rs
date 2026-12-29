@@ -54,6 +54,11 @@ use crate::location::{LocationPolicy, check_location, check_scheme};
 
 mod views;
 pub use views::ViewWrite;
+#[cfg(feature = "session")]
+#[path = "client_ddl.rs"]
+mod ddl;
+#[cfg(feature = "session")]
+pub(crate) use ddl::Ddl;
 
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";

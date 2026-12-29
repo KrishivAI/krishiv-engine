@@ -568,7 +568,10 @@ impl DataFileWriter {
             )
             .await
             .map_err(|e| e.into_error(&at.display))?;
-        let upload = self.io.upload_pinned(&store, at.path.clone())?;
+        let upload = self
+            .io
+            .upload_pinned(&store, at.path.clone())?
+            .create_only();
         self.open.push(OpenFile {
             key: key.to_vec(),
             partition,

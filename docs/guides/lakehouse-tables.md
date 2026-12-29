@@ -98,9 +98,14 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 (copy-on-write). A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: a multi-table insert, `CREATE TABLE ... USING iceberg`, a writer's create or replace, and `MERGE INTO` a
-table whose `write.merge.mode` is `merge-on-read` or whose format version is 3 (refused with
-`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
+yet available: a multi-table insert, `REPLACE TABLE`, a writer's create or replace, and `MERGE INTO` a table whose
+format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or
+Parquet.
+
+On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP
+TABLE`. `CREATE TABLE` takes columns, `COMMENT`, `TBLPROPERTIES`, `LOCATION`, `PARTITIONED BY` column names and `IF NOT
+EXISTS`; partition transforms, column comments and column defaults are refused. `DROP SCHEMA` drops only an empty
+schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
 ### Writing to a branch of an Iceberg table
 
@@ -243,6 +248,7 @@ table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
 CALL lake.system.rewrite_data_files(table => 'sales.orders');
 CALL lake.system.rewrite_position_delete_files(table => 'sales.orders', options => map('rewrite-all', 'true'));
+CALL lake.system.convert_equality_deletes(table => 'sales.orders');
 CALL lake.system.rewrite_manifests('sales.orders');
 CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
 CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('customer_id', 'day'));
@@ -253,8 +259,14 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
 | `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | `branch` |
 | `rewrite_position_delete_files` | `options`, `where` | none |
+| `convert_equality_deletes` | `options` | none |
 | `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
 | `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+| `rollback_to_snapshot` | `snapshot_id` | none |
+| `rollback_to_timestamp` | `timestamp` | none |
+| `set_current_snapshot` | `snapshot_id`, `ref` | none |
+| `fast_forward` | `branch`, `to` | none |
+| `ancestors_of` | `snapshot_id` | none |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
 | `cherrypick_snapshot` | `snapshot_id` (required) | none |
 | `publish_changes` | `wap_id` (required) | none |
@@ -310,6 +322,22 @@ error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
 `snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
 refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
 leaves nothing behind.
+
+`convert_equality_deletes` turns the equality delete files of a table, which streaming writers such as Flink write, into
+deletion vectors. It is a Krishiv extension: Iceberg's Spark procedures have no counterpart. It needs a format version 3
+table and refuses a version 2 table. Each data file that loses rows gets one deletion vector, which also takes in the
+file's older deletion vector and position deletes. Data files are not rewritten and queries return the same rows. The
+answer is one row: the equality delete files converted, the deletion vectors added, the older delete files they replace,
+the rows deleted and the commits that failed. A table without equality deletes gets no commit.
+
+With `partial-progress.enabled` the work lands in up to `partial-progress.max-commits` commits, and a commit that fails
+is logged and counted while the others go on. Without it, everything lands in one commit or none.
+`max-concurrent-file-group-rewrites` limits the deletion vector files written at a time. The size options of
+`rewrite_position_delete_files` are accepted and have no effect. Appends and new
+equality deletes by other writers do not stop the call. If another writer removes, rewrites or adds a deletion vector to
+one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COMMIT_CONFLICT`: run the call again. The
+commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
+`true` to pass it.
 
 Spark's other procedures (`register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
