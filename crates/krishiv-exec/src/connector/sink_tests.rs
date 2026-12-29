@@ -542,6 +542,50 @@ fn the_read_host_serves_cancellation_blocking_jobs_metrics_and_memory() {
     });
 }
 
+/// A connector's blocking job runs while its query has no core free
+/// (`krishiv.query.maxCores`): it may wait for a task of the query, and that
+/// task needs the core.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing via #[tokio::test]"
+)]
+async fn a_connectors_blocking_job_takes_no_core_of_its_query() {
+    use krishiv_connector_sdk::ContextHost as _;
+
+    use super::scan::ReadHost;
+    use crate::executor::Executor;
+
+    let query = QueryContext::new(
+        QueryId(3),
+        WorkloadClass::Interactive,
+        ExecConfig {
+            max_cores: Some(1),
+            ..ExecConfig::default()
+        },
+        TreePool::new(&MemoryConfig::default()),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(2).unwrap();
+    let host = ReadHost {
+        consumer: krishiv_memory::ConsumerHandle::register(
+            Arc::clone(query.pool()),
+            "host-test",
+            None,
+        ),
+        query: Arc::clone(&query),
+        executor: crate::cores::for_query(&executor, &query),
+        rows: Arc::default(),
+    };
+    let core = query.try_extra_core();
+    assert!(core.is_some() && query.try_extra_core().is_none());
+    let job = host.run_blocking(Box::new(|| {}));
+    tokio::time::timeout(std::time::Duration::from_secs(10), job)
+        .await
+        .expect("the job waits for a core")
+        .unwrap();
+    drop(core);
+}
+
 #[test]
 fn a_connector_failing_at_any_step_fails_the_write_and_never_commits_it() {
     for step in ["begin", "task_writer", "finish"] {
