@@ -12,15 +12,15 @@ run a SQL query and a DataFrame query, and read the result back as Arrow data. T
 
 <!-- The code blocks equal the Quickstart section of the repository README (a test checks it); CI runs the README's. -->
 
-Install the package with pyarrow for the Arrow results:
+Install the package; pyarrow comes with it, for the Arrow results:
 
 ```bash
-pip install "krishiv[pyarrow]"
+pip install krishiv
 ```
 
 The command-line tool (the `krishiv` binary) installs from source with Rust 1.97 or newer: `cargo install krishiv-cli` (the embedded CLI; add `--features ui` for `krishiv server` and the web console). Prebuilt `krishiv` binaries, which include the server and the web console, are listed in [Install](install.md).
 
-Krishiv needs Python 3.11 or newer (the floor of the Spark 4.3 Python client); the examples run on 3.11 to 3.14. The `pyarrow` extra is needed for `collect()` and `toArrow()`, which return Arrow data.
+Krishiv needs Python 3.11 or newer (the floor of the Spark 4.3 Python client); the examples run on 3.11 to 3.14. `collect()` and `toArrow()` return Arrow data, and pyarrow is installed with the package.
 
 A first query:
 
@@ -88,7 +88,7 @@ assert plan.startswith("== Physical Plan (analyzed) ==")
 - Moving an existing Spark job: [migrate a PySpark job](../guides/pyspark-migration.md), and check its functions
   against the [compatibility data](../concepts/compatibility.md).
 - Trying it on sample data: the [notebooks and datasets](../guides/notebooks-and-datasets.md).
-- Running it somewhere other than your Python process: [deployment](../guides/deploy.md).
+- Running it somewhere other than your Python process: [deployment](../deploy/index.md).
 
 ## Supported platforms
 
