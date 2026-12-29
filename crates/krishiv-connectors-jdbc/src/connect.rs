@@ -91,7 +91,8 @@ pub enum ConnectError {
     Server(#[source] tokio_postgres::Error),
 }
 
-fn server_message(error: &tokio_postgres::Error) -> String {
+/// The server's message and SQLSTATE, without its `DETAIL`, which may hold values of a row.
+pub(crate) fn server_message(error: &tokio_postgres::Error) -> String {
     use std::error::Error as _;
     match (error.as_db_error(), error.source()) {
         (Some(db), _) => format!("{} (SQLSTATE {})", db.message(), db.code().code()),

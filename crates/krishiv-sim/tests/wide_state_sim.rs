@@ -12,6 +12,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path as FsPath;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +26,7 @@ use krishiv_state::wide::encode::{sort_bytes, sort_i64};
 use krishiv_state::wide::{OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
     KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateNamespace, StateOperatorId,
-    StateSnapshot,
+    StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -366,7 +367,7 @@ async fn open(
 ) -> WideKeyState {
     let opens = Arc::clone(&lock(o).opens);
     let be = SlateDbBackend::new(
-        Arc::clone(store),
+        StateStore::for_tests(Arc::clone(store)),
         Path::from("w"),
         &SlateDbOptions::default(),
     )
@@ -458,7 +459,11 @@ struct Disk {
 
 impl Disk {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Private, as the spill manager requires, whatever the umask.
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let manager = SpillManager::open(&SpillConfig {
             // Missing, so the manager creates it private whatever the umask is.
             dir: dir.path().join("spill"),

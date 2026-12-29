@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arrow;
+pub mod bad_record;
 pub mod batch;
 pub mod calendar;
 mod collation;
@@ -19,6 +20,7 @@ pub mod geo;
 pub mod interval;
 pub mod interval_parse;
 mod json;
+mod name_fold;
 mod nested;
 mod srs;
 pub mod stream;
@@ -30,6 +32,7 @@ pub use data_type::{
 };
 pub use ddl::{parse_data_type, parse_data_type_in, parse_data_type_with};
 pub use json::parse_metadata;
+pub use name_fold::{NAME_FOLD_VERSION, fold_name};
 pub use nested::{
     ArrayType, MapType, Metadata, StructField, StructType, UdtType, equals_ignore_case,
 };

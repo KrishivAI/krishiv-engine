@@ -21,6 +21,8 @@
     reason = "arms stay separate per protobuf kind so each reads as the rule of that kind"
 )]
 
+#[cfg(test)]
+mod cover_tests;
 mod decode;
 mod desc;
 mod encode;

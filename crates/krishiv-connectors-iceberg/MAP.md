@@ -31,7 +31,7 @@ object storage with hash directories; the deprecated path properties honoured, a
 `partition_tuple` (transformed values through `plan::bounds` to iceberg literals), `data_file` (an iceberg `DataFile`
 from size, rows and `FileMetrics`; sort order 0 unless claimed); `write_metrics.rs` `WriteMetricsConfig` (Java's
 `MetricsConfig.from`); tests `data_file_tests.rs` (Java's partition paths and hash directories, a built file through a
-manifest and back) · `append.rs` (PR-36a) an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`:
+manifest and back) · `write_outcome.rs` (FEB-4) a commit's result as the `TableWriteOutcome` both sinks report · `append.rs` (PR-36a) an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`:
 `write_new_manifests` once per write (each spec's files through `rolling.rs`, entries with the write's snapshot id and inherited
 sequence numbers; each path pushed onto the caller's `written` list before its file exists, so `sink.rs` deletes what a failed or dropped write left), `prepare_attempt` per commit attempt (the list through `merge.rs`'s
 `arrange`: new manifests reset to unassigned, then the base's data manifests, then its delete manifests;
@@ -261,6 +261,11 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `remove-snapshots`.
 - **`compute_table_stats` (`maintenance/table_stats.rs`, tests `table_stats_tests.rs`; end to end in `krishiv-catalogs` `declared/compute_table_stats_tests.rs`):** `RowLevelTable::table_stats` checks the arguments in Java's order against the snapshot's schema; the session (`table_commands/row_level/table_stats.rs`) scans that snapshot and feeds `update`; `finish` writes `<metadata>/<snapshot id>-<uuid>.stats` and commits `set-statistics` (uuid requirement only, no new snapshot). A snapshot the loaded metadata lacks is looked up with `snapshots=all` first. A conflict is retried under `commit.retry.*`; a conflict whose file the table shows is a success; an unknown outcome is never resent and keeps the file. Limit: a column inside a list or a map is refused.
 - **Refs and snapshot procedures (W5a, PR-I2, `maintenance/refs.rs`, tests `refs_tests.rs`):** `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`, `set_current_snapshot` and the two `rollback_to_*` as one commit of ref updates: resolved once on the first load, the same operation applied to each reload after a conflict, within `commit.retry.*`. `CREATE BRANCH` on a table without a snapshot commits an empty append to the branch (`main` keeps none), one manifest list per attempt, the lists of attempts known not applied deleted. An unknown answer is never probed (`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`). When another writer creates the same branch during that empty append, the statement is refused ("Ref b already exists"); Java's transaction re-applies the append onto the other writer's branch (from memory of its source, neither read nor run for this: check before review). The ref DDL grammar and its session wiring are not here yet; `cherrypick_snapshot` is PR-I4.
+- **Expire and ingest streams (P4-T021):** `maintenance/expire.rs` `plan` keeps every ancestor of `main` down to the
+  oldest tag `krishiv_cdc_*` (`STREAM_TAG_PREFIX`) on that chain, because a starting stream walks the chain to its last
+  commit and answers a gap when a snapshot is missing. Such a tag never ages out, whatever its `max-ref-age-ms`, and an
+  explicit `snapshot_ids` entry on the kept chain is refused. A tag off `main` keeps its own snapshot only. The cost: a
+  stopped stream holds every file removed since its last commit until its tag is dropped (the platform does that).
 - **Expire and gzip metadata (review of #983):** `maintenance/expire.rs` `checked_load` parses the `metadata.json` an
   answer names as plain JSON, so a table written with `write.metadata.compression-codec=gzip` (`*.gz.metadata.json`) is
   refused with the "snapshot list that differs from its metadata file" text until gzip metadata is read. Refused at

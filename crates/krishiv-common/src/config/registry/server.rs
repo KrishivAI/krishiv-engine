@@ -432,6 +432,20 @@ pub static SERVER_READINESS_REQUIRED: ConfigEntry = startup(
     None,
 );
 
+/// The id of this server among the members of a cluster.
+pub static SERVER_MEMBER_ID: ConfigEntry = ConfigEntry {
+    key: "krishiv.server.memberId",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(std::borrow::Cow::Borrowed(""))),
+    doc: "The id of this server as the program that started it names it. The admin API answers it as `member_id` in \
+          `GetVersion`, so that program can tell that a server it finds is the one it started. The engine gives it \
+          no meaning.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Core dumps of the server process.
 pub static SERVER_ALLOW_CORE_DUMPS: ConfigEntry = startup(
     "krishiv.server.allowCoreDumps",
@@ -629,6 +643,42 @@ pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
           Connect, Arrow Flight SQL, the admin listener) answers cross-origin. The file is read at start, where \
           a missing file or an entry that is not an origin stops the server, and again on `SIGHUP`, where a bad \
           file is logged and the last good list stays. Unset, the default, no origin is allowed.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.endpoint`.
+pub static TELEMETRY_OTLP_ENDPOINT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.endpoint",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The base URL of an OTLP/HTTP collector, e.g. `http://localhost:4318`: `krishiv server` sends its query spans to `/v1/traces` and its metrics to `/v1/metrics`. When unset, nothing is exported (`OTEL_*` variables alone turn nothing on). A build without the `telemetry-otlp` feature refuses to start with it set.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.headersFile`.
+pub static TELEMETRY_OTLP_HEADERS_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.headersFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of a file of extra request headers for the collector, one `Name: value` per line; blank lines and lines starting with `#` are skipped. Read when the server starts; a malformed file stops the start without printing its content.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.telemetry.otlp.queryText`.
+pub static TELEMETRY_OTLP_QUERY_TEXT: ConfigEntry = ConfigEntry {
+    key: "krishiv.telemetry.otlp.queryText",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether exported spans carry the sanitized `db.query.text`. Off by default: only `db.query.summary` leaves the process.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",

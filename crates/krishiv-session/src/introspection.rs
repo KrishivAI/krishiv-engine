@@ -623,7 +623,14 @@ impl Session {
                     if !parent.is_empty() {
                         return Err(crate::catalog_registry::schema_not_found("system", parent));
                     }
-                    Vec::new()
+                    // Its one schema, when `krishiv.system.catalog` names a catalog to answer it.
+                    let records = self.declared_catalogs().records();
+                    records
+                        .map(|_| crate::system::JOBS)
+                        .filter(|n| keep(pattern.as_ref(), n))
+                        .map(|n| vec![s(n)])
+                        .into_iter()
+                        .collect()
                 } else {
                     if !catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) {
                         // The current catalog is a declared one that lists nothing here.
@@ -1095,7 +1102,7 @@ impl Session {
             if env.analysis.conf.case_sensitive {
                 first == database
             } else {
-                first.to_lowercase() == database.to_lowercase()
+                krishiv_types::fold_name(first) == krishiv_types::fold_name(database)
             }
         };
         if from.first().is_some_and(same) {

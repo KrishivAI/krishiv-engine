@@ -186,7 +186,7 @@ impl TableName {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let (namespace, name, bare) = match parts {
@@ -1900,6 +1900,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod column_mapping;
 mod connector_writes;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
@@ -1932,7 +1933,7 @@ mod delta_options;
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;

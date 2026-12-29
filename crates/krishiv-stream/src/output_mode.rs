@@ -507,5 +507,10 @@ fn check_global_watermark_limit(plan: &ShapeNode, mode: OutputMode) -> Result<()
     Ok(())
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{JoinKind, OutputMode, ShapeNode, check_streaming};
+}
+
 #[cfg(test)]
 mod tests;
