@@ -60,6 +60,7 @@ mod sorted_runs;
 mod split_order;
 mod splits;
 mod string_encoding;
+mod subquery_sinks;
 mod sum_rewrite;
 mod table_write;
 mod tail;

@@ -21,8 +21,8 @@ use krishiv_exec::Result;
 use krishiv_store::egress::EgressScope;
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
@@ -107,12 +107,9 @@ impl StreamSink for FlussSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        ready(Ok(())).boxed()
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        ready(Ok(LeftStaged::default())).boxed()
     }
 
     fn abort<'a>(

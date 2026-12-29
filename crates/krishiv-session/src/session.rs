@@ -1325,6 +1325,7 @@ impl Session {
             spill_failure: Arc::default(),
             planning: Arc::default(),
             internal: false,
+            command_rows: false,
         }
     }
 
@@ -1750,7 +1751,7 @@ impl Session {
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
-            .set_planning_ns(&log_id, env.planning.take());
+            .set_planning(&log_id, env.planning.take(), env.planning.shape());
         self.state.activity.query_started();
         let id = QueryId(self.state.runtime.reserve_tagged(
             self.state.number,

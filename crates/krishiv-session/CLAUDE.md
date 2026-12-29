@@ -43,6 +43,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
 - `src/hudi.rs` Hudi tables in the session: `spark.read.format("hudi").load(p)`, `` hudi.`p` ``
 - `src/table_root.rs` the store, root and columns of a table read by path
+- `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
