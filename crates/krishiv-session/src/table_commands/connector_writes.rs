@@ -15,7 +15,7 @@ use krishiv_common::error::{
     KrishivError, KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
 use krishiv_common::secret::OptionValue;
-use krishiv_connector_sdk::OpenRequest;
+use krishiv_connector_sdk::{OpenRequest, OptionValue as SdkValue, Secret};
 use krishiv_exec::connector::{
     ConnectorTable, SDK_KEY, handed_options, krishiv_error, mark_sensitive, open_arguments,
     sdk_options,
@@ -74,7 +74,16 @@ impl Session {
         let connector = self.state.connectors.get(format)?;
         // Marked as an analyzed read's options are: the target is part of the plan.
         let options = mark_sensitive(connector.as_ref(), options);
-        let opts = sdk_options(format, &options)?;
+        let mut opts = sdk_options(format, &options)?;
+        // The paths of `save` are not options: an error that quotes one is scrubbed all the same.
+        for (i, path) in paths.iter().enumerate() {
+            if !matches!(OptionValue::from_user("path", path), OptionValue::Plain(_)) {
+                opts.insert(
+                    &format!("krishiv.internal.save-path.{i}"),
+                    SdkValue::Secret(Secret::new(path.as_str())),
+                );
+            }
+        }
         let handed = handed_options(connector.as_ref(), &options);
         let (request_options, paths) = open_arguments(format, &handed, paths)?;
         let table = connector

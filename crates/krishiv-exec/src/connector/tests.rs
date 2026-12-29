@@ -528,3 +528,27 @@ fn several_paths_with_credentials_are_never_shown() {
     )]);
     assert_eq!(super::mark_sensitive(&Tabled, &harmless), harmless);
 }
+
+/// Paths with credentials in a list, and credentials no option marks, never reach an error.
+#[test]
+fn listed_paths_and_unmarked_credentials_never_reach_an_error() {
+    let mut o = krishiv_connector_sdk::Options::new();
+    o.insert(
+        "paths",
+        krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new(
+            r#"["s3://b/a","https://u:pw-5521@h/x?sig=sg-7730"]"#,
+        )),
+    );
+    for quoted in [
+        "https://u:pw-5521@h/x?sig=sg-7730",
+        "pw-5521",
+        "sg-7730",
+        "postgres://app:zz-9013@db/x",
+    ] {
+        let e = krishiv_error("range", &o, &ConnectorError::io(format!("no {quoted}")));
+        let text = format!("{e} {e:?}");
+        for canary in ["pw-5521", "sg-7730", "zz-9013"] {
+            assert!(!text.contains(canary), "{quoted}: {text}");
+        }
+    }
+}

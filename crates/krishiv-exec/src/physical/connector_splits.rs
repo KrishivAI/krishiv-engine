@@ -49,6 +49,16 @@ impl From<Vec<u8>> for OpaqueBytes {
     }
 }
 
+// The last holder zeroes the bytes before they are freed.
+impl Drop for OpaqueBytes {
+    fn drop(&mut self) {
+        if let Some(bytes) = Arc::get_mut(&mut self.0) {
+            bytes.fill(0);
+            std::hint::black_box(bytes);
+        }
+    }
+}
+
 impl std::fmt::Debug for OpaqueBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "OpaqueBytes({} bytes)", self.0.len())

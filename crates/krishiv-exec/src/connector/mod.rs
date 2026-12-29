@@ -14,6 +14,7 @@ use krishiv_common::error::{
     KrishivConnectorInvalidOption, KrishivConnectorIo, KrishivConnectorNotFound, KrishivError,
     KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
+use krishiv_common::redact::redact;
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
@@ -278,10 +279,11 @@ pub fn open_arguments(
 }
 
 /// A connector's failure as a Krishiv error. The message is the connector's own text with
-/// every secret value of `options` removed (a connector may echo what it was given).
+/// every secret value of `options` removed (a connector may echo what it was given), then
+/// passed through [`redact`] for the credentials no option marks.
 #[must_use]
 pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError) -> KrishivError {
-    let message = scrub(&error.message, options);
+    let message = redact(&scrub(&error.message, options)).into_owned();
     let connector = connector.to_owned();
     match error.kind {
         ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
@@ -306,8 +308,16 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
             if !s.is_empty() {
                 out = out.replace(s, "***");
             }
+            // A list of paths is quoted one path at a time.
+            let listed: Vec<String> = serde_json::from_str(s).unwrap_or_default();
+            for path in listed.iter().filter(|p| !p.is_empty()) {
+                out = out.replace(path.as_str(), "***");
+            }
             // A secret that is a URL also hides its own secret parts when one is quoted alone.
-            for part in url_secret_parts(s) {
+            for part in std::iter::once(s)
+                .chain(listed.iter().map(String::as_str))
+                .flat_map(url_secret_parts)
+            {
                 out = out.replace(part, "***");
             }
         }
