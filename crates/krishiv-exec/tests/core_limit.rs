@@ -6,8 +6,7 @@
 #![cfg(not(loom))]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
@@ -22,6 +21,7 @@ use krishiv_exec::{
 };
 use krishiv_memory::{BoxFuture, MemoryConfig, MemoryPool, Spillable, TreePool};
 use krishiv_types::batch::Batch;
+use tokio::task::JoinHandle;
 
 /// The rows each pipeline reads (`0..ROWS`), in morsels of [`MORSEL_ROWS`]:
 /// enough of them for every thread of the tests' executors to have a driver.
@@ -75,9 +75,7 @@ async fn run(runner: &QueryRunner, plan: Arc<dyn ExecNode>, q: &Arc<QueryContext
         q.finished().await;
         out
     };
-    tokio::time::timeout(Duration::from_secs(60), ended)
-        .await
-        .unwrap()
+    tokio::time::timeout(PATIENCE, ended).await.unwrap()
 }
 
 fn scan() -> Arc<dyn ExecNode> {
@@ -90,25 +88,70 @@ fn count() -> (Arc<dyn ExecNode>, [i64; 2]) {
     (Arc::new(plan), [ROWS, ROWS * (ROWS - 1) / 2])
 }
 
+/// How long a test waits for what is bound to happen, before it fails.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// Counts the threads that work at once.
 #[derive(Default)]
 struct Meter {
-    now: AtomicUsize,
-    most: AtomicUsize,
+    /// (at work now, the most so far)
+    threads: Mutex<(usize, usize)>,
+    met: Condvar,
+    /// The threads that have to be at work at once before one moves on.
+    together: usize,
 }
 
 impl Meter {
-    /// Keeps the calling thread for a moment.
+    fn new(together: usize) -> Arc<Self> {
+        Arc::new(Self {
+            together,
+            ..Self::default()
+        })
+    }
+
+    /// Keeps the calling thread until `together` threads have been at work at
+    /// once, however they are scheduled, and then for a moment, in which one
+    /// thread too many would show.
     #[expect(
         clippy::disallowed_methods,
         reason = "stands in for work, so what overlaps does not depend on the machine's cores"
     )]
     fn work(&self) {
-        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
-        self.most.fetch_max(now, Ordering::SeqCst);
+        let mut t = self.threads.lock().unwrap();
+        t.0 += 1;
+        t.1 = t.1.max(t.0);
+        self.met.notify_all();
+        let (t, late) = self
+            .met
+            .wait_timeout_while(t, PATIENCE / 2, |t| t.1 < self.together)
+            .unwrap();
+        drop(t);
+        assert!(!late.timed_out(), "{} threads never met", self.together);
         std::thread::sleep(Duration::from_millis(1));
-        self.now.fetch_sub(1, Ordering::SeqCst);
+        self.threads.lock().unwrap().0 -= 1;
     }
+
+    fn most(&self) -> usize {
+        self.threads.lock().unwrap().1
+    }
+}
+
+/// Waits until `query` is at `gate`. One that ends or fails before that fails
+/// the test, as does one that takes longer than [`PATIENCE`].
+async fn arrives<T>(query: &mut JoinHandle<T>, gate: &BlockingGate) {
+    let arrived = async {
+        while !gate.reached() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let ended = tokio::select! {
+        ended = query => Some(ended.unwrap()),
+        arrived = tokio::time::timeout(PATIENCE, arrived) => {
+            arrived.unwrap();
+            None
+        }
+    };
+    assert!(ended.is_none(), "it ended before it was at the gate");
 }
 
 /// Runs `0` on every batch and passes it on.
@@ -211,7 +254,7 @@ async fn a_query_works_on_no_more_threads_than_its_limit() {
     let runner = QueryRunner::new(executor(4));
     let root = root(1 << 30);
     for (id, limit) in [(1, Some(1)), (2, Some(2)), (3, None)] {
-        let meter = Arc::new(Meter::default());
+        let meter = Meter::new(limit.unwrap_or(3));
         let each: Arc<dyn Fn() + Send + Sync> = {
             let meter = Arc::clone(&meter);
             Arc::new(move || meter.work())
@@ -220,15 +263,12 @@ async fn a_query_works_on_no_more_threads_than_its_limit() {
         let mut values = run(&runner, together(&meter, &each), &q).await;
         values.sort_unstable();
         assert!(values.into_iter().eq(0..ROWS), "limit {limit:?}");
-        let most = meter.most.load(Ordering::SeqCst);
-        match limit {
-            Some(limit) => {
-                assert_eq!(most, limit, "threads at work at once");
-                for (id, p) in q.metrics().pipelines {
-                    assert!(p.drivers <= limit as u64, "pipeline {id}: {p:?}");
-                }
+        // Without a limit three threads met, more than either limit allows.
+        if let Some(limit) = limit {
+            assert_eq!(meter.most(), limit, "threads at work at once");
+            for (id, p) in q.metrics().pipelines {
+                assert!(p.drivers <= limit as u64, "pipeline {id}: {p:?}");
             }
-            None => assert!(most > 2, "only {most} threads worked at once"),
         }
     }
     assert_eq!(root.reserved(), 0);
@@ -270,10 +310,8 @@ async fn a_driver_gives_memory_back_while_a_closure_holds_the_only_core() {
     let gate = BlockingGate::new();
     let buffer = Buffer::with_finalize_gate(Arc::clone(&gate));
     let plan = Arc::new(Break(scan(), Arc::clone(&buffer), false));
-    let running = tokio::spawn(async move { run(&runner, plan, &q).await });
-    while !gate.reached() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    let mut running = tokio::spawn(async move { run(&runner, plan, &q).await });
+    arrives(&mut running, &gate).await;
     let asked = buffer.signals()[0].request_spill(1);
     let freed = tokio::time::timeout(Duration::from_secs(10), asked).await;
     // Before any assertion, so a failure does not leave the closure waiting.
@@ -297,14 +335,12 @@ async fn a_limited_query_leaves_the_other_cores_to_other_queries() {
         let gate = Arc::clone(&gate);
         Arc::new(move || gate.pass())
     };
-    let heavy = {
+    let mut heavy = {
         let (runner, q) = (Arc::clone(&runner), query(&root, 1, Some(1)));
         let plan = together(&Arc::default(), &each);
         tokio::spawn(async move { run(&runner, plan, &q).await.len() })
     };
-    while !gate.reached() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    arrives(&mut heavy, &gate).await;
     let (light, result) = count();
     assert_eq!(run(&runner, light, &query(&root, 2, None)).await, result);
     assert!(!heavy.is_finished());

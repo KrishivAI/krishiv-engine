@@ -1301,9 +1301,10 @@ fn the_map_tasks_of_a_staged_query_run_within_its_core_limit() {
         QueryContext::new(QueryId(id), WorkloadClass::Interactive, config, pool)
     };
     let query = context(21);
+    let cores = Arc::clone(query.core_budget().unwrap());
     // The other part: its breaker keeps the core in a blocking call until the gate opens.
     let part = context(22);
-    assert!(part.set_core_budget(Arc::clone(query.core_budget().unwrap())));
+    assert!(part.set_core_budget(Arc::clone(&cores)));
     let gate = BlockingGate::new();
     let holds = Break(
         Arc::new(Scan(RangeSource::new(1))),
@@ -1314,20 +1315,28 @@ fn the_map_tasks_of_a_staged_query_run_within_its_core_limit() {
     let mut held = rt
         .block_on(runner.execute(Arc::new(holds), Arc::clone(&part)))
         .unwrap();
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
-    while !gate.reached() {
-        pause();
-    }
+    // Whether `ready` came true, within a minute.
+    let wait = |ready: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ready() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ready()
+    };
+    assert!(wait(&|| gate.reached()), "{:?}", part.error());
+    assert_eq!(cores.waiting(), 0, "the part itself waits for its call");
     std::thread::scope(|scope| {
         let staged = scope.spawn(|| submit_and_drain(&stages, &plan, &worker, &query, || {}));
-        while stages.tasks_run() < 2 {
-            pause();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let early = stages.task_counter("groups");
+        // The query's own context runs only the last stage, after every map task. So while no
+        // task has ended, what waits for the core is a task; on cores of their own none would.
+        let waited = wait(&|| cores.waiting() > 0 || staged.is_finished());
+        let ended = stages.task_counter("groups");
+        // Before any assertion, so a failure does not leave the call waiting.
         gate.open();
-        assert_eq!(early, 0, "a map task ended without the query's core");
-        assert_eq!(staged.join().unwrap().unwrap(), 4);
+        let rows = staged.join().unwrap().unwrap();
+        assert!(waited, "no map task tried to run");
+        assert_eq!(ended, 0, "a map task ended without the query's core");
+        assert_eq!(rows, 4);
     });
     assert!(
         stages.task_counter("groups") > 0,

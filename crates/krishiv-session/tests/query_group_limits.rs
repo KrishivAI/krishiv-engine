@@ -591,6 +591,25 @@ fn a_query_under_a_core_limit_that_fails_or_is_cancelled_gives_its_cores_back() 
     }
 }
 
+/// Every column of the rows `sql` returns (`None`: a null), sorted.
+fn sorted_rows(s: &Session, sql: &str) -> Vec<Vec<Option<i64>>> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let mut rows = Vec::new();
+    for b in &batches {
+        let columns: Vec<_> = b
+            .columns()
+            .iter()
+            .map(AsArray::as_primitive::<arrow_array::types::Int64Type>)
+            .collect();
+        rows.extend((0..b.num_rows()).map(|i| {
+            let row = columns.iter().map(|c| c.is_valid(i).then(|| c.value(i)));
+            row.collect::<Vec<_>>()
+        }));
+    }
+    rows.sort_unstable();
+    rows
+}
+
 /// Every kind of plan ends on one core, where a query that kept its core while it waited for work
 /// of its own would hang, with the rows it returns without a limit.
 #[test]
@@ -606,13 +625,8 @@ fn a_query_on_one_core_returns_what_it_returns_on_all() {
         "WITH RECURSIVE t(n) AS (SELECT 1L UNION ALL SELECT n + 1 FROM t WHERE n < 40) \
          SELECT n FROM t",
     ] {
-        let sorted = |s: &Session| {
-            let mut ids = ids(s, sql);
-            ids.sort_unstable();
-            ids
-        };
-        let want = sorted(&s);
+        let want = sorted_rows(&s, sql);
         assert!(!want.is_empty(), "{sql}");
-        assert_eq!(sorted(&limited), want, "{sql}");
+        assert_eq!(sorted_rows(&limited, sql), want, "{sql}");
     }
 }
