@@ -239,8 +239,9 @@ impl KinesisClient {
             if response.status().is_success() && !is_encoded(&response) {
                 return Ok(Subscription::new(http, response));
             }
-            let error = read(response)
+            let error = tokio::time::timeout(self.request_timeout, read(response))
                 .await
+                .map_err(|_| KinesisError::Timeout)?
                 .err()
                 .unwrap_or(KinesisError::Protocol("it is not an event stream"));
             if refused || !error.is_expired_credentials() {

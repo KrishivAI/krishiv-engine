@@ -108,6 +108,12 @@ impl fmt::Debug for Signing<'_> {
     }
 }
 
+/// A canonical header value: trimmed, with each run of spaces as one space.
+fn collapse_spaces(value: &str) -> String {
+    let words: Vec<&str> = value.split(' ').filter(|w| !w.is_empty()).collect();
+    words.join(" ").trim().to_owned()
+}
+
 impl Signing<'_> {
     /// The value of the `Authorization` header. The path is `/` and there is no query.
     ///
@@ -120,7 +126,7 @@ impl Signing<'_> {
         headers.sort_by_key(|(k, _)| *k);
         let canonical_headers: String = headers
             .iter()
-            .map(|(k, v)| format!("{k}:{}\n", v.trim()))
+            .map(|(k, v)| format!("{k}:{}\n", collapse_spaces(v)))
             .collect();
         let signed = headers
             .iter()
@@ -182,6 +188,26 @@ mod tests {
         assert_eq!(amz_date(1_709_164_800), "20240229T000000Z");
         assert_eq!(amz_date(1_709_251_199), "20240229T235959Z");
         assert_eq!(amz_date(1_709_251_200), "20240301T000000Z");
+    }
+
+    #[test]
+    fn a_run_of_spaces_in_a_header_value_is_signed_as_one() {
+        let sign = |value: &str| {
+            Signing {
+                method: "GET",
+                host: "example.amazonaws.com",
+                service: "service",
+                region: "us-east-1",
+                date: "20150830T123600Z",
+                headers: &[("x-amz-meta", value)],
+                body: b"",
+                access_key_id: "AKIDEXAMPLE",
+                secret_access_key: "secret",
+            }
+            .authorization()
+        };
+        assert_eq!(sign("  a   b "), sign("a b"));
+        assert_ne!(sign("ab"), sign("a b"));
     }
 
     /// The `get-vanilla` case of AWS's Signature Version 4 test suite.

@@ -4,7 +4,7 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
 
-use krishiv_store::egress::{EgressPolicy, PrivateAddresses, ProviderEndpoints};
+use krishiv_store::egress::{EgressPolicy, EgressRefusal, PrivateAddresses, ProviderEndpoints};
 use krishiv_stream::source::SplitEvent;
 use krishiv_types::batch::Batch;
 
@@ -456,4 +456,26 @@ async fn an_address_that_is_not_allowed_is_not_connected_to() {
             .is_err()
     );
     assert_eq!(fake.connections(), 0);
+}
+
+#[tokio::test]
+async fn a_credential_providers_name_is_not_a_server() {
+    let deny = EgressPolicy::new(
+        PrivateAddresses::Deny,
+        Vec::new(),
+        ProviderEndpoints::from_env(|_| None),
+    );
+    let scope = Arc::new(deny).scope(Vec::<String>::new());
+    let fake = filled(1).await;
+    let options = fake.options(KEY, &[("servers", "metadata.google.internal:6379")]);
+    let source = RedisSource::try_new(SourceId(1), &options, scope).unwrap();
+    let error = source
+        .initial_offset(SplitId::new(KEY), true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(&EgressRefusal::PrivateAddress.to_string()),
+        "{error}"
+    );
 }

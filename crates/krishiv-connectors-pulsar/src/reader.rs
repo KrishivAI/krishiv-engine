@@ -40,6 +40,8 @@ pub(crate) struct TopicReader {
     to: Option<Position>,
     /// Everything before it was returned.
     position: Position,
+    /// Everything before it was seen.
+    seen: Position,
     /// Whether the start was compared with what the topic still has.
     checked: bool,
     /// Every entry before `to` was seen.
@@ -62,6 +64,7 @@ impl TopicReader {
             from,
             to,
             position: from,
+            seen: from,
             checked: from.witness().is_none(),
             reached: false,
             finished: false,
@@ -130,6 +133,7 @@ impl TopicReader {
                 let after = at.after_entry();
                 let begin = after > self.from && self.to.is_none_or(|to| at < to);
                 self.assembler.add(at, *entry, begin).map_err(failed)?;
+                self.seen = after;
                 self.reached |= self.to.is_some_and(|to| after >= to);
                 Ok(false)
             }
@@ -139,6 +143,7 @@ impl TopicReader {
             }
             Step::Quiet => {
                 self.check(None)?;
+                self.check_silence()?;
                 self.assembler.expire(false);
                 // A producer can be in the middle of a message of many chunks: that one is waited for.
                 self.reached = true;
@@ -170,6 +175,20 @@ impl TopicReader {
         };
         let wanted = format!("the messages from {witness} on");
         self.shared.data_loss(&self.split, &wanted, &available)
+    }
+
+    /// A bounded read that the broker stops answering must not pass over what it has not seen. The last entry before
+    /// the end may be one that the broker never gives, such as the marker of a transaction.
+    fn check_silence(&self) -> Result<()> {
+        let Some(to) = self.to.filter(|_| !self.reached) else {
+            return Ok(());
+        };
+        if self.seen.ledger == to.ledger && self.seen.entry.saturating_add(1) >= to.entry {
+            return Ok(());
+        }
+        let wanted = format!("the messages from {} to {to}", self.seen);
+        let available = "the broker sent nothing more";
+        self.shared.data_loss(&self.split, &wanted, available)
     }
 
     /// The next messages between the two positions.

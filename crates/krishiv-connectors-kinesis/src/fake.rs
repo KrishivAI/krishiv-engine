@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::client::{ClientConfig, Credentials, CredentialsProvider, KinesisClient};
 use crate::source::now_ms;
 
-const ARN: &str = "arn:aws:kinesis:eu-west-1:1:stream/orders";
+const ARN: &str = "arn:aws:kinesis:eu-west-1:000000000001:stream/orders";
 
 fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(u32::MAX, |crc, b| {

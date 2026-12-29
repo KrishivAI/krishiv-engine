@@ -224,6 +224,7 @@ impl Shared {
         let ms = u64::try_from(ms).unwrap_or(0);
         let permits = self.options.receiver_queue_size;
         let mut entries = Entries::since(Arc::clone(&self.client), split.to_owned(), ms, permits);
+        let mut seen = false;
         loop {
             let step = entries.next().await;
             match step.map_err(|e| client_error("find the start of a read", &e))? {
@@ -233,7 +234,14 @@ impl Shared {
                 {
                     return Ok(at);
                 }
-                Step::Entry(..) => {}
+                Step::Entry(..) => seen = true,
+                // Silence in the middle of the topic is not its end: what follows would be passed over.
+                Step::Quiet if seen => {
+                    return Err(client_error(
+                        "find the start of a read",
+                        &PulsarError::Timeout,
+                    ));
+                }
                 Step::Quiet | Step::End => return Ok(latest),
             }
         }

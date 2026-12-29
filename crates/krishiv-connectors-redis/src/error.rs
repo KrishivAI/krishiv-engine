@@ -47,7 +47,7 @@ pub enum RedisFailure {
     #[error("the cluster redirected the command too often")]
     Redirects,
     /// The egress policy refused the host, so nothing was sent.
-    #[error("the egress policy refused the host")]
+    #[error("the egress policy refused the host: {0}")]
     Egress(EgressRefusal),
 }
 

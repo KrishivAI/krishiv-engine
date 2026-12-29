@@ -211,6 +211,8 @@ pub(crate) struct Assembler {
     held: usize,
     /// The bytes of the messages before the first incomplete one.
     ready: usize,
+    /// The bytes of all messages that are complete, also of those that an incomplete one holds back.
+    complete: usize,
 }
 
 impl Assembler {
@@ -228,10 +230,13 @@ impl Assembler {
             if begin {
                 let messages = unpack(at, &metadata, &payload)?;
                 if !messages.is_empty() {
+                    let bytes = messages.iter().map(Message::bytes).sum::<usize>();
+                    self.complete += bytes;
                     if !self.waits() {
-                        self.ready += messages.iter().map(Message::bytes).sum::<usize>();
+                        self.ready += bytes;
                     }
                     self.slots.push_back(Slot::Ready(messages.into()));
+                    self.shrink();
                 }
             }
             return Ok(());
@@ -280,6 +285,7 @@ impl Assembler {
             let bytes = std::mem::take(&mut chunks.bytes).freeze();
             let messages = unpack(chunks.at, &chunks.metadata, &bytes)?;
             self.held = self.held.saturating_sub(bytes.len());
+            self.complete += messages.iter().map(Message::bytes).sum::<usize>();
             if let Some(slot) = self.slots.get_mut(known) {
                 *slot = Slot::Ready(messages.into());
             }
@@ -294,6 +300,7 @@ impl Assembler {
         while let Some(Slot::Ready(messages)) = self.slots.front_mut() {
             if let Some(message) = messages.pop_front() {
                 self.ready = self.ready.saturating_sub(message.bytes());
+                self.complete = self.complete.saturating_sub(message.bytes());
                 return Some(message);
             }
             self.slots.pop_front();
@@ -341,7 +348,8 @@ impl Assembler {
     }
 
     fn shrink(&mut self) {
-        while self.held > LARGEST_HELD {
+        // What an incomplete message holds back takes memory as its chunks do.
+        while self.held + (self.complete - self.ready) > LARGEST_HELD {
             let first = self
                 .slots
                 .iter()
@@ -394,6 +402,22 @@ mod tests {
             },
             payload: Bytes::copy_from_slice(text.as_bytes()),
         }
+    }
+
+    #[test]
+    fn what_an_incomplete_message_holds_back_is_bounded() {
+        let large = plain(&"x".repeat(1 << 20));
+        let mut assembler = Assembler::default();
+        assembler.add(at(0), chunk("a", 0, 2, "ab"), true).unwrap();
+        for entry in 1..=u64::try_from(LARGEST_HELD >> 20).unwrap() {
+            let copy = Entry {
+                metadata: large.metadata.clone(),
+                payload: large.payload.clone(),
+            };
+            assembler.add(at(entry), copy, true).unwrap();
+        }
+        assert!(!assembler.waits());
+        assert!(assembler.ready_bytes() > 0);
     }
 
     fn texts(assembler: &mut Assembler) -> Vec<(u64, String)> {

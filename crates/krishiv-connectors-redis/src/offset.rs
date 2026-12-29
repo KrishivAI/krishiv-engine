@@ -49,11 +49,12 @@ impl Position {
     }
 
     /// After `id`, which only a user names: how many entries came before it isn't known.
-    pub(crate) fn after(id: EntryId, info: &StreamInfo) -> Self {
+    pub(crate) fn after(id: EntryId) -> Self {
         Self {
             id,
             count: None,
-            baseline: info.max_deleted,
+            // An entry deleted after `id` is lost whenever it was deleted.
+            baseline: EntryId::ZERO,
         }
     }
 

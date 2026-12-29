@@ -101,10 +101,16 @@ async fn bounds(shared: &Shared, shard: &Shard, ending: &Starting) -> Result<Opt
     }
     let from = shared.start_at(&start).await?;
     let to = match end {
-        Start::At(position) => Offset::At(position),
+        // A batch read ends at what the shard has now: a position past that would follow a busy stream on.
+        Start::At(position) => match shared.tip(shard, &from).await? {
+            Offset::After { number, arrival_ms } if position.sequence_number > number => {
+                Offset::After { number, arrival_ms }
+            }
+            _ => Offset::At(position),
+        },
         Start::Time(ms) => {
             // In this order, a record that arrives in between is not taken for one from before `ms`.
-            let latest = shared.cut(shard, &from, None).await?;
+            let latest = shared.tip(shard, &from).await?;
             match shared.first_since(&shard.id, ms).await? {
                 Some(sequence_number) => Offset::At(Position {
                     sequence_number,
@@ -113,7 +119,7 @@ async fn bounds(shared: &Shared, shard: &Shard, ending: &Starting) -> Result<Opt
                 None => latest,
             }
         }
-        Start::Latest => shared.cut(shard, &from, None).await?,
+        Start::Latest => shared.tip(shard, &from).await?,
         Start::Earliest => return Err(internal("a Kinesis read cannot end at `earliest`")),
     };
     unit(SplitId::new(&shard.id), &from.encode(), Some(&to.encode()))

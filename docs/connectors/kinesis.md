@@ -56,6 +56,8 @@ Each row is one record. Records packed by the Kinesis Producer Library are unpac
   `<sequence number>:<sub-sequence number>`, as a string: `{"shardId-000000000000": "earliest"}`.
 - **Order.** Records of a shard keep their order. After a shard is split or merged, the new shards are read only once their parents
   have been read to the end, so the order of each partition key holds.
+  A continuous or real-time query cannot do that: it fails on a shard made by a split or merge while the stream still
+  lists a parent. Use a micro-batch trigger there.
 - **`maxOffsetsPerTrigger`.** Kinesis cannot count records, so the end of a micro-batch is found by reading them, and they are then
   read again. This doubles the reads. Each shard gives at least one record, and a packed record is never divided, so a micro-batch can
   be larger than the limit.
@@ -68,8 +70,9 @@ Each row is one record. Records packed by the Kinesis Producer Library are unpac
 
 With `consumerMode` = `efo`, the service pushes records over a connection for each shard, with read throughput of its own.
 
-- The consumer `consumerName` is registered if it does not exist. **It is never removed**, and AWS charges for it while it exists:
-  remove it yourself when the query is retired.
+- The consumer `consumerName` is registered if it does not exist. **It is never removed.** What AWS charges for enhanced fan-out
+  depends on the stream's capacity mode and can include an hourly charge for each registered consumer: check the Kinesis pricing
+  page, and remove the consumer yourself when the query is retired.
 - Give each query its own consumer name. Two queries with the same name take the connection from each other.
 - The end of each micro-batch is still found with ordinary reads, which count against the shared limit of five reads per second and shard.
 

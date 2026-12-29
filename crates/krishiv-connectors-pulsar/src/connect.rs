@@ -99,6 +99,10 @@ pub(crate) async fn open(
     scope: &EgressScope,
 ) -> Result<Box<dyn Stream>, PulsarError> {
     let io = |e: std::io::Error| PulsarError::transport(&e);
+    // A credential provider's name is pinned to the metadata address: never a broker.
+    scope
+        .check_redirect(&node.host)
+        .map_err(PulsarError::Egress)?;
     let found: Vec<IpAddr> = tokio::net::lookup_host((node.host.as_str(), node.port))
         .await
         .map_err(io)?

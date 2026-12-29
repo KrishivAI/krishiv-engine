@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use krishiv_common::secret::SecretString;
-use krishiv_store::egress::EgressScope;
+use krishiv_store::egress::{EgressRefusal, EgressScope};
 use redis::aio::MultiplexedConnection;
 use redis::io::AsyncDNSResolver;
 use redis::{
@@ -30,6 +30,8 @@ const MAX_REDIRECTS: usize = 5;
 const READ_ATTEMPTS: u32 = 10;
 /// How many keys the client remembers the node of. Past it, it forgets them all and learns them again.
 const MAX_ROUTES: usize = 10_000;
+/// How many connections the client keeps. Past it, it closes them all and connects again as needed.
+const MAX_CONNECTIONS: usize = 1024;
 const FIRST_PAUSE: Duration = Duration::from_millis(200);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 
@@ -191,7 +193,7 @@ impl RedisClient {
                 replies.clear();
             }
             let rest = commands.get(replies.len()..).unwrap_or_default();
-            let (node, answered) = self
+            let (sent, answered) = self
                 .send(key, ask.take(), rest, together)
                 .await
                 .map_err(|e| (replies.len(), e))?;
@@ -212,7 +214,7 @@ impl RedisClient {
                     Err((replies.len(), RedisFailure::Protocol("a reply is missing")))
                 };
             };
-            match redirect(&error, node, self) {
+            match redirect(&error, sent.0.clone(), self) {
                 Some(Redirect::Moved(node)) => {
                     let mut state = self.inner.state.lock().await;
                     if state.routes.len() >= MAX_ROUTES {
@@ -224,7 +226,8 @@ impl RedisClient {
                 None => {
                     let failure = RedisFailure::of(&error);
                     if failure.needs_reconnect() {
-                        self.forget(key, None).await;
+                        // The connection that answered, which after an `ASK` is not the key's.
+                        self.forget(key, Some(sent)).await;
                     }
                     return Err((replies.len(), failure));
                 }
@@ -241,7 +244,7 @@ impl RedisClient {
         ask: Option<Node>,
         commands: &[Cmd],
         together: bool,
-    ) -> Result<(Option<Node>, Vec<Value>), RedisFailure> {
+    ) -> Result<((Option<Node>, u64), Vec<Value>), RedisFailure> {
         let asking = ask.is_some();
         let (node, mut connection) = self.connection(key, ask).await?;
         let mut pipeline = Pipeline::with_capacity(commands.len() * (1 + usize::from(asking)));
@@ -253,19 +256,20 @@ impl RedisClient {
             pipeline.add_command(command.clone());
         }
         let count = pipeline.len();
+        let sent = (node, connection.number);
         match connection
             .connection
             .send_packed_commands(&pipeline, 0, count)
             .await
         {
-            Ok(values) if asking && together => Ok((node, values.into_iter().skip(1).collect())),
+            Ok(values) if asking && together => Ok((sent, values.into_iter().skip(1).collect())),
             // Every second reply is that of `ASKING`.
-            Ok(values) if asking => Ok((node, values.into_iter().skip(1).step_by(2).collect())),
-            Ok(values) => Ok((node, values)),
+            Ok(values) if asking => Ok((sent, values.into_iter().skip(1).step_by(2).collect())),
+            Ok(values) => Ok((sent, values)),
             Err(e) => {
                 let failure = RedisFailure::of(&e);
                 if failure.needs_reconnect() {
-                    self.forget(key, Some((node, connection.number))).await;
+                    self.forget(key, Some(sent)).await;
                 }
                 Err(failure)
             }
@@ -301,6 +305,10 @@ impl RedisClient {
             connection,
         };
         state.next += 1;
+        // Redirects name the nodes; a server that names ever new ones must not fill the memory.
+        if state.connections.len() >= MAX_CONNECTIONS {
+            state.connections.clear();
+        }
         state.connections.insert(node.clone(), connection.clone());
         Ok((node, connection))
     }
@@ -348,11 +356,13 @@ fn redirect(error: &RedisError, sent_to: Option<Node>, client: &RedisClient) -> 
 /// The host and the port of `host:port`; an IPv6 address may stand in brackets.
 pub(crate) fn split_address(address: &str) -> Option<(&str, u16)> {
     let (host, port) = address.rsplit_once(':')?;
-    let host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    Some((host, port.parse().ok()?))
+    // A cluster names an IPv6 node without brackets.
+    let host = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.strip_suffix(']')?,
+        None if host.ends_with(']') => return None,
+        None => host,
+    };
+    Some((host, port.parse().ok().filter(|port| *port != 0)?))
 }
 
 impl Inner {
@@ -406,8 +416,9 @@ impl Inner {
             }),
             Value::Array(parts) => match parts.as_slice() {
                 [host, port] => reply::text(host)
+                    .filter(|host| !host.is_empty())
                     .map(str::to_owned)
-                    .zip(reply::text(port).and_then(|p| p.parse().ok())),
+                    .zip(reply::text(port).and_then(|p| p.parse().ok().filter(|p| *p != 0))),
                 _ => None,
             }
             .ok_or(RedisFailure::Protocol("the master's address is not valid")),
@@ -487,6 +498,16 @@ impl Inner {
 /// Resolves a host and keeps the addresses that the egress policy allows.
 struct Resolver(EgressScope);
 
+/// A refusal as the source of the resolver's error. The client library hides the error it is given, and only that
+/// error's source can still be reached, so [`EgressRefusal::find_in`] finds the refusal there.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refused(#[source] EgressRefusal);
+
+fn refused(refusal: EgressRefusal) -> std::io::Error {
+    std::io::Error::other(Refused(refusal))
+}
+
 impl AsyncDNSResolver for Resolver {
     fn resolve<'a, 'b: 'a>(
         &'a self,
@@ -494,11 +515,13 @@ impl AsyncDNSResolver for Resolver {
         port: u16,
     ) -> RedisFuture<'a, Box<dyn Iterator<Item = SocketAddr> + Send + 'a>> {
         Box::pin(async move {
+            // A credential provider's name is pinned to the metadata address: never a server.
+            self.0.check_redirect(host).map_err(refused)?;
             let found: Vec<IpAddr> = tokio::net::lookup_host((host, port))
                 .await?
                 .map(|address| address.ip())
                 .collect();
-            let allowed = self.0.filter(host, &found).map_err(std::io::Error::other)?;
+            let allowed = self.0.filter(host, &found).map_err(refused)?;
             let addresses = allowed.into_iter().map(move |ip| SocketAddr::new(ip, port));
             Ok(Box::new(addresses) as Box<dyn Iterator<Item = SocketAddr> + Send + 'a>)
         })

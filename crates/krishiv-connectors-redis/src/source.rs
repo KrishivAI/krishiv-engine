@@ -104,7 +104,7 @@ impl Start {
         match self {
             Self::Earliest => Position::earliest(info),
             Self::Latest => Position::latest(info),
-            Self::After(id) => Position::after(id, info),
+            Self::After(id) => Position::after(id),
         }
     }
 }
@@ -183,6 +183,15 @@ impl Shared {
         to: Option<EntryId>,
         count: usize,
     ) -> Result<(Vec<Entry>, StreamInfo)> {
+        // Redis refuses a range that starts after the greatest id there is.
+        if after
+            == (EntryId {
+                ms: u64::MAX,
+                seq: u64::MAX,
+            })
+        {
+            return Ok((Vec::new(), self.info().await?));
+        }
         let end = to.map_or_else(|| "+".to_owned(), |id| id.to_string());
         let mut range = redis::cmd("XRANGE");
         range.arg(self.stream()).arg(format!("({after}")).arg(end);
