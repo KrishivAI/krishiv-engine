@@ -15,5 +15,6 @@
   "pulsar": "Apache Pulsar",
   "nats": "NATS JetStream",
   "redis-streams": "Redis Streams",
+  "rabbitmq": "RabbitMQ",
   "cdc": "Change data capture"
 }

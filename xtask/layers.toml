@@ -38,6 +38,7 @@ krishiv-connectors-kinesis = 5
 krishiv-connectors-pulsar = 5
 krishiv-connectors-nats = 5
 krishiv-connectors-redis = 5
+krishiv-connectors-rabbitmq = 5
 krishiv-connectors-iceberg = 5
 krishiv-catalogs = 5
 krishiv-connectors-delta = 5

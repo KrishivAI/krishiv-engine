@@ -796,6 +796,12 @@
     ],
     "sqlState" : "08000"
   },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_REDIS_CLIENT_ERROR" : {
     "message" : [
       "The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."

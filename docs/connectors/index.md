@@ -29,6 +29,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
 | NATS JetStream | not yet | not yet | n/a | no | no | no | [NATS JetStream](nats.md) |
 | Redis Streams | not yet | not yet | n/a | no | no | no | [Redis Streams](redis-streams.md) |
+| RabbitMQ | not yet | not yet | n/a | no | no | no | [RabbitMQ](rabbitmq.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -41,6 +42,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 - **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
 - **NATS JetStream.** The connector's code exists, but no session can use it yet; see [NATS JetStream](nats.md).
 - **Redis Streams.** The connector's code exists, but no session can use it yet; see [Redis Streams](redis-streams.md).
+- **RabbitMQ.** The connector's code exists, but no session can use it yet; see [RabbitMQ](rabbitmq.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 
