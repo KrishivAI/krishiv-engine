@@ -24,8 +24,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
-| Delta Lake: time travel, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write, or deletion vectors on a table with `delta.enableDeletionVectors = true`; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
+| Delta Lake: time travel | not yet | A `versionAsOf` or `timestampAsOf` read is refused. |
 | Delta Lake: change data feed reads | supported | `readChangeFeed` with the four range options, `table_changes` and `table_changes_by_path`, as delta-spark 4.4.1; what is refused is in [Known differences](known-differences.md#delta-change-data-feed-reads). |
 | Apache Iceberg reads and REST catalogs | partial | Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md). |
 
@@ -47,7 +47,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
 | Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
 | XML file source (`format('xml')`) | not yet | Fails with DATA_SOURCE_NOT_FOUND: xml. |
-| JDBC data source and Hive support | not yet | Not provided. |
+| JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |
+| Hive support | not yet | Not provided. |
 
 ## Object stores
 

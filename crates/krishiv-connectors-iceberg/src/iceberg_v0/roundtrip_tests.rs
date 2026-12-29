@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Spark and Krishiv on the same Iceberg tables (P3-T028b, PR-53b, round trip): Spark 4.1.0 +
 //! iceberg-spark-runtime 1.12.0 makes the tables, Krishiv appends and runs copy-on-write and merge-on-read `DELETE`
-//! and `UPDATE` on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
+//! and `UPDATE` (and `MERGE` on the copy-on-write table) on them, Spark reads that and runs merge-on-read DML on top, Krishiv reads Spark's result.
 //!
 //! Four steps, run in order by `tests/scripts/iceberg_roundtrip.sh` (Docker, so both Rust steps are `#[ignore]`d):
 //!
@@ -10,7 +10,7 @@
 //!    into `$KRISHIV_ICEBERG_RT_OUT/wh` and records its reads in `SPARK-CREATE.json`;
 //! 2. [`krishiv_meets_spark_tables`] reads each table (it must read what Spark read), appends, deletes a row of a
 //!    Spark file that carries Spark's deletes, and updates one row of Spark's and one of its own (copy-on-write),
-//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read; after each commit it records the
+//!    then on `mor2`/`mor3` deletes (and on `mor2` updates) through merge-on-read, on `evolved` runs a `MERGE`; after each commit it records the
 //!    snapshot, its own read and the live delete files in `KRISHIV-RT.json`, and leaves its last metadata as the Hadoop
 //!    catalog's next version;
 //! 3. `gen_iceberg_roundtrip.py readback` (Spark) reads Krishiv's result, time travels to each Krishiv snapshot,
@@ -27,7 +27,7 @@ use std::sync::Arc;
 use iceberg::spec::{
     DataContentType, DataFileFormat, Manifest, ManifestContentType, ManifestStatus, TableMetadata,
 };
-use krishiv_exec::planner::{RowLevelOperation, TableProvider as _};
+use krishiv_exec::planner::{RowLevelOperation, TableProvider as _, WriteMode, WriteRequest};
 use krishiv_exec::testing::Batches;
 use krishiv_exec::{Sink, Source};
 use krishiv_types::batch::Batch;
@@ -35,7 +35,9 @@ use serde_json::{Value, json};
 
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
-use super::provider_tests::{Env, env_in};
+use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
+use super::provider_tests::{Env, env_in, provider_session};
+use super::rewrite_manifests_tests::clock;
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
 use super::write_conformance_tests::{krishiv_rows, snapshot_json, spark_rows, text};
@@ -89,6 +91,8 @@ fn publish_to_hadoop_catalog(name: &str, location: &str) -> String {
     let next = meta.join(format!("v{}.metadata.json", hint + 1));
     std::fs::copy(local_path(location), &next).unwrap();
     std::fs::write(meta.join("version-hint.text"), (hint + 1).to_string()).unwrap();
+    // Hadoop's checksum of the old hint; a stale one makes Spark log errors.
+    let _ = std::fs::remove_file(meta.join(".version-hint.text.crc"));
     format!("file:{}", next.display())
 }
 
@@ -158,7 +162,7 @@ fn step(env: &Env, catalog: &Catalog, name: &str, what: &str) -> Value {
 }
 
 /// Step 2: Krishiv reads Spark's tables, appends, runs copy-on-write `DELETE` and `UPDATE` on them, then
-/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones.
+/// merge-on-read `DELETE` (and on v2 `UPDATE`) on the merge-on-read ones, and `MERGE` on the copy-on-write one.
 #[test]
 #[ignore = "step 2 of tests/scripts/iceberg_roundtrip.sh (needs SPARK-CREATE.json from Spark)"]
 fn krishiv_meets_spark_tables() {
@@ -222,6 +226,20 @@ fn krishiv_meets_spark_tables() {
             }
         }
 
+        // MERGE on the copy-on-write table (Iceberg `MERGE` on the merge-on-read ones is refused): id 8 updated,
+        // id 101 deleted, id 120 inserted. The NULL id matches no source row and is kept.
+        if name == "evolved" {
+            Dml::open(&env, &catalog, RowLevelOperation::Merge)
+                .merge(
+                    "id IN (8, 101)",
+                    "SELECT id, x, CASE WHEN id = 8 THEN 'g' ELSE name END FROM t \
+                     WHERE coalesce(id <> 101, true)",
+                    vec![range(120, 121)],
+                )
+                .unwrap();
+            steps.push(step(&env, &catalog, name, "merge"));
+        }
+
         // A second plain append on top of the rewrites.
         let p = provider(&env, &catalog.location(), &catalog);
         let sink = p.writer(&request(None)).unwrap();
@@ -241,11 +259,50 @@ fn krishiv_meets_spark_tables() {
         );
     }
     race_tables(&env, &spark, &mut record);
+    append_variants(&env, &spark, &mut record);
     std::fs::write(
         out_dir().join("KRISHIV-RT.json"),
         serde_json::to_vec_pretty(&Value::Object(record)).unwrap(),
     )
     .unwrap();
+}
+
+/// Step 2's `VARIANT` tables (v3): Krishiv appends to each the rows it reads
+/// from Spark's file, shredded on the table that asks for it; Spark reads both
+/// copies in step 3.
+const VARIANT_TABLES: [&str; 2] = ["variant", "variant_shredded"];
+
+fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
+    for name in VARIANT_TABLES {
+        let location = spark[name]["metadata"].as_str().unwrap();
+        let catalog = Catalog::with_metadata(metadata_at(location), location.to_owned());
+        let batches = provider_session(provider(env, location, &catalog))
+            .run("SELECT id, v FROM t ORDER BY id")
+            .unwrap();
+        let schema = batches[0].schema();
+        let request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+        let sink = provider(env, location, &catalog).writer(&request).unwrap();
+        let input = Batches::new(schema, batches.into_iter().map(Batch::new).collect());
+        run(env, sink, input, None).0.unwrap();
+        // Spark's manifest (with variant bounds on the shredded table) and
+        // Krishiv's, rewritten into one.
+        let rewritten = env
+            .rt
+            .block_on(rewrite_manifests(
+                &*catalog,
+                &env.reg.file_io(),
+                &clock(),
+                MAX,
+                &RewriteManifestsArgs::default(),
+                None,
+            ))
+            .unwrap();
+        assert_eq!((rewritten.rewritten, rewritten.added), (2, 1), "{name}");
+        record.insert(
+            name.to_owned(),
+            json!({ "metadata": publish_to_hadoop_catalog(name, &catalog.location()) }),
+        );
+    }
 }
 
 /// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
@@ -481,6 +538,16 @@ fn krishiv_reads_spark_on_top() {
     let spark = read_json("SPARK-READBACK.json");
     let env = local_env();
     check_races(&env, &created, &krishiv, &spark);
+    // Spark reads its VARIANT rows and Krishiv's copy of each.
+    for name in VARIANT_TABLES {
+        let want: Vec<Value> = created[name]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| [row.clone(), row.clone()])
+            .collect();
+        assert_eq!(spark[name]["rows"], Value::Array(want), "{name}");
+    }
     for name in TABLES {
         let k = &krishiv[name];
         let s = &spark[name];

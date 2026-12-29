@@ -53,7 +53,8 @@ curl -s http://127.0.0.1:8080/readyz      # 200
 
 `/metrics` answers `401` without the admin token. For local use on a loopback address,
 `--conf krishiv.server.metrics.public=true` lets it answer without one (aggregate counters only), and
-`krishiv.metrics.enabled=true` folds each query's metrics into it. The [web console](#the-web-console) is served on
+`krishiv server` folds each query's metrics into it by default (`krishiv.metrics.enabled` is true in server mode;
+`--conf krishiv.metrics.enabled=false` turns `/metrics` off). The [web console](#the-web-console) is served on
 the admin port.
 
 ### Authentication, roles and TLS
@@ -61,7 +62,8 @@ the admin port.
 These settings belong to the single-node server. The Spark Connect listener has its own settings; see the [configuration reference](../reference/config/index.md).
 
 Without authentication settings the server binds loopback only, and the admin port (`/metrics`, the web UI) prints a
-random token at start. To serve another address, configure at least one method with `--conf` (these settings are
+random token at start. A build without the web UI prints it too, to fetch `/metrics`; it opens the whole admin
+API, not only `/metrics`, so keep standard output out of logs that others read, or configure tokens. To serve another address, configure at least one method with `--conf` (these settings are
 read by the server itself and never become session configuration):
 
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others
@@ -71,6 +73,9 @@ read by the server itself and never become session configuration):
   release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
   With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
   to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
+  The issuer is an `https://` URL, or a plain name such as `platform` when `krishiv.auth.oidc.jwksUri` is set.
+  Write the `https://` of a URL issuer: a bare host name counts as a plain name, and tokens that carry the URL are then
+  refused. `krishiv.auth.impersonation.assertion.issuer` follows the same rule with its own `jwksUri`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 
@@ -78,7 +83,9 @@ A viewer sees metadata and its own queries and sessions, an operator also reads 
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.
 
 TLS: `krishiv.server.tls.certFile` and `keyFile` (the key file must not be readable by group or others, except that a key owned by root may be readable by its group: 0440 or 0640) turn on TLS for
-both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. The server refuses to start
+both ports; clients then connect with `sc://host:15002/;use_ssl=true` and `https://`. Both ports accept
+TLS 1.3 only and prefer the post-quantum key exchange X25519MLKEM768; set `krishiv.server.tls.minVersion=1.2` for
+clients that have only TLS 1.2. The server refuses to start
 when the settings do not fit: a non-loopback address without an authentication method, a token or OIDC on a
 non-loopback address without TLS, or client certificates without TLS. The server looks at the certificate, the key and
 the client CA file (`krishiv.auth.clientCa`) every 10 seconds and reloads them when one changes, so a renewed

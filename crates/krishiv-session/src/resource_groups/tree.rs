@@ -102,6 +102,7 @@ impl Inherited {
         limits: QueryLimits {
             max_execution_time: None,
             max_scan_bytes: None,
+            max_cores: None,
             max_result_rows: None,
             max_result_bytes: None,
         },

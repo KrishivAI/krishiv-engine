@@ -63,6 +63,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
 | [An unset `spark.sql.warehouse.dir` has no value](../concepts/known-differences.md#an-unset-sparksqlwarehousedir-has-no-value) |
+| [Time zone rules newer than Spark's](../concepts/known-differences.md#time-zone-rules-newer-than-sparks) |
 | [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
 | [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
@@ -89,6 +90,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Grouping a `session_window` column](../concepts/known-differences.md#grouping-a-session_window-column) |
 | [`session_window` over a string time column](../concepts/known-differences.md#session_window-over-a-string-time-column) |
 | [Filters move below only their deterministic prefix](../concepts/known-differences.md#filters-move-below-only-their-deterministic-prefix) |
+| [Chained Python UDFs](../concepts/known-differences.md#chained-python-udfs) |
 | [PySpark's `VariantVal`](../concepts/known-differences.md#pysparks-variantval) |
 | [`mapInPandas` and `mapInArrow` results unlike the declared schema](../concepts/known-differences.md#mapinpandas-and-mapinarrow-results-unlike-the-declared-schema) |
 | [`arrow_udf` results that are not a `pyarrow.Array`](../concepts/known-differences.md#arrow_udf-results-that-are-not-a-pyarrowarray) |
@@ -100,6 +102,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`VARIANT` inputs to Python functions](../concepts/known-differences.md#variant-inputs-to-python-functions) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
+| [Shredded Iceberg `VARIANT` writes](../concepts/known-differences.md#shredded-iceberg-variant-writes) |
 | [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |
 | [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
@@ -129,6 +132,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`krishiv server` (Spark Connect)](../concepts/known-differences.md#krishiv-server-spark-connect) |
 | [Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
 | [`Dataset.observe`: where the counts differ from Spark's](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks) |
+| [JDBC writes](../concepts/known-differences.md#jdbc-writes) |
 | [Delta Lake writes](../concepts/known-differences.md#delta-lake-writes) |
 | [Spark 4.3's nanosecond timestamps and nanosecond clocks](../concepts/known-differences.md#spark-43s-nanosecond-timestamps-and-nanosecond-clocks) |
 | [HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)](../concepts/known-differences.md#hll-sketches-the-compact-form-hll_sketch_agg-hll_union_agg-hll_union) |
@@ -144,10 +148,12 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
+| [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
 | [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs
 

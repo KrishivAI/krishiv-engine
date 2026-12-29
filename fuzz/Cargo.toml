@@ -29,7 +29,7 @@ arrow-schema = { version = "60", default-features = false, features = ["ffi"] }
 krishiv-alloc = { path = "../crates/krishiv-alloc" }
 krishiv-catalogs = { path = "../crates/krishiv-catalogs", features = ["iceberg-rest"] }
 krishiv-common = { path = "../crates/krishiv-common" }
-krishiv-connectors-cdc = { path = "../crates/krishiv-connectors-cdc", features = ["postgres-cdc"] }
+krishiv-connectors-cdc = { path = "../crates/krishiv-connectors-cdc", features = ["mysql-cdc", "postgres-cdc"] }
 krishiv-connectors-delta = { path = "../crates/krishiv-connectors-delta" }
 krishiv-connect = { path = "../crates/krishiv-connect" }
 krishiv-exec = { path = "../crates/krishiv-exec" }
@@ -37,12 +37,13 @@ krishiv-io = { path = "../crates/krishiv-io" }
 krishiv-jose = { path = "../crates/krishiv-jose" }
 krishiv-memory = { path = "../crates/krishiv-memory" }
 krishiv-plan = { path = "../crates/krishiv-plan", features = ["testing"] }
+krishiv-plan-codec = { path = "../crates/krishiv-plan-codec" }
 krishiv-sql = { path = "../crates/krishiv-sql" }
 krishiv-types = { path = "../crates/krishiv-types" }
 krishiv-udf-pool = { path = "../crates/krishiv-udf-pool" }
 krishiv-testkit = { path = "../crates/krishiv-testkit" }
 object_store = { version = "=0.14.2", default-features = false }
-tokio = { version = "1.53", default-features = false, features = ["rt", "rt-multi-thread", "time"] }
+tokio = { version = "1.53", default-features = false, features = ["io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [[bin]]
 name = "sql_parse"
@@ -61,6 +62,13 @@ bench = false
 [[bin]]
 name = "connect_artifact_name"
 path = "fuzz_targets/connect_artifact_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plan_decode"
+path = "fuzz_targets/plan_decode.rs"
 test = false
 doc = false
 bench = false
@@ -131,6 +139,13 @@ bench = false
 [[bin]]
 name = "pgoutput_decode"
 path = "fuzz_targets/pgoutput_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mysql_binlog"
+path = "fuzz_targets/mysql_binlog.rs"
 test = false
 doc = false
 bench = false

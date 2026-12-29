@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `GetLoad` of `krishiv.admin.v1`: who may read it, what is unset on a server that does not have
 //! the number, and when the server counts as idle.
+#![recursion_limit = "256"]
 #![cfg(all(feature = "admin-api", feature = "session"))]
 #![expect(
     clippy::unwrap_used,

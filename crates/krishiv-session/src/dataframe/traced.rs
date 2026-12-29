@@ -53,7 +53,9 @@ impl DataFrame {
                 .filter(|_| !self.session.state.cache.would_substitute(&a.analyzed))
                 // An internal run takes no result cap, so what it produces must never reach the
                 // shared cache, where a later plain read would be served it uncapped.
-                .filter(|_| !self.is_internal());
+                .filter(|_| !self.is_internal())
+                // A view's recompute has its own choice among rows tied at a limit.
+                .filter(|_| !self.is_refreshing());
             // The key lists the tables' files, so it is built only for a query that may use it.
             let result = match settings {
                 Some(settings) => self.session.result_key(&a).await.map(|key| (settings, key)),
@@ -63,7 +65,7 @@ impl DataFrame {
             // `system.*` (design P3-T066 §5.1), and a cached answer must not get around that.
             if let Some((settings, key)) = &result
                 && !self.session.state.runtime.is_draining()
-                && let Some((batches, _age)) =
+                && let Some((batches, _age, reads)) =
                     self.session.state.runtime.results.lookup(key, settings.ttl)
             {
                 // A hit is a request answered, so it has its row in `system.queries` too; it is not a
@@ -73,6 +75,12 @@ impl DataFrame {
                     a.env.text.as_deref(),
                     a.env.statement_class,
                     self.session.operation_id(),
+                    (!a.env.command_rows).then(|| krishiv_plan::plan_shape_hash(&a.analyzed.plan)),
+                    self.session.trace_now(),
+                    crate::events::RowUses {
+                        reads,
+                        ..a.env.used.snapshot()
+                    },
                 );
                 self.session.stamp_row(&id);
                 *a.env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
@@ -112,6 +120,7 @@ impl DataFrame {
                     key,
                     generation,
                     settings,
+                    a.env.used.snapshot().reads,
                 ),
                 None => stream,
             };

@@ -257,6 +257,63 @@ fn the_compute_id_of_a_usage_record_is_trimmed_like_the_oidc_audience() {
     assert_eq!(rt.compute_id(), "wh-1");
 }
 
+/// Runs `sql` to its end and returns the `plan_shape` of its finished event.
+#[expect(clippy::unwrap_in_result, reason = "test support: None means no plan")]
+fn shape_of(sql: &str) -> Option<String> {
+    let (rt, sink) = runtime(&[]);
+    let s = session(&rt);
+    block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let events = sink.wait_for_end();
+    let QueryEventKind::Finished(f) = &events.last().unwrap().kind else {
+        panic!("not finished: {events:?}");
+    };
+    f.plan_shape.clone()
+}
+
+#[test]
+fn the_finished_event_names_the_plan_shape_without_its_literals() {
+    let one =
+        shape_of("SELECT id AS a FROM range(0, 10) WHERE id > 3").expect("a query has a plan");
+    assert_eq!(one.len(), 32, "{one}");
+    assert!(one.bytes().all(|b| b.is_ascii_hexdigit()), "{one}");
+    // Other constants and another alias name are the same shape; another operator is not.
+    assert_eq!(
+        shape_of("SELECT id AS n FROM range(0, 99) WHERE id > 7"),
+        Some(one.clone())
+    );
+    let other =
+        shape_of("SELECT id AS a FROM range(0, 10) WHERE id < 3").expect("a query has a plan");
+    assert_ne!(other, one);
+}
+
+#[test]
+fn a_command_has_no_plan_shape_and_a_cache_hit_keeps_it() {
+    assert_eq!(shape_of("SET spark.sql.shuffle.partitions=20"), None);
+    let scalar = "SELECT id FROM range(0, 10) WHERE id > (SELECT max(id) FROM range(0, 3))";
+    assert!(shape_of(scalar).is_some());
+
+    let (rt, sink) = runtime(&[("krishiv.resultCache.enabled", "true")]);
+    let s = session(&rt);
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        sink.0.lock().unwrap().clear();
+        block_on(
+            block_on(s.sql("SELECT id FROM range(0, 10)"))
+                .unwrap()
+                .collect(),
+        )
+        .unwrap();
+        let events = sink.wait_for_end();
+        let QueryEventKind::Finished(f) = &events.last().unwrap().kind else {
+            panic!("not finished: {events:?}");
+        };
+        shapes.push((f.result_cache_hit, f.plan_shape.clone()));
+    }
+    assert!(shapes[1].0, "{shapes:?}");
+    assert_eq!(shapes[0].1, shapes[1].1, "{shapes:?}");
+    assert!(shapes[0].1.is_some(), "{shapes:?}");
+}
+
 fn progress(all: &[QueryEvent]) -> Vec<(u64, UsageRecord)> {
     all.iter()
         .filter_map(|e| match &e.kind {
@@ -387,16 +444,20 @@ fn a_usage_record_splits_the_bytes_by_storage_location() {
         "CREATE TABLE t USING parquet LOCATION '{path}' AS SELECT id FROM range(0, 1000)"
     ));
     run("SELECT sum(id) FROM t".to_owned());
+    // A write of files ends twice (pending, then committed): as a consumer does, keep each query's last record.
     let finals = || -> Vec<UsageRecord> {
-        sink.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match &e.kind {
-                QueryEventKind::Finished(f) => Some(f.usage.clone()),
-                _ => None,
-            })
-            .collect()
+        let mut records: Vec<UsageRecord> = Vec::new();
+        for e in sink.0.lock().unwrap().iter() {
+            let QueryEventKind::Finished(f) = &e.kind else {
+                continue;
+            };
+            let id = &f.usage.record_id.query_id;
+            match records.iter_mut().find(|r| &r.record_id.query_id == id) {
+                Some(kept) => *kept = f.usage.clone(),
+                None => records.push(f.usage.clone()),
+            }
+        }
+        records
     };
     let moved = || -> Vec<UsageRecord> {
         finals()
