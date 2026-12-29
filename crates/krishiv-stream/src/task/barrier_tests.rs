@@ -897,7 +897,10 @@ async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
             .await
             .unwrap(),
     );
-    assert_eq!(describe(&out), ["data[0]", "data[0]", "barrier1"]);
+    assert_eq!(
+        describe(&out),
+        ["data[0, 1, 2]", "data[0, 1, 2]", "barrier1"]
+    );
     let seen = log.lock().unwrap().clone();
     assert_eq!(
         &seen[..5],

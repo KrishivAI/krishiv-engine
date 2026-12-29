@@ -475,6 +475,14 @@ fn a_column_mapped_table_takes_comments_and_new_columns() {
     let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
     assert_eq!(read, [vec![Some("1".to_owned()), Some("a1".to_owned())]]);
     // A new column takes the next id and a fresh physical name (D4).
+    let max_id = |meta: &Value| -> i64 {
+        meta["configuration"]["delta.columnMapping.maxColumnId"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = max_id(action(&latest_meta(&log(&dir)), "metaData").unwrap());
     run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap();
     let commits = log(&dir);
     let meta = action(&commits.last().unwrap().1, "metaData")
@@ -493,16 +501,8 @@ fn a_column_mapped_table_takes_comments_and_new_columns() {
             .is_some_and(|n| n.starts_with("col-")),
         "{extra}"
     );
-    assert_eq!(
-        extra["metadata"]["delta.columnMapping.id"]
-            .as_i64()
-            .unwrap(),
-        meta["configuration"]["delta.columnMapping.maxColumnId"]
-            .as_str()
-            .unwrap()
-            .parse::<i64>()
-            .unwrap()
-    );
+    assert_eq!(max_id(&meta), before + 1);
+    assert_eq!(extra["metadata"]["delta.columnMapping.id"], before + 1);
 }
 
 /// A nested column name is a Delta table's: any other table refuses it by name.
