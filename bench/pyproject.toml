@@ -33,6 +33,7 @@ dev = [
 
 [project.scripts]
 krishiv-bench = "krishiv_bench.cli:main"
+krishiv-nexmark = "krishiv_bench.nexmark:main"
 krishiv-datasets = "krishiv_bench.datasets:main"
 
 [build-system]

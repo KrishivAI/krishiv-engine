@@ -43,8 +43,11 @@ fn is_vector(t: &DataType) -> bool {
 
 /// Binds the vector function `name` to `args`.
 pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyResult {
-    // Spark 4.3.0's infinity norm propagates a NaN element; 4.2.0's skips it.
+    // Spark 4.3.0 sums the L1 and L2 norms in double and divides by the double norm.
     let nan = opts.kernel.spark_version() >= krishiv_kernels::SparkVersion::V4_3;
+    // The infinity norm propagates a NaN element since Spark 4.2.1 (SPARK-58897); 4.2.0 and
+    // earlier skip it. The 4.2 profile follows the newest 4.2 release.
+    let inf_nan = opts.kernel.spark_version() >= krishiv_kernels::SparkVersion::V4_2;
     let listed = listed(NAMES, name)?;
     let types: Vec<DataType> = args.iter().map(BindArg::data_type).collect();
     let norm = matches!(listed, "vector_norm" | "vector_normalize");
@@ -64,7 +67,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             let (v, d) = norm_inputs(x, with_degree)?;
             let mut out = Float32Builder::with_capacity(x.rows());
             for row in 0..x.rows() {
-                out.append_option(row_norm(&v, &d, row, "vector_norm", nan)?);
+                out.append_option(row_norm(&v, &d, row, "vector_norm", nan, inf_nan)?);
             }
             Ok(Arc::new(out.finish()) as ArrayRef)
         }),
@@ -76,7 +79,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                 let mut out = ListBuilder::with_capacity(Float32Builder::new(), x.rows())
                     .with_field(Arc::clone(&item));
                 for row in 0..x.rows() {
-                    match row_normalized(&v, &d, row, nan)? {
+                    match row_normalized(&v, &d, row, nan, inf_nan)? {
                         Some(values) => {
                             out.values().append_slice(&values);
                             out.append(true);
@@ -196,13 +199,17 @@ fn block_sum_f64(v: &[f32], term: impl Fn(f32) -> f64) -> f64 {
 
 /// The norm in double precision. Spark 4.3 (`nan_propagates`) accumulates the L1 and L2 norms in `double` and
 /// divides by the double norm; 4.2 and earlier accumulate in `float` (the kernels), so their norm widens exactly.
-pub(crate) fn norm_of(v: &[f32], degree: Degree, nan_propagates: bool) -> f64 {
+/// `inf_nan`: the infinity norm of a vector with a NaN element is NaN (4.2.1 and later, and always under
+/// `nan_propagates`); without it the NaN is skipped (4.2.0 and earlier).
+pub(crate) fn norm_of(v: &[f32], degree: Degree, nan_propagates: bool, inf_nan: bool) -> f64 {
     match degree {
         Degree::One if nan_propagates => block_sum_f64(v, |x| f64::from(x).abs()),
         Degree::Two if nan_propagates => block_sum_f64(v, |x| f64::from(x) * f64::from(x)).sqrt(),
         Degree::One => f64::from(krishiv_kernels::vector::l1_norm(v)),
         Degree::Two => f64::from(krishiv_kernels::vector::l2_norm(v)),
-        Degree::Infinity if nan_propagates => f64::from(krishiv_kernels::vector::inf_norm_nan(v)),
+        Degree::Infinity if nan_propagates || inf_nan => {
+            f64::from(krishiv_kernels::vector::inf_norm_nan(v))
+        }
         Degree::Infinity => f64::from(krishiv_kernels::vector::inf_norm(v)),
     }
 }
@@ -215,6 +222,7 @@ fn row_norm(
     row: usize,
     name: &str,
     nan: bool,
+    inf_nan: bool,
 ) -> Result<Option<f32>, KrishivError> {
     let Some((values, has_null)) = row_values(v.as_list::<i32>(), row) else {
         return Ok(None);
@@ -230,9 +238,12 @@ fn row_norm(
         clippy::cast_possible_truncation,
         reason = "the result column is FLOAT"
     )]
-    Ok(Some(
-        norm_of(values.as_primitive::<Float32Type>().values(), degree, nan) as f32,
-    ))
+    Ok(Some(norm_of(
+        values.as_primitive::<Float32Type>().values(),
+        degree,
+        nan,
+        inf_nan,
+    ) as f32))
 }
 
 /// The row's vector divided by its norm: NULL for a norm below `Float.MIN_NORMAL` (4.2 and earlier) or
@@ -242,6 +253,7 @@ fn row_normalized(
     d: &Float32Array,
     row: usize,
     nan: bool,
+    inf_nan: bool,
 ) -> Result<Option<Vec<f32>>, KrishivError> {
     let Some((values, has_null)) = row_values(v.as_list::<i32>(), row) else {
         return Ok(None);
@@ -257,7 +269,7 @@ fn row_normalized(
     if values.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    let norm = norm_of(values, degree, nan);
+    let norm = norm_of(values, degree, nan, inf_nan);
     // Spark 4.3 rejects only a zero norm (a subnormal one divides) and divides in double; 4.2 and earlier
     // reject below `Float.MIN_NORMAL` (`VectorFunctionImplUtils`) and divide in float.
     #[expect(
