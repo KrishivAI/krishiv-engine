@@ -235,7 +235,8 @@ impl Launch {
     }
 
     /// Marks the current thread as working for this query until the guard is dropped, so waits
-    /// for the query on it are refused instead of never ending (`foreach_batch`).
+    /// for the query on it are refused instead of never ending (`foreach_batch`,
+    /// `foreach`).
     pub(super) fn enter(&self) -> impl Drop + use<> {
         WorkingFor::enter(&self.0.run_id)
     }

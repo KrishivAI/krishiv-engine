@@ -74,7 +74,8 @@ number, so write in a way that can be repeated, as the example does.
 
 `foreach` takes a function of one row, or an object with `process(row)` and, if you want them, `open(partition_id,
 epoch_id)` and `close(error)`. PySpark sends a copy of that object to a worker process. Here your own object is called, so
-what it stores is there after the query.
+what it stores is there after the query. A query that ends or is stopped waits for a call that is still running. A
+source is read by one task, so `partition_id` is always 0.
 
 ## Go on after a restart
 

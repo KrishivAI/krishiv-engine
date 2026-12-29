@@ -353,7 +353,7 @@ impl LocalCancel {
 }
 
 /// The coordinator's transport and checkpoint store for a query in this process. Dropping it aborts
-/// the tasks that still run.
+/// the tasks that still run without waiting for them; [`Self::stop_tasks`] waits.
 pub struct LocalIo {
     source: Arc<dyn StreamSource>,
     store: Arc<dyn CheckpointStore>,
@@ -395,6 +395,18 @@ impl LocalIo {
         for control in self.controls.values() {
             // A task that already closed has dropped its queue.
             let _ = control.unbounded_send(SourceControl::End);
+        }
+    }
+
+    /// Aborts the tasks that still run and waits until each is gone. A task stops at its next await,
+    /// so a sink writer inside a call of the user's is waited for however long the call takes.
+    pub async fn stop_tasks(&mut self) {
+        for handle in &self.handles {
+            handle.abort();
+        }
+        for handle in std::mem::take(&mut self.handles) {
+            // A failure was already reported as `TaskLost`; the rest is the abort itself.
+            let _ended = handle.await;
         }
     }
 
