@@ -27,6 +27,7 @@ pub mod signin;
 pub mod sql;
 #[cfg(feature = "postgres")]
 pub mod table;
+#[cfg(feature = "postgres")]
 pub mod target;
 pub mod tls;
 pub mod types;
