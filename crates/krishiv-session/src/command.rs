@@ -44,6 +44,8 @@ use krishiv_sql::ast::{
 };
 use krishiv_types::DataType;
 
+use self::assignment::assign_variable_parts;
+pub(crate) use self::assignment::{duplicate_targets, padded_select, unresolved_variable};
 use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
@@ -676,6 +678,18 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            #[cfg(feature = "delta")]
+            RefreshKind::MaterializedView { name, full, .. } => {
+                // Only a view Krishiv recorded is refreshed; every other name stays refused.
+                let refreshed = match ddl_table_parts(name) {
+                    Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
+                    None => false,
+                };
+                if !refreshed {
+                    return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+                }
+            }
+            #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
@@ -1777,71 +1791,6 @@ fn unique_view_columns(columns: &[TableColumn], case_sensitive: bool) -> Result<
     check_column_name_duplication(columns.iter().map(|c| c.name.as_str()), case_sensitive)
 }
 
-/// `name` on `search_path`, which it is not shaped like, as Spark reports
-/// an unresolvable variable name: the written parts quoted, at the name.
-pub(crate) fn unresolved_variable(
-    name: &ObjectName,
-    search_path: &str,
-    text: &RedactedSql,
-) -> KrishivError {
-    KrishivError::from(UnresolvedVariable {
-        variable_name: quote_name(name),
-        search_path: search_path.to_owned(),
-    })
-    .with_query_context(ErrorQueryContext::sql(
-        text.fragment(name.span.start..name.span.end),
-        name.span.start,
-        name.span.end.saturating_sub(1),
-    ))
-}
-
-/// The duplicate targets of one assignment, as Spark reports them: the
-/// lower-case name quoted, like `` `var1` ``.
-pub(crate) fn duplicate_targets(keys: &[String]) -> Result<(), KrishivError> {
-    let mut seen = HashSet::new();
-    for key in keys {
-        if !seen.insert(key) {
-            return Err(DuplicateAssignments {
-                name_list: format!("`{}`", key.replace('`', "``")),
-            }
-            .into());
-        }
-    }
-    Ok(())
-}
-
-/// The parts of a plain `SET key = ...` assignment when the key is shaped
-/// like a variable (`v`, `session.v` or `system.session.v`, in any letter
-/// case): a backquoted key is one part, whatever dots it holds. The shape
-/// check is [`variable_name`]'s, so resolution here cannot drift from the
-/// analyzer's.
-fn assign_variable_parts(key: &str, key_span: Span, text: &RedactedSql) -> Option<Vec<String>> {
-    if key.is_empty() {
-        return None;
-    }
-    let parts: Vec<String> = if text.fragment(key_span.start..key_span.end).starts_with('`') {
-        vec![key.to_owned()]
-    } else {
-        key.split('.').map(str::to_owned).collect()
-    };
-    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-    variable_name(&refs).is_some().then_some(parts)
-}
-
-/// `prefix + slice + suffix` with `slice` starting at its offset in the
-/// command: spaces pad the gap, so error spans inside `slice` keep the
-/// command's coordinates.
-pub(crate) fn padded_select(prefix: &str, slice: &str, slice_start: usize, suffix: &str) -> String {
-    let mut sql = String::new();
-    sql.push_str(prefix);
-    for _ in 0..slice_start.saturating_sub(prefix.len()) {
-        sql.push(' ');
-    }
-    sql.push_str(slice);
-    sql.push_str(suffix);
-    sql
-}
-
 impl Session {
     /// The analysis of `sql` (a synthesized variable query): the row
     /// assignment's arity check needs the static output even when the
@@ -1981,6 +1930,7 @@ fn map_variable_error(
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
 pub(crate) use krishiv_sql::is_bare_default;
 
+mod assignment;
 mod cache_level;
 mod default_row;
 mod drop_view;

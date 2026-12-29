@@ -1931,7 +1931,7 @@ mod lance_index;
 #[cfg(feature = "lance")]
 mod lance_writes;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;

@@ -133,6 +133,9 @@ pub struct EngineRuntime {
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
     /// Lance's file metadata, kept across queries.
     pub(crate) lance: Arc<crate::lance::LanceCache>,
+    /// The materialized views ([`crate::mv`]).
+    #[cfg(feature = "delta")]
+    pub(crate) mvs: crate::mv::Mvs,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -586,6 +589,8 @@ impl EngineRuntime {
             private,
             delta,
             lance,
+            #[cfg(feature = "delta")]
+            mvs: crate::mv::Mvs::default(),
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
