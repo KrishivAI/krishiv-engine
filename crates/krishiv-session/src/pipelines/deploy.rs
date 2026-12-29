@@ -28,7 +28,7 @@ use super::analysis::{
     Graph, GraphFound, MemberError, analyse_graph, case_sensitivity, folded, graph_invalid, hex,
     lower_graph, schema_columns, text_fingerprint,
 };
-use super::assemble::{Analysed, Stamp, deployment, display_name, duplicate_member, plan};
+use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
 use super::record::{
@@ -128,10 +128,20 @@ fn stale_parent(request: &DeployRequest, expected: u64, version: Option<u64>) ->
 }
 
 /// The plan of a deploy that was made before: nothing is changed by sending it again.
-fn repeated(pipeline_id: String, version: u64) -> DeployPlan {
+fn repeated(
+    store: &crate::store::InMemoryCatalogStore,
+    pipeline_id: String,
+    version: u64,
+) -> DeployPlan {
+    let graph_fingerprint = store.pipelines(|catalog| {
+        let made = catalog.deployment(&pipeline_id, version);
+        made.map(|d| hex(d.graph_fingerprint)).unwrap_or_default()
+    });
     DeployPlan {
         pipeline_id: Some(pipeline_id),
         version: Some(version),
+        graph_fingerprint,
+        compared_version: Some(version),
         members: Vec::new(),
     }
 }
@@ -351,7 +361,7 @@ async fn sent_twice(
     authorize_pipeline(session, prepared, Some(&winner)).await?;
     Ok(store
         .pipelines(|catalog| catalog.version_of_deploy(&winner.id, deploy_id))
-        .map(|version| repeated(winner.id, version)))
+        .map(|version| repeated(store, winner.id, version)))
 }
 
 /// One pass over the deploy; `None` when another pipeline took a location meanwhile.
@@ -375,7 +385,7 @@ async fn attempt(
         && let Some(version) =
             store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
     {
-        return Ok(Some(repeated(found.id.clone(), version)));
+        return Ok(Some(repeated(store, found.id.clone(), version)));
     }
     if let Some(expected) = prepared.expected_parent {
         let current = existing.as_ref().map(|e| e.row.current_version);
@@ -401,7 +411,10 @@ async fn attempt(
     let added = check_targets(session, prepared, existing.as_ref()).await?;
     let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
 
-    let downstream = downstream(prepared, &graph);
+    let left_behind = existing.as_ref().map_or_else(BTreeSet::new, |e| {
+        store.pipelines(|catalog| catalog.out_of_step(&e.id))
+    });
+    let downstream = downstream(prepared, &graph, &left_behind);
     let mut request = request.clone();
     let analysed = assemble(&mut request, prepared, &graph, &found)?;
     let id = existing
@@ -446,6 +459,13 @@ async fn attempt(
         },
     )?;
     check_force(&request, &changes, &progress)?;
+    let shape = shape(
+        current,
+        &request,
+        &graph,
+        hex(new.graph_fingerprint),
+        existing.as_ref().map(|e| e.row.current_version),
+    );
     let by_name: BTreeMap<&DatasetName, &Analysed> = request
         .graph
         .members
@@ -457,8 +477,9 @@ async fn attempt(
     if request.dry_run || prepared.storage_less() {
         return Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
-            &downstream,
+            (&request.selection, &downstream),
             existing_id,
             None,
         )));
@@ -480,8 +501,9 @@ async fn attempt(
         }
         return Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
-            &downstream,
+            (&request.selection, &downstream),
             existing_id,
             version,
         )));
@@ -515,8 +537,9 @@ async fn attempt(
     match store.deploy_pipeline(write) {
         Ok(()) => Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
-            &downstream,
+            (&request.selection, &downstream),
             Some(id),
             Some(version),
         ))),
@@ -537,8 +560,44 @@ async fn attempt(
     }
 }
 
-/// The datasets a run of the request's selection refreshes without being asked for them.
-fn downstream(prepared: &Prepared, graph: &Graph) -> BTreeSet<DatasetName> {
+/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
+/// the current deployment has, which read nothing anymore.
+fn shape(
+    current: Option<&PipelineDeployment>,
+    request: &DeployRequest,
+    graph: &Graph,
+    fingerprint: String,
+    compared_version: Option<u64>,
+) -> Shape {
+    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+        .into_iter()
+        .flat_map(|deployment| &deployment.members)
+        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .collect();
+    for (index, member) in request.graph.members.iter().enumerate() {
+        let reads: BTreeSet<&DatasetName> = graph
+            .definitions
+            .iter()
+            .filter(|definition| definition.member == index)
+            .flat_map(|definition| &definition.reads)
+            .collect();
+        let reads = reads.into_iter().cloned().collect();
+        members.insert(member.name.clone(), (member.kind, reads));
+    }
+    Shape {
+        members,
+        fingerprint,
+        compared_version,
+    }
+}
+
+/// The datasets a run of the request's selection refreshes without being asked for them: those an
+/// earlier run left out of step, and everything that reads one of these or a selected one.
+fn downstream(
+    prepared: &Prepared,
+    graph: &Graph,
+    left_behind: &BTreeSet<DatasetName>,
+) -> BTreeSet<DatasetName> {
     let request = &prepared.request;
     if request.selection.is_empty() {
         return BTreeSet::new();
@@ -546,12 +605,14 @@ fn downstream(prepared: &Prepared, graph: &Graph) -> BTreeSet<DatasetName> {
     let selected = |name: &DatasetName| request.selection.contains(name);
     let members = &request.graph.members;
     let names: Vec<&DatasetName> = members.iter().map(|member| &member.name).collect();
-    with_readers(graph, &names, prepared.case_sensitive, selected)
-        .into_iter()
-        .filter_map(|index| members.get(index))
-        .filter(|member| member.kind != MemberKind::TemporaryView && !selected(&member.name))
-        .map(|member| member.name.clone())
-        .collect()
+    with_readers(graph, &names, prepared.case_sensitive, |name| {
+        selected(name) || left_behind.contains(name)
+    })
+    .into_iter()
+    .filter_map(|index| members.get(index))
+    .filter(|member| member.kind != MemberKind::TemporaryView && !selected(&member.name))
+    .map(|member| member.name.clone())
+    .collect()
 }
 
 /// Names no pipeline: the caller may not be allowed to know of the other one.

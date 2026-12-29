@@ -9,7 +9,7 @@
 //!
 //! `Debug` never shows a property, option, configuration value or query.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use krishiv_common::error::{
@@ -19,6 +19,8 @@ use krishiv_common::error::{
 use krishiv_common::names::quote_parts;
 use krishiv_sql::{ParserOptions, parse_multipart_identifier};
 use krishiv_types::StructType;
+
+use crate::pipelines::{case_sensitivity, folded};
 
 mod deploy;
 mod nodes;
@@ -272,6 +274,7 @@ pub struct PipelineGraphBuilder {
     views: Vec<GraphView>,
     sinks: Vec<GraphSink>,
     flows: Vec<GraphFlow>,
+    case_sensitive: bool,
 }
 
 impl fmt::Debug for PipelineGraphBuilder {
@@ -297,7 +300,16 @@ impl PipelineGraphBuilder {
             views: Vec::new(),
             sinks: Vec::new(),
             flows: Vec::new(),
+            case_sensitive: false,
         }
+    }
+
+    /// Whether the session that registers this graph tells names apart by case; a
+    /// `spark.sql.caseSensitive` of the graph's own wins.
+    #[must_use]
+    pub fn case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = case_sensitive;
+        self
     }
 
     /// The catalog and schema unqualified names default to.
@@ -388,9 +400,40 @@ impl PipelineGraphBuilder {
             tables: self.tables.clone(),
             views: self.views.clone(),
             sinks: self.sinks.clone(),
-            flows: self.flows.clone(),
+            flows: self.resolved_flows(),
             sql_conf: self.sql_conf.clone(),
         })
+    }
+
+    /// The flows, each target that no output has as written given the spelling of the one output
+    /// that has it in another case, unless names are case sensitive. A flow may come before its
+    /// dataset, so this waits for the whole graph.
+    fn resolved_flows(&self) -> Vec<GraphFlow> {
+        let mut flows = self.flows.clone();
+        if case_sensitivity(&self.sql_conf).unwrap_or(self.case_sensitive) {
+            return flows;
+        }
+        let key = |name: &GraphName| -> Vec<String> {
+            name.0.iter().map(|part| folded(part, false)).collect()
+        };
+        let tables = self.tables.iter().map(|t| &t.name);
+        let views = self.views.iter().map(|v| &v.name);
+        let sinks = self.sinks.iter().map(|s| &s.name);
+        let outputs: BTreeSet<&GraphName> = tables.chain(views).chain(sinks).collect();
+        for flow in &mut flows {
+            if outputs.contains(&flow.target) {
+                continue;
+            }
+            let wanted = key(&flow.target);
+            let mut found = outputs.iter().filter(|output| key(output) == wanted);
+            if let (Some(&output), None) = (found.next(), found.next()) {
+                if flow.name == flow.target {
+                    flow.name = output.clone();
+                }
+                flow.target = output.clone();
+            }
+        }
+        flows
     }
 
     /// Two outputs of one name. Spark looks the names of tables and views up among all outputs, so two
