@@ -1,12 +1,15 @@
 [package]
 name = "krishiv-connectors-jdbc"
-description = "Database readers for Spark's jdbc source (Postgres first)"
+description = "Database readers and writers for Spark's jdbc source (Postgres first)"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+publish = true
 
 [features]
 default = ["postgres"]

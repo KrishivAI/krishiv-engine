@@ -1727,6 +1727,7 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             skip_duplicate_check: false,
+            refuse_empty_schema: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
@@ -1986,5 +1987,6 @@ fn exprs(cols: impl IntoIterator<Item = impl Into<Column>>) -> Vec<Arc<Expr>> {
 
 mod reader;
 pub use reader::DataFrameReader;
+pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};

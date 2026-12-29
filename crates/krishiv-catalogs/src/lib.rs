@@ -35,6 +35,8 @@ pub mod location;
     )
 )]
 mod s3_test_server;
+#[cfg(any(feature = "iceberg-rest", feature = "glue"))]
+mod sigv4;
 
 /// Test helpers for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]

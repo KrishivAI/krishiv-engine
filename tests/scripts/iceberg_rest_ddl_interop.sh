@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Krishiv runs DDL on a throw-away Iceberg REST fixture, then real Spark + Iceberg reads the result.
+# Krishiv runs DDL and a MERGE on a throw-away Iceberg REST fixture, then real Spark + Iceberg reads the result.
 # Needs Docker, network and a Rust toolchain. Usage: tests/scripts/iceberg_rest_ddl_interop.sh <work-dir>
 # (from the repository root). Images and Spark versions as iceberg_rest_ddl_goldens.sh.
 set -euo pipefail
