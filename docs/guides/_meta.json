@@ -38,5 +38,6 @@
   "incremental-views": "Incremental materialized views",
   "streaming-queries-rust": "Streaming queries from Rust (preview)",
   "streaming-queries-python": "Streaming queries from Python (preview)",
+  "pipelines": "Declarative pipelines",
   "late-rows": "Late rows in streaming queries"
 }
