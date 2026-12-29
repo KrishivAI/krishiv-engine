@@ -848,7 +848,7 @@ fn task_specs_rejects_no_tasks() {
 /// A scan plan over `source`: what `task_specs` deals splits for.
 fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_exec::RowStageSettings;
-    use krishiv_exec::physical::{ExprEnv, ScanNode};
+    use krishiv_exec::physical::{ExprEnv, ScanId, ScanNode};
     use krishiv_exec::planner::ExplainNode;
     use krishiv_io::ColumnPath;
     use krishiv_plan::{AttrId, BoundColumn};
@@ -1076,7 +1076,7 @@ fn task_specs_of_a_copied_memory_table_resolve_in_the_clone() {
 
 /// Design P3-T083 §3.8: a stage that scans a disk-cached relation is refused as an unsupported
 /// feature (the file is on the driver), not failed as an internal error; a memory-cached one is
-/// dealt as a lease-less memory table is.
+/// dealt as a lease-less memory table is: to one task, never to several.
 #[test]
 fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1123,6 +1123,18 @@ fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
             );
         } else {
             assert_eq!(specs.unwrap().len(), 1);
+            // Nothing deals it: two tasks would each read every row.
+            let error = analysis
+                .env
+                .catalog
+                .task_specs(&physical, 2, 2)
+                .unwrap_err();
+            assert_eq!(
+                error.error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "{error}"
+            );
+            assert!(error.to_string().contains("without splits"), "{error}");
         }
         drop(fill);
         rt.block_on(cached.unpersist()).unwrap();
@@ -1407,7 +1419,8 @@ fn a_kept_frame_pins_no_footers() {
     let before = misses();
     let rows = rt.block_on(df.collect()).unwrap();
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 40);
-    // One a file, and at most one for the schema: the run still found the planner's.
+    // One a file, and at most one for the schema. The run takes the analysis `warnings` left, whose
+    // footers went with its plan, so it reads each file's once more, however many drivers it has.
     let read = misses() - before;
     assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
     assert_eq!(pinned(), 0, "after a run");

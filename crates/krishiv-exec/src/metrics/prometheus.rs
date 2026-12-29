@@ -243,6 +243,7 @@ mod tests {
             // carries every sourced metric.
             cancel_latency_secs: Some(0.5),
         });
+        registry.observe_queue_wait(WorkloadClass::Interactive, 0.25);
         for class in ["interactive", "batch", "background", "agent"] {
             registry.add_gauge(
                 "krishiv.query.active",

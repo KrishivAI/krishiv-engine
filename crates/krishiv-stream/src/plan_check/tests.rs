@@ -264,11 +264,6 @@ fn nested_schemas_follow_the_nullability_rule() {
     );
 }
 
-/// D2: `stateSchemaCheck = false`, (long, long) read as (long, double) is refused at `open`.
-#[test]
-#[ignore = "skeleton: needs the operator open path (S2)"]
-fn no_check_still_refuses_a_changed_type_at_open() {}
-
 /// `check_manifest_operators` puts stored operators in ordinal order, returns their ids, and under
 /// lineage matching refuses a lineage another version computed.
 #[test]
@@ -294,6 +289,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 1,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: dedupe(7),
+                ttl: None,
             },
         ),
         (
@@ -302,29 +298,53 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: agg(8),
+                ttl: None,
             },
         ),
     ]);
     let plan = [agg(8), dedupe(7)];
     for matching in [Matching::Ordinal, Matching::Lineage] {
         assert_eq!(
-            check_manifest_operators(&stored, &plan, matching, true).unwrap(),
+            check_manifest_operators(&stored, &plan, matching, true, OnDefinitionChange::Spark)
+                .unwrap(),
             vec![(StateOperatorId(9), 0), (StateOperatorId(3), 1)]
         );
     }
     if let Some(op) = stored.get_mut(&StateOperatorId(3)) {
         op.lineage_version = LINEAGE_VERSION + 1;
     }
-    assert!(check_manifest_operators(&stored, &plan, Matching::Ordinal, true).is_ok());
-    let err = check_manifest_operators(&stored, &plan, Matching::Lineage, true).unwrap_err();
+    assert!(
+        check_manifest_operators(
+            &stored,
+            &plan,
+            Matching::Ordinal,
+            true,
+            OnDefinitionChange::Spark
+        )
+        .is_ok()
+    );
+    let err = check_manifest_operators(
+        &stored,
+        &plan,
+        Matching::Lineage,
+        true,
+        OnDefinitionChange::Spark,
+    )
+    .unwrap_err();
     assert_eq!(
         err.error_class(),
         ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata
     );
     assert!(
-        check_manifest_operators(&BTreeMap::new(), &plan, Matching::Lineage, true)
-            .unwrap()
-            .is_empty()
+        check_manifest_operators(
+            &BTreeMap::new(),
+            &plan,
+            Matching::Lineage,
+            true,
+            OnDefinitionChange::Spark
+        )
+        .unwrap()
+        .is_empty()
     );
     for kind in OperatorKind::ALL {
         assert_eq!(OperatorKind::from_spark_name(kind.spark_name()), Some(kind));
@@ -396,4 +416,307 @@ fn states_pair_by_name_within_an_operator() {
             ErrorClass::StateStoreKeySchemaNotCompatible
         );
     }
+}
+
+const NOT_MATCH: ErrorClass = ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata;
+
+/// An aggregate over a string key with one long value: `min(v)`, `max(v)`, ... differ in `detail`
+/// only.
+fn defined(lineage: u64, detail: u64) -> OperatorDescriptor {
+    let states = vec![StructField::new("v", DataType::Long, true)];
+    OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        key(true, DataType::String),
+        states,
+    )
+    .with_lineage(lineage)
+    .with_detail(detail)
+}
+
+/// The operators as a checkpoint of hash version `version` stored them, ids from 0.
+fn stored_as(
+    version: u16,
+    ops: &[OperatorDescriptor],
+) -> BTreeMap<krishiv_state::StateOperatorId, StoredOperator> {
+    (0..)
+        .zip(ops)
+        .map(|(ordinal, op)| {
+            (
+                krishiv_state::StateOperatorId(ordinal),
+                StoredOperator {
+                    ordinal,
+                    lineage_version: version,
+                    descriptor: op.clone(),
+                    ttl: None,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The plan index of each stored operator, or the error's class and its text with the cause.
+fn restart(
+    stored: &BTreeMap<krishiv_state::StateOperatorId, StoredOperator>,
+    plan: &[OperatorDescriptor],
+    matching: Matching,
+    on_change: OnDefinitionChange,
+) -> Result<Vec<usize>, (ErrorClass, String)> {
+    check_manifest_operators(stored, plan, matching, true, on_change)
+        .map(|pairs| pairs.into_iter().map(|(_, p)| p).collect())
+        .map_err(|e| (e.error_class(), format!("{e:?}")))
+}
+
+/// F3: two aggregates of one kind and one schema swap places. Spark starts and mixes their state;
+/// so does `spark`, with a text to warn with. `error` refuses, a pipeline follows the hashes.
+#[test]
+fn swapped_operators_are_seen_by_their_hashes() {
+    let (min, max) = (defined(7, 1), defined(8, 2));
+    let stored = stored_as(LINEAGE_VERSION, &[min.clone(), max.clone()]);
+    let same = [min.clone(), max.clone()];
+    let swapped = [max, min];
+    let (spark, error) = (OnDefinitionChange::Spark, OnDefinitionChange::Error);
+
+    assert_eq!(definition_changes(&stored, &same), None);
+    assert_eq!(
+        restart(&stored, &same, Matching::Ordinal, error),
+        Ok(vec![0, 1])
+    );
+
+    assert_eq!(
+        restart(&stored, &swapped, Matching::Ordinal, spark),
+        Ok(vec![0, 1])
+    );
+    let changes = definition_changes(&stored, &swapped).unwrap();
+    for at in ["operator 0 (`stateStoreSave`)", "operator 1"] {
+        assert!(changes.contains(at), "{changes}");
+    }
+    let (class, text) = restart(&stored, &swapped, Matching::Ordinal, error).unwrap_err();
+    assert_eq!(class, NOT_MATCH);
+    assert!(text.contains(&changes), "{text}");
+
+    assert_eq!(
+        restart(&stored, &swapped, Matching::Lineage, spark),
+        Ok(vec![1, 0])
+    );
+}
+
+/// What changed is said for each operator: its input or keys, its functions or output, or both.
+#[test]
+fn definition_changes_name_what_changed() {
+    let stored = stored_as(LINEAGE_VERSION, &[defined(7, 1)]);
+    for (plan, want) in [
+        (defined(8, 1), "its input or keys changed"),
+        (defined(7, 2), "its functions or output changed"),
+        (
+            defined(8, 2),
+            "its input or keys, and its functions or output, changed",
+        ),
+    ] {
+        let text = definition_changes(&stored, &[plan]).unwrap();
+        assert!(text.ends_with(want), "{text}");
+    }
+    assert_eq!(
+        definition_changes(&BTreeMap::new(), &[defined(7, 1)]),
+        None,
+        "nothing restored"
+    );
+}
+
+/// F3: `min(v)` became `max(v)`: a pipeline refuses whatever the setting, and with the schema
+/// check off; two aggregates over one input that swap places keep their own state.
+#[test]
+fn a_pipeline_refuses_a_changed_detail() {
+    let stored = stored_as(LINEAGE_VERSION, &[defined(7, 1)]);
+    for on_change in [OnDefinitionChange::Spark, OnDefinitionChange::Error] {
+        let (class, text) =
+            restart(&stored, &[defined(7, 2)], Matching::Lineage, on_change).unwrap_err();
+        assert_eq!(class, NOT_MATCH);
+        assert!(text.contains("its functions or output changed"), "{text}");
+    }
+    assert!(check_operators(&[defined(7, 1)], &[defined(7, 2)], Matching::Lineage, false).is_err());
+    let two = stored_as(LINEAGE_VERSION, &[defined(7, 1), defined(7, 2)]);
+    assert_eq!(
+        restart(
+            &two,
+            &[defined(7, 2), defined(7, 1)],
+            Matching::Lineage,
+            OnDefinitionChange::Spark
+        ),
+        Ok(vec![1, 0])
+    );
+    // One of two is certain, so the other's change is known too; with both changed nothing is.
+    for plan in [
+        [defined(7, 1), defined(7, 3)],
+        [defined(7, 3), defined(7, 4)],
+    ] {
+        assert!(
+            restart(&two, &plan, Matching::Lineage, OnDefinitionChange::Spark).is_err(),
+            "{plan:?}"
+        );
+    }
+}
+
+/// F21a: a name keeps a pipeline operator's state across an edit upstream of it, and only that:
+/// its own functions, kind and schemas are still checked.
+#[test]
+fn a_name_keeps_the_state_across_an_upstream_edit() {
+    let spark = OnDefinitionChange::Spark;
+    let named = |lineage, detail| defined(lineage, detail).with_name("totals");
+    let stored = stored_as(LINEAGE_VERSION, &[named(7, 1), defined(9, 1)]);
+    // Reordered, the upstream of `totals` edited.
+    assert_eq!(
+        restart(
+            &stored,
+            &[defined(9, 1), named(8, 1)],
+            Matching::Lineage,
+            spark
+        ),
+        Ok(vec![1, 0])
+    );
+    // The same edit without a name.
+    let unnamed = stored_as(LINEAGE_VERSION, &[defined(7, 1)]);
+    assert_eq!(
+        restart(&unnamed, &[defined(8, 1)], Matching::Lineage, spark)
+            .unwrap_err()
+            .0,
+        NOT_MATCH
+    );
+
+    let one = stored_as(LINEAGE_VERSION, &[named(7, 1)]);
+    // min -> max under the same name.
+    let (class, text) = restart(&one, &[named(7, 2)], Matching::Lineage, spark).unwrap_err();
+    assert_eq!(class, NOT_MATCH);
+    assert!(text.contains("named `totals`"), "{text}");
+    // Another kind under the same name.
+    let dedupe = OperatorDescriptor::new(OperatorKind::Dedupe, key(true, DataType::String), vec![])
+        .with_lineage(7)
+        .with_detail(1)
+        .with_name("totals");
+    assert_eq!(
+        restart(&one, &[dedupe], Matching::Lineage, spark)
+            .unwrap_err()
+            .0,
+        NOT_MATCH
+    );
+    // Another key type under the same name.
+    let mut long = named(8, 1);
+    for state in long.states.values_mut() {
+        state.key = key(true, DataType::Long);
+    }
+    assert_eq!(
+        restart(&one, &[long], Matching::Lineage, spark)
+            .unwrap_err()
+            .0,
+        ErrorClass::StateStoreKeySchemaNotCompatible
+    );
+}
+
+/// A name given to, or taken from, an unchanged operator keeps its state; two different names are
+/// two operators, whatever the hashes say. Names tell equal operators apart, and do nothing for a
+/// Spark-API query.
+#[test]
+fn names_pair_before_hashes_and_only_in_pipelines() {
+    let spark = OnDefinitionChange::Spark;
+    let (a, b) = (defined(7, 1).with_name("a"), defined(7, 1).with_name("b"));
+    let bare = defined(7, 1);
+    let on = |stored: &[OperatorDescriptor], plan: &[OperatorDescriptor], matching| {
+        restart(&stored_as(LINEAGE_VERSION, stored), plan, matching, spark)
+    };
+    let one = std::slice::from_ref;
+    assert_eq!(on(one(&bare), one(&a), Matching::Lineage), Ok(vec![0]));
+    assert_eq!(on(one(&a), one(&bare), Matching::Lineage), Ok(vec![0]));
+    assert_eq!(
+        on(one(&a), one(&b), Matching::Lineage).unwrap_err().0,
+        NOT_MATCH
+    );
+    // Compared byte by byte.
+    let upper = defined(7, 1).with_name("A");
+    assert!(on(one(&a), one(&upper), Matching::Lineage).is_err());
+
+    let (stored, plan) = ([a.clone(), b.clone()], [b, a]);
+    assert_eq!(on(&stored, &plan, Matching::Lineage), Ok(vec![1, 0]));
+    assert_eq!(on(&stored, &plan, Matching::Ordinal), Ok(vec![0, 1]));
+    assert_eq!(
+        definition_changes(&stored_as(LINEAGE_VERSION, &stored), &plan),
+        None
+    );
+}
+
+/// Hashes are compared in the version the checkpoint stored: this one, or the one before when the
+/// plan has it. With any other a pipeline is refused, and a Spark-API query is told so.
+#[test]
+fn hashes_are_compared_in_the_version_of_the_checkpoint() {
+    let (spark, error) = (OnDefinitionChange::Spark, OnDefinitionChange::Error);
+    let before = LINEAGE_VERSION - 1;
+    let old = stored_as(before, &[defined(70, 10)]);
+    let with_previous =
+        |lineage, detail| [defined(7, 1).with_previous(OperatorHashes { lineage, detail })];
+
+    let same = with_previous(70, 10);
+    assert_eq!(definition_changes(&old, &same), None);
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        assert_eq!(restart(&old, &same, matching, error), Ok(vec![0]));
+    }
+    let changed = with_previous(70, 11);
+    assert!(definition_changes(&old, &changed).is_some());
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        assert!(restart(&old, &changed, matching, error).is_err());
+    }
+
+    // The plan has no hashes of the version before, or the checkpoint is of a newer one, or of two.
+    let newer = stored_as(LINEAGE_VERSION + 1, &[defined(7, 1)]);
+    let mut mixed = stored_as(LINEAGE_VERSION, &[defined(7, 1), defined(8, 1)]);
+    if let Some(op) = mixed.values_mut().next() {
+        op.lineage_version = before;
+    }
+    for (stored, plan) in [
+        (&old, vec![defined(70, 10)]),
+        (&newer, same.to_vec()),
+        (&mixed, vec![defined(7, 1), defined(8, 1)]),
+    ] {
+        assert!(restart(stored, &plan, Matching::Ordinal, spark).is_ok());
+        let text = definition_changes(stored, &plan).unwrap();
+        assert!(text.contains("cannot be compared"), "{text}");
+        for (matching, on_change) in [(Matching::Ordinal, error), (Matching::Lineage, spark)] {
+            let (class, text) = restart(stored, &plan, matching, on_change).unwrap_err();
+            assert_eq!(class, NOT_MATCH);
+            assert!(text.contains("cannot be compared"), "{text}");
+        }
+    }
+}
+
+/// Names are 1 to 128 characters (not bytes) and unique, also when nothing is restored.
+#[test]
+fn bad_names_in_a_plan_are_refused() {
+    let named = |name: &str| defined(7, 1).with_name(name);
+    let longest = "é".repeat(OperatorDescriptor::MAX_NAME_CHARS);
+    check_plan_names(&[named(&longest), named("a"), defined(7, 1), defined(7, 1)]).unwrap();
+    for (plan, why) in [
+        (vec![named("")], "0 characters"),
+        (vec![named(&"a".repeat(129))], "129 characters"),
+        (vec![named("a"), defined(7, 1), named("a")], "have the name"),
+    ] {
+        for matching in [Matching::Ordinal, Matching::Lineage] {
+            let (class, text) =
+                restart(&BTreeMap::new(), &plan, matching, OnDefinitionChange::Spark).unwrap_err();
+            assert_eq!(class, ErrorClass::InternalError);
+            assert!(text.contains(why), "{text}");
+        }
+    }
+}
+
+#[test]
+fn on_definition_change_follows_the_conf() {
+    let read = |value: Option<&str>| {
+        let mut config = Config::default();
+        if let Some(value) = value {
+            config
+                .set(STREAM_RESTORE_ON_DEFINITION_CHANGE.key, value)
+                .unwrap();
+        }
+        OnDefinitionChange::from_config(&config)
+    };
+    assert_eq!(read(None), OnDefinitionChange::Spark);
+    assert_eq!(read(Some("spark")), OnDefinitionChange::Spark);
+    assert_eq!(read(Some("error")), OnDefinitionChange::Error);
 }

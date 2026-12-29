@@ -10,7 +10,7 @@
 //!    and every NaN the canonical NaN.
 //!
 //! The key group is the exchange's routing function unchanged, `key_group(hash_columns(normalized columns))`
-//! (`H_kg` v1, [`krishiv_kernels::hash::routing`]); `norm()` bytes are never hashed.
+//! (`H_kg`, [`krishiv_kernels::hash::routing`]); `norm()` bytes are never hashed.
 //!
 //! `norm v1` is Krishiv's own persisted byte format (no arrow-row: its bytes compare only within one
 //! `RowConverter` and have changed across releases). Each value is a sentinel, `0x00` NULL or `0x01` valid, then
@@ -30,8 +30,8 @@
 //! map                        per entry, sorted by the key's encoding: 0x01 ‖ key ‖ value, then 0x00
 //! ```
 //!
-//! The struct, array, map, time and calendar interval codes are reserved (design §3 r8 F2): `H_kg` v1 routes no
-//! such key, so the classifier refuses them first (`unroutable_key_type`) and no M1 state key holds them.
+//! The struct, array, map, time and calendar interval codes hold the keys `H_kg` version 2 routes. A build that
+//! knows only version 1 refuses such a view first (`unroutable_key_type`), so `norm v1` is unchanged by them.
 //!
 //! A key of no columns (a global aggregate's `()`) is the empty byte string, in key group
 //! [`EMPTY_KEY_GROUP`] = `key_group(FOLD_INIT)` = 579 (r8 F4), where the stream exchange routes such rows.
@@ -76,7 +76,8 @@ use krishiv_types::{Collation, DataType};
 
 use crate::error::{Result, internal};
 
-/// The `key_format` of the state namespace this module writes: `norm v1` bytes with `H_kg` v1 key groups.
+/// The `key_format` of the state namespace this module writes: `norm v1` bytes with `H_kg` key groups. `H_kg`
+/// v2 left it at 1: it moves no key that v1 routes, and no older state holds a key that only v2 routes.
 pub const KEY_FORMAT: u8 = 1;
 
 /// The collation data version of collated keys (design §3 r8 F3): bumped with every `icu_*` crate or ICU data
@@ -174,13 +175,13 @@ impl NormKeyEncoder {
     }
 
     /// `kg(k)` of each of the `num_rows` rows of `columns`: the exchange's routing function unchanged,
-    /// `key_group(hash_columns(normalized columns))` (`H_kg` v1, design §3 r7 O2), below
+    /// `key_group(hash_columns(normalized columns))` (`H_kg`, design §3 r7 O2), below
     /// [`krishiv_kernels::hash::routing::KEY_GROUPS`]. A key of no columns is in [`EMPTY_KEY_GROUP`] = 579,
     /// the fold over no columns (r8 F4).
     ///
     /// # Errors
-    /// As [`encode`](Self::encode); `KRISHIV_UNSUPPORTED_FEATURE` for a key type `H_kg` v1 does not route (nested,
-    /// 256-bit decimal, time of day, calendar interval), as the exchange in front of the operator would refuse it.
+    /// As [`encode`](Self::encode); `KRISHIV_UNSUPPORTED_FEATURE` for a key type `H_kg` does not route
+    /// (variant, 256-bit decimal, calendar interval), as the exchange in front of the operator would refuse it.
     pub fn key_groups(&self, columns: &[ArrayRef], num_rows: usize) -> Result<Vec<u16>> {
         let normalized = self.normalize(columns, num_rows)?;
         if normalized.is_empty() {

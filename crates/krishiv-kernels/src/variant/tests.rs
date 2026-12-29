@@ -18,7 +18,7 @@ fn utc() -> FixedOffset {
     FixedOffset::parse("+00:00").unwrap()
 }
 
-fn column(json: &[Option<&str>]) -> ArrayRef {
+pub(super) fn column(json: &[Option<&str>]) -> ArrayRef {
     let mut b = VariantColumnBuilder::with_capacity(json.len());
     for j in json {
         match j {

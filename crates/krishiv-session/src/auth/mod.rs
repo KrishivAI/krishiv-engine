@@ -34,10 +34,10 @@ mod denials;
 mod der;
 mod impersonation;
 #[cfg_attr(
-    all(not(feature = "oidc"), not(test)),
+    not(feature = "oidc"),
     expect(
-        dead_code,
-        reason = "only the router's shape test and `Alg` are used without the `oidc` verifier"
+        unused_imports,
+        reason = "only the router's shape test, `Alg` and the format-character and name rules are used without the `oidc` verifier"
     )
 )]
 mod jose;
@@ -47,14 +47,13 @@ mod mcp;
 mod mcp_auth;
 #[cfg(feature = "oidc")]
 mod mcp_issuer;
-#[cfg(feature = "oidc")]
-mod mcp_revoke;
 mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
 mod oidc_config;
 mod principals;
 mod program;
+mod revocations;
 mod roles;
 mod secret_ref;
 mod server;
@@ -70,8 +69,6 @@ mod assertion_tests;
 #[cfg(test)]
 mod impersonation_tests;
 #[cfg(test)]
-mod jose_tests;
-#[cfg(test)]
 #[cfg(feature = "oidc")]
 mod mcp_auth_tests;
 #[cfg(test)]
@@ -79,18 +76,20 @@ mod mcp_auth_tests;
 mod mcp_issuer_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
-mod mcp_revoke_tests;
-#[cfg(test)]
-#[cfg(feature = "oidc")]
 mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
+#[cfg(test)]
+mod oidc_config_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_http_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod revocations_tests;
 #[cfg(test)]
 mod tests;
 
@@ -106,19 +105,18 @@ pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
 pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 #[cfg(feature = "oidc")]
 pub use mcp::{McpCaller, McpIssuer};
 #[cfg(feature = "oidc")]
 pub use mcp_auth::{McpAuth, McpHttpConfig, McpIssuerConfig, McpLimits, McpUnauthorized};
 #[cfg(feature = "oidc")]
 pub use mcp_issuer::{MintError, MintedToken, create_key_file};
-#[cfg(feature = "oidc")]
-pub use mcp_revoke::{Revoke, RevokeError};
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
+pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
 pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;

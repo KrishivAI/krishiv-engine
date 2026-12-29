@@ -18,6 +18,7 @@ use krishiv_types::batch::Batch;
 
 use crate::admission::Permit;
 use crate::session::SessionState;
+use krishiv_exec::planner::{TableWriteOutcome, WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC};
 
 /// The counters a query-end fold attributes, and when the query started:
 /// read at query start so the fold records the deltas. Bytes read and
@@ -32,15 +33,43 @@ pub(crate) struct QueryStart {
     bytes_read: u64,
     bytes_written: u64,
     files_written: u64,
+    /// Per location: what was written at capture and read where earlier runs stopped counting.
+    locations: Vec<krishiv_io::LocationBytes>,
     /// The statement's clock, which keeps how far runs counted its reads.
     planning: Arc<crate::session::PlanningClock>,
+    /// The table the plan writes, whose sink reports what it did.
+    writes: Option<(crate::events::Wrote, Option<String>)>,
 }
 
 impl Drop for QueryStart {
     fn drop(&mut self) {
         self.planning
             .count_bytes(IoCounters::get(&self.io.counters().bytes_read));
+        self.planning.count_locations(&self.io.bytes_by_location());
     }
+}
+
+/// What the sink of a write to `target` reported, if it did.
+fn written(
+    metrics: &krishiv_exec::QueryMetrics,
+    (target, location): (crate::events::Wrote, Option<String>),
+) -> Option<crate::events::Written> {
+    let text = |name: &str| {
+        metrics
+            .operators
+            .values()
+            .flat_map(|e| e.extra.iter())
+            .find_map(|(n, v)| match v {
+                krishiv_exec::Metric::Text(t) if n == name => Some(t.as_str()),
+                _ => None,
+            })
+    };
+    Some(crate::events::Written {
+        target,
+        outcome: TableWriteOutcome::from_metric_json(text(WRITE_OUTCOME_METRIC)?)?,
+        table_uuid: text(WRITE_TABLE_UUID_METRIC).map(str::to_owned),
+        location,
+    })
 }
 
 impl QueryStart {
@@ -53,23 +82,35 @@ impl QueryStart {
     /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
     pub(crate) fn capture(
         state: &SessionState,
-        io: &krishiv_io::IoContext,
-        planning: &Arc<crate::session::PlanningClock>,
+        env: &crate::session::QueryEnv,
+        physical: &krishiv_exec::planner::PhysicalPlan,
     ) -> Self {
         let totals = state.io.totals();
-        let own = io.counters();
+        let own = env.io.counters();
         Self {
             started: Instant::now(),
-            io: io.clone(),
+            io: env.io.clone(),
             arbitration: state.runtime.memory_tree.stats(),
             cache_hits: IoCounters::get(&totals.cache_hits),
             cache_misses: IoCounters::get(&totals.cache_misses),
-            bytes_read: planning
+            bytes_read: env
+                .planning
                 .bytes_counted()
                 .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
-            planning: Arc::clone(planning),
+            locations: baseline(
+                env.io.bytes_by_location(),
+                &env.planning.locations_counted(),
+            ),
+            planning: Arc::clone(&env.planning),
+            writes: match physical.root() {
+                krishiv_exec::physical::PhysNode::TableWrite { request, table, .. } => Some((
+                    crate::events::Wrote::of_request(request.table_name()),
+                    env.catalog.write_location(table),
+                )),
+                _ => None,
+            },
         }
     }
 
@@ -79,6 +120,23 @@ impl QueryStart {
         let io = self.io.clone();
         let baseline = self.bytes_read;
         move || IoCounters::get(&io.counters().bytes_read).saturating_sub(baseline)
+    }
+
+    /// What `progress` samples of `query` read, against the baselines of [`Self::capture`].
+    pub(crate) fn live_probe(
+        &self,
+        query: &std::sync::Arc<QueryContext>,
+        withheld: bool,
+    ) -> crate::progress::LiveProbe {
+        crate::progress::LiveProbe {
+            query: std::sync::Arc::downgrade(query),
+            io: self.io.clone(),
+            bytes_read: self.bytes_read,
+            bytes_written: self.bytes_written,
+            files_written: self.files_written,
+            locations: self.locations.clone(),
+            withheld,
+        }
     }
 
     /// Bytes the query's own I/O context has read since [`Self::capture`].
@@ -109,6 +167,11 @@ impl QueryStart {
         let (status, error_class) = Status::from_error(error.or(stored.as_ref()));
         if let Some(e) = error.or(stored.as_ref()) {
             state.queries.note_error(log_id, e);
+            // Analysis audits its own refusals and starts no query: this one was met by a read
+            // (a local path outside the allowed roots), and this is its one record.
+            if status == Status::Denied {
+                crate::access::log_denial(state, crate::StatementClass::Read, e);
+            }
         }
         let metrics = query.metrics();
         // The totals of a withheld plan's scans and pipelines are left out with its operators.
@@ -135,6 +198,7 @@ impl QueryStart {
                 peak_memory_bytes: i64::try_from(metrics.memory.peak_reserved).unwrap_or(i64::MAX),
                 error_class: error_class.as_deref(),
                 hints: hints.filter(|_| status == Status::Succeeded),
+                wrote: self.writes.clone().and_then(|t| written(&metrics, t)),
                 // The most operators one query keeps.
                 operators: metrics
                     .operators
@@ -157,6 +221,11 @@ impl QueryStart {
                                 .saturating_sub(self.bytes_read),
                         )
                         .unwrap_or(i64::MAX),
+                    ),
+                    bytes_by_location: crate::progress::by_location(
+                        &self.io,
+                        &self.locations,
+                        withhold_operators,
                     ),
                     bytes_written: i64::try_from(
                         IoCounters::get(&self.io.counters().bytes_written)
@@ -204,7 +273,16 @@ impl QueryStart {
                         .map(|e| i64::try_from(e.metrics.rows_in).unwrap_or(i64::MAX))
                         .fold(0, i64::saturating_add),
                     workload_class: query.class().as_str(),
-                    cpu_ns: i64::try_from(metrics.drivers.busy.as_nanos()).unwrap_or(i64::MAX),
+                    // Drivers still ending when a cancelled query is folded have not merged
+                    // their time: the live counter has it, so a sample is never above this.
+                    cpu_ns: i64::try_from(
+                        metrics
+                            .drivers
+                            .busy
+                            .max(query.live_counters().busy)
+                            .as_nanos(),
+                    )
+                    .unwrap_or(i64::MAX),
                     spill_bytes: shown(
                         metrics
                             .operators
@@ -259,6 +337,8 @@ pub(crate) struct QueryFold {
     pub(crate) _io_memory: Option<krishiv_io::QueryIoMemory>,
     /// `krishiv.metrics.enabled` as the query started.
     pub(crate) metrics_on: bool,
+    /// Counts the query as running until the fold is consumed.
+    pub(crate) _running: crate::work_clock::RunningGuard,
     /// The query's id in `system.queries`.
     pub(crate) log_id: String,
     /// The admission slot, given back when the fold is consumed (the
@@ -634,6 +714,11 @@ impl Admitted {
         }
     }
 
+    /// The id of its `system.queries` row.
+    pub(crate) fn log_id(&self) -> &str {
+        &self.log_id
+    }
+
     /// The row id and the permit, for the run that now owns them.
     pub(crate) fn into_parts(mut self) -> (String, Permit) {
         self.armed = false;
@@ -670,4 +755,21 @@ impl Drop for Admitted {
             self.close("cancelled", None);
         }
     }
+}
+
+/// The baseline of a run: `now`, with each location's reads where earlier runs of the statement
+/// stopped counting (`counted`), so the analysis' and planning's reads are the run's.
+fn baseline(
+    mut now: Vec<krishiv_io::LocationBytes>,
+    counted: &[krishiv_io::LocationBytes],
+) -> Vec<krishiv_io::LocationBytes> {
+    for entry in &mut now {
+        entry.bytes_read = counted
+            .iter()
+            .find(|c| {
+                c.location == entry.location && c.cloud == entry.cloud && c.region == entry.region
+            })
+            .map_or(0, |c| c.bytes_read.min(entry.bytes_read));
+    }
+    now
 }

@@ -321,22 +321,18 @@ fn protocol_for(
             })
             .transpose()
     };
+    // Column mapping takes reader version 2 or 3 and writer version 5 or 7 (3 only with 7); a
+    // version not set is chosen here. A legacy table is upgraded to table features: they carry
+    // its implied features, and writer version 5 is one this engine cannot write.
     match (version(MIN_READER)?, version(MIN_WRITER)?) {
-        // A table on table features is never moved back to a legacy version. A legacy table
-        // asking for (2, 5), the column mapping versions, is upgraded to table features too: they
-        // carry its implied features, and writer version 5 is one this engine cannot write.
-        (requested_reader, requested_writer)
-            if (read.writer >= 7 && requested_reader.is_some() == requested_writer.is_some())
-                || (read.writer < 7
-                    && (requested_reader, requested_writer) == (Some(2), Some(5))) =>
-        {
+        (None | Some(2), None | Some(5 | 7)) | (Some(3), None | Some(7)) => {
             let closed = close(read, &["columnMapping".to_owned()], &[])
                 .map_err(|m| refused(request, &format!("ALTER TABLE: {m}")))?;
             Ok(closed.map(|p| p.to_action()["protocol"].clone()))
         }
         _ => Err(refused(
             request,
-            "ALTER TABLE ... SET TBLPROPERTIES of protocol versions other than (2, 5)",
+            "ALTER TABLE ... SET TBLPROPERTIES of protocol versions that column mapping does not use",
         )),
     }
 }

@@ -45,6 +45,10 @@ impl SchemaCheck {
     }
 
     /// `ARROW_TYPE_MISMATCH` unless a batch of `actual` (the result stream's schema) is what Spark accepts.
+    ///
+    /// # Errors
+    /// `ARROW_TYPE_MISMATCH` when the actual schema is not compatible with the
+    /// expected one, or has an Arrow type with no Spark type.
     pub fn check(&self, actual: &Schema) -> Result<(), KrishivError> {
         let fields: Option<Vec<StructField>> = actual
             .fields()

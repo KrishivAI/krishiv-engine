@@ -104,6 +104,30 @@
       "switch": null,
       "server": "both",
       "description": "Show the materialized views of the runtime this server runs in. Empty with a status when the server has no runtime."
+    },
+    {
+      "name": "sample_dataset",
+      "class": "read",
+      "data": true,
+      "switch": null,
+      "server": "both",
+      "description": "Show the first rows of the table a stream or materialized view writes, or of any other table. Preview: arguments may still change."
+    },
+    {
+      "name": "list_connections",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "List the connections: the catalogs the server's administrator declared, with their type and kind of authentication. No address or credential is shown. A connection cannot be created here."
+    },
+    {
+      "name": "test_connection",
+      "class": "read",
+      "data": false,
+      "switch": null,
+      "server": "both",
+      "description": "Check that a connection answers, by listing its namespaces as you."
     }
   ],
   "limits": {
