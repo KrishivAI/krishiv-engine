@@ -190,7 +190,15 @@ pub(crate) async fn stats_schema(table: &DeltaTable) -> Result<Arc<StructType>, 
     table
         .engine()
         .delta_blocking(move |e| {
-            snapshot_plan(e, &snapshot, &name, partitions, FileLimits::default(), None)
+            snapshot_plan(
+                e,
+                &snapshot,
+                &name,
+                partitions,
+                FileLimits::default(),
+                None,
+                None,
+            )
         })
         .await?
         .map(|plan| plan.stats_schema)

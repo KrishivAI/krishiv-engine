@@ -19,7 +19,7 @@ use krishiv_common::error::{
     KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
 };
 
-use super::actions::{self, SchemaOp};
+use super::actions;
 use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction, Walk, WinningCommit};
@@ -511,15 +511,7 @@ fn transaction(
     if p.blind_append {
         builder = builder.with_blind_append();
     }
-    for op in &p.staged.actions.schema_ops {
-        builder = match op {
-            SchemaOp::AddColumn(field) => builder.add_column(field.clone()),
-            SchemaOp::AddColumnAt { parent, field } => {
-                builder.add_column_at(parent.clone(), field.clone())
-            }
-            SchemaOp::SetNullable(column) => builder.set_nullable(column.clone()),
-        };
-    }
+    builder = crate::write::evolve::apply_ops(builder, &p.staged.actions.schema_ops);
     let committer: Box<dyn delta_kernel::committer::Committer> = match committer {
         Some(own) => own,
         None if injected.writes_nothing() && !p.staged.operation.rearranges() => {

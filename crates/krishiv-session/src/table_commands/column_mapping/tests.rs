@@ -207,7 +207,7 @@ fn store_columns(names: &[&str]) -> Vec<StoreColumn> {
 fn set(column: &str, declared_default: bool) -> Assignment {
     Assignment {
         column: column.to_owned(),
-        nested: false,
+        parts: vec![column.to_owned()],
         declared_default,
         value: None,
     }
@@ -268,6 +268,8 @@ fn clause(values: [Option<i32>; 2], defaults: [bool; 2], condition: bool) -> Res
         insert: false,
         exprs: values.into_iter().map(|v| v.map(value)).collect(),
         defaults: defaults.to_vec(),
+        star_update: false,
+        types: vec![None; values.len()],
     }
 }
 
@@ -309,4 +311,35 @@ fn a_merge_reads_its_probes_outputs_clause_by_clause() {
             .map(|c| (FilterKind::Filter, leaf(c)))
             .into()
     );
+}
+
+#[test]
+fn an_update_of_a_struct_field_writes_its_top_level_column() {
+    let field = Assignment {
+        column: "s.a".to_owned(),
+        parts: vec!["s".to_owned(), "a".to_owned()],
+        ..set("s", false)
+    };
+    let out = updated(
+        &store_columns(&["s"]),
+        [(&field, false)].into_iter(),
+        &typed(&[DataType::Integer]),
+    );
+    // The column is rebuilt, so it is not an identity even when the field's type stays.
+    assert_eq!(named(&out), [("s", output(0, true))]);
+}
+
+#[test]
+fn a_nested_update_that_keeps_a_field_still_reads_its_column() {
+    let field = |name: &str| krishiv_types::StructField::new(name, DataType::Integer, true);
+    let mut columns = store_columns(&["s"]);
+    columns[0].data_type =
+        DataType::Struct(krishiv_types::StructType::new([field("a"), field("b")]));
+    let assign = |name: &str| Assignment {
+        column: format!("s.{name}"),
+        parts: vec!["s".to_owned(), name.to_owned()],
+        ..set("s", false)
+    };
+    assert_eq!(super::retaining(&columns, &[assign("a")]), ["s"]);
+    assert!(super::retaining(&columns, &[assign("a"), assign("b")]).is_empty());
 }
