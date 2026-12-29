@@ -1062,6 +1062,39 @@ async fn the_same_deploy_id_returns_the_version_it_made() {
 }
 
 #[tokio::test]
+async fn the_deploy_id_of_an_unchanged_deploy_is_kept() {
+    let f = Fixture::new().await;
+    deploy(&f.session, keyed(&f, 0, None, None)).await;
+    let unchanged = deploy(&f.session, keyed(&f, 0, Some("a"), None)).await;
+    assert_eq!(unchanged.version, Some(1));
+    deploy(&f.session, keyed(&f, 1, Some("b"), None)).await;
+    // Sent again, it does not bring the old graph back.
+    let again = deploy(&f.session, keyed(&f, 0, Some("a"), None)).await;
+    assert_eq!(again.version, Some(1));
+    assert!(again.members.is_empty());
+    let id = again.pipeline_id.unwrap();
+    let store = &f.session.state.runtime.catalog_store;
+    let current = store.pipelines(|catalog| catalog.row(&id).unwrap().current_version);
+    assert_eq!(current, 2);
+}
+
+#[tokio::test]
+async fn a_first_deploy_sent_twice_at_once_makes_one_pipeline() {
+    let f = Fixture::new().await;
+    let request = || {
+        let mut request = keyed(&f, 0, Some("a"), Some("0"));
+        request.key = PipelineKey::Name("daily".to_owned());
+        request.surface = Surface::Api;
+        request
+    };
+    let (a, b) = (f.session.pipelines(), f.session.pipelines());
+    let (a, b) = tokio::join!(a.deploy(request()), b.deploy(request()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.version, b.version), (Some(1), Some(1)));
+    assert_eq!(a.pipeline_id, b.pipeline_id);
+}
+
+#[tokio::test]
 async fn a_stale_expected_parent_version_is_refused() {
     let f = Fixture::new().await;
     let class = "KRISHIV_PIPELINE_STALE_PARENT";

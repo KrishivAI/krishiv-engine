@@ -36,7 +36,9 @@ use super::record::{
 };
 use super::run::{named_member, with_readers};
 use super::storage::{canonical_storage, is_managed, located};
-use super::store::{DeployRefused, DeployWrite, PipelineRow, Retention, StorageClaim};
+use super::store::{
+    DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
+};
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
     Surface,
@@ -319,6 +321,39 @@ struct Existing {
     current: Arc<PipelineDeployment>,
 }
 
+/// The pipeline a deploy of `prepared` changes, if it exists.
+fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<Existing> {
+    let id = match (&prepared.storage, &prepared.request.key) {
+        (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
+        (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
+            catalog.id_of_name(name).map(str::to_owned)
+        }
+        _ => None,
+    }?;
+    let row = catalog.row(&id)?.clone();
+    let current = Arc::clone(catalog.deployment(&id, row.current_version)?);
+    Some(Existing { id, row, current })
+}
+
+/// The answer to `prepared` when a deploy with its id was recorded while it ran. The pipeline is
+/// looked up again: for a first deploy the winner made it, under an id this attempt never had.
+async fn sent_twice(
+    session: &Session,
+    prepared: &Prepared,
+) -> Result<Option<DeployPlan>, KrishivError> {
+    let Some(deploy_id) = &prepared.deploy_id else {
+        return Ok(None);
+    };
+    let store = &session.state.runtime.catalog_store;
+    let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
+        return Ok(None);
+    };
+    authorize_pipeline(session, prepared, Some(&winner)).await?;
+    Ok(store
+        .pipelines(|catalog| catalog.version_of_deploy(&winner.id, deploy_id))
+        .map(|version| repeated(winner.id, version)))
+}
+
 /// One pass over the deploy; `None` when another pipeline took a location meanwhile.
 async fn attempt(
     session: &Session,
@@ -327,18 +362,7 @@ async fn attempt(
     let request = &prepared.request;
     let store = &session.state.runtime.catalog_store;
     let (existing, conflict, read_at) = store.pipelines(|catalog| {
-        let id = match (&prepared.storage, &request.key) {
-            (Some(uri), _) => catalog.storage_mapping(uri).map(|m| m.pipeline_id.clone()),
-            (None, PipelineKey::Name(name)) if !prepared.storage_less() => {
-                catalog.id_of_name(name).map(str::to_owned)
-            }
-            _ => None,
-        };
-        let existing = id.and_then(|id| {
-            let row = catalog.row(&id)?.clone();
-            let current = Arc::clone(catalog.deployment(&id, row.current_version)?);
-            Some(Existing { id, row, current })
-        });
+        let existing = existing_pipeline(catalog, prepared);
         let conflict = existing.is_none()
             && prepared
                 .storage
@@ -441,6 +465,13 @@ async fn attempt(
     }
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
+        if let (Some(deploy_id), Some(id), Some(version)) =
+            (&prepared.deploy_id, &existing_id, version)
+        {
+            store.change_pipelines(|catalog| {
+                catalog.record_unchanged_deploy(id, deploy_id, version);
+            });
+        }
         return Ok(Some(plan(
             &changes,
             &by_name,
@@ -486,13 +517,11 @@ async fn attempt(
         Err(DeployRefused::StorageVersionMoved) => Ok(None),
         // Another deploy was recorded first; it may be this one, sent twice.
         Err(DeployRefused::Moved { version }) => {
-            let sent_twice = prepared.deploy_id.as_ref().and_then(|deploy_id| {
-                store.pipelines(|catalog| {
-                    Some((id.clone(), catalog.version_of_deploy(&id, deploy_id)?))
-                })
-            });
-            match (sent_twice, prepared.expected_parent) {
-                (Some((id, made)), _) => Ok(Some(repeated(id, made))),
+            match (
+                sent_twice(session, prepared).await?,
+                prepared.expected_parent,
+            ) {
+                (Some(made), _) => Ok(Some(made)),
                 (None, Some(expected)) => Err(stale_parent(&request, expected, version)),
                 (None, None) => Err(concurrent(&request, version)),
             }
