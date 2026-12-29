@@ -808,26 +808,26 @@ mod tests {
         assert!((0..1_000).any(|_| plant()), "the entry was never stored");
     }
 
-    /// An uncached frame reads its sources: it neither stores its rows nor is served stored ones.
+    /// A frame that refreshes a view reads its sources: it neither stores its rows nor is served stored ones.
     #[cfg(feature = "delta")]
     #[test]
-    fn an_uncached_frame_neither_fills_nor_reads_the_cache() {
+    fn a_refreshing_frame_neither_fills_nor_reads_the_cache() {
         let s = session_as("ana");
         table(&s, "rc_uncached", "(1), (2), (3)");
         let sql = "SELECT a FROM rc_uncached";
         let key = key_of(&s, sql).unwrap();
-        let uncached = || {
+        let refreshing = || {
             block_on(async {
-                let df = s.sql(sql).await.unwrap().uncached();
+                let df = s.sql(sql).await.unwrap().refreshing();
                 df.collect().await.unwrap()
             })
         };
-        assert_eq!(rows(&uncached()), 3);
-        assert!(!cached(&key), "an uncached run stored its rows");
+        assert_eq!(rows(&refreshing()), 3);
+        assert!(!cached(&key), "a refreshing run stored its rows");
         // A planted empty result shows who is served from the cache.
         plant_empty(&key);
         assert_eq!(rows(&run(&s, sql)), 0, "a plain run is served the entry");
-        assert_eq!(rows(&uncached()), 3);
+        assert_eq!(rows(&refreshing()), 3);
     }
 
     #[test]
