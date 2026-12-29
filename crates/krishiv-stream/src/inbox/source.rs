@@ -85,6 +85,10 @@ impl Inbox {
             state,
         };
         let found = source.lanes().await?;
+        // A lane of the manifest whose directory is gone would otherwise never be looked at.
+        if let Some((&lane, &offset)) = starts.iter().find(|&(l, &o)| o > 0 && !found.contains(l)) {
+            return Err(source.paths.data_loss(lane, offset - 1, "is missing"));
+        }
         // The backlog of an earlier run counts against the limit from the start.
         try_join_all(found.iter().map(|l| source.segments(*l))).await?;
         // Nobody writes to a lane without a receiver, so it gets its empty last segment now.

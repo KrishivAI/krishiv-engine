@@ -162,6 +162,23 @@ async fn a_missing_segment_is_data_loss() {
 }
 
 #[tokio::test]
+async fn a_manifest_lane_that_is_gone_is_data_loss() {
+    let mut rig = Rig::new();
+    let opened = rig.open(&offsets(&[(0, 0), (3, 2)])).await;
+    let Err(e) = opened else {
+        panic!("the lane of the manifest is gone");
+    };
+    assert_data_loss(&e, "is missing");
+}
+
+#[tokio::test]
+async fn empty_segments_do_not_fill_the_backlog() {
+    let mut rig = Rig::new();
+    let (source, _alive) = open(&mut rig, &[&[&[]]]).await;
+    assert_eq!(source.state.backlog(), 0);
+}
+
+#[tokio::test]
 async fn a_damaged_segment_is_data_loss() {
     let mut rig = Rig::new();
     let (source, _alive) = open(&mut rig, &[&[&[1]]]).await;

@@ -82,12 +82,14 @@ impl InboxState {
 
     /// The bytes of all segments that wait to be read. Those that were read and are only kept for
     /// an older manifest do not count: they go with the next epoch, and a full backlog that held
-    /// the receivers back would keep that epoch from coming.
+    /// the receivers back would keep that epoch from coming. A segment known to hold no rows does
+    /// not count either: the fence a lane starts with would fill a small limit on its own.
     pub(super) fn backlog(&self) -> u64 {
         let state = self.state();
         let lanes = state.lanes.values();
         let segments = lanes.flat_map(|l| l.segments.range(l.read.max(l.committed)..));
-        segments.map(|(_, s)| s.bytes).sum()
+        let holding = segments.filter(|(_, s)| s.rows != Some(0));
+        holding.map(|(_, s)| s.bytes).sum()
     }
 
     /// Records why a receiver stopped; the first reason stays.
