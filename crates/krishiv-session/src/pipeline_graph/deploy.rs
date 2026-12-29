@@ -181,7 +181,7 @@ impl PipelineStart {
             for member in &plan.members {
                 events(RunEvent {
                     member: Some(member.name.clone()),
-                    message: plan_message(member),
+                    message: plan_message(&plan, member),
                 });
             }
             events(RunEvent {
@@ -195,22 +195,36 @@ impl PipelineStart {
 }
 
 /// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
-/// `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
+/// `kind`, `reads` (full names), `graph_fingerprint` and `compared_version` (both the same on
+/// every member; the version is null on a first deploy), `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
 /// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
 /// carries event text, as Spark Connect does, reads the plan from these.
-fn plan_message(member: &MemberPlan) -> String {
-    let name: Vec<_> = member
-        .name
-        .iter()
-        .map(|part| quote_if_needed(part, NameRule::Spark4))
-        .collect();
+fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
+    let quoted = |name: &[String]| {
+        let parts: Vec<_> = name
+            .iter()
+            .map(|part| quote_if_needed(part, NameRule::Spark4))
+            .collect();
+        parts.join(".")
+    };
+    let kind = match member.kind {
+        MemberKind::MaterializedView => "materialized_view",
+        MemberKind::StreamingTable => "streaming_table",
+        MemberKind::TemporaryView => "temporary_view",
+        MemberKind::Sink => "sink",
+    };
+    let reads: Vec<String> = member.reads.iter().map(|name| quoted(name)).collect();
     let schema = member.schema.clone().map(|schema| {
         let json = DataType::Struct(schema).json();
         // The type writes its own JSON, so the text stands in only if that ever fails to parse.
         serde_json::from_str(&json).unwrap_or(serde_json::Value::String(json))
     });
     let plan = serde_json::json!({
-        "name": name.join("."),
+        "name": quoted(&member.name),
+        "kind": kind,
+        "reads": reads,
+        "graph_fingerprint": deploy.graph_fingerprint,
+        "compared_version": deploy.compared_version,
         "change": member.class.as_str(),
         "decision": member.decision.map(Decision::as_str),
         "effect": member.effect.as_str(),

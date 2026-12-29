@@ -40,8 +40,8 @@ use super::storage::located;
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
-    DatasetName, DeployRequest, FlowSpec, MemberKind, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
+    DatasetName, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey, PipelineRun,
+    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
 };
 use crate::Session;
 
@@ -829,13 +829,7 @@ fn stored_request(deployment: &PipelineDeployment) -> Result<DeployRequest, Kris
 
 /// The parts of a member its analysis and fingerprint read.
 fn member_spec(member: &Member) -> Result<MemberSpec, KrishivError> {
-    let kind = match member.kind {
-        StoredKind::MaterializedView => MemberKind::MaterializedView,
-        StoredKind::StreamingTable => MemberKind::StreamingTable,
-        StoredKind::TemporaryView => MemberKind::TemporaryView,
-        StoredKind::Sink => MemberKind::Sink,
-    };
-    let mut spec = MemberSpec::new(member.ident.clone(), kind);
+    let mut spec = MemberSpec::new(member.ident.clone(), member.kind.into());
     spec.source = member.source.clone().map(Into::into);
     spec.analysis = member.analysis.clone().map(Into::into);
     spec.flows = member

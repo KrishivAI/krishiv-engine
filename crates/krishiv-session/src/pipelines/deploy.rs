@@ -27,7 +27,7 @@ use super::analysis::{
     Graph, GraphFound, MemberError, analyse_graph, case_sensitivity, folded, graph_invalid, hex,
     lower_graph, schema_columns, text_fingerprint,
 };
-use super::assemble::{Analysed, Stamp, deployment, display_name, duplicate_member, plan};
+use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
 use super::record::{
@@ -350,6 +350,13 @@ async fn attempt(
         },
     )?;
     check_force(&request, &changes, &progress)?;
+    let shape = shape(
+        current,
+        &request,
+        &graph,
+        hex(new.graph_fingerprint),
+        existing.as_ref().map(|e| e.row.current_version),
+    );
     let by_name: BTreeMap<&DatasetName, &Analysed> = request
         .graph
         .members
@@ -361,6 +368,7 @@ async fn attempt(
     if request.dry_run || prepared.storage_less() {
         return Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
             &downstream,
             existing_id,
@@ -371,6 +379,7 @@ async fn attempt(
         let version = existing.as_ref().map(|e| e.row.current_version);
         return Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
             &downstream,
             existing_id,
@@ -406,6 +415,7 @@ async fn attempt(
     match store.deploy_pipeline(write) {
         Ok(()) => Ok(Some(plan(
             &changes,
+            &shape,
             &by_name,
             &downstream,
             Some(id),
@@ -415,6 +425,37 @@ async fn attempt(
         Err(DeployRefused::Moved { version }) => Err(concurrent(&request, version)),
         Err(DeployRefused::StorageConflict { .. }) => Err(identity_conflict()),
         Err(DeployRefused::DatasetOwned { member, .. }) => Err(dataset_owned(&member)),
+    }
+}
+
+/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
+/// the current deployment has, which read nothing anymore.
+fn shape(
+    current: Option<&PipelineDeployment>,
+    request: &DeployRequest,
+    graph: &Graph,
+    fingerprint: String,
+    compared_version: Option<u64>,
+) -> Shape {
+    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+        .into_iter()
+        .flat_map(|deployment| &deployment.members)
+        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .collect();
+    for (index, member) in request.graph.members.iter().enumerate() {
+        let reads: BTreeSet<&DatasetName> = graph
+            .definitions
+            .iter()
+            .filter(|definition| definition.member == index)
+            .flat_map(|definition| &definition.reads)
+            .collect();
+        let reads = reads.into_iter().cloned().collect();
+        members.insert(member.name.clone(), (member.kind, reads));
+    }
+    Shape {
+        members,
+        fingerprint,
+        compared_version,
     }
 }
 
