@@ -4,6 +4,7 @@
 use super::column_mapping::{Assigned, write_lineage};
 use super::view_insert::Target;
 use super::*;
+use crate::dead_letters::DeadLetters;
 use krishiv_common::error::LegacyErrorTemp1012;
 #[cfg(feature = "delta")]
 use krishiv_common::error::{
@@ -1746,6 +1747,7 @@ impl Session {
         let mut writer = table_writer(table, df, mode, key)?;
         writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        writer.bad_records = Some(DeadLetters::of(&table.namespace, &table.name));
         writer.table = Some(quoted(&table.namespace, &table.name));
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();

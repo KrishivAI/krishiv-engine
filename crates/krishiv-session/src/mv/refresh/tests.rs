@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Refreshes of one materialized view: full recomputes, and the skip when nothing changed.
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
+use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
+
+use super::*;
+
+/// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
+fn block_on<T>(f: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition {
+    let (current_catalog, current_namespace) = session.state.catalog.position_parts();
+    MvDefinition {
+        query: query.to_owned(),
+        current_catalog,
+        current_namespace,
+        primary_key: Vec::new(),
+        every: None,
+        incremental: incremental.to_owned(),
+    }
+}
+
+fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
+    block_on(async { session.sql(query).await?.collect().await })
+}
+
+fn rows(session: &Session, table: &Path) -> usize {
+    let query = format!("SELECT * FROM delta.`{}`", table.display());
+    sql(session, &query)
+        .unwrap()
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum()
+}
+
+fn name(session: &Session) -> MvName {
+    session.mv_name(&["v".to_owned()])
+}
+
+#[test]
+fn create_and_refresh_full_recompute_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, table) = (dir.path().join("source"), dir.path().join("mv"));
+    let session = Session::new().unwrap();
+    let insert = format!("INSERT INTO delta.`{}` VALUES (1)", source.display());
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE delta.`{}` (a INT) USING delta",
+            source.display()
+        ),
+    )
+    .unwrap();
+    sql(&session, &insert).unwrap();
+    let query = format!("SELECT a, 'x' AS b FROM delta.`{}`", source.display());
+    let definition = definition(&session, &query, "auto");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition.clone(), &table))
+        .unwrap();
+    assert_eq!(rows(&session, &table), 1);
+
+    sql(&session, &insert).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW V FULL").unwrap();
+    assert_eq!(rows(&session, &table), 2);
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(rows(&session, &table), 2);
+
+    let history = session
+        .runtime()
+        .mvs
+        .store
+        .history(&name(&session))
+        .unwrap();
+    assert_eq!(history.len(), 3);
+    let mut reasons: Vec<_> = history.iter().map(|r| r.reasons.join(",")).collect();
+    reasons.sort();
+    assert_eq!(reasons, ["", "initial_refresh", "no_source_change"]);
+    let state = session.runtime().mvs.store.get(&name(&session)).unwrap();
+    assert_eq!(state.unwrap().entry.state.epoch, 2);
+
+    let taken = block_on(session.create_materialized_view(&["v".to_owned()], definition, &table));
+    assert_eq!(
+        taken.unwrap_err().error_class().name(),
+        "TABLE_OR_VIEW_ALREADY_EXISTS"
+    );
+}
+
+/// A view over a one-row Delta table at `dir/source`, stored at `dir/mv`.
+fn view_over_source(dir: &Path, session: &Session, select: &str) -> String {
+    let source = format!("delta.`{}`", dir.join("source").display());
+    sql(
+        session,
+        &format!("CREATE TABLE {source} (a INT) USING delta"),
+    )
+    .unwrap();
+    sql(session, &format!("INSERT INTO {source} VALUES (1)")).unwrap();
+    let definition = definition(session, &format!("SELECT {select} FROM {source}"), "auto");
+    let table = dir.join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    source
+}
+
+/// Runs a plain refresh and returns the reasons it recorded.
+fn refresh_reasons(session: &Session) -> Vec<String> {
+    sql(session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    let store = &session.runtime().mvs.store;
+    let history = store.history(&name(session)).unwrap();
+    history.last().unwrap().reasons.clone()
+}
+
+/// The view's stored state, and the newest refresh record of view `v`.
+fn times(session: &Session) -> (MvState, RefreshRecord) {
+    let store = &session.runtime().mvs.store;
+    let state = store.get(&name(session)).unwrap().unwrap().entry.state;
+    let last = store.history(&name(session)).unwrap().pop();
+    (state, last.unwrap())
+}
+
+fn edit_state(session: &Session, edit: impl FnOnce(&mut MvState)) {
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(session)).unwrap().unwrap();
+    edit(&mut stored.entry.state);
+    store
+        .replace(stored.entry, stored.revision)
+        .unwrap()
+        .unwrap();
+}
+
+/// Gives commit `version` of the Delta table at `table` the time `at_us`: a commit's time is its
+/// file's modification time.
+fn set_commit_time(table: &Path, version: u64, at_us: u64) {
+    let file = table.join(format!("_delta_log/{version:020}.json"));
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_micros(at_us);
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// No assertion compares two readings of the clock: the exact times of a refresh are tested with
+/// a given clock in `data_time.rs`.
+#[test]
+fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
+    const FIRST: u64 = 1_700_000_000_000_000;
+    const SECOND: u64 = FIRST + 5_000;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    let source = format!("delta.`{}`", root.display());
+    // Another session writes the source, so the view's session first sees each commit with the
+    // time set here.
+    let writer = Session::new().unwrap();
+    let create = format!("CREATE TABLE {source} (a INT) USING delta");
+    sql(&writer, &create).unwrap();
+    sql(&writer, &format!("INSERT INTO {source} VALUES (1)")).unwrap();
+    set_commit_time(&root, 1, FIRST);
+
+    let session = Session::new().unwrap();
+    let definition = definition(&session, &format!("SELECT a FROM {source}"), "auto");
+    let table = dir.path().join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    let (first, record) = times(&session);
+    assert!(first.data_time_us.is_some());
+    assert_eq!(record.data_time_before_us, None);
+    assert_eq!(record.data_time_after_us, first.data_time_us);
+    assert_eq!(first.source_commit_time_us, i64::try_from(FIRST).ok());
+
+    // A stored time older than any clock.
+    edit_state(&session, |state| state.data_time_us = Some(1));
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    let (second, record) = times(&session);
+    assert!(second.data_time_us > Some(1));
+    assert_eq!(second.source_commit_time_us, first.source_commit_time_us);
+    assert_eq!(record.data_time_before_us, Some(1));
+    assert_eq!(record.data_time_after_us, second.data_time_us);
+
+    edit_state(&session, |state| state.data_time_us = Some(1));
+    sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    set_commit_time(&root, 2, SECOND);
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    let (third, _) = times(&session);
+    assert!(third.data_time_us > Some(1));
+    assert_eq!(third.source_commit_time_us, i64::try_from(SECOND).ok());
+}
+
+#[test]
+fn a_view_over_a_view_is_as_old_as_that_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let upstream = times(&session).0.data_time_us;
+    assert!(upstream.is_some());
+    let query = format!(
+        "SELECT v.a FROM delta.`{}` v JOIN {source} s ON v.a = s.a",
+        dir.path().join("mv").display()
+    );
+    let create = |view: &str| {
+        let parts = [view.to_owned()];
+        let definition = definition(&session, &query, "auto");
+        let table = dir.path().join(view);
+        block_on(session.create_materialized_view(&parts, definition, &table)).unwrap();
+        let store = &session.runtime().mvs.store;
+        let stored = store.get(&session.mv_name(&parts)).unwrap().unwrap();
+        stored.entry.state.data_time_us
+    };
+    assert_eq!(create("w"), upstream);
+    edit_state(&session, |state| state.data_time_us = None);
+    assert_eq!(create("x"), None);
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_data_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(
+        dir.path(),
+        &session,
+        "IF(a < 5, a, raise_error('too big')) AS a",
+    );
+    let before = times(&session).0;
+    sql(&session, &format!("INSERT INTO {source} VALUES (7)")).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    let (after, record) = times(&session);
+    assert_eq!(after, before);
+    assert!(matches!(record.outcome, RefreshOutcome::Failed { .. }));
+    assert_eq!(record.data_time_before_us, before.data_time_us);
+    assert_eq!(record.data_time_after_us, before.data_time_us);
+}
+
+#[test]
+fn a_clock_set_back_does_not_move_the_data_time_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let ahead = Some(i64::MAX);
+    edit_state(&session, |state| state.data_time_us = ahead);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    assert_eq!(times(&session).0.data_time_us, ahead);
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(times(&session).0.data_time_us, ahead);
+}
+
+#[test]
+fn a_refresh_runs_again_when_a_source_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(rows(&session, &dir.path().join("mv")), 2);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn a_refresh_runs_again_when_the_view_table_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    let table = dir.path().join("mv");
+    let write = format!("INSERT INTO delta.`{}` VALUES (9)", table.display());
+    sql(&session, &write).unwrap();
+    assert_eq!(
+        refresh_reasons(&session),
+        ["incremental_unavailable", "mv_table_modified_externally"]
+    );
+    assert_eq!(rows(&session, &table), 1);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn a_refresh_runs_again_when_its_commit_did_not_reach_the_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(&session)).unwrap().unwrap();
+    stored.entry.state.epoch -= 1;
+    store.replace(stored.entry, stored.revision).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn a_time_dependent_view_is_never_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a, current_timestamp() AS at");
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+}
+
+#[test]
+fn a_sourceless_view_is_skipped_only_after_its_first_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "auto");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, dir.path())).unwrap();
+    assert_eq!(rows(&session, dir.path()), 1);
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+#[test]
+fn an_always_incremental_view_refuses_a_plain_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "always");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, dir.path())).unwrap();
+    let error = sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_MV_NOT_INCREMENTALIZABLE"
+    );
+    let before = commits(dir.path());
+    let (old, record) = times(&session);
+    assert!(matches!(record.outcome, RefreshOutcome::Failed { .. }));
+    sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
+    assert!(commits(dir.path()) > before, "FULL commits the view's rows");
+    let (new, record) = times(&session);
+    assert_eq!(new.epoch, old.epoch + 1);
+    assert!(new.table_version > old.table_version);
+    assert_eq!(
+        record.outcome,
+        RefreshOutcome::Committed {
+            table_version: new.table_version.unwrap(),
+            rows: 1
+        }
+    );
+    assert_eq!(rows(&session, dir.path()), 1);
+}
+
+/// How many versions the Delta log of the table at `path` holds.
+fn commits(path: &Path) -> usize {
+    std::fs::read_dir(path.join("_delta_log")).map_or(0, |entries| {
+        entries
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count()
+    })
+}
+
+#[test]
+fn another_principals_view_reads_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "auto");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, dir.path())).unwrap();
+    let eve = Principal::new("eve", PrincipalKind::User);
+    let other = session.new_session_as(eve, Arc::new(AllowAll));
+    let hidden = sql(&other, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    let missing = sql(&other, "REFRESH MATERIALIZED VIEW nothing").unwrap_err();
+    assert_eq!(hidden.message(), missing.message());
+}
+
+#[test]
+fn a_refresh_after_a_source_overwrite_holds_only_the_new_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let view = view_table(dir.path());
+    let values = || ints(&session, &format!("SELECT a FROM {view} ORDER BY a"));
+    assert_eq!(values(), [1]);
+
+    // The overwrite replaces the row and keeps the row count: nothing to undo the old row with.
+    sql(&session, &format!("INSERT OVERWRITE {source} VALUES (7)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(values(), [7]);
+}
+
+/// The view's table as [`view_over_source`] stores it.
+fn view_table(dir: &Path) -> String {
+    format!("delta.`{}`", dir.join("mv").display())
+}
+
+/// The first column of `query`'s rows.
+fn ints(session: &Session, query: &str) -> Vec<i32> {
+    sql(session, query)
+        .unwrap()
+        .iter()
+        .flat_map(|batch| {
+            let column = batch.column(0).as_primitive::<Int32Type>();
+            column.values().to_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn a_refresh_reads_the_source_and_not_a_cached_relation() {
+    // A refresh drops cached file reads, so each kind starts from its own
+    // stale cache.
+    for refresh in ["", " FULL"] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        let source = view_over_source(dir.path(), &session, "a");
+        let read = format!("SELECT a FROM {source}");
+        let _cached = block_on(session.sql(&read)).unwrap().cache();
+        assert_eq!(ints(&session, &read), [1]);
+
+        // Another session's write leaves this session's cached rows as they were.
+        let writer = Session::new().unwrap();
+        sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+        assert_eq!(ints(&session, &read), [1], "the cached relation is stale");
+
+        sql(&session, &format!("REFRESH MATERIALIZED VIEW v{refresh}")).unwrap();
+        let stored = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
+        assert_eq!(ints(&writer, &stored), [1, 2], "refresh{refresh}");
+    }
+}
+
+#[test]
+fn a_refresh_drops_cached_reads_of_the_view_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let read = format!("SELECT a FROM {} ORDER BY a", view_table(dir.path()));
+    let _cached = block_on(session.sql(&read)).unwrap().cache();
+    assert_eq!(ints(&session, &read), [1]);
+
+    let writer = Session::new().unwrap();
+    sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(ints(&session, &read), [1, 2]);
+}
+
+/// The local directory the stored view `v` names as its table.
+#[cfg(unix)]
+fn stored_location(session: &Session) -> std::path::PathBuf {
+    let stored = session.runtime().mvs.store.get(&name(session)).unwrap();
+    let MvStorage::Lake { location, .. } = stored.unwrap().entry.storage;
+    url::Url::parse(&location).unwrap().to_file_path().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_writes_the_directory_the_create_was_allowed() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (allowed, other, link) = (root.join("allowed"), root.join("other"), root.join("link"));
+    std::fs::create_dir(&allowed).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&allowed, &link).unwrap();
+    let session = Session::new().unwrap();
+    let definition = definition(&session, "SELECT 1 AS a", "auto");
+    let table = link.join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    assert_eq!(stored_location(&session), allowed.join("mv"));
+
+    let before = commits(&allowed.join("mv"));
+    std::fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
+    assert!(commits(&allowed.join("mv")) > before);
+    assert!(!other.join("mv").exists(), "the link was followed again");
+}
+
+#[test]
+fn a_first_refresh_is_retried_over_the_table_it_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    // As if the first refresh stopped between creating the table and recording its id.
+    let store = &session.runtime().mvs.store;
+    let mut stored = store.get(&name(&session)).unwrap().unwrap();
+    stored.entry.table_id = None;
+    stored.entry.state = MvState::default();
+    let mut other = stored.entry.clone();
+    let revision = store.replace(stored.entry, stored.revision).unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(rows(&session, &dir.path().join("mv")), 1);
+    assert!(revision.is_some());
+
+    // Another view does not take that table over.
+    let stored = store.get(&name(&session)).unwrap().unwrap();
+    other.id = crate::session::job_uuid();
+    store.replace(other, stored.revision).unwrap().unwrap();
+    sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+}
+
+#[test]
+fn a_result_row_limit_does_not_cap_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(
+        &path,
+        r#"{"rootGroups": [{"name": "root", "hardConcurrencyLimit": 8, "maxQueued": 8,
+            "perQueryResultRowsLimit": 1}], "defaultGroup": "root"}"#,
+    )
+    .unwrap();
+    let runtime = crate::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_string_lossy().into_owned(),
+        )
+        .build()
+        .unwrap();
+    let session = Session::builder().runtime(runtime).build().unwrap();
+    let query = "SELECT * FROM VALUES (1), (2), (3) AS t(a)";
+    sql(&session, query).unwrap_err();
+    let definition = definition(&session, query, "auto");
+    let table = dir.path().join("mv");
+    block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+    assert_eq!(rows(&Session::new().unwrap(), &table), 3);
+}
+
+#[test]
+fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {
+    let session = Session::new().unwrap();
+    let pool = |limit| -> Arc<dyn MemoryPool> {
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            resident_guard: false,
+            ..krishiv_memory::MemoryConfig::default()
+        })
+    };
+    let frame = || block_on(session.sql("SELECT id FROM range(10000)")).unwrap();
+    let roomy = pool(64 << 20);
+    let (_, rows, reservation) = block_on(mv_rows(frame(), &roomy)).unwrap();
+    let held: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+    assert!(roomy.reserved() >= held, "the rows are charged");
+    drop(reservation);
+    assert_eq!(roomy.reserved(), 0);
+
+    let tiny = pool(1 << 10);
+    assert!(block_on(mv_rows(frame(), &tiny)).is_err());
+    assert_eq!(
+        tiny.reserved(),
+        0,
+        "a refused refresh gives its memory back"
+    );
+}

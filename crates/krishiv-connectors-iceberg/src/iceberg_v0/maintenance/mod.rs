@@ -3,7 +3,8 @@
 //! PR-36e): [`procedure`] gives the `system` procedures of this build, with Iceberg's
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
 //! `rewrite_manifests` (`rewrite_manifests.rs`) and `rewrite_position_delete_files`
-//! (`rewrite_deletes.rs`) run here, `rewrite_data_files` and
+//! (`rewrite_deletes.rs`) run here, as does `convert_equality_deletes` (`convert_deletes.rs`,
+//! Krishiv's own: Iceberg's Spark procedures have none); `rewrite_data_files` and
 //! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
 //! a name outside this build is refused.
@@ -26,6 +27,7 @@ use super::table::IcebergTable;
 use super::validate::DEFAULT_MAX_INTERVENING;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 
+pub(crate) mod convert_deletes;
 pub(crate) mod curve;
 pub(crate) mod expire;
 pub(crate) mod orphans;
@@ -104,6 +106,9 @@ const REWRITE_POSITION_DELETE_FILES: &[ProcedureParameter] = &[
     opt("options", T::StringMap),
     opt("where", T::String),
 ];
+/// Krishiv's own procedure; it takes no `where`.
+const CONVERT_EQUALITY_DELETES: &[ProcedureParameter] =
+    &[req("table", T::String), opt("options", T::StringMap)];
 const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
     opt("strategy", T::String),
@@ -196,11 +201,12 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 12] = [
+const NAMES: [&str; 13] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
     "rewrite_position_delete_files",
+    "convert_equality_deletes",
     "remove_orphan_files",
     "compute_table_stats",
     "fast_forward",
@@ -275,6 +281,7 @@ impl Procedure for Maintenance {
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
             "rewrite_position_delete_files" => REWRITE_POSITION_DELETE_FILES,
+            "convert_equality_deletes" => CONVERT_EQUALITY_DELETES,
             "compute_table_stats" => COMPUTE_TABLE_STATS,
             "fast_forward" => FAST_FORWARD,
             "set_current_snapshot" => SET_CURRENT_SNAPSHOT,
@@ -336,6 +343,7 @@ impl Procedure for Maintenance {
                         .await
                 }
                 "rewrite_position_delete_files" => self.rewrite_deletes(table, &args, ctx).await,
+                "convert_equality_deletes" => self.convert_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
@@ -610,6 +618,40 @@ impl Maintenance {
         rewrite_deletes_row(&done)
     }
 
+    /// `convert_equality_deletes`: one row, the delete files removed and added and the rows deleted.
+    async fn convert_deletes(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        ctx: &ProcedureContext,
+    ) -> Result<RecordBatch, KrishivError> {
+        let options = match args.get(1) {
+            Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
+        let target = WriteTarget {
+            committer,
+            base: t.table.metadata().clone(),
+            registered: t.registered.clone(),
+            file_io,
+            max_metadata_bytes: t.max_metadata_bytes(),
+            max_open_files: DEFAULT_MAX_OPEN_FILES,
+            statistics: false,
+            max_intervening: DEFAULT_MAX_INTERVENING,
+        };
+        let done = convert_deletes::convert_equality_deletes(
+            &target,
+            &t,
+            clock.as_ref(),
+            &options,
+            ctx.memory.as_ref(),
+        )
+        .await?;
+        convert_deletes_row(&done)
+    }
+
     /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
     async fn orphans(
         &self,
@@ -807,6 +849,34 @@ fn rewrite_deletes_row(
     )
 }
 
+/// The result row of `convert_equality_deletes` (no column is null).
+fn convert_deletes_row(done: &convert_deletes::Converted) -> Result<RecordBatch, KrishivError> {
+    let rows = i64::try_from(done.rows).map_err(|_| krishiv_common::error::InternalError {
+        message: format!("convert_equality_deletes deleted {} rows", done.rows),
+    })?;
+    batch(
+        "convert_equality_deletes",
+        vec![
+            Field::new(
+                "converted_equality_delete_files_count",
+                DataType::Int32,
+                false,
+            ),
+            Field::new("added_deletion_vectors_count", DataType::Int32, false),
+            Field::new("replaced_delete_files_count", DataType::Int32, false),
+            Field::new("deleted_rows_count", DataType::Int64, false),
+            Field::new("failed_batches_count", DataType::Int32, false),
+        ],
+        vec![
+            int(done.equality_files)?,
+            int(done.added_dvs)?,
+            int(done.replaced_files)?,
+            Arc::new(Int64Array::from(vec![rows])),
+            int(done.failed_batches)?,
+        ],
+    )
+}
+
 /// The result row of `rewrite_manifests` (Java's two `int` columns, not null).
 fn rewrite_manifests_row(
     done: rewrite_manifests::ManifestsRewritten,
@@ -846,6 +916,7 @@ mod order_tests {
         for signature in [
             REWRITE_MANIFESTS,
             REWRITE_POSITION_DELETE_FILES,
+            CONVERT_EQUALITY_DELETES,
             FAST_FORWARD,
             SET_CURRENT_SNAPSHOT,
             ROLLBACK_TO_SNAPSHOT,
