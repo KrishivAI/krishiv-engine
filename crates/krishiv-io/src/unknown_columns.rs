@@ -124,8 +124,8 @@ impl Rule<'_> {
                 return file.iter().find_map(|f| self.field(known, f, None));
             }
             (
-                DataType::List(k) | DataType::LargeList(k),
-                DataType::List(f) | DataType::LargeList(f),
+                DataType::List(k) | DataType::LargeList(k) | DataType::FixedSizeList(k, _),
+                DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _),
             ) => ("element", self.nested(k, f)?),
             // As for JSON, a map's keys are data and never gain fields.
             (DataType::Map(k, _), DataType::Map(f, _)) => match (k.data_type(), f.data_type()) {

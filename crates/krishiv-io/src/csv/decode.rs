@@ -20,7 +20,7 @@ use super::tokenizer::{Token, TokenizeError, Tokenizer};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
-use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_input};
 
@@ -202,12 +202,7 @@ impl CsvDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
-        let case_sensitive = matches!(
-            req.mapping,
-            FieldMapping::ByName {
-                case_sensitive: true
-            }
-        );
+        let case_sensitive = req.names_case_sensitive();
         let first = FirstRecord::new(o, &opts, req, case_sensitive);
         let count_prefix = req.metadata_cols.row_index;
         let read_prefix = count_prefix || (opts.header && first.by_name);

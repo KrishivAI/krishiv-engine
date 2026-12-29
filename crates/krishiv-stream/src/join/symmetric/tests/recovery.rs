@@ -227,3 +227,40 @@ async fn an_hour_of_rows_leaves_the_state_level() {
     let (min, max) = (*min.expect("a size"), *max.expect("a size"));
     assert!(min > 0 && max * 10 <= min * 11, "{min} to {max} rows");
 }
+
+/// Four tasks become three, then one: a new task reads the snapshots of every old task whose key groups it takes.
+#[tokio::test]
+async fn fewer_tasks_take_over_the_state_of_more() {
+    let backend = Arc::new(MemoryBackend::new());
+    let mut tasks = Vec::new();
+    for groups in parts(4) {
+        tasks.push((
+            groups.clone(),
+            task_over(interval(&backend), groups, 0).await,
+        ));
+    }
+    let keys = |base| (0..40).map(|k| row(k, 5, base + k)).collect::<Vec<Row>>();
+    for (_, run) in &mut tasks {
+        run.begin(NO_WATERMARK).await;
+    }
+    assert!(push_routed(&mut tasks, Left, &keys(0)).await.is_empty());
+    let mut matched = 1000;
+    for (new, epoch) in [(3, 1), (1, 2)] {
+        let mut restore = Vec::new();
+        for (_, run) in &mut tasks {
+            restore.extend(run.checkpoint().await);
+        }
+        tasks.clear();
+        for groups in parts(new) {
+            let mut spec = interval(&backend);
+            spec.restore.clone_from(&restore);
+            let mut run = task_over(spec, groups.clone(), epoch).await;
+            run.begin(NO_WATERMARK).await;
+            tasks.push((groups, run));
+        }
+        let got = push_routed(&mut tasks, Right, &keys(matched)).await;
+        let expected: Vec<_> = (0..40).map(|k| (k, matched + k)).collect();
+        assert_eq!(got, expected, "{new} tasks");
+        matched += 1000;
+    }
+}

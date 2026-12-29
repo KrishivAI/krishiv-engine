@@ -329,10 +329,20 @@ impl SymmetricJoin {
             operator: self.spec.operator,
             name: name.into(),
         };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
+        // After a change of task count the groups can lie in several old tasks' snapshots; the backend checks that
+        // these cover them.
+        let from: Vec<StateSnapshot> = self
+            .spec
+            .restore
+            .iter()
+            .filter(|s| {
+                s.namespace == namespace
+                    && s.groups.start < groups.end
+                    && s.groups.end > groups.start
+            })
+            .cloned()
+            .collect();
+        if from.is_empty() && !self.spec.restore.is_empty() {
             return Err(internal(format!(
                 "no snapshot of the join state `{name}` covers key groups {}..{}",
                 groups.start, groups.end
@@ -340,12 +350,7 @@ impl SymmetricJoin {
         }
         self.spec
             .backend
-            .open(
-                &namespace,
-                ctx.generation,
-                groups.clone(),
-                from.map_or(&[], std::slice::from_ref),
-            )
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await
     }
 

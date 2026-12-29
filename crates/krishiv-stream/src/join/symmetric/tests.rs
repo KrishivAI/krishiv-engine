@@ -459,6 +459,29 @@ async fn late_null_and_filtered_rows_neither_join_nor_stay() {
     assert_eq!(run.counted(Right), (0, 2, 2));
 }
 
+/// As in Spark, a row that is dropped for its time is never given to the side's own predicate.
+#[tokio::test]
+async fn a_dropped_row_does_not_reach_the_side_predicate() {
+    let mut spec = interval(&Arc::new(MemoryBackend::new()));
+    spec.right.predicate = Some(Arc::new(FnPredicate(|b: &RecordBatch| {
+        let ids = b.column(2).as_primitive::<Int64Type>();
+        // Fails on a late row or one without a time.
+        assert!(ids.values().iter().all(|&id| id < 90), "{ids:?}");
+        Ok(BooleanArray::from_unary(ids, |id| id != 23))
+    })));
+    let mut run = Run::new(spec).await;
+    run.begin(5).await;
+    run.push(Left, &batch(&[row(1, 6, 10)])).await;
+    let right = batch(&[
+        row(1, 3, 90),
+        (Some(1), None, 91),
+        row(1, 7, 23),
+        row(1, 7, 24),
+    ]);
+    assert_eq!(run.push(Right, &right).await, [(10, 24)]);
+    assert_eq!(run.stored(Right).await, 1);
+}
+
 #[tokio::test]
 async fn null_safe_keys_meet_and_kept_null_times_stay() {
     let mut spec = interval(&Arc::new(MemoryBackend::new()));

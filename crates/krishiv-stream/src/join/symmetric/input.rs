@@ -7,6 +7,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch};
 use arrow_schema::SchemaRef;
+use arrow_select::filter::filter_record_batch;
 use arrow_select::nullif::nullif;
 use krishiv_exec::rows::norm_key::{NormKeyEncoder, is_null_value};
 use krishiv_exec::{Predicate, Result};
@@ -147,11 +148,30 @@ impl JoinSideSpec {
             .time
             .map(|time| Ok::<_, krishiv_common::error::KrishivError>((time, times(batch, time)?)))
             .transpose()?;
-        let selected = self
+        // A row that is dropped for its time never reaches the predicate, which could fail on it.
+        let kept = self
             .predicate
             .as_ref()
-            .map(|p| p.evaluate(batch))
-            .transpose()?;
+            .zip(times.as_ref())
+            .map(|(_, (time, values))| {
+                let keep = |v: &Option<i64>| {
+                    Some(match *v {
+                        Some(event) => !(time.late && event <= late_us),
+                        None => time.null != NullTime::Drop,
+                    })
+                };
+                values.iter().map(keep).collect::<BooleanArray>()
+            });
+        let selected = match (&self.predicate, &kept) {
+            (None, _) => None,
+            (Some(p), Some(kept)) if kept.false_count() > 0 => {
+                let rows = filter_record_batch(batch, kept).map_err(|e| internal(e.to_string()))?;
+                Some(p.evaluate(&rows)?)
+            }
+            (Some(p), _) => Some(p.evaluate(batch)?),
+        };
+        // The position of a row among those the predicate saw.
+        let mut at = 0;
         let keys: Vec<ArrayRef> = self
             .keys
             .iter()
@@ -177,9 +197,11 @@ impl JoinSideSpec {
                     None => NULL_TIME,
                 },
             };
+            let seen = at;
+            at += 1;
             if selected
                 .as_ref()
-                .is_some_and(|s| s.is_null(row) || !s.value(row))
+                .is_some_and(|s| s.is_null(seen) || !s.value(seen))
             {
                 if preserved {
                     rejected.push(number);

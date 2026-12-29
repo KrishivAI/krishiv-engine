@@ -173,3 +173,15 @@ fn delta_column_mapping_reads_physical_names_and_ids() {
     assert_eq!(found(&req, vec![id(int("col-1"), 7)]), None);
     assert_eq!(found(&req, vec![id(int("a"), 8)]).as_deref(), Some("a"));
 }
+
+#[test]
+fn a_new_field_in_a_fixed_size_list_element_is_found() {
+    let item = |fields| Arc::new(record("element", fields));
+    let fixed = |fields| f("l", DataType::FixedSizeList(item(fields), 2));
+    let t = table(vec![list("l", record("element", vec![int("x")]))]);
+    let file = vec![fixed(vec![int("x"), int("y")])];
+    assert_eq!(found(&t, file).as_deref(), Some("l.element.y"));
+    let t = table(vec![fixed(vec![int("x")])]);
+    let file = vec![fixed(vec![int("x"), int("y")])];
+    assert_eq!(found(&t, file).as_deref(), Some("l.element.y"));
+}

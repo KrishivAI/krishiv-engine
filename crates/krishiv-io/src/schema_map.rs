@@ -286,6 +286,7 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            name_case: Some(req.names_case_sensitive()),
             // In the file's names; a column the file lacks (or that does not
             // resolve) is read as NULL by the mapper, so it has nothing to
             // extract.

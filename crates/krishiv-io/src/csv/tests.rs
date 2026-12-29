@@ -19,6 +19,9 @@ use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_kernels::text::{java_double_string, java_float_string32};
+use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
+use object_store::path::Path;
+use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory};
 use serde_json::Value;
 
 use super::CsvFormat;
@@ -29,6 +32,7 @@ use crate::format::{Decoder, Encoder, FileFormat, FileMetadata, Step};
 use crate::io::{ByteRange, FileRef, IoConfig, IoScheduler, StoreId};
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::scan::{ScanOptions, ScanStream};
 use crate::text::{Datetimes, TextMetadata};
 
 const GOLDEN: &str = include_str!("../../../../tests/fixtures/spark-4.2.0/csv.json");
@@ -290,6 +294,47 @@ pub(super) fn read(
     req: &ScanRequest,
 ) -> Result<Vec<RecordBatch>, KrishivError> {
     read_split(bytes, o, req, ByteRange::whole(bytes.len() as u64))
+}
+
+/// What a [`ScanStream`](crate::ScanStream) reads of `bytes`: the decoder
+/// behind the file request the schema mapper makes of `req`.
+pub(super) async fn streamed(
+    bytes: &[u8],
+    o: &FormatOptions,
+    req: &ScanRequest,
+) -> Vec<RecordBatch> {
+    let store = Arc::new(InMemory::new());
+    let sched = IoScheduler::new(IoConfig::default());
+    let id = StoreId::new("memory://csv-stream");
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
+    let path = Path::from("t.csv");
+    store
+        .put(&path, Bytes::copy_from_slice(bytes).into())
+        .await
+        .expect("put");
+    let file = FileRef::from_meta(id, &store.head(&path).await.expect("head"));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+        limit: Some(64 << 20),
+        ..MemoryConfig::default()
+    });
+    let consumer = pool.register("FileScan", None);
+    let mut stream = ScanStream::open(
+        &sched.context(),
+        &CsvFormat,
+        file.clone(),
+        ByteRange::whole(file.size),
+        req,
+        o,
+        Reservation::new(pool, consumer),
+        ScanOptions::default(),
+    )
+    .await
+    .expect("open");
+    let mut out = Vec::new();
+    while let Some(batch) = stream.next_batch().await.expect("batch") {
+        out.push(batch);
+    }
+    out
 }
 
 pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
