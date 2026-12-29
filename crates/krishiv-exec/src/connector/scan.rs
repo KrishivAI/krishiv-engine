@@ -585,17 +585,21 @@ impl Source for ConnectorSource {
                     let Some(partition) = plan.partitions.get(i) else {
                         return Ok(None);
                     };
-                    if i >= SPLIT_SPAN {
+                    // The partition's position in the whole scan, which numbers its rows: a task
+                    // holding a part of the scan starts at that part's first partition.
+                    let at =
+                        i.saturating_add(self.given.as_deref().map_or(0, ConnectorSplits::first));
+                    if at >= SPLIT_SPAN {
                         return Err(self.shared.error(&ConnectorError::io(format!(
                             "the scan has more than {SPLIT_SPAN} partitions, the most a plan's split ids number"
                         ))));
                     }
-                    l.split = u32::try_from(i)
+                    l.split = u32::try_from(at)
                         .ok()
-                        .and_then(|i| l.base.checked_add(i))
+                        .and_then(|at| l.base.checked_add(at))
                         .ok_or_else(|| {
                             internal(format!(
-                                "connector partition {i} has no split id past base {}",
+                                "connector partition {at} has no split id past base {}",
                                 l.base
                             ))
                         })?;
