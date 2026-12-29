@@ -85,6 +85,7 @@ impl Session {
             }
         }
         let handed = handed_options(connector.as_ref(), &options);
+        let paths_given = paths.clone();
         let (request_options, paths) = open_arguments(format, &handed, paths)?;
         let table = connector
             .open(&OpenRequest::analyze(request_options, paths, None))
@@ -97,6 +98,9 @@ impl Session {
         // The target is keyed by a write id no read can carry, so a read of the same format and
         // options (a different path) never finds this table.
         let mut target_options = options;
+        // A worker opens the target from these options alone.
+        let path = path_option(&paths_given);
+        target_options.extend(mark_sensitive(connector.as_ref(), &path));
         target_options.insert(
             WRITE_TARGET_KEY.to_owned(),
             OptionValue::Plain(crate::session::job_uuid()),
@@ -141,5 +145,32 @@ impl Session {
             Ok::<(), KrishivError>(())
         }
         .await
+    }
+}
+
+/// The paths of `save` as an option of the write's target, under the names a read's paths have.
+fn path_option(paths: &[String]) -> BTreeMap<String, OptionValue> {
+    let (key, value) = match paths {
+        [] => return BTreeMap::new(),
+        [path] => ("path", path.clone()),
+        many => ("paths", serde_json::Value::from(many).to_string()),
+    };
+    BTreeMap::from([(key.to_owned(), OptionValue::from_user(key, &value))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{open_arguments, path_option};
+
+    #[test]
+    fn the_targets_options_give_a_worker_the_paths_of_save() {
+        for paths in [
+            vec![],
+            vec!["a".to_owned()],
+            vec!["a".to_owned(), "b".to_owned()],
+        ] {
+            let (_, opened) = open_arguments("sink", &path_option(&paths), Vec::new()).unwrap();
+            assert_eq!(opened, paths);
+        }
     }
 }

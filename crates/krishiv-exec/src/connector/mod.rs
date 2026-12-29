@@ -245,9 +245,12 @@ pub fn open_arguments(
     mut paths: Vec<String>,
 ) -> Result<(Options, Vec<String>), KrishivError> {
     let is_path = |key: &str| key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("paths");
+    // The engine's own keys are not the connector's options.
+    let mut options = options.clone();
+    options.retain(|key, _| !key.to_ascii_lowercase().starts_with("krishiv.internal."));
     let mut rest = options.clone();
     rest.retain(|key, _| !is_path(key));
-    let all = sdk_options(connector, options)?;
+    let all = sdk_options(connector, &options)?;
     let named = usize::from(!paths.is_empty())
         + ["path", "paths"]
             .iter()

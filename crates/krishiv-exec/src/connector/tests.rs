@@ -568,3 +568,11 @@ fn listed_paths_and_unmarked_credentials_never_reach_an_error() {
         }
     }
 }
+
+#[test]
+fn the_engines_own_keys_do_not_reach_the_connector() {
+    let options = opts(&[("krishiv.internal.write-target", "id"), ("rows", "3")]);
+    let (handed, _) = super::open_arguments("range", &options, Vec::new()).unwrap();
+    assert!(handed.get("krishiv.internal.write-target").is_none());
+    assert!(handed.get("rows").is_some());
+}
