@@ -1605,7 +1605,7 @@ async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
         ),
         (
             "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0003",
-            "CREATE TEMPORARY VIEW ot1_v AS SELECT 1 AS a",
+            "CREATE TEMPORARY VIEW recorded_v AS SELECT 1 AS a",
             true,
         ),
     ];
