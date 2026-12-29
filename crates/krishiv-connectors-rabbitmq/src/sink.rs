@@ -345,9 +345,6 @@ impl Headers {
 }
 
 fn column<'a>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a ArrayRef>> {
-    if let Some(column) = batch.column_by_name(name) {
-        return Ok(Some(column));
-    }
     let schema = batch.schema_ref();
     let mut found = schema
         .fields()

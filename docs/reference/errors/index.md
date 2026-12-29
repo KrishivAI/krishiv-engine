@@ -1879,6 +1879,7 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_MQTT_CLIENT_ERROR`](krishiv.md#krishiv_mqtt_client_error) | `08000` |
 | [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
@@ -1900,6 +1901,7 @@ Krishiv raises.
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_TABLE_STOPPED`](krishiv.md#krishiv_postgres_cdc_table_stopped) | `55000` |
 | [`KRISHIV_PREPARED_COMMIT_CORRUPT`](krishiv.md#krishiv_prepared_commit_corrupt) | `58030` |
+| [`KRISHIV_PUBSUB_CLIENT_ERROR`](krishiv.md#krishiv_pubsub_client_error) | `08000` |
 | [`KRISHIV_PULSAR_CLIENT_ERROR`](krishiv.md#krishiv_pulsar_client_error) | `08000` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |

@@ -756,6 +756,14 @@ SQLSTATE `54000`.
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
+## KRISHIV_MQTT_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_MV_CATALOG_UNREADABLE
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -922,6 +930,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
+## KRISHIV_PUBSUB_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_PULSAR_CLIENT_ERROR
