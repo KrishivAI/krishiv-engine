@@ -1062,6 +1062,19 @@ async fn the_same_deploy_id_returns_the_version_it_made() {
 }
 
 #[tokio::test]
+async fn an_unchanged_deploy_registers_a_new_display_name() {
+    let f = Fixture::new().await;
+    deploy(&f.session, keyed(&f, 0, None, None)).await;
+    let mut request = keyed(&f, 0, None, None);
+    request.display_name = Some("daily".to_owned());
+    let unchanged = deploy(&f.session, request).await;
+    assert_eq!(unchanged.version, Some(1));
+    let store = &f.session.state.runtime.catalog_store;
+    let named = store.pipelines(|catalog| catalog.id_of_name_or_alias("daily").map(str::to_owned));
+    assert_eq!(named, unchanged.pipeline_id);
+}
+
+#[tokio::test]
 async fn the_deploy_id_of_an_unchanged_deploy_is_kept() {
     let f = Fixture::new().await;
     deploy(&f.session, keyed(&f, 0, None, None)).await;
