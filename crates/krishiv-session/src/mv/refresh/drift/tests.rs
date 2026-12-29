@@ -206,6 +206,31 @@ fn a_check_does_not_fill_a_cache_with_the_rows_of_an_old_version() {
     }
 }
 
+#[test]
+fn a_repair_drops_cached_reads_of_the_view_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    let table = dir.path().join("mv");
+    drift(&session, &table, &["INSERT INTO {mv} VALUES (7)"]);
+    let query = format!("SELECT * FROM delta.`{}`", table.display());
+    let _cached = block_on(session.sql(&query)).unwrap().cache();
+    assert_eq!(values(&session, &table), [1, 7]);
+
+    let found = checks(&session);
+    let outcome = &found[0].outcome;
+    assert!(
+        matches!(
+            outcome,
+            CheckOutcome::Drifted {
+                repaired: Some(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(values(&session, &table), [1]);
+}
+
 /// A store that keeps views and refreshes but fails every call about drift checks.
 #[derive(Default)]
 struct NoChecks(MemoryMvStore);
