@@ -63,7 +63,7 @@ use crate::data_loss::SourceGap;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
 use crate::key_load::KeyLoad;
 use crate::late_rows::LateRowsWriter;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 
@@ -112,10 +112,15 @@ enum Slot {
     },
 }
 
+/// The bytes one [`StreamStateOp::prefetch`] may pin before it slices the batch.
+const PREFETCH_BYTES: usize = 8 << 20;
+
 struct Pending {
     input: u32,
     batch: Batch,
-    prefetched: bool,
+    /// What the last [`StreamStateOp::prefetch`] of this batch returned; `None` before the next
+    /// one.
+    prefetched: Option<PrefetchStep>,
     /// Whether the stage's [`EventTime`] has read the batch.
     timed: bool,
 }
@@ -515,7 +520,7 @@ impl BarrierStep {
                     self.pending[0] = Some(Pending {
                         input,
                         batch,
-                        prefetched: false,
+                        prefetched: None,
                         timed: false,
                     });
                 }
@@ -588,7 +593,7 @@ impl BarrierStep {
             *next = Some(Pending {
                 input: 0,
                 batch,
-                prefetched: false,
+                prefetched: None,
                 timed: false,
             });
             return None;
@@ -626,9 +631,9 @@ impl BarrierStep {
                 let local = local
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
-                if !p.prefetched {
-                    op.prefetch(&p.batch, local).await?;
-                    p.prefetched = true;
+                if p.prefetched.is_none() {
+                    let step = op.prefetch(p.input, &p.batch, PREFETCH_BYTES, local);
+                    p.prefetched = Some(step.await?);
                 }
                 let out = op.process(p.input, &p.batch, local)?;
                 if let OperatorOutput::NeedMemory { bytes } = out {
@@ -645,7 +650,18 @@ impl BarrierStep {
                         side.write(late, epoch).await?;
                     }
                 }
-                out
+                // A sliced batch stays pending until the slice after `Ready` is processed.
+                match out {
+                    OperatorOutput::NeedMoreInput(b)
+                        if p.prefetched == Some(PrefetchStep::More) =>
+                    {
+                        p.prefetched = None;
+                        self.pending[s] = Some(p);
+                        self.drain_bad().await?;
+                        return Ok(b);
+                    }
+                    out => out,
+                }
             }
         };
         self.drain_bad().await?;

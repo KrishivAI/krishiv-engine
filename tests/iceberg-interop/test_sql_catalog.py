@@ -159,7 +159,7 @@ def _writer_session(db: Path) -> SparkSession:
     ),
 )
 def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[SqlCatalog, Path]) -> None:
-    """Krishiv creates no Iceberg table in 0.3 (CREATE TABLE is refused), so PyIceberg makes this one."""
+    """Krishiv creates no table in a `sql` catalog, so PyIceberg makes this one."""
     catalog, db = lake
     table = _pyiceberg_table(catalog)
     try:
