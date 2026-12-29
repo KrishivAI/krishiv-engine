@@ -316,14 +316,24 @@ fn granting_needs_the_grant_option_and_never_exceeds_it() {
 
 #[test]
 fn a_data_only_session_changes_no_grants_or_roles() {
-    let w = World::new();
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().join("grants.json");
+    let w = World::over(Arc::new(FileGrantStore::open(&path).unwrap()));
     let root = w.admin();
     table(&w, "t");
     ok(&root, "CREATE ROLE analysts");
     ok(&root, "GRANT SELECT ON t TO user:ana");
     ok(&root, "GRANT ROLE analysts TO user:ana");
-    let state = || (grants_on(&w, "t"), ok(&root, "SHOW GRANTS TO user:ana"));
+    // The store's file holds every grant, role, member and owner, and the epoch.
+    let state =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
     let before = state();
+    assert_eq!(before["roles"][0]["name"], "analysts", "{before}");
+    assert_eq!(
+        before["roles"][0]["members"],
+        serde_json::json!(["user:ana"]),
+        "{before}"
+    );
     let s = root.new_data_only_session_with_profile(root.spark_profile());
     for sql in [
         "GRANT MODIFY ON t TO user:bob",
@@ -343,9 +353,11 @@ fn a_data_only_session_changes_no_grants_or_roles() {
         );
         assert_eq!(state(), before, "{sql}");
     }
-    // It still reads and writes data, and sees grants.
-    ok(&s, "SELECT * FROM t");
-    ok(&s, "SHOW GRANTS");
+    // It still reads data and sees every grant.
+    assert_eq!(ok(&s, "SELECT * FROM t"), 1);
+    let shown = ok(&root, "SHOW GRANTS");
+    assert!(shown > 0);
+    assert_eq!(ok(&s, "SHOW GRANTS"), shown);
     // The role `other` was never made, and `analysts` was not dropped.
     ok(&root, "CREATE ROLE other");
     ok(&root, "DROP ROLE analysts");

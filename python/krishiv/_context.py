@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterable
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from krishiv.errors import (
     IllegalArgumentException,
@@ -20,6 +20,9 @@ from krishiv.errors import (
     unsupported_attribute,
     unsupported_feature,
 )
+
+if TYPE_CHECKING:
+    from krishiv.sql.session import SparkSession
 
 _DEFAULT_APP_NAME = "pyspark-shell"
 _DEFAULT_MASTER = "local[*]"
@@ -226,18 +229,21 @@ class SparkContext:
             if _live is None:
                 session = SparkSession.getActiveSession()
                 if session is not None:
-                    session._context = cls._of(session._config)
+                    cls._of(session)
             return _live
 
     @classmethod
-    def _of(cls, config: list[tuple[str, str]]) -> SparkContext:
-        """The live context, or a new one for a session made with ``config``."""
+    def _of(cls, session: SparkSession) -> SparkContext:
+        """The context of ``session``: the one it has, else the live one, else a new one with its settings."""
         with _lock:
-            if _live is not None:
-                return _live
-            context = cls.__new__(cls)
-            context._start(config)
-            return context
+            if session._context is None:
+                if _live is None:
+                    context = cls.__new__(cls)
+                    context._start(session._config)
+                    session._context = context
+                else:
+                    session._context = _live
+            return session._context
 
     @classmethod
     def getOrCreate(cls, conf: SparkConf | None = None) -> SparkContext:
@@ -291,22 +297,29 @@ class SparkContext:
         raise not_implemented("SparkSession.addArtifacts")
 
     def _mark_stopped(self) -> None:
+        """Ends the context; an active session bound to it is active no more, in the same step."""
+        from krishiv.sql.session import SparkSession
+
         global _live
         with _lock:
             self._stopped = True
             if _live is self:
                 _live = None
+            SparkSession._drop_active(self)
 
     def stop(self) -> None:
         """Stops the context and the active session."""
         from krishiv.sql.session import SparkSession
 
-        if self._stopped:
-            return
-        self._mark_stopped()
-        session = SparkSession.getActiveSession()
-        if session is not None:
-            session._context = self
+        with _lock:
+            if self._stopped:
+                return
+            session = SparkSession.getActiveSession()
+            # A session that never showed its context has the live one, which is this one.
+            stops_session = session is not None and self._of(session) is self
+            self._mark_stopped()
+        # Without the lock: this stops the session's console too.
+        if session is not None and stops_session:
             session.stop()
 
     def __enter__(self) -> SparkContext:

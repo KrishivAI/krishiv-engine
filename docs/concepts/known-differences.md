@@ -1458,11 +1458,12 @@ both forms, so a sketch written by one engine can be estimated or unioned by the
 ## Several grouped-aggregate pandas UDFs in one `agg`
 
 Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. The embedded runtime does the
-same for `df.groupBy(k).agg(udf1(x), udf2(y))`: the grouped-aggregate pandas and Arrow UDFs of one `agg` share one
-Python UDF worker, so they run on a one-worker pool.
+same for `df.groupBy(k).agg(udf1(x), udf2(y))` when every UDF of the `agg` is a grouped-aggregate pandas or Arrow UDF
+that takes whole columns, not an iterator of batches: they share one Python UDF worker, so they run on a one-worker pool.
 
 Some calls still take one Python UDF worker each, because each is a task that holds its worker until its partition
-ends: the UDFs over a window, and the UDFs of one `agg` on the server's worker pool. In the embedded runtime, on the default
+ends: the UDFs over a window, all UDFs of an `agg` that has an iterator aggregate among them, and the UDFs of one
+`agg` on the server's worker pool. In the embedded runtime, on the default
 (`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1), two such UDFs
 fail with `KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the
 default is the executor thread count, so with two or more executor threads they can run without that error. Raise

@@ -10,9 +10,9 @@ _NODES = ("model.", "seed.", "snapshot.", "test.", "unit_test.")
 
 
 def _tag(kind: str, value: str) -> str:
-    """``kind:value``, in what a header and the server's tag rules take: printable ASCII, no comma."""
+    """``kind:value``, in what a header and the server's tag rules take: printable ASCII, no comma, no end space."""
     text = "".join(c if " " <= c <= "~" and c != "," else "_" for c in f"{kind}:{value}")
-    return text[:_MAX_BYTES]
+    return text[:_MAX_BYTES].rstrip(" ")
 
 
 def query_tags(node: str | None, task: str | None) -> list[str]:

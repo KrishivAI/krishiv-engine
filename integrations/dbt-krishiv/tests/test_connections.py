@@ -9,6 +9,7 @@ from dbt.adapters.contracts.connection import Connection, ConnectionState, Ident
 from dbt_common.exceptions import DbtDatabaseError, DbtRuntimeError
 
 from dbt.adapters.krishiv import Plugin
+from dbt.adapters.krishiv import tags as tags_module
 from dbt.adapters.krishiv.__version__ import version
 from dbt.adapters.krishiv.connections import (
     TAGS_HEADER,
@@ -293,6 +294,7 @@ def test_open_makes_the_catalog_current(monkeypatch):
 
 
 def test_each_statement_carries_the_tags_of_the_node_that_runs_it(monkeypatch):
+    monkeypatch.setattr(tags_module, "get_invocation_id", lambda: "run-1")
     fake = FakeCursor()
     connection = opened(monkeypatch, fake)
     KrishivConnectionManager.open(connection)
@@ -303,11 +305,16 @@ def test_each_statement_carries_the_tags_of_the_node_that_runs_it(monkeypatch):
     # Each value follows a clearing one, or the driver would keep the tags of earlier statements.
     assert values[::2] == [""] * (len(values) // 2)
     sent = [value.split(",") for value in values[1::2][-2:]]
-    assert [tags[1] for tags in sent] == ["dbt-model:model.p.a", "dbt-model:model.p.b"]
-    assert all(tags[0].startswith("dbt-run:") for tags in sent)
+    assert sent == [["dbt-run:run-1", "dbt-model:model.p.a"], ["dbt-run:run-1", "dbt-model:model.p.b"]]
 
 
 def test_a_tag_holds_no_comma_and_only_printable_ascii():
     _, task = query_tags("master", "nightly, é\n" + "x" * 2000)
-    assert task.startswith("dbt-task:nightly_ __x")
-    assert len(task) == 1024
+    assert task == ("dbt-task:nightly_ __" + "x" * 2000)[:1024]
+
+
+@pytest.mark.parametrize("name", ["nightly  ", "x" * 1010 + "     cut"])
+def test_a_tag_ends_in_no_space(name):
+    # The second one is cut inside its spaces.
+    _, task = query_tags("master", name)
+    assert task == "dbt-task:" + name[:1015].rstrip(" ")

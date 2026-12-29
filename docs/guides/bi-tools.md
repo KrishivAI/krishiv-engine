@@ -147,12 +147,12 @@ token as password. Tableau then writes generic SQL, which may not all run on Kri
 
 **With the Krishiv connector:**
 [`integrations/tableau-krishiv`](https://github.com/KrishivAI/krishiv-engine/tree/main/integrations/tableau-krishiv)
-holds a connector that gives Tableau a connection dialog and a Spark SQL dialect. It is not signed, so Tableau loads it
-only with signature checking off; do that on a test machine only. Copy the folder into a directory of its own and start
-Tableau with:
+holds a connector that gives Tableau a connection dialog and a Spark SQL dialect. It is a plain
+folder, not a packaged and signed `.taco` file, so Tableau loads it only from a directory you name at the start. Leave
+Tableau's signature check on. Copy the folder into a directory of its own and start Tableau with:
 
 ```text
-tableau -DConnectPluginsPath=<directory holding tableau-krishiv> -DDisableVerifyConnectorPluginSignature=true
+tableau -DConnectPluginsPath=<directory holding tableau-krishiv>
 ```
 
 Then choose **Krishiv** in the connector list. **Require SSL** is checked by default; uncheck it only for a local server without TLS.

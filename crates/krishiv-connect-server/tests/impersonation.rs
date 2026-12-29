@@ -154,7 +154,6 @@ async fn execute(
     token: &str,
     metadata: &[(&'static str, &str)],
 ) -> Result<Vec<Vec<String>>, tonic::Status> {
-    use arrow_array::Array as _;
     let request = pb::ExecutePlanRequest {
         session_id: session.to_owned(),
         user_context: Some(pb::UserContext {
@@ -187,35 +186,45 @@ async fn execute(
         .into_inner();
     let mut rows = Vec::new();
     while let Some(r) = stream.message().await? {
-        let Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) = r.response_type else {
-            continue;
-        };
-        for batch in arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data), None)
-            .expect("ipc")
-        {
-            let batch = batch.expect("batch");
-            let columns: Vec<_> = batch.columns().to_vec();
-            for row in 0..batch.num_rows() {
-                rows.push(
-                    columns
-                        .iter()
-                        .map(|c| {
-                            let c = c
-                                .as_any()
-                                .downcast_ref::<arrow_array::StringArray>()
-                                .expect("string column");
-                            if c.is_null(row) {
-                                "NULL".to_owned()
-                            } else {
-                                c.value(row).to_owned()
-                            }
-                        })
-                        .collect(),
-                );
-            }
-        }
+        rows.extend(string_rows(&r));
     }
     Ok(rows)
+}
+
+/// The rows of the Arrow batch `response` carries, all columns strings; none when it carries
+/// something else.
+fn string_rows(response: &pb::ExecutePlanResponse) -> Vec<Vec<String>> {
+    use arrow_array::Array as _;
+    let Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) = &response.response_type
+    else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for batch in
+        arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(&b.data), None).expect("ipc")
+    {
+        let batch = batch.expect("batch");
+        for row in 0..batch.num_rows() {
+            rows.push(
+                batch
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        let c = c
+                            .as_any()
+                            .downcast_ref::<arrow_array::StringArray>()
+                            .expect("string column");
+                        if c.is_null(row) {
+                            "NULL".to_owned()
+                        } else {
+                            c.value(row).to_owned()
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    rows
 }
 
 /// Every response of the streaming call `method` with `token` and the act-as `metadata`, or the
@@ -770,7 +779,8 @@ async fn a_data_only_session_is_not_reached_without_act_as() {
     let again = responses(&run, "ReattachExecute", reattach(), PORTAL, &act_as)
         .await
         .expect("the same act-as identity");
-    assert!(!again.is_empty());
+    let rows: Vec<_> = again.iter().flat_map(string_rows).collect();
+    assert_eq!(rows, [["ok"]], "the reattached operation's own result");
     assert_eq!(run.manager.counts().live, 1);
 }
 

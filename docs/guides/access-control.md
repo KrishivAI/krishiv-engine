@@ -199,8 +199,10 @@ A service principal, such as a gateway, can open sessions for its own users. The
 
 The user's role comes from the groups the service names, through `krishiv.auth.impersonation.roles.<role>`, and is
 never above `impersonationRole`. With an `impersonationRole` above the service's own role, only groups that
-`impersonates` lists as `group:<group>` give the user a role; a user in none of them is a `viewer`. A service can
-therefore be a `viewer` itself and still open `operator` sessions for the groups you name:
+`impersonates` lists as `group:<group>` give the user a role; a user in none of them is a `viewer`. Without an
+`impersonationRole` above its own role, every group the service names counts, also one that `impersonates` does not
+list, and the role is never above the service's own. A service that is a `viewer` itself can open `operator` sessions
+only with such an `impersonationRole`, and only for the groups you name:
 
 ```text
 krishiv.auth.principals.portal.privileges = impersonate

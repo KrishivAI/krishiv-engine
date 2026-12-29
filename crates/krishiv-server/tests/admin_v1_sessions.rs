@@ -421,7 +421,9 @@ async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
         own["runningIds"].as_array().is_none_or(Vec::is_empty),
         "{own}"
     );
-    assert!(ta.await.unwrap().is_err());
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
+    let ended = ta.await.unwrap().unwrap_err();
+    assert_eq!(ended.error_class().name(), "OPERATION_CANCELED", "{ended}");
 
     let (status, all) = cancel("carol:operator", r#"{"selector":"etl","waitMs":60000}"#).await;
     assert_eq!(status, StatusCode::OK, "{all}");

@@ -67,6 +67,36 @@ async fn header_tags_are_query_tags() {
     }
 }
 
+/// The analysis `GetFlightInfo` makes runs under the header's tags too. One that fails is
+/// recorded there and never reaches a `DoGet`, so its row's tags can only be that analysis's.
+#[tokio::test(flavor = "multi_thread")]
+async fn header_tags_are_on_the_analysis_of_get_flight_info() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    // The session of the failed statement has to live on: open it with one that succeeds.
+    let (_, cookie) = info(&mut h, OPS, None, "SELECT 1").await.expect("info");
+    let cookie = cookie.expect("cookie");
+    let text = "SELECT missing_column AS n72";
+    h.client
+        .get_flight_info(with_tags(
+            query_descriptor(text),
+            Some(&cookie),
+            "dbt-run:2,dbt-model:model.shop.items",
+        ))
+        .await
+        .expect_err("the column does not exist");
+    let sql = format!(
+        "SELECT CAST(map_keys(tags) AS STRING) FROM system.queries WHERE query_text = '{text}'"
+    );
+    let (q, _) = info(&mut h, OPS, Some(&cookie), &sql).await.expect("info");
+    let batches = fetch(&mut h, OPS, Some(&cookie), ticket(&q))
+        .await
+        .expect("fetch");
+    assert_eq!(
+        single_text(&batches),
+        "[dbt-run:2, dbt-model:model.shop.items]"
+    );
+}
+
 /// A tag Spark Connect's rules refuse fails the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_tag_fails_the_call() {

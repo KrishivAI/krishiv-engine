@@ -7,8 +7,9 @@
 //!   the Connect port is bound and the session manager accepts, 503
 //!   `{"status":"not_ready"}` before that and while draining. The full form
 //!   is T066's.
-//! - Limits: a request timeout (the event stream is exempt), an explicit body
-//!   limit and a cap on open connections.
+//! - Limits: a request timeout (the event stream is exempt, and a cancel by tag
+//!   gets its longest wait on top), an explicit body limit and a cap on open
+//!   connections.
 
 use std::future::Future;
 use std::io;
@@ -29,11 +30,15 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// The longest `waitMs` of `POST /queries:cancelByTag`, in milliseconds.
+pub(crate) const MAX_CANCEL_WAIT_MS: u32 = 60_000;
+
 /// The admin listener's limits.
 #[derive(Debug, Clone, Copy)]
 pub struct HttpLimits {
     /// A request that takes longer is answered 408 (the UI's event stream
-    /// is exempt).
+    /// is exempt; a cancel by tag may also wait as long as its `waitMs`
+    /// allows).
     pub request_timeout: Duration,
     /// The largest request body.
     pub body_limit: usize,
@@ -105,6 +110,12 @@ async fn request_timeout(timeout: Duration, req: Request, next: Next) -> Respons
     if req.uri().path().ends_with("/events") {
         return next.run(req).await;
     }
+    // A cancel by tag may wait for its statements: that wait comes on top.
+    let timeout = if req.uri().path().ends_with("/queries:cancelByTag") {
+        timeout.saturating_add(Duration::from_millis(u64::from(MAX_CANCEL_WAIT_MS)))
+    } else {
+        timeout
+    };
     match tokio::time::timeout(timeout, next.run(req)).await {
         Ok(response) => response,
         Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),

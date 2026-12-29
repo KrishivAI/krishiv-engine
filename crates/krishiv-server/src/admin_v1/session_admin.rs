@@ -98,8 +98,8 @@ pub struct SessionAdmin {
     waiting: Arc<tokio::sync::Semaphore>,
 }
 
-/// The longest a cancel waits for statements to end.
-const MAX_WAIT_MS: u32 = 60_000;
+/// The longest a cancel waits for statements to end; the listener's request timeout allows it.
+const MAX_WAIT_MS: u32 = crate::admin::MAX_CANCEL_WAIT_MS;
 /// The calls that may wait at once; further ones answer at once.
 const MAX_WAITING: usize = 64;
 /// The most ids `running_ids` lists.

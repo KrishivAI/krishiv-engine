@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ON-E1: the text of a read-only session's refusals (`Session::read_only_refusal`).
 
+use arrow_array::cast::AsArray as _;
 use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, insufficient_permissions};
 use krishiv_sql::StatementClass;
 
@@ -283,10 +284,19 @@ fn sessions_derived_from_a_data_only_session_stay_data_only() {
             denied(&d, &Securable::System("udf".to_owned()), Privilege::Usage),
             "{how}"
         );
-        assert!(
-            futures::executor::block_on(d.sql("SELECT 1")).is_ok(),
-            "{how}: data stays readable"
-        );
+        let read =
+            futures::executor::block_on(async { d.sql("SELECT 1 AS one").await?.collect().await })
+                .unwrap_or_else(|e| panic!("{how}: data stays readable: {e}"));
+        let ones: Vec<i32> = read
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_primitive::<arrow_array::types::Int32Type>()
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(ones, [1], "{how}");
     }
     assert!(!base.is_data_only());
 }

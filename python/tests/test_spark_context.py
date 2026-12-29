@@ -157,3 +157,51 @@ def test_a_context_made_before_the_session_is_the_sessions_context() -> None:
     assert (sc.appName, spark.conf.get("spark.app.name")) == ("ctx", "builder")
     assert (spark.conf.get("spark.x.a"), spark.conf.get("spark.x.b")) == ("1", "2")
     assert (sc.getConf().get("spark.x.a"), sc.getConf().get("spark.x.b")) == ("1", None)
+
+
+def test_stopping_a_new_session_ends_the_active_session_of_the_same_context() -> None:
+    spark = SparkSession.builder.getOrCreate()
+    derived = spark.newSession()
+    sc = derived.sparkContext
+    derived.stop()
+    assert SparkSession.getActiveSession() is None
+    fresh = SparkSession.builder.getOrCreate()
+    assert fresh is not spark
+    assert fresh.sparkContext is not sc
+    assert fresh.sparkContext.version == fresh.version
+
+
+def test_a_new_session_keeps_the_context_of_its_source() -> None:
+    spark = SparkSession.builder.getOrCreate()
+    derived = spark.newSession()
+    sc = spark.sparkContext
+    spark.stop()
+    fresh = SparkSession.builder.getOrCreate()
+    live = fresh.sparkContext
+    # Neither shows, nor stops, the context of the session made after them.
+    assert derived.sparkContext is sc
+    assert spark.newSession().sparkContext is sc
+    derived.stop()
+    sc.stop()
+    assert SparkSession.getActiveSession() is fresh
+    assert live is not sc
+    assert live.version == fresh.version
+
+
+def test_a_context_does_not_stop_the_session_that_replaces_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    spark = SparkSession.builder.getOrCreate()
+    sc = spark.sparkContext
+    end = sc._mark_stopped
+    made: list[SparkSession] = []
+
+    def replaced_at_once() -> None:
+        end()
+        if not made:
+            made.append(SparkSession.builder.getOrCreate())
+
+    monkeypatch.setattr(sc, "_mark_stopped", replaced_at_once)
+    sc.stop()
+    assert made[0] is not spark
+    assert SparkSession.getActiveSession() is made[0]
+    assert made[0].sparkContext is not sc
+    assert made[0].sparkContext.version == spark.version

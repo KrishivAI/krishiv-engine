@@ -1409,8 +1409,15 @@ mod warehouse_tests {
     fn a_directory_already_there_is_refused_with_its_path() {
         let warehouse = Warehouse::default();
         let dir = warehouse.root(None).unwrap();
-        let error = super::make_private_dir(&dir).unwrap_err().to_string();
-        assert!(error.contains(&dir.display().to_string()), "{error}");
-        assert!(error.contains("spark.sql.warehouse.dir"), "{error}");
+        let error = super::make_private_dir(&dir).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the warehouse directory {} already exists and is not used; remove it or set \
+                 spark.sql.warehouse.dir",
+                dir.display()
+            )
+        );
     }
 }

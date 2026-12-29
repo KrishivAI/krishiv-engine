@@ -1647,16 +1647,12 @@ async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
         }
     };
     for (id, statement, _) in cases {
-        assert_eq!(count(format!("query_id = '{id}'")).await, 1, "{statement}");
-    }
-    for text in ["missing_column", "ot1_v"] {
-        assert_eq!(
-            count(format!(
-                "query_text like '%{text}%' and query_text not like '%system.queries%'"
-            ))
-            .await,
-            1,
-            "one row for the statement with {text}"
-        );
+        for predicate in [
+            format!("query_id = '{id}'"),
+            format!("query_text = '{statement}'"),
+            format!("query_id = '{id}' and query_text = '{statement}'"),
+        ] {
+            assert_eq!(count(predicate.clone()).await, 1, "{predicate}");
+        }
     }
 }
