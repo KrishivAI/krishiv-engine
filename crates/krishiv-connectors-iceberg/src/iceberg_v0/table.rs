@@ -268,10 +268,12 @@ impl IcebergTable {
         name: &str,
         config: &Config,
     ) -> Result<Self, KrishivError> {
+        // A table opened by path has no namespace, which iceberg-rust refuses; one empty level stands for it.
+        let unnamed = namespace.is_empty().then_some("");
         let ident = TableIdent::from_strs(
-            namespace
-                .iter()
-                .map(String::as_str)
+            unnamed
+                .into_iter()
+                .chain(namespace.iter().map(String::as_str))
                 .chain(std::iter::once(name)),
         )
         .map_err(from_iceberg)?;

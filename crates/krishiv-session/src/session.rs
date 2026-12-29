@@ -436,7 +436,9 @@ impl SessionBuilder {
         let parts = SessionParts {
             profile: self.profile,
             principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::ResolvedPaths::wrap(
+                self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            ),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,

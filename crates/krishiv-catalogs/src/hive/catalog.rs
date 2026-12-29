@@ -514,6 +514,33 @@ fn bounded_declared(declared: &str) -> Option<String> {
     (deepest <= DataType::MAX_NESTING_DEPTH).then(|| declared.to_ascii_lowercase())
 }
 
+/// `declared` with each `char(n)`/`varchar(n)` inside an array, map or struct replaced by `string`, the rest as
+/// written (struct field names keep their case), or `None` if it has none.
+fn nested_bounds_as_string(declared: &str) -> Option<String> {
+    // ASCII lowering keeps every byte offset.
+    let lower = declared.to_ascii_lowercase();
+    let mut out = String::with_capacity(declared.len());
+    let mut copied = 0;
+    for (open, keyword) in lower.match_indices("char(") {
+        let start = open - if lower[..open].ends_with("var") { 3 } else { 0 };
+        let length = open + keyword.len();
+        let Some(close) = lower[length..].find(')') else {
+            break;
+        };
+        if lower[..start].trim_end().ends_with(['<', ',', ':'])
+            && lower[length..length + close].trim().parse::<u32>().is_ok()
+        {
+            out.push_str(&declared[copied..start]);
+            out.push_str("string");
+            copied = length + close + 1;
+        }
+    }
+    (copied > 0).then(|| {
+        out.push_str(&declared[copied..]);
+        out
+    })
+}
+
 /// A Hive column: its type string as a Krishiv type, `CHAR(n)`/`VARCHAR(n)` as a string that keeps its declared form.
 fn hive_column(
     field: &FieldSchema,
@@ -532,17 +559,19 @@ fn hive_column(
         })?);
         return Ok(column);
     }
-    let data_type = parse_data_type(&field.type_name).map_err(|_| {
-        KrishivError::from(KrishivUnsupportedFeature {
-            feature: format!(
-                "the Hive column type `{}` of {relation}",
-                field.type_name.replace('`', "")
-            ),
-        })
-    })?;
+    // One inside an array, map or struct is read as a string; its declared form is kept below, as Spark keeps it.
+    let readable = nested_bounds_as_string(field.type_name.trim());
+    let data_type =
+        parse_data_type(readable.as_deref().unwrap_or(&field.type_name)).map_err(|_| {
+            KrishivError::from(KrishivUnsupportedFeature {
+                feature: format!(
+                    "the Hive column type `{}` of {relation}",
+                    field.type_name.replace('`', "")
+                ),
+            })
+        })?;
     let mut column = TableColumn::new(&field.name, data_type, true);
-    // One inside an array, map or struct: the declared type is kept, as Spark keeps it.
-    if declared.contains("char(") {
+    if readable.is_some() {
         column.char_varchar = bounded_declared(&declared);
     }
     Ok(column)

@@ -74,8 +74,10 @@ pub(super) fn static_partition_filters(
 ) -> Vec<PushdownExpr> {
     filters
         .iter()
-        .filter(|f| reads_partition_column(partition_columns, f))
-        .filter_map(|f| f.partitions.clone())
+        // `partitions` decides: a CHAR column's padded tests have no typed `expr`.
+        .filter_map(|f| f.partitions.as_ref())
+        .filter(|e| names_any(partition_columns, e))
+        .cloned()
         .collect()
 }
 
@@ -85,14 +87,17 @@ pub(super) fn reads_partition_column(
     partition_columns: &[FieldRef],
     filter: &PushedFilter,
 ) -> bool {
-    if partition_columns.is_empty() {
-        return false;
-    }
-    filter.expr.as_ref().is_some_and(|e| {
-        e.columns()
+    filter
+        .expr
+        .as_ref()
+        .is_some_and(|e| names_any(partition_columns, e))
+}
+
+fn names_any(partition_columns: &[FieldRef], e: &PushdownExpr) -> bool {
+    !partition_columns.is_empty()
+        && e.columns()
             .iter()
             .any(|c| partition_columns.iter().any(|p| p.name() == c.root()))
-    })
 }
 
 /// The runtime filter that no row of a file with these partition values

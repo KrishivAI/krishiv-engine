@@ -286,6 +286,8 @@ fn the_table_input_is_the_one_iceberg_sends() {
             "metadata_location": "s3://new.metadata.json",
             "previous_metadata_location": "s3://old.metadata.json",
             "owner_tag": "kept",
+            // Krishiv's own, beside Iceberg's: how a create with a lost reply knows its entry again.
+            "uuid": new.uuid().to_string(),
         })
     );
     let sd = &input["StorageDescriptor"];

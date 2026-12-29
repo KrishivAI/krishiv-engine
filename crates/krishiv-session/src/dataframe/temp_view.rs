@@ -215,7 +215,11 @@ impl DataFrame {
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
         // persisted frame reads the cached data.
         if !global
-            && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && let PlanNode::Read(source @ ReadSource::Files { format, .. }) = &self.plan.node
+            // An Iceberg path opened as a table stays a view of the plan that reads the path catalog:
+            // no file format reads it.
+            && !(format.eq_ignore_ascii_case("iceberg")
+                && self.session.declared_catalogs().opens_paths())
             && !self.persisted(&analysis.analyzed).await
         {
             let files = TempTable::Files {

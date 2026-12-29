@@ -1036,8 +1036,10 @@ impl Catalog for DeclaredCatalog {
     }
 
     fn path_of(&self, id: &TableIdent) -> Option<String> {
-        (self.0.by_path && id.namespace.is_empty() && crate::iceberg_paths::is_qualified(&id.name))
-            .then(|| id.name.clone())
+        // A URL with a way out is a path too: the catalog it goes to refuses it.
+        let is_path = crate::iceberg_paths::is_qualified(&id.name)
+            || crate::iceberg_paths::has_way_out(&id.name);
+        (self.0.by_path && id.namespace.is_empty() && is_path).then(|| id.name.clone())
     }
 
     fn epoch(&self) -> u64 {
@@ -1686,6 +1688,11 @@ impl DeclaredView {
     /// Whether a query may open Iceberg tables by their path.
     pub(crate) fn opens_paths(&self) -> bool {
         self.registry.opens_paths()
+    }
+
+    /// Whether a declared catalog of the user's has the name [`PATH_CATALOG`].
+    pub(crate) fn path_name_taken(&self) -> bool {
+        self.registry.catalogs.contains_key(PATH_CATALOG)
     }
 
     /// The visible catalog `name`, built, with this view's caller (refresh, listings).

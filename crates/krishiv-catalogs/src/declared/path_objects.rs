@@ -492,6 +492,10 @@ impl PointerStore for ObjectPointerStore {
         ))
     }
 
+    async fn prepare(&self) -> Result<(), KrishivError> {
+        self.files.prove(&self.proven).await
+    }
+
     fn check_location(&self, location: &str) -> Result<(), KrishivError> {
         check_location(
             &self.files.catalog,

@@ -17,7 +17,12 @@ impl Session {
         let path_qualifier = self.path_qualifier();
         let plan = &match path_qualifier.as_deref() {
             Some(qualify) => crate::iceberg_paths::rewrite(plan, qualify)?,
-            None => Arc::clone(plan),
+            None => {
+                if self.declared_catalogs().path_name_taken() {
+                    crate::iceberg_paths::refuse_taken(plan)?;
+                }
+                Arc::clone(plan)
+            }
         };
         let mut source = CatalogViewSource::new(
             &*env.analysis.catalogs,

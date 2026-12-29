@@ -149,7 +149,12 @@ fn typed(
             continue;
         }
         let texts: StringArray = texts.collect();
-        let typed = cast(&texts, &column.data_type.to_arrow(), &options)?;
+        // The cast kernel writes `Binary`; the view form of the type has the same bytes.
+        let to = match column.data_type {
+            DataType::Binary => arrow_schema::DataType::Binary,
+            ref of => of.to_arrow(),
+        };
+        let typed = cast(&texts, &to, &options)?;
         for (row, values) in out.iter_mut().enumerate() {
             values.push(scalar_at(typed.as_ref(), row)?);
         }

@@ -160,6 +160,9 @@ impl MetastoreCommit {
         if let Err(e) = checked {
             return self.failed(updates, format!("the metadata file was not written ({e})"));
         }
+        if let Err(e) = self.store.prepare().await {
+            return self.failed(updates, format!("the metadata file was not written ({e})"));
+        }
         if let Err(e) = self.write_new(&built.metadata, &location).await {
             return self.failed(updates, format!("the metadata file was not written ({e})"));
         }

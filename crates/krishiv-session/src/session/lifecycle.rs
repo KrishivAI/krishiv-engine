@@ -376,9 +376,13 @@ impl Session {
             SessionMode::NoPathsBuiltins => {
                 self.new_built_ins_only_no_paths_session_as_with_profile(principal, policy, profile)
             }
-            SessionMode::Full => {
-                self.session_as(principal, policy, profile, SessionMode::Full, None)
-            }
+            SessionMode::Full => self.session_as(
+                principal,
+                crate::access::ResolvedPaths::wrap(policy),
+                profile,
+                SessionMode::Full,
+                None,
+            ),
         }
     }
 
@@ -392,7 +396,9 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(
+            crate::access::ResolvedPaths::wrap(policy),
+        ));
         self.session_as(principal, policy, profile, self.read_only_mode(), None)
     }
 
@@ -409,7 +415,9 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_session(
+            crate::access::ResolvedPaths::wrap(policy),
+        ));
         self.session_as(
             principal,
             policy,
@@ -521,7 +529,7 @@ impl Session {
         }
         let managed = Arc::new(crate::grants::ManagedDirs);
         let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
-            policy,
+            crate::access::ResolvedPaths::wrap(policy),
             Arc::clone(&managed),
         ));
         self.session_as(principal, policy, profile, mode, Some(managed))
