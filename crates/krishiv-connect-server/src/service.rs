@@ -215,7 +215,11 @@ impl ConnectService {
             (caller, Check::OwnSession | Check::Plan) => Ok(caller),
             (
                 _,
-                Check::Privilege { .. } | Check::Write | Check::SideEffect | Check::Unsupported(_),
+                Check::Privilege { .. }
+                | Check::Write
+                | Check::SideEffect
+                | Check::PipelineRun
+                | Check::Unsupported(_),
             ) => Err(Status::unimplemented(format!(
                 "{rpc:?} is not supported by this server yet"
             ))),
@@ -437,7 +441,11 @@ impl SparkConnectService for ConnectService {
                 .await
                 .map_err(|e| entry.errors().status(&e))?,
             Check::OwnSession => {}
-            Check::Plan | Check::Write | Check::SideEffect | Check::Unsupported(_) => {
+            Check::Plan
+            | Check::Write
+            | Check::SideEffect
+            | Check::PipelineRun
+            | Check::Unsupported(_) => {
                 return Err(Status::unimplemented(
                     "AddArtifacts is not supported by this server yet",
                 ));

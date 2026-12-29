@@ -47,6 +47,7 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_plan::analyzer::{SparkProfile, insufficient_permissions};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, Authenticator, BasicHeader, Credentials, DeniedCounts, Method,
@@ -763,6 +764,11 @@ pub enum Check {
     /// (a viewer is refused even for a plan that reads no table): [`enforce`] asks `Operate` on
     /// `System("cache")` before anything is registered or held.
     SideEffect,
+    /// `StartRun`: [`Check::SideEffect`], except in a no-paths session, which
+    /// runs it without the operator floor (its policy refuses `Operate` to
+    /// every role): the deploy and the run ask the caller's grants about each
+    /// dataset, and the pipeline's own statements keep the no-path rule.
+    PipelineRun,
     /// The `Write` class: `Modify` on the target, plus `Create` when the save mode makes one,
     /// plus the source plan's securables, through the session's write path (P3-T012 runs it).
     Write,
@@ -868,7 +874,19 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
+        CommandType::PipelineCommand(c) => match &c.command_type {
+            Some(
+                PipelineCommandType::CreateDataflowGraph(_)
+                | PipelineCommandType::DropDataflowGraph(_)
+                | PipelineCommandType::DefineOutput(_)
+                | PipelineCommandType::DefineFlow(_)
+                | PipelineCommandType::DefineSqlGraphElements(_),
+            ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
+            _ => Check::Unsupported("pipeline_command"),
+        },
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
         | CommandType::StreamingQueryManagerCommand(_)
@@ -911,7 +929,8 @@ pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivErro
         }
         // The operator floor of the non-durable side-effect row: `Operate` on the session's cache
         // (an operator and an admin hold it, a viewer does not, whatever the plan reads).
-        Check::SideEffect => {
+        Check::PipelineRun if session.is_no_paths() => Ok(()),
+        Check::SideEffect | Check::PipelineRun => {
             session
                 .authorize_privilege(
                     &Securable::System(SYSTEM_CACHE.to_owned()),

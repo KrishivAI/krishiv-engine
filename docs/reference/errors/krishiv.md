@@ -876,6 +876,182 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PIPELINE_AWAITING_OWNER
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
+~~~
+
+## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
+
+SQLSTATE `40001`.
+
+~~~text
+The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again.
+~~~
+
+## KRISHIV_PIPELINE_CONF_NOT_SETTABLE
+
+SQLSTATE `42501`.
+
+~~~text
+A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session.
+~~~
+
+## KRISHIV_PIPELINE_DATASET_OWNED
+
+SQLSTATE `42710`.
+
+~~~text
+The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_DEFINITION_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>.
+~~~
+
+## KRISHIV_PIPELINE_FORMAT_CHANGED
+
+SQLSTATE `0A000`.
+
+~~~text
+The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again.
+~~~
+
+## KRISHIV_PIPELINE_GRAPH_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The pipeline cannot be deployed: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_IDENTITY_CONFLICT
+
+SQLSTATE `42710`.
+
+~~~text
+The pipeline cannot use this storage location or name: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE
+
+SQLSTATE `55000`.
+
+~~~text
+The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>.
+~~~
+
+## KRISHIV_PIPELINE_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name.
+~~~
+
+## KRISHIV_PIPELINE_PAUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> is <state>, so no run starts. Resume it first.
+~~~
+
+## KRISHIV_PIPELINE_RECORD_UNREADABLE
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A stored pipeline deployment cannot be read: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_RUN_ABANDONED
+
+SQLSTATE `57000`.
+
+~~~text
+The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept.
+~~~
+
+## KRISHIV_PIPELINE_SECRET_LITERAL
+
+SQLSTATE `22023`.
+
+~~~text
+The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature.
+~~~
+
+## KRISHIV_PIPELINE_SELECTION_INVALID
+
+SQLSTATE `42K03`.
+
+~~~text
+The datasets selected for this pipeline run are not valid: <message>
+~~~
+
+## KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE
+
+SQLSTATE `42K0F`.
+
+~~~text
+The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The storage location of the pipeline is not valid: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set "krishiv.pipeline.adoptStorage" to true to start a new pipeline there; every dataset is then refreshed from the start.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_REQUIRED
+
+SQLSTATE `22023`.
+
+~~~text
+A pipeline that stores datasets needs a storage location. Set "storage" in the pipeline specification to a directory that the server can write.
+~~~
+
+## KRISHIV_PIPELINE_TARGET_EXISTS
+
+SQLSTATE `42P07`.
+
+~~~text
+The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
+
+SQLSTATE `42501`.
+
+~~~text
+The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
+~~~
+
 ## KRISHIV_POSTGRES_CDC_FAILED
 
 SQLSTATE `58000`.
@@ -1404,6 +1580,22 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COLUMNS_ADDED
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+~~~
+
+## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1420,12 +1612,28 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location.
 ~~~
 
+## KRISHIV_STREAM_NEW_COLUMNS
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: the batch duration should not be negative
+~~~
+
+## KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE
+
+SQLSTATE `55000`.
+
+~~~text
+Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED
@@ -1442,6 +1650,14 @@ SQLSTATE `22000`.
 
 ~~~text
 Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
+~~~
+
+## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
@@ -1578,6 +1794,14 @@ SQLSTATE `42K0I`.
 
 ~~~text
 The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference.
+~~~
+
+## KRISHIV_UNKNOWN_FIELD_IN_RECORD
+
+SQLSTATE `22000`.
+
+~~~text
+A record has the field <field> that is not in the schema of the read. Add it to the schema, or read without the check for unknown fields to ignore it.
 ~~~
 
 ## KRISHIV_UNKNOWN_FORMAT_OPTION

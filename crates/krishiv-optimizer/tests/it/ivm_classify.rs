@@ -3,14 +3,23 @@
 //! (design `0.4-M1-incrementalization.md` §2), each with the classification it must get.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use krishiv_common::config::Config;
-use krishiv_optimizer::ivm::{Classification, classify};
+use krishiv_optimizer::ivm::{
+    Classification, IvmOptions, Rewrite, classify, classify_with, incrementalize,
+    refresh_reasons_with,
+};
 use krishiv_optimizer::{
     Options, Statistics, TableStats, optimize_with_udfs, optimize_with_udfs_options,
 };
-use krishiv_plan::ivm::reason::Retention;
-use krishiv_plan::{Plan, PlanNode, ReadSource, Scan};
+use krishiv_plan::ivm::IvmOp;
+use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason, Retention};
+use krishiv_plan::{
+    AttrId, BoundColumn, Expr, Literal, LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfRef,
+    ReadSource, Scan, TableArg,
+};
+use krishiv_types::DataType;
 use krishiv_udf_sdk::UdfLibrary;
 
 use crate::support;
@@ -49,6 +58,25 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ("SELECT a, c FROM t ORDER BY a", INCREMENTAL),
     ("SELECT a FROM t UNION ALL SELECT a FROM u", INCREMENTAL),
     ("SELECT a, explode(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, posexplode(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, explode_outer(array(c, c)) FROM t", INCREMENTAL),
+    ("SELECT a, stack(2, a, a + 1) FROM t", INCREMENTAL),
+    (
+        "SELECT a, inline(array(struct(a AS x, c AS y))) FROM t",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, x FROM t LATERAL VIEW explode(array(c, c)) v AS x",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, k, x FROM t LATERAL VIEW OUTER explode(map(b, c)) v AS k, x",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, x FROM t, LATERAL explode(array(c, c)) AS v(x)",
+        INCREMENTAL,
+    ),
     // Constant relations: their rows at epoch 0, no change after.
     ("SELECT 1 AS one", INCREMENTAL),
     ("SELECT a FROM t UNION ALL VALUES (1)", INCREMENTAL),
@@ -103,7 +131,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         INCREMENTAL,
     ),
     // Distinct calls (design §2 r5 F10): one distinct argument set without FILTER is one
-    // aggregate; several sets or a FILTERed distinct call are the analyzer's Expand rewrite.
+    // aggregate; several sets or a FILTERed distinct call are
+    // the analyzer's Expand rewrite, two ordinary aggregates over a linear Expand.
     (
         "SELECT a, count(DISTINCT c), sum(c) FROM t GROUP BY a",
         INCREMENTAL,
@@ -114,15 +143,17 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "SELECT count(DISTINCT a), count(DISTINCT c) FROM t",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        INCREMENTAL,
     ),
     (
         "SELECT a, count(DISTINCT c), count(DISTINCT b) FROM t GROUP BY a",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        INCREMENTAL,
     ),
     (
         "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
-        "full: non_incremental_operator(multi_distinct_aggregate)",
+        // The rewrite takes the filter's `max` and carries `sum(c)` up as a `first`.
+        "incremental [recompute_touched_groups(order_dependent_aggregate), \
+         recompute_touched_groups(non_linear_aggregate)]",
     ),
     // Nested routing keys, which `H_kg` version 2 routes (0.4 gap 5): a whole-row DISTINCT over an
     // array, a struct group key, a struct join key, a distinct call over an array.
@@ -222,7 +253,8 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "SELECT i, sum(d), median(l) FROM n GROUP BY i",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(float_aggregate), \
+         recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT i, count(DISTINCT s), min(l) FROM n GROUP BY i",
@@ -254,22 +286,44 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT i, max(s COLLATE UTF8_LCASE) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
-    // Non-linear aggregates.
+    // Aggregates with no retractable state over their whole group: the touched groups are
+    // recomputed.
+    (
+        "SELECT a, count(DISTINCT b), count(DISTINCT c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, percentile_cont(0.5) WITHIN GROUP (ORDER BY d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    (
+        "SELECT i, percentile_approx(d, 0.5), mode(l) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT a, bit_xor(b), bool_and(c > 0) FROM t GROUP BY a",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    // A sketch buffer is the value itself, and its bytes depend on more than the group's rows.
+    (
+        "SELECT a, hll_sketch_agg(b) FROM t GROUP BY a",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
     (
         "SELECT a, min_by(b, c) FROM t GROUP BY a",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
         "SELECT percentile(c, 0.5) FROM t",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT median(c), approx_count_distinct(a) FROM t",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT a, listagg(s) WITHIN GROUP (ORDER BY s) FROM (SELECT i AS a, s FROM n) GROUP BY a",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
         "SELECT i, string_agg(s, ',') FROM n GROUP BY i",
@@ -317,29 +371,44 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a",
         "full: non_incremental_operator(anti_join)",
     ),
-    (
-        "SELECT * FROM t JOIN u ON t.a < u.a",
-        "full: non_incremental_operator(non_equi_join)",
-    ),
-    (
-        "SELECT * FROM t CROSS JOIN u",
-        "full: non_incremental_operator(cross_join)",
-    ),
-    (
-        "SELECT * FROM t, u",
-        "full: non_incremental_operator(cross_join)",
-    ),
+    ("SELECT * FROM t JOIN u ON t.a < u.a", INCREMENTAL),
+    ("SELECT * FROM t CROSS JOIN u", INCREMENTAL),
+    ("SELECT * FROM t, u", INCREMENTAL),
     (
         "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
-        "full: non_incremental_operator(asof_join)",
+        INCREMENTAL,
     ),
+    // It numbers the left rows with `monotonically_increasing_id`.
     (
         "SELECT * FROM t JOIN u APPROX NEAREST 2 BY DISTANCE abs(t.a - u.a)",
-        "full: non_incremental_operator(nearest_by_join)",
+        "full: non_deterministic_expression",
     ),
     (
         "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 3) \
          SELECT * FROM r",
+        INCREMENTAL,
+    ),
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT CAST(u.d AS INT) FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
+        INCREMENTAL,
+    ),
+    // A branch that gives rows in every round, and a join that keeps rows the round lacks.
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         (SELECT x + 1 FROM r WHERE x < 3 UNION ALL SELECT a FROM u)) SELECT * FROM r",
+        "full: non_incremental_operator(recursive_cte)",
+    ),
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT r.x + 1 FROM r LEFT JOIN u ON r.x = u.a WHERE r.x < 3) SELECT * FROM r",
+        "full: non_incremental_operator(recursive_cte)",
+    ),
+    // A subquery that reads the round, in a branch that does not.
+    (
+        "WITH RECURSIVE r(x) AS (SELECT a FROM t UNION ALL \
+         SELECT r.x + 1 FROM r JOIN (SELECT a FROM u WHERE a IN (SELECT x FROM r)) v \
+         ON r.x = v.a WHERE r.x < 3) SELECT * FROM r",
         "full: non_incremental_operator(recursive_cte)",
     ),
     // Subqueries: their decorrelated joins.
@@ -361,8 +430,18 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a FROM t WHERE c > (SELECT count(*) FROM u WHERE u.a = t.a)",
         "full: non_incremental_operator(outer_join)",
     ),
+    ("SELECT a, (SELECT count(*) FROM u) FROM t", INCREMENTAL),
     (
-        "SELECT a, (SELECT count(*) FROM u) FROM t",
+        "SELECT a FROM t WHERE a > (SELECT max(a) FROM u)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    // May give no row or two: NULL or an error, which a join with its rows does not give.
+    (
+        "SELECT a, (SELECT d FROM u) FROM t",
+        "full: non_incremental_operator(cross_join)",
+    ),
+    (
+        "SELECT a, (SELECT max(d) FROM u GROUP BY a) FROM t",
         "full: non_incremental_operator(cross_join)",
     ),
     (
@@ -378,13 +457,31 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a FROM t LIMIT 3",
         "full: non_incremental_operator(limit)",
     ),
+    ("SELECT a FROM t ORDER BY a LIMIT 3", INCREMENTAL),
     (
-        "SELECT a FROM t ORDER BY a LIMIT 3",
-        "full: non_incremental_operator(sort_limit)",
+        "SELECT a FROM t ORDER BY b DESC LIMIT 3 OFFSET 2",
+        INCREMENTAL,
     ),
     (
         "SELECT a, row_number() OVER (ORDER BY c) FROM t",
-        "full: non_incremental_operator(window)",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, sum(c) OVER (PARTITION BY a ORDER BY b) FROM t",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, rank() OVER (PARTITION BY a ORDER BY c), sum(c) OVER (PARTITION BY b) FROM t",
+        "incremental [recompute_touched_groups(window_partition), \
+         recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, c FROM t QUALIFY row_number() OVER (PARTITION BY a ORDER BY c DESC) = 1",
+        "incremental [recompute_touched_groups(window_partition)]",
+    ),
+    (
+        "SELECT a, rank() OVER (ORDER BY sum(c)) FROM t GROUP BY a",
+        "incremental [recompute_touched_groups(window_partition)]",
     ),
     // Clock and nondeterministic expressions.
     (
@@ -518,18 +615,36 @@ fn the_incremental_pass_subset_keeps_every_class() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A filter between a limit and its sort hides the order as written (a bare limit); the subset
+/// pushes the filter below the sort, and the query is a top-N.
+#[test]
+fn a_filter_between_a_limit_and_its_sort_is_a_top_n_after_the_subset() {
+    let sql = "SELECT a FROM (SELECT a FROM t ORDER BY a) WHERE a > 1 LIMIT 3";
+    let plan = crate::as_of::resolve(sql);
+    assert_eq!(
+        class_of(&plan, sql),
+        "full: non_incremental_operator(limit)"
+    );
+    let optimized = optimize_with_udfs_options(
+        &plan,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(class_of(&optimized, sql), INCREMENTAL);
+}
+
 /// A comma join written with no equality between its first two inputs is a cross join as
 /// written and an equi-join once the subset has ordered the joins (TPC-H q8 and q9): the
 /// refresher classifies the plan the subset optimized.
 #[test]
-fn a_written_cross_pair_is_incremental_after_join_ordering() {
+fn a_written_cross_pair_is_incremental_before_and_after_join_ordering() {
     let sql = "SELECT n_name, count(*) FROM nation, orders, customer \
                WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name";
     let plan = crate::as_of::resolve(sql);
-    assert_eq!(
-        class_of(&plan, sql),
-        "full: non_incremental_operator(cross_join)"
-    );
+    assert_eq!(class_of(&plan, sql), INCREMENTAL);
     let optimized = optimize_with_udfs_options(
         &plan,
         &Rows,
@@ -558,30 +673,31 @@ fn the_default_rules_make_a_join_over_an_aggregate_full() {
 }
 
 /// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
-/// it in full. A query the rule table takes as resolved stays incremental; q8, q9 (joins
-/// ordered) and q17 (its decorrelated outer join turned inner) become incremental.
+/// it in full, or `R` incremental with the touched groups of its `min` or `max` recomputed. A
+/// query the rule table takes as resolved stays incremental; q8, q9 (joins ordered), q2 and q17
+/// (their decorrelated outer join turned inner) become incremental.
 const TPCH_AFTER_SUBSET: [&str; 22] = [
     "I",
-    "sort_limit",
-    "sort_limit",
+    "R",
+    "I",
     "semi_join",
     "I",
     "I",
     "I",
     "I",
     "I",
-    "sort_limit",
-    "cross_join",
+    "I",
+    "I",
     "I",
     "outer_join",
     "I",
-    "cross_join",
+    "R",
     "anti_join",
     "I",
-    "sort_limit",
-    "non_equi_join",
     "semi_join",
-    "sort_limit",
+    "I",
+    "semi_join",
+    "semi_join",
     "anti_join",
 ];
 
@@ -603,12 +719,12 @@ fn the_incremental_pass_subset_keeps_tpch_incremental() {
         )
         .unwrap_or_else(|e| panic!("q{q}: {e:?}"));
         let after = class_of(&optimized, &sql);
-        let want = if want == "I" {
-            INCREMENTAL.to_owned()
-        } else {
-            format!("full: non_incremental_operator({want})")
+        let want = match want {
+            "I" => INCREMENTAL.to_owned(),
+            "R" => "incremental [recompute_touched_groups(non_linear_aggregate)]".to_owned(),
+            _ => format!("full: non_incremental_operator({want})"),
         };
-        if after != want || (before == INCREMENTAL && after != INCREMENTAL) {
+        if after != want || (before.starts_with("incremental") && after.starts_with("full")) {
             wrong.push(format!("q{q}: before {before}, after {after}, want {want}"));
         }
     }
@@ -636,4 +752,188 @@ fn every_named_operator_of_the_classifier_has_words() {
             "{name} has no words"
         );
     }
+}
+
+/// A Python table function in `FROM` is a constant relation when it is deterministic and one call sees no input row;
+/// a `TABLE` argument or a `LATERAL` input shares one handler instance between rows.
+#[test]
+fn a_deterministic_python_table_function_is_a_constant_relation() {
+    let input = Arc::clone(crate::as_of::resolve("SELECT a, c FROM t").root());
+    let table_arg = || TableArg {
+        input: Arc::clone(&input),
+        partition_by: Vec::new(),
+        order_by: Vec::new(),
+        single_partition: true,
+        select: Vec::new(),
+        position: 0,
+        name: None,
+    };
+    let call = |deterministic, table_arg, lateral| {
+        Plan::try_new(LogicalPlan::new(PlanNode::PythonTableFunction {
+            args: vec![Arc::new(Expr::from(Literal::Integer(1)))],
+            table_arg,
+            udf: PythonUdfRef {
+                name: "f".to_owned(),
+                version: 1,
+                eval_type: PythonEvalType::ArrowUdtf,
+                thread_safe: true,
+                deterministic,
+            },
+            output: vec![BoundColumn {
+                id: AttrId(9_000),
+                name: "x".to_owned(),
+                data_type: DataType::Integer,
+                nullable: true,
+            }],
+            lateral,
+            analyzed: None,
+        }))
+        .expect("a plan")
+    };
+    let constant = call(true, None, None);
+    assert_eq!(class_of(&constant, "f(1)"), INCREMENTAL);
+    let Rewrite::Incremental(inc) =
+        incrementalize(&constant, &IvmOptions::default()).expect("a rewrite")
+    else {
+        panic!("f(1): not incremental");
+    };
+    assert!(
+        matches!(inc.delta().op(), IvmOp::Constant),
+        "{}",
+        inc.delta()
+    );
+    for (name, plan) in [
+        ("not deterministic", call(false, None, None)),
+        ("TABLE argument", call(true, Some(table_arg()), None)),
+        ("LATERAL", call(true, None, Some(Arc::clone(&input)))),
+    ] {
+        let class = class_of(&plan, name);
+        assert_eq!(
+            class, "full: non_incremental_operator(python_udtf)",
+            "{name}"
+        );
+        let rewrite = incrementalize(&plan, &IvmOptions::default()).expect("a rewrite");
+        assert!(
+            matches!(
+                &rewrite,
+                Rewrite::Full(RefreshReason::NonIncrementalOperator(
+                    NonIncrementalOp::PythonUdtf
+                ))
+            ),
+            "{name}: {rewrite:?}"
+        );
+    }
+}
+
+/// Whether `sql`, a view declared with the key `pk` (output column positions), refreshes incrementally, as resolved
+/// and after the pass subset; both plans must agree.
+fn keyed_class(sql: &str, pk: &[usize]) -> String {
+    let options = IvmOptions::default().with_primary_key(pk.to_vec());
+    let resolved = crate::as_of::resolve(sql);
+    let optimized = optimize_with_udfs_options(
+        &resolved,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    let [a, b] = [&resolved, &optimized].map(|plan| {
+        let class = match classify_with(plan, &options) {
+            Classification::Full(reason) => reason.as_str().into_owned(),
+            Classification::Incremental { .. } => "incremental".to_owned(),
+        };
+        assert_eq!(
+            refresh_reasons_with(plan, &options).is_empty(),
+            class == "incremental",
+            "{sql}"
+        );
+        class
+    });
+    assert_eq!(a, b, "{sql}");
+    a
+}
+
+/// M5 §3: under a declared key the plan proves unique, a non-deterministic call in a non-key column of the final
+/// projection refreshes incrementally.
+#[test]
+fn pk_nondeterministic_value_column() {
+    for (sql, pk) in [
+        (
+            "SELECT a, count(*) AS n, rand() AS r FROM t GROUP BY a",
+            &[0][..],
+        ),
+        ("SELECT a, sum(c) + rand() AS r FROM t GROUP BY a", &[0]),
+        ("SELECT a, uuid() AS id FROM t GROUP BY a", &[0]),
+        ("SELECT a, b, uuid() AS id FROM t GROUP BY a, b", &[1, 0]),
+        (
+            "SELECT a, n, rand() AS r FROM (SELECT a, count(*) AS n FROM t GROUP BY a) q",
+            &[0],
+        ),
+    ] {
+        assert_eq!(keyed_class(sql, pk), "incremental", "{sql}");
+        // Without the key the same query recomputes.
+        assert_eq!(class(sql), "full: non_deterministic_expression", "{sql}");
+        let plan = crate::as_of::resolve(sql);
+        let options = IvmOptions::default().with_primary_key(pk.to_vec());
+        let Ok(Rewrite::Incremental(delta)) = incrementalize(&plan, &options) else {
+            panic!("no incremental plan: {sql}");
+        };
+        assert_eq!(delta.delta().op(), &IvmOp::ServeIndex { pk: pk.to_vec() });
+    }
+}
+
+/// Anywhere else a non-deterministic call keeps the reason, whatever key is declared.
+#[test]
+fn pk_nondeterministic_elsewhere_keeps_the_reason() {
+    for (sql, pk) in [
+        // A filter, before and after the aggregate.
+        (
+            "SELECT a, count(*) AS n FROM t WHERE rand() > 0.5 GROUP BY a",
+            &[0][..],
+        ),
+        (
+            "SELECT a, count(*) AS n FROM t GROUP BY a HAVING rand() > 0.5",
+            &[0],
+        ),
+        // An aggregate's input.
+        // A grouping key, also as a key column.
+        ("SELECT rand() AS r, count(*) AS n FROM t GROUP BY 1", &[0]),
+        // A key column beside the proven key.
+        ("SELECT a, rand() AS r FROM t GROUP BY a", &[0, 1]),
+        // Below the final projection.
+        (
+            "SELECT a, max(r) AS m FROM (SELECT a, rand() AS r FROM t) q GROUP BY a",
+            &[0],
+        ),
+        // A join key (the analyzer refuses the call in the join condition itself).
+        (
+            "SELECT q.a, count(*) AS n FROM (SELECT a, rand() AS r FROM t) q \
+             JOIN (SELECT rand() AS r FROM u) w ON q.r = w.r GROUP BY q.a",
+            &[0],
+        ),
+        // Ids that start again at every refresh.
+        (
+            "SELECT a, monotonically_increasing_id() AS i FROM t GROUP BY a",
+            &[0],
+        ),
+        // A key the plan does not prove unique.
+        ("SELECT a, rand() AS r FROM t", &[0]),
+        ("SELECT a, b, rand() AS r FROM t GROUP BY a, b", &[0]),
+    ] {
+        assert_eq!(
+            keyed_class(sql, pk),
+            "non_deterministic_expression",
+            "{sql}"
+        );
+    }
+}
+
+/// A clock call in a value column keeps its own reason: the key does not make its value current.
+#[test]
+fn pk_clock_value_column_keeps_the_reason() {
+    assert_eq!(
+        keyed_class("SELECT a, current_date() AS d FROM t GROUP BY a", &[0]),
+        "time_dependent_projection"
+    );
 }
