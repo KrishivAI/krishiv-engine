@@ -1219,8 +1219,7 @@ impl Session {
                     Arc::clone(&self.state.runtime.executor),
                 )),
                 catalogs: declared,
-                #[cfg(feature = "delta")]
-                mvs: Arc::clone(&self.state.runtime.mvs.store),
+                mvs: self.state.runtime.mv_store(),
                 information: Some(crate::information_schema::Source {
                     store: Arc::clone(&self.state.catalog.store),
                     principal: Arc::clone(&self.state.principal),
@@ -1782,12 +1781,14 @@ impl Session {
                 .priority()
                 .unwrap_or(krishiv_memory::DEFAULT_PRIORITY),
         );
+        let exec = ExecConfig::from_config(&env.config);
         let query = QueryContext::new(
             id,
             permit.class().unwrap_or(WorkloadClass::Interactive),
             ExecConfig {
                 detailed_metrics: detailed,
-                ..ExecConfig::from_config(&env.config)
+                max_cores: limits.cores(exec.max_cores),
+                ..exec
             },
             pool,
         );

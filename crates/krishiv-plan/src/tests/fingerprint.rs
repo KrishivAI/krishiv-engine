@@ -5,18 +5,19 @@
 
 use std::sync::Arc;
 
-use krishiv_types::DataType;
+use krishiv_types::{DataType, parse_data_type};
 
 use super::analyzer::run;
-use super::dsl::{c, eq, f, int};
+use super::dsl::{asc, c, eq, f, int, s};
 use crate::analyzer::testing::context;
 use crate::analyzer::{
     CtePrecedencePolicy, MemoryCatalog, ResolutionConf, SessionZone, SparkProfile, TableColumn,
 };
 use crate::{
-    Cte, Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanFingerprint, PlanNode,
-    SubqueryKind, TableVersion, WindowExpr, WindowSpec, WindowSpecRef, key_fingerprint,
-    plan_fingerprint,
+    AttrId, BoundColumn, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, JoinCondition,
+    JoinKind, Literal, LogicalPlan, PlanFingerprint, PlanNode, PythonEvalType, PythonUdfRef,
+    SubqueryKind, TableVersion, WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
+    key_fingerprint, plan_fingerprint,
 };
 
 fn col(name: &str, t: DataType) -> TableColumn {
@@ -356,7 +357,7 @@ fn a_with_query_ignores_an_unreferenced_source_column() {
 /// What version 2 writes, pinned. These values are stored by deploys and compared by later
 /// releases.
 #[test]
-fn version_2_fingerprints_are_pinned() {
+fn version_3_fingerprints_are_pinned() {
     let project = || t().project(vec![c("a")]);
     let window = Expr::new(ExprNode::Window(WindowExpr {
         function: Arc::new(f("count", vec![c("a")])),
@@ -416,19 +417,19 @@ fn version_2_fingerprints_are_pinned() {
         })
         .collect();
     let pinned: [(&str, &str); 7] = [
-        ("scan, filter, project", "bc96b417f685956cb47fc56496fda873"),
-        ("join", "d6c49603328124dd296796342b655cce"),
-        ("aggregate", "232bc011fc18c63dd3cbb22602eece85"),
-        ("window", "fb2b7cb248d27b0ab2a5c4f84267c776"),
-        ("union", "aee157850c77aa8c32687e36719f4172"),
-        ("subquery", "13f0b0335d61bc20fbae0d2d667d2575"),
-        ("with", "797c2f43acc6337bcda7ea8d34d22f90"),
+        ("scan, filter, project", "b08dfadb512497ade900420dedf8af3b"),
+        ("join", "701a2acde0aba46af694e62b7431e432"),
+        ("aggregate", "8614d3ab3f672d690a95647a1f015bb0"),
+        ("window", "420eac3f9a1769279e574ceea51c3c94"),
+        ("union", "d868375a4aad2d88930eaefa2198157e"),
+        ("subquery", "d5d1493645d7b331fc931b33989185c5"),
+        ("with", "2d08d18a5e6bd70d828b1349df73da6d"),
     ];
     let pinned: Vec<(&str, String)> = pinned.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
     assert_eq!(
         actual, pinned,
         "what the fingerprint writes changed: stored deployments would read every member as \
-         changed. Bump FINGERPRINT_VERSION and keep the version 2 walk."
+         changed. Bump FINGERPRINT_VERSION and keep the version 3 walk."
     );
 }
 
@@ -450,4 +451,177 @@ fn the_columns_read_from_each_cte_reference_are_in_the_fingerprint() {
     assert_ne!(base("a", "a"), base("b", "b"));
     assert_ne!(base("a", "a"), base("a", "b"));
     assert_eq!(base("a", "b"), fp(q("a", "b"), catalog(wider, None)));
+}
+
+/// One of each data type a table column can have here.
+const TYPES: &[&str] = &[
+    "boolean",
+    "tinyint",
+    "smallint",
+    "int",
+    "bigint",
+    "float",
+    "double",
+    "string",
+    "string collate UTF8_LCASE",
+    "string collate UNICODE_CI",
+    "binary",
+    "decimal(10,2)",
+    "decimal(10,3)",
+    "date",
+    "timestamp",
+    "timestamp_ntz",
+    "interval year",
+    "interval year to month",
+    "interval day to second",
+    "interval hour to minute",
+    "array<int>",
+    "array<bigint>",
+    "map<string,int>",
+    "struct<x:int,y:string>",
+    "struct<x:int,z:string>",
+    "variant",
+];
+
+fn typed(ty: &str) -> PlanFingerprint {
+    let columns = vec![col("a", parse_data_type(ty).unwrap())];
+    fp(t().project(vec![c("a")]), catalog(columns, None))
+}
+
+#[test]
+fn each_data_type_has_its_own_fingerprint() {
+    let mut seen = std::collections::HashMap::new();
+    for ty in TYPES {
+        if let Some(other) = seen.insert(typed(ty), ty) {
+            panic!("{ty} and {other} have one fingerprint");
+        }
+    }
+}
+
+#[test]
+fn a_url_literals_credentials_are_not_in_the_fingerprint() {
+    let q = |url: &str| {
+        let plan = t().project(vec![c("a"), s(url).alias("u")]);
+        fp(plan, catalog(ab(), None))
+    };
+    let one = q("https://user:first@example.com/p");
+    assert_eq!(one, q("https://user:second@example.com/p"));
+    assert_ne!(one, q("https://user:first@example.com/other"));
+}
+
+/// The spelled tags of `cache/stable.rs`, pinned: types, literals, casts, frames, join kinds and
+/// a Python UDF relation. A renamed variant must leave these equal.
+#[test]
+fn version_3_spellings_are_pinned() {
+    let on_ab = |plan| fp(plan, catalog(ab(), None));
+    let literals = vec![
+        Literal::Null(None),
+        Literal::Boolean(true),
+        Literal::Byte(1),
+        Literal::Short(1),
+        Literal::Integer(1),
+        Literal::Long(1),
+        Literal::Float(1.5),
+        Literal::Double(1.5),
+        Literal::String("x".to_owned()),
+        Literal::Binary(vec![1, 2]),
+        Literal::Date(1),
+        Literal::Timestamp(1),
+        Literal::TimestampNtz(1),
+        Literal::CalendarInterval {
+            months: 1,
+            days: 2,
+            micros: 3,
+        },
+    ];
+    let literals = literals
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| Expr::literal(l).alias(format!("c{i}")))
+        .collect();
+    let casts = [CastMode::Legacy, CastMode::Ansi, CastMode::Try]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mode)| {
+            Expr::new(ExprNode::Cast {
+                expr: Arc::new(c("a")),
+                to: DataType::String,
+                mode,
+            })
+            .alias(format!("c{i}"))
+        })
+        .collect();
+    let frames = [
+        (
+            FrameUnits::Rows,
+            FrameBound::UnboundedPreceding,
+            FrameBound::Offset(Arc::new(int(2))),
+        ),
+        (
+            FrameUnits::Range,
+            FrameBound::CurrentRow,
+            FrameBound::UnboundedFollowing,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (units, lower, upper))| {
+        Expr::new(ExprNode::Window(WindowExpr {
+            function: Arc::new(f("count", vec![c("a")])),
+            window: WindowSpecRef::Spec(WindowSpec {
+                partition_by: vec![],
+                order_by: vec![asc(c("b"))],
+                frame: Some(WindowFrame {
+                    units,
+                    lower,
+                    upper,
+                }),
+            }),
+        }))
+        .alias(format!("c{i}"))
+    })
+    .collect();
+    let join = |kind| {
+        on_ab(t().alias("x").join(
+            t().alias("y"),
+            kind,
+            JoinCondition::On(Arc::new(eq(c("x.a"), c("y.a")))),
+        ))
+    };
+    let python = LogicalPlan::new(PlanNode::MapPartitions {
+        input: Arc::new(t()),
+        udf: PythonUdfRef {
+            name: "f".to_owned(),
+            version: 1,
+            eval_type: PythonEvalType::MapPandasIter,
+            thread_safe: true,
+            deterministic: true,
+        },
+        output: vec![BoundColumn {
+            id: AttrId(0),
+            name: "x".to_owned(),
+            data_type: DataType::Long,
+            nullable: true,
+        }],
+        barrier: false,
+    });
+    let mut actual = vec![
+        ("literals", on_ab(t().project(literals))),
+        ("casts", on_ab(t().project(casts))),
+        ("frames", on_ab(t().project(frames))),
+        ("left outer join", join(JoinKind::LeftOuter)),
+        ("left semi join", join(JoinKind::LeftSemi)),
+        ("python", on_ab(python)),
+    ];
+    actual.extend(TYPES.iter().map(|ty| (*ty, typed(ty))));
+    let actual: Vec<String> = actual
+        .into_iter()
+        .map(|(name, one)| format!("{name}: {:032x}", one.as_u128()))
+        .collect();
+    let pinned = include_str!("fingerprint_v3.txt");
+    assert_eq!(
+        actual,
+        pinned.lines().collect::<Vec<_>>(),
+        "a spelled tag changed: bump FINGERPRINT_VERSION and keep the version 3 walk"
+    );
 }
