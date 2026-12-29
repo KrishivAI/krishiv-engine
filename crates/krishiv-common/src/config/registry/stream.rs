@@ -478,6 +478,7 @@ pub static STREAM_MAX_ACTIVE_QUERIES: ConfigEntry = ConfigEntry {
           `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -492,6 +493,7 @@ pub static STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL: ConfigEntry = ConfigEntry {
           past the limit is refused with `KRISHIV_STREAM_TOO_MANY_QUERIES`. At least 1.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -507,6 +509,7 @@ pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
           right is gone fails there. Zero checks before every epoch.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
