@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the writer: many tables, held rows and the limit on open files.
+
 use std::sync::{Arc, Mutex};
 
 use arrow_array::cast::AsArray as _;

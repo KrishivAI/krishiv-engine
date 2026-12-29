@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the data files that a task writes for its tables.
 
 use std::path::PathBuf;
 use std::time::Duration;
