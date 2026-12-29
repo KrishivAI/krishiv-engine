@@ -173,9 +173,6 @@ mod data {
             principal.tenant.clone(),
             principal.kind,
         );
-        let Some(store) = &sources.mvs else {
-            return Vec::new();
-        };
         // A store that cannot be read shows no rows.
         let mut views = store.list().unwrap_or_default();
         views.retain(|v| manages || (principal.delegated_by.is_none() && v.entry.owner == own));
