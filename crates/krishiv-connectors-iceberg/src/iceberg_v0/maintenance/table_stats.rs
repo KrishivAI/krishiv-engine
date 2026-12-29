@@ -25,12 +25,14 @@ use krishiv_common::error::{
     InternalError, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergCommitFailed,
     KrishivIcebergCommitStateUnknown, KrishivIcebergProcedureArgument,
 };
+use krishiv_exec::planner::TableProvider;
 use krishiv_memory::Reservation;
 
 use crate::plan::types::IcebergType;
 
 use super::super::append::metadata_dir;
 use super::super::commit::{Budget, CommitClock, CommitOutcome, CommitTable, REMOVED};
+use super::super::provider::{IcebergTableProvider, SnapshotSource};
 use super::super::scan::iceberg_type;
 use super::super::sink::{WriteTarget, io_clock, random_uuid};
 use super::super::statistics_file::{SketchColumn, TaskSketches, write_puffin};
@@ -186,6 +188,8 @@ pub(crate) struct IcebergTableStats {
     paths: Vec<Vec<String>>,
     sketches: TaskSketches,
     budget: Budget,
+    /// The snapshot's rows.
+    rows: Arc<IcebergTableProvider>,
 }
 
 impl std::fmt::Debug for IcebergTableStats {
@@ -202,8 +206,9 @@ impl IcebergTableStats {
     ///
     /// # Errors
     /// Java's argument errors, and the memory error of a refused reservation.
-    pub(crate) async fn new(
+    pub(in crate::iceberg_v0) async fn new(
         target: Arc<WriteTarget>,
+        source: &SnapshotSource,
         snapshot_id: Option<i64>,
         columns: Option<&[String]>,
         memory: Reservation,
@@ -252,6 +257,7 @@ impl IcebergTableStats {
         })?;
         let snapshot_id = snapshot.snapshot_id();
         let budget = Budget::from_properties(meta.properties())?;
+        let rows = Arc::new(source.open(base.clone(), snapshot_id).await?);
         Ok(Some(Self {
             target,
             base,
@@ -259,6 +265,7 @@ impl IcebergTableStats {
             paths,
             sketches,
             budget,
+            rows,
         }))
     }
 
@@ -304,6 +311,10 @@ impl IcebergTableStats {
 impl krishiv_exec::planner::TableStats for IcebergTableStats {
     fn snapshot_id(&self) -> i64 {
         self.snapshot_id
+    }
+
+    fn rows(&self) -> Arc<dyn TableProvider> {
+        Arc::clone(&self.rows) as Arc<dyn TableProvider>
     }
 
     fn columns(&self) -> &[Vec<String>] {

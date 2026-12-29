@@ -49,8 +49,8 @@ use krishiv_common::error::{
     CodecNotAvailableWithAvailableCodecsSuggestion,
     InconsistentBehaviorCrossVersionWriteAncientDatetime, KrishivUnsupportedFeature,
 };
-use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_writer::ArrowWriterOptions;
+use parquet::arrow::{ArrowWriter, add_encoded_arrow_schema_to_metadata};
 use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{
@@ -487,17 +487,18 @@ impl ParquetEncoder {
 }
 
 /// `field` with `Utf8View` as `Utf8` and `BinaryView` as `Binary`, at any
-/// depth.
-fn without_views(field: &FieldRef) -> FieldRef {
+/// depth. A variant keeps its own type, which says that it is one.
+fn plain_field(field: &FieldRef) -> FieldRef {
     let data_type = match field.data_type() {
+        t if krishiv_types::arrow::is_variant_struct(t) => t.clone(),
         DataType::Utf8View => DataType::Utf8,
         DataType::BinaryView => DataType::Binary,
-        DataType::Struct(fields) => DataType::Struct(fields.iter().map(without_views).collect()),
-        DataType::List(item) => DataType::List(without_views(item)),
-        DataType::LargeList(item) => DataType::LargeList(without_views(item)),
-        DataType::FixedSizeList(item, n) => DataType::FixedSizeList(without_views(item), *n),
-        DataType::Map(entries, sorted) => DataType::Map(without_views(entries), *sorted),
-        _ => return Arc::clone(field),
+        DataType::Struct(c) => DataType::Struct(c.iter().map(plain_field).collect()),
+        DataType::List(e) => DataType::List(plain_field(e)),
+        DataType::LargeList(e) => DataType::LargeList(plain_field(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(plain_field(e), *n),
+        DataType::Map(e, sorted) => DataType::Map(plain_field(e), *sorted),
+        t => t.clone(),
     };
     Arc::new(field.as_ref().clone().with_data_type(data_type))
 }
@@ -512,10 +513,12 @@ fn writer(
     spatial: &[(usize, super::geo::Spatial)],
     properties: &WriterProperties,
 ) -> FormatResult<ArrowWriter<Vec<u8>>> {
-    // The footer keeps arrow-rs's Arrow schema next to the Parquet
-    // types: other engines read the Parquet types, Krishiv's reader
-    // also gets back what Parquet cannot say (extension tags).
-    let mut options = ArrowWriterOptions::new();
+    // The footer keeps an Arrow schema next to the Parquet types: other
+    // engines read the Parquet types, Krishiv's reader also gets back
+    // what Parquet cannot say (extension tags). It names no view types
+    // ([`plain_field`]): a reader that trusts it (PyIceberg) cannot merge
+    // `string_view` with the `string` of the table's other files.
+    let mut options = ArrowWriterOptions::new().with_skip_arrow_metadata(true);
     // A variant group (at any depth) gets its `VARIANT(1)` annotation,
     // which arrow-rs does not write on its own, unless the write is for
     // Spark 4.0 readers ([`ANNOTATE_VARIANT`]); the footer's Spark schema
@@ -537,16 +540,13 @@ fn writer(
         };
         options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
     }
-    // The footer's Arrow schema names no view types: a reader that takes its
-    // types from it (PyArrow, so PyIceberg) cannot put a `string_view` column
-    // next to the `string` column of another writer's file.
     let mut properties = properties.clone();
-    let plain: Vec<_> = schema.fields().iter().map(without_views).collect();
-    let plain = Schema::new_with_metadata(plain, schema.metadata().clone());
-    parquet::arrow::add_encoded_arrow_schema_to_metadata(&plain, &mut properties);
-    let options = options
-        .with_skip_arrow_metadata(true)
-        .with_properties(properties);
+    let fields: Vec<FieldRef> = schema.fields().iter().map(plain_field).collect();
+    add_encoded_arrow_schema_to_metadata(
+        &Schema::new_with_metadata(fields, schema.metadata().clone()),
+        &mut properties,
+    );
+    let options = options.with_properties(properties);
     ArrowWriter::try_new_with_options(Vec::new(), Arc::clone(schema), options)
         .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }

@@ -91,12 +91,12 @@ pub use row_level::{
     exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
-    TableProviderResolver,
+    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity, TableProvider,
+    TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
-    WRITE_OUTCOME_METRIC, WriteRows,
+    WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC, WriteOutcomeCell, WriteRows,
 };
 pub use table_stats::TableStats;
 pub use write::{

@@ -1,12 +1,12 @@
 ---
-description: "Internal type representations."
+description: "Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak."
 ---
 
 **Version:** 0.3.0
 
 # Module `krishiv_types`
 
-Internal type representations.
+Spark data types, DDL parsing and the Arrow-backed `Batch`: the types the session and UDF APIs speak.
 
 [`DataType`] models Spark SQL data types with Spark's renderings
 (`simpleString`, `catalogString`, `sql`, `typeName`, `json`), maps them to and from
@@ -86,6 +86,18 @@ pub mod arrow { /* ... */ }
 ```
 
 ### Functions
+
+#### Function `holds_variant`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `arrow` is a variant, or holds one at any depth.
+
+```rust
+pub fn holds_variant(arrow: &arrow_schema::DataType) -> bool { /* ... */ }
+```
 
 #### Function `calendar_struct`
 
@@ -326,6 +338,358 @@ far from the `i32` offsets of the plain list it becomes at an expression input.
 
 ```rust
 pub const MAX_VECTOR_LENGTH: i32 = 65_536;
+```
+
+## Module `bad_record`
+
+Records kept by `onBadRecord=dead_letter` (0.4 stream-input-safety,
+step 4): what a decoder could not parse and the rows a stateless
+operator's expression failed on, on their way to the dead-letter table.
+
+A scan's decoders and the operators above it put them into the
+[`BadRecords`] of their task; whoever runs the task takes them out and
+writes them with [`bad_records_batch`]. Every dead-letter table has one
+schema, [`bad_records_schema`], whatever the query reads.
+
+```rust
+pub mod bad_record { /* ... */ }
+```
+
+### Types
+
+#### Struct `BadRecord`
+
+One record a query left out.
+
+```rust
+pub struct BadRecord {
+    pub source: Option<String>,
+    pub split: Option<String>,
+    pub offset: Option<String>,
+    pub record: Vec<u8>,
+    pub operator: Option<String>,
+    pub error_class: String,
+    pub error_message: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `source` | `Option<String>` | What the record was read from: a table's name or the read path. |
+| `split` | `Option<String>` | The part of the source: a file's path. |
+| `offset` | `Option<String>` | The record's place in the split, in the source's own terms. |
+| `record` | `Vec<u8>` | The raw text or bytes for a record that could not be decoded; the<br>operator's input row as JSON for a failed expression. |
+| `operator` | `Option<String>` | The operator whose expression failed; `None` for a decoder. |
+| `error_class` | `String` | The error's class. |
+| `error_message` | `String` | The error's message. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(record: impl Into<Vec<u8>>, error: &KrishivError) -> Self { /* ... */ }
+  ```
+  `record` and the error it raised; the place is unknown so far.
+
+- ```rust
+  pub fn at(self: Self, offset: &impl ToString) -> Self { /* ... */ }
+  ```
+  The same record at `offset` of its split.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> BadRecord { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &BadRecord) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `BadRecords`
+
+The bad records of one task since they were last taken, and how many the
+task left out: at most [`MAX_BAD_RECORD_BYTES`] of records, then the query
+fails rather than lose one. The count can be higher than the number of
+records: Avro gives up the rest of a damaged block as one record.
+
+```rust
+pub struct BadRecords {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn with_limit(limit: usize) -> Self { /* ... */ }
+  ```
+  An empty collector that holds at most `limit` bytes.
+
+- ```rust
+  pub fn counting_only() -> Self { /* ... */ }
+  ```
+  A collector for a query without a dead-letter table: only the count
+  is of use, and `onBadRecord=dead_letter` is refused.
+
+- ```rust
+  pub fn keeps(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether the query stores the records.
+
+- ```rust
+  pub fn charge_to(self: &Self, memory: Box<dyn BadRecordMemory>) { /* ... */ }
+  ```
+  Charges the records added from now on to `memory`, until they are
+  taken. A collector keeps the first account it is given.
+
+- ```rust
+  pub fn count(self: &Self, n: u64) { /* ... */ }
+  ```
+  Counts `n` more records that were left out.
+
+- ```rust
+  pub fn take_count(self: &Self) -> u64 { /* ... */ }
+  ```
+  The records counted since the last call.
+
+- ```rust
+  pub fn push(self: &Self, record: BadRecord) -> Result<(), KrishivError> { /* ... */ }
+  ```
+  Adds `record`.
+
+- ```rust
+  pub fn extend(self: &Self, records: impl IntoIterator<Item = BadRecord>) -> Result<(), KrishivError> { /* ... */ }
+  ```
+  Adds `records`.
+
+- ```rust
+  pub fn take(self: &Self) -> Vec<BadRecord> { /* ... */ }
+  ```
+  The records added since the last call, in the order they came.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> Self { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Traits
+
+#### Trait `BadRecordMemory`
+
+The memory account of the records a [`BadRecords`] holds, given by
+whoever runs the task. Dropping it returns what it still holds.
+
+```rust
+pub trait BadRecordMemory: fmt::Debug + Send {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `charge`: Charges `bytes` more.
+- `release`: Returns everything charged.
+
+### Functions
+
+#### Function `bad_records_table`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+The dead-letter table of `target`: `<target>__bad`.
+
+```rust
+pub fn bad_records_table(target: &str) -> String { /* ... */ }
+```
+
+#### Function `bad_records_schema`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+The schema of every dead-letter table.
+
+```rust
+pub fn bad_records_schema() -> arrow_schema::SchemaRef { /* ... */ }
+```
+
+#### Function `bad_records_batch`
+
+`records` as rows of a dead-letter table; `epoch` is `None` in batch.
+
+# Errors
+`INTERNAL_ERROR` for an epoch that does not fit a BIGINT.
+
+```rust
+pub fn bad_records_batch(records: &[BadRecord], epoch: Option<crate::stream::EpochId>) -> Result<crate::batch::Batch, krishiv_common::error::KrishivError> { /* ... */ }
+```
+
+### Constants and Statics
+
+#### Constant `BAD_RECORDS_SUFFIX`
+
+The suffix of the dead-letter table's name.
+
+```rust
+pub const BAD_RECORDS_SUFFIX: &str = "__bad";
+```
+
+#### Constant `MAX_BAD_RECORD_BYTES`
+
+The most bytes of bad records one [`BadRecords`] holds.
+
+```rust
+pub const MAX_BAD_RECORD_BYTES: usize = _;
 ```
 
 ## Module `batch`
@@ -3369,6 +3733,127 @@ pub struct SourceOffset {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SourceIdentity`
+
+Which object a source reads, apart from its name: opaque bytes the source wrote, with the
+source's format version (Kafka: the id of each topic). A topic deleted and created again under
+its name has another identity.
+
+```rust
+pub struct SourceIdentity {
+    pub version: u16,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `version` | `u16` | The source's identity format version. |
+| `bytes` | `std::sync::Arc<[u8]>` | The encoded identity. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(version: u16, bytes: &[u8]) -> Self { /* ... */ }
+  ```
+  An identity from its version and bytes.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceIdentity { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceIdentity) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `EpochContext`
 
 What the tasks need per epoch, sent in band by the `EpochStart` frame; offsets, flags and confs
@@ -3484,6 +3969,138 @@ pub struct EpochContext {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Enum `ProfileKind`
+
+Which profile created an epoch's record (S4 §1): informational for replay and `system.*`,
+never used to decide a cut (a record is replayed as recorded whatever the run's profile, S4 §5).
+
+```rust
+pub enum ProfileKind {
+    Continuous,
+    EpochBatched,
+    Triggered,
+}
+```
+
+##### Variants
+
+###### `Continuous`
+
+Records flow at once; the record holds no cut (S0 §2.5).
+
+###### `EpochBatched`
+
+A processing-time trigger: epochs cut on a wall-clock grid.
+
+###### `Triggered`
+
+`Once` or `AvailableNow`: epochs up to a target, then the query ends.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> ProfileKind { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Ord**
+  - ```rust
+    fn cmp(self: &Self, other: &ProfileKind) -> $crate::cmp::Ordering { /* ... */ }
+    ```
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &ProfileKind) -> bool { /* ... */ }
+    ```
+
+- **PartialOrd**
+  - ```rust
+    fn partial_cmp(self: &Self, other: &ProfileKind) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `EpochRecord`
 
 The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
@@ -3493,8 +4110,11 @@ entry, S0 §2.1). Its `context` reaches the tasks in the `EpochStart` frame.
 pub struct EpochRecord {
     pub context: EpochContext,
     pub end_offsets: Option<std::collections::BTreeMap<SourceSplit, SourceOffset>>,
+    pub start_offsets: std::collections::BTreeMap<SourceSplit, SourceOffset>,
+    pub static_versions: std::collections::BTreeMap<SourceId, StaticVersion>,
     pub checkpoint: bool,
     pub conf: std::collections::BTreeMap<String, String>,
+    pub profile: ProfileKind,
 }
 ```
 
@@ -3504,8 +4124,11 @@ pub struct EpochRecord {
 |------|------|---------------|
 | `context` | `EpochContext` | The per-epoch context the tasks see. |
 | `end_offsets` | `Option<std::collections::BTreeMap<SourceSplit, SourceOffset>>` | Epoch-batched / triggered: the cut; continuous: `None` (the cut file is written at `Injected`). |
+| `start_offsets` | `std::collections::BTreeMap<SourceSplit, SourceOffset>` | Every split first assigned in this epoch, with its start from the source's<br>`initial_offset`, asked once: replay, retry and restart read it here, never the source (S2 R2). |
+| `static_versions` | `std::collections::BTreeMap<SourceId, StaticVersion>` | Optional per static source (S13 part B): the version a stream-static join reads in this epoch. |
 | `checkpoint` | `bool` | Whether the epoch is checkpointed; every generation obeys it. Always true in<br>epoch-batched / triggered. |
 | `conf` | `std::collections::BTreeMap<String, String>` | The confs that must not change on replay; fixed for a run. |
+| `profile` | `ProfileKind` | The profile of the run that created the record (S4 §1). |
 
 ##### Implementations
 
@@ -3566,6 +4189,401 @@ pub struct EpochRecord {
 - **PartialEq**
   - ```rust
     fn eq(self: &Self, other: &EpochRecord) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `StaticVersion`
+
+The version of a static (batch) source an epoch reads (S0 §2.1, S2 §5).
+
+```rust
+pub enum StaticVersion {
+    TableVersion(i64),
+    Files(DurableRef),
+}
+```
+
+##### Variants
+
+###### `TableVersion`
+
+A table format's version (Delta version, Iceberg snapshot id).
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `i64` |  |
+
+###### `Files`
+
+A durable reference to the file list the epoch reads.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `DurableRef` |  |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> StaticVersion { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &StaticVersion) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `DurableRef`
+
+A durable reference to a checkpoint file, relative to the checkpoint's root.
+
+```rust
+pub struct DurableRef(pub std::sync::Arc<str>);
+```
+
+##### Fields
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `std::sync::Arc<str>` |  |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(path: &str) -> Self { /* ... */ }
+  ```
+  A reference from its path under the checkpoint root.
+
+- ```rust
+  pub fn as_str(self: &Self) -> &str { /* ... */ }
+  ```
+  The path under the checkpoint root.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> DurableRef { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Ord**
+  - ```rust
+    fn cmp(self: &Self, other: &DurableRef) -> $crate::cmp::Ordering { /* ... */ }
+    ```
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &DurableRef) -> bool { /* ... */ }
+    ```
+
+- **PartialOrd**
+  - ```rust
+    fn partial_cmp(self: &Self, other: &DurableRef) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `NoDataEpoch`
+
+When a stateful operator asks for an epoch with no new data (S2 R8; Spark's
+`shouldRunAnotherBatch`).
+
+```rust
+pub enum NoDataEpoch {
+    Never,
+    OnWatermarkAdvance,
+    Always,
+}
+```
+
+##### Variants
+
+###### `Never`
+
+Never (stateless operators, a stream-stream join without a state-cleanup predicate).
+
+###### `OnWatermarkAdvance`
+
+When its input watermark of the new record exceeds the eviction value of the last one
+(append/update aggregates, dedup, a join with a state-cleanup predicate, an event-time timeout).
+
+###### `Always`
+
+After every epoch with no new data (a processing-time timeout).
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> NoDataEpoch { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> NoDataEpoch { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Ord**
+  - ```rust
+    fn cmp(self: &Self, other: &NoDataEpoch) -> $crate::cmp::Ordering { /* ... */ }
+    ```
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &NoDataEpoch) -> bool { /* ... */ }
+    ```
+
+- **PartialOrd**
+  - ```rust
+    fn partial_cmp(self: &Self, other: &NoDataEpoch) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
     ```
 
 - **Read**
@@ -3801,6 +4819,18 @@ pub use ddl::parse_data_type_with;
 
 ```rust
 pub use json::parse_metadata;
+```
+
+### Re-export `NAME_FOLD_VERSION`
+
+```rust
+pub use name_fold::NAME_FOLD_VERSION;
+```
+
+### Re-export `fold_name`
+
+```rust
+pub use name_fold::fold_name;
 ```
 
 ### Re-export `ArrayType`

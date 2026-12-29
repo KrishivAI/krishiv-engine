@@ -64,6 +64,41 @@ pub fn plan_is_deterministic(plan: &crate::LogicalPlan) -> bool {
     ok
 }
 
+/// The name of the first user function (native, SDK or Python; scalar, aggregate, table or relation)
+/// the analyzed `plan` runs, subquery plans included; `None` when it runs built-in functions only.
+/// SQL functions are not reported: analysis has replaced their calls with their bodies.
+#[must_use]
+pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
+    use crate::walk::{Node, visit_distinct};
+    let mut found = None;
+    let _ = visit_distinct(Node::Plan(plan), |n| {
+        found = match n {
+            Node::Plan(p) => match &p.node {
+                PlanNode::MapPartitions { udf, .. }
+                | PlanNode::GroupMap { udf, .. }
+                | PlanNode::CoGroupMap { udf, .. }
+                | PlanNode::PythonTableFunction { udf, .. } => Some(udf.name.as_str()),
+                _ => None,
+            },
+            Node::Expr(e) => match &e.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => match &f.id {
+                    FunctionId::Udf { name, .. } | FunctionId::PythonUdf { name, .. } => {
+                        Some(name.as_str())
+                    }
+                    FunctionId::Builtin(_) | FunctionId::Registry { .. } => None,
+                },
+                _ => None,
+            },
+        };
+        if found.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    });
+    found
+}
+
 /// Refuses a grouped or cogrouped map whose UDF is nondeterministic:
 /// Spark's `CheckAnalysis` allows nondeterministic expressions only on some
 /// operators, of the Python relations `MapInPandas` and `MapInArrow`

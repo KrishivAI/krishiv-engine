@@ -949,6 +949,68 @@ fn equality_deletes_follow_files_through_given_splits() {
     assert_eq!(ids, [10, 11, 12, 20, 22]);
 }
 
+/// The scan's own deal ([`ScanPushdown::deal`]) over several tasks keeps each
+/// file's equality deletes: the tasks together read the rows of the whole
+/// scan, each once, in its order.
+///
+/// [`ScanPushdown::deal`]: krishiv_exec::ScanPushdown::deal
+#[test]
+fn a_dealt_scan_applies_each_files_equality_deletes() {
+    use krishiv_exec::ScanPushdown;
+    use krishiv_exec::physical::ScanSplits;
+    use krishiv_exec::planner::TableProvider;
+
+    /// Task `.1` of `.2`.
+    #[derive(Debug)]
+    struct Task(super::provider::IcebergTableProvider, usize, usize);
+    impl TableProvider for Task {
+        fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+            let scan = self.0.scan()?;
+            let mut dealt = scan.deal().unwrap().deal(self.2);
+            assert_eq!(dealt.len(), self.2);
+            let ScanSplits::Files {
+                files, partitions, ..
+            } = dealt.swap_remove(self.1)
+            else {
+                panic!("not files");
+            };
+            let files = files
+                .iter()
+                .map(krishiv_exec::physical::SplitFileRef::to_file_ref)
+                .collect();
+            scan.with_file_splits(files, partitions)
+        }
+    }
+
+    let t = build(
+        &[
+            data("a.parquet", 0, 1, 0, 3),
+            data("b.parquet", 0, 3, 10, 3),
+            data("c.parquet", 0, 1, 20, 3),
+            // Newer than a and c, not than b.
+            equality("e.parquet", 0, 2, &[Some(1), Some(11), Some(21)]),
+        ],
+        false,
+    );
+    for tasks in [1, 2, 3, 5] {
+        let mut ids = Vec::new();
+        for task in 0..tasks {
+            let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+            let schema = p.snapshot().schema.clone();
+            let session =
+                super::provider_tests::session(vec![("t", schema, Arc::new(Task(p, task, tasks)))]);
+            ids.extend(super::provider_tests::render(
+                &session.run("SELECT id FROM t").unwrap(),
+            ));
+        }
+        assert_eq!(
+            ids,
+            ["0", "2", "10", "11", "12", "20", "22"],
+            "{tasks} tasks"
+        );
+    }
+}
+
 /// The row estimate comes from the manifests (PR-25d; design note §2.4):
 /// the data files' record counts less the position deletes and DVs that
 /// apply (each delete file once), equality deletes not subtracted; scan

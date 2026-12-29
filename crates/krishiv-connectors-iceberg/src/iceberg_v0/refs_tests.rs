@@ -193,6 +193,8 @@ pub(super) fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetad
     meta["refs"] = refs;
     if let Some(id) = meta["refs"]["main"]["snapshot-id"].as_i64() {
         meta["current-snapshot-id"] = json!(id);
+        // A real table's log ends at its current snapshot; removing a snapshot checks that.
+        meta["snapshot-log"] = json!([{"snapshot-id": id, "timestamp-ms": id * 1000}]);
     }
     serde_json::from_value(meta).unwrap()
 }

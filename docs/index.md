@@ -1,10 +1,10 @@
 ---
-description: "Krishiv is a Rust-native, Spark-compatible engine for batch SQL and DataFrames, in process and with no JVM."
+description: "Krishiv Data Engine is a Rust-native, Spark-compatible engine for batch SQL and DataFrames, in process and with no JVM."
 ---
 
-# Krishiv documentation
+# Krishiv Data Engine documentation
 
-Krishiv is a Rust-native, Apache Spark-compatible compute engine for batch SQL and DataFrames.
+Krishiv Data Engine is a Rust-native, Apache Spark-compatible compute engine for batch SQL and DataFrames.
 
 - **Your PySpark code, UDFs included, runs on Krishiv.** DataFrames, Spark SQL, Python `@udf`, `pandas_udf` and
   `applyInPandas` keep working: you change the imports and the line that creates the session. What is not supported

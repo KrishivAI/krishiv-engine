@@ -187,7 +187,9 @@ fn scan_limit_error(id: &str, read: u64, limit: u64, setting: &str) -> KrishivEr
     .into()
 }
 
-/// [`apply`] with the error the query ends with given.
+/// [`apply`] with the error the query ends with given. A result cap holds for a query that
+/// already finished too ([`QueryContext::fail_delivery`]): a small result is complete before a
+/// slow caller reads the row past the cap.
 fn apply_error(
     query: &QueryContext,
     reason: CancelReason,
@@ -196,7 +198,11 @@ fn apply_error(
     session: &str,
     id: &str,
 ) -> bool {
-    if !query.cancel_with(error) {
+    let first = match reason {
+        CancelReason::ResultLimit => query.fail_delivery(error),
+        _ => query.cancel_with(error),
+    };
+    if !first {
         return false;
     }
     history.update(session, id, |row| {
@@ -259,8 +265,19 @@ pub(crate) fn cap_result(
                 &id,
             ) {
                 Err(error)
+            } else if let Some(other) = query.error() {
+                Err(other)
             } else {
-                Err(query.error().unwrap_or(error))
+                // The query finished before the cap saw the batch: the caller still gets the
+                // cap's error, so the row says so.
+                history.update(&session, &id, |row| {
+                    if row.cancel_reason.is_none() {
+                        row.cancel_reason = Some(CancelReason::ResultLimit.as_str());
+                        row.state = "cancelled";
+                        row.error_class = None;
+                    }
+                });
+                Err(error)
             }
         });
         std::future::ready(Some(out))

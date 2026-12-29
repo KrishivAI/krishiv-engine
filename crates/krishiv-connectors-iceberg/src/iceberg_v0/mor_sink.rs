@@ -32,11 +32,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, BooleanArray, RecordBatch};
+use arrow_array::{Array, ArrayRef, BooleanArray, PrimitiveArray, RecordBatch};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
-use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, planner::ROW_WRITE_COLUMN};
+use krishiv_exec::planner::{ROW_WRITE_COLUMN, WriteOutcomeCell};
+use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -93,12 +94,18 @@ pub(crate) enum RowShape {
 pub(crate) struct MergeOnReadSink {
     write: Arc<MergeOnReadWrite>,
     shape: RowShape,
+    /// What the commit did, reported as `write.outcome`.
+    outcome: WriteOutcomeCell,
 }
 
 impl MergeOnReadSink {
     /// The sink of `write` for rows of `shape`.
     pub(crate) fn new(write: Arc<MergeOnReadWrite>, shape: RowShape) -> Self {
-        Self { write, shape }
+        Self {
+            write,
+            shape,
+            outcome: WriteOutcomeCell::default(),
+        }
     }
 }
 
@@ -131,17 +138,23 @@ struct SinkGlobal {
     writers: Mutex<Vec<Writer>>,
 }
 
-/// The file of row `row` of a row file column.
-fn file_at(files: &dyn Array, row: usize) -> Result<&[u8], KrishivError> {
-    if let Some(a) = files.as_binary_view_opt() {
-        Ok(a.value(row))
-    } else if let Some(a) = files.as_binary_opt::<i32>() {
-        Ok(a.value(row))
-    } else if let Some(a) = files.as_binary_opt::<i64>() {
-        Ok(a.value(row))
-    } else {
-        Err(internal("a merge-on-read row file that is not binary"))
+/// Deletes each row's (file, position) from the task; `file_at` reads the file path of a row.
+/// `written` is the write column of a `MERGE`, whose rows without a row id are inserts.
+fn delete_rows<'a>(
+    task: &mut super::row_delta::MorTask,
+    files: &ArrayRef,
+    positions: &PrimitiveArray<Int64Type>,
+    written: Option<&BooleanArray>,
+    file_at: impl Fn(usize) -> &'a [u8],
+) -> Result<(), KrishivError> {
+    for row in 0..files.len() {
+        match (files.is_null(row), positions.is_null(row)) {
+            (false, false) => task.delete(file_at(row), positions.value(row))?,
+            (true, true) if written.is_some_and(|w| w.value(row)) => {}
+            _ => return Err(internal("a merge-on-read row without a row id")),
+        }
     }
+    Ok(())
 }
 
 /// Applies one batch to the task: its deletes, then its new rows.
@@ -166,13 +179,15 @@ async fn apply(
         RowShape::Merge => Some(written_rows(batch.column(table_columns + 2))?),
         RowShape::Delete | RowShape::Update => None,
     };
-    for row in 0..batch.num_rows() {
-        match (files.is_null(row), positions.is_null(row)) {
-            (false, false) => task.delete(file_at(files, row)?, positions.value(row))?,
-            // A row of a `MERGE` without a row id is an insert.
-            (true, true) if written.is_some_and(|w| w.value(row)) => {}
-            _ => return Err(internal("a merge-on-read row without a row id")),
-        }
+    // The file column's type is fixed for the batch: resolve it once, not per row.
+    if let Some(a) = files.as_binary_view_opt() {
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
+    } else if let Some(a) = files.as_binary_opt::<i32>() {
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
+    } else if let Some(a) = files.as_binary_opt::<i64>() {
+        delete_rows(task, files, positions, written, |row| a.value(row))?;
+    } else {
+        return Err(internal("a merge-on-read row file that is not binary"));
     }
     task.settle().await?;
     if shape == RowShape::Delete || batch.num_rows() == 0 {
@@ -382,8 +397,15 @@ impl Sink for MergeOnReadSink {
                 let _ = k.send(true);
             }
             let query_id = ctx.query().id().0.to_string();
-            self.write.commit(outputs, Some(&query_id)).await?;
+            let done = self.write.commit(outputs, Some(&query_id)).await?;
+            if let Some(o) = done.outcome {
+                self.outcome.set(o);
+            }
             Ok(())
         })
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        self.outcome.extra_metrics()
     }
 }

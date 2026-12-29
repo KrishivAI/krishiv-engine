@@ -46,7 +46,8 @@ pub(super) struct Lake {
     root: String,
     version: u32,
     script: VecDeque<Fault>,
-    /// The state another writer moves the table to just before the next commit is applied.
+    /// Where another writer moves the table (metadata, its location) before the next commit.
+    overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
 }
 
@@ -56,12 +57,12 @@ pub(super) type Version = (serde_json::Value, String);
 impl Lake {
     /// The table moves to `other`'s state just before the next commit is checked.
     pub(super) fn overtake(&mut self, other: &Lake) {
-        self.rival = Some(other.version());
+        self.overtaking = Some((other.metadata.clone(), other.location.clone()));
     }
 
     /// Whether a commit has arrived since [`Lake::overtake`].
     pub(super) fn overtaken(&self) -> bool {
-        self.rival.is_none()
+        self.overtaking.is_none()
     }
 
     pub(super) fn version(&self) -> Version {
@@ -86,6 +87,10 @@ impl Lake {
     }
 
     fn commit(&mut self, body: &[u8]) -> Reply {
+        if let Some((metadata, location)) = self.overtaking.take() {
+            self.metadata = metadata;
+            self.location = location;
+        }
         if let Some(rival) = self.rival.take() {
             (self.metadata, self.location) = rival;
         }
@@ -117,6 +122,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
+        overtaking: None,
         rival: None,
     })
 }
@@ -131,6 +137,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         root: lake.root.clone(),
         version: lake.version + 1000,
         script: VecDeque::new(),
+        overtaking: None,
         rival: None,
     })
 }
@@ -344,4 +351,53 @@ fn declared_tables_are_read_only_by_default() {
     let e = built(&server, Some("maybe")).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
     assert!(e.to_string().contains("option.write"), "{e}");
+}
+
+#[test]
+fn create_table_sends_not_null_as_required_iceberg_fields() {
+    // The catalog is an Iceberg one, so `NOT NULL` is kept with or without `USING iceberg`.
+    for using in [" USING iceberg", ""] {
+        let server = serve(|seen| {
+            if seen.target.starts_with("/v1/config") {
+                Reply::Json(200, r#"{"defaults":{},"overrides":{}}"#.to_owned())
+            } else if seen.method == "POST" {
+                Reply::Json(400, "{}".to_owned())
+            } else {
+                Reply::Json(404, "{}".to_owned())
+            }
+        });
+        let s = super::read_tests::session_with(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                ("krishiv.catalog.lake.uri", server.base.as_str()),
+                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            &[],
+        );
+        let sql = format!(
+            "CREATE TABLE lake.db.t (a INT NOT NULL, b INT, s STRUCT<y: INT NOT NULL, z: INT>){using}"
+        );
+        let outcome = futures::executor::block_on(async { s.sql(&sql).await?.collect().await });
+        assert!(outcome.is_err(), "the server refuses the create");
+        let body = server
+            .seen()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.ends_with("/tables"))
+            .map(|r| r.body)
+            .expect("a createTable request");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let required = |fields: &serde_json::Value| -> Vec<serde_json::Value> {
+            let fields = fields.as_array().unwrap();
+            fields.iter().map(|f| f["required"].clone()).collect()
+        };
+        let fields = &body["schema"]["fields"];
+        assert_eq!(required(fields), [true, false, false], "{sql}");
+        assert_eq!(
+            required(&fields[2]["type"]["fields"]),
+            [true, false],
+            "{sql}"
+        );
+    }
 }

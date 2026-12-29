@@ -355,7 +355,7 @@ fn a_metadata_file_over_the_limit_is_not_called_damaged() {
     use std::io::Write as _;
     let f = fixture_capped(&[], 50_000);
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&[b' '; 100_000]).unwrap();
+    gz.write_all(&vec![b' '; 100_000]).unwrap();
     let at = f.store.location();
     std::fs::write(local_path(&at), gz.finish().unwrap()).unwrap();
     let e = f.c.env.rt.block_on(f.commit.load(false)).unwrap_err();

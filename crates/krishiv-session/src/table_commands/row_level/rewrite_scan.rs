@@ -105,15 +105,19 @@ impl TableProvider for GroupTarget {
         })
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == RowLevelOperation::Delete).then(|| Arc::clone(&self.table))
     }
 }
 
 /// `inner`, whose sources run at most `tasks` drivers.
-struct CappedScan {
-    inner: Arc<dyn ScanPushdown>,
-    tasks: usize,
+pub(in crate::table_commands) struct CappedScan {
+    pub(in crate::table_commands) inner: Arc<dyn ScanPushdown>,
+    pub(in crate::table_commands) tasks: usize,
 }
 
 impl ScanPushdown for CappedScan {

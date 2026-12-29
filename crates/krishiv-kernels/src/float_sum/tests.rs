@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of exact and compensated float sums.
+
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "test oracles use plain float arithmetic"

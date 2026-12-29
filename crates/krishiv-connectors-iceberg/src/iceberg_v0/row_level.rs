@@ -34,7 +34,9 @@
 //!   untranslatable, or the table's current schema changed since planning:
 //!   every row); `serializable` (the default of
 //!   `write.{delete,update,merge}.isolation-level`) checks added data files
-//!   and new deletes for the replaced files, `snapshot` the deletes only. A
+//!   and new deletes for the replaced files, `snapshot` the deletes only. The
+//!   filter narrows the added data files only: new deletes are judged against
+//!   every row of the replaced files (`validate`; Java narrows both). A
 //!   removed file no longer live is "Missing required files to delete"
 //!   (`failMissingDeletePaths`, which Java's `validateNoConflicting*` turn on),
 //!   from the filter on every attempt.
@@ -213,6 +215,10 @@ impl IcebergRowLevel {
 }
 
 impl RowLevelTable for IcebergRowLevel {
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        krishiv_exec::planner::TableProvider::identity(&self.provider)
+    }
+
     fn capabilities(&self) -> RowLevelCapabilities {
         let mut c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
         // A mode that cannot be read is the statement's error, raised by `scan` (`check_mode`).
@@ -245,6 +251,18 @@ impl RowLevelTable for IcebergRowLevel {
 
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.check_mode()?;
+        // A v3 merge-on-read UPDATE would need new row ids (design §8 item 3): refuse before the
+        // table is read, not at the rewrite after the scan.
+        if self.lineage && self.op == RowLevelOperation::Update && self.capabilities().merge_on_read
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature:
+                    "UPDATE of an Iceberg format version 3 table in merge-on-read mode, which \
+                          would need new row ids"
+                        .to_owned(),
+            }
+            .into());
+        }
         let inner = self.provider.row_level_scan(self.lineage, None)?;
         Ok(Arc::new(RowIdScan::new(inner)?))
     }
@@ -410,15 +428,17 @@ impl RowLevelTable for IcebergRowLevel {
         krishiv_exec::Result<Option<Box<dyn krishiv_exec::planner::TableStats>>>,
     > {
         let target = self.provider.write_target().cloned();
+        let source = self.provider.snapshot_source().cloned();
         let columns = columns.map(<[String]>::to_vec);
         Box::pin(async move {
-            let target = target.ok_or_else(|| {
-                KrishivError::from(krishiv_common::error::InternalError {
+            let (Some(target), Some(source)) = (target, source) else {
+                return Err(KrishivError::from(krishiv_common::error::InternalError {
                     message: "an Iceberg table without a write target".to_owned(),
-                })
-            })?;
+                }));
+            };
             let stats = super::maintenance::table_stats::IcebergTableStats::new(
                 target,
+                &source,
                 snapshot_id,
                 columns.as_deref(),
                 memory,

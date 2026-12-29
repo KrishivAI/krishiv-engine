@@ -11,6 +11,7 @@ use krishiv_exec::planner::{
 };
 use krishiv_plan::{BoundColumn, Expr};
 
+use crate::encode::spark_type;
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
 
@@ -134,15 +135,21 @@ pub(crate) fn decode_read(
     Ok(Some(ReadContext::new(filter, files)))
 }
 
+pub(crate) fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
+    Ok(pb::BoundColumn {
+        id: c.id.0,
+        name: c.name.clone(),
+        data_type: Some(spark_type(&c.data_type, nested)?),
+        nullable: c.nullable,
+    })
+}
+
 /// Columns in order, as a written table's output and a conflict filter's columns are written.
 pub(crate) fn bound_columns(
     columns: &[BoundColumn],
     nested: &Cell<bool>,
 ) -> Result<Vec<pb::BoundColumn>> {
-    columns
-        .iter()
-        .map(|c| crate::encode::bound_column(c, nested))
-        .collect()
+    columns.iter().map(|c| bound_column(c, nested)).collect()
 }
 
 /// A rewrite's conflict filter and the columns it reads; `expr` resolves the filter. One without the other is
@@ -151,10 +158,10 @@ pub(crate) fn decode_conflict(
     r: &pb::RowLevelWriteRequest,
     expr: impl FnOnce(u32) -> Result<Arc<Expr>>,
 ) -> Result<(Option<Arc<Expr>>, Vec<BoundColumn>)> {
-    if r.conflict_filter.is_some() == r.conflict_columns.is_empty() {
-        return Err(corrupt(
-            "a conflict filter and its columns, one without the other",
-        ));
+    match (r.conflict_filter.is_some(), r.conflict_columns.is_empty()) {
+        (true, true) => return Err(corrupt("a conflict filter without its columns")),
+        (false, false) => return Err(corrupt("conflict columns without their filter")),
+        _ => {}
     }
     Ok((
         r.conflict_filter.map(expr).transpose()?,

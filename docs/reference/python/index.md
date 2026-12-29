@@ -9,9 +9,12 @@ description: "Every public module of the krishiv Python package: classes, functi
 | Module | Summary |
 |---|---|
 | [`krishiv`](krishiv.md) | Krishiv: a Rust-native, Spark-compatible batch and streaming engine. |
+| [`krishiv.dbapi`](krishiv.dbapi.md) | A PEP 249 (DB-API 2.0) driver for Krishiv, embedded (`krishiv:///`) or against a server |
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
 | [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
+| [`krishiv.pipelines`](krishiv.pipelines.md) | Declarative pipelines: `pyspark.pipelines`'s decorators, and the calls that run a pipeline in this process. |
+| [`krishiv.spark_connect`](krishiv.spark_connect.md) | A PySpark Connect channel builder that takes its token from a file. |
 | [`krishiv.sql`](krishiv.sql.md) | The PySpark-shaped API: `from krishiv.sql import functions as F`. |
 | [`krishiv.sql.catalog`](krishiv.sql.catalog.md) | The records `spark.catalog` returns, as `pyspark.sql.catalog` defines them (named tuples). |
 | [`krishiv.sql.column`](krishiv.sql.column.md) | `Column`: a column expression, as `pyspark.sql.Column` (a thin wrapper on the native handle). |

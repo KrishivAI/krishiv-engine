@@ -13,8 +13,11 @@ use arrow_schema::{DataType, Field, Schema};
 use futures::StreamExt;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::ConsumerHandle;
+use krishiv_plan::analyzer::TableColumn;
+use krishiv_types::DataType as SparkType;
 
 use crate::call::quote_all;
+
 use crate::session::{Session, internal};
 
 /// The procedure's result: the path of the statistics file, no row for a table without a snapshot.
@@ -45,16 +48,34 @@ impl Session {
         else {
             return result(None);
         };
-        let selected: Vec<String> = stats.columns().iter().map(|p| quote_all(p)).collect();
-        let sql = format!(
-            "SELECT {} FROM {quoted} VERSION AS OF {}",
-            selected.join(", "),
-            stats.snapshot_id()
-        );
+        // No SQL reads an older snapshot yet: the statistics object brings its own scan of the
+        // one it named, under that snapshot's schema, registered under a name no query can spell.
+        let rows = stats.rows();
+        let columns = rows
+            .scan()?
+            .table_schema()
+            .fields()
+            .iter()
+            .map(|f| {
+                Ok(TableColumn::new(
+                    f.name().clone(),
+                    SparkType::from_arrow_field(f)?,
+                    f.is_nullable(),
+                ))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
         let plain = self.for_rewrite();
-        let analysis = plain.analyze_variable_query(&sql).await?;
-        let (_, physical) = plain.physical(&analysis.analyzed, &analysis.env).await?;
-        let mut stream = plain.run_internal(&physical, &analysis.env).await?;
+        let (name, entry) = self
+            .state
+            .catalog
+            .put_hidden_provider(columns.clone(), rows);
+        let selected: Vec<String> = stats.columns().iter().map(|p| quote_all(p)).collect();
+        let mut stream = plain
+            .hidden_frame(&name, entry, &columns)
+            .internal()
+            .select_expr(selected)?
+            .execute_stream()
+            .await?;
         while let Some(batch) = stream.next().await {
             stats.update(&batch?)?;
         }

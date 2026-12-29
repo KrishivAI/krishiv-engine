@@ -17,15 +17,19 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetReadinessRequest,
-    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
-    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    ListQueriesRequest, ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
-    ListSessionsRequest, ListSessionsResponse, ReloadResourceGroupConfigRequest,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
     ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, SetConfigDefaultsRequest,
+    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -183,6 +187,13 @@ impl AdminService for Service {
         self.run("ReloadResourceGroupConfig", request).await
     }
 
+    async fn get_diagnostic_bundle(
+        &self,
+        request: tonic::Request<GetDiagnosticBundleRequest>,
+    ) -> Result<tonic::Response<GetDiagnosticBundleResponse>, Status> {
+        self.run("GetDiagnosticBundle", request).await
+    }
+
     async fn get_config(
         &self,
         request: tonic::Request<GetConfigRequest>,
@@ -195,6 +206,48 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn set_log_level(
+        &self,
+        request: tonic::Request<SetLogLevelRequest>,
+    ) -> Result<tonic::Response<SetLogLevelResponse>, Status> {
+        self.run("SetLogLevel", request).await
+    }
+
+    async fn revoke_credentials(
+        &self,
+        request: tonic::Request<RevokeCredentialsRequest>,
+    ) -> Result<tonic::Response<RevokeCredentialsResponse>, Status> {
+        self.run("RevokeCredentials", request).await
+    }
+
+    async fn lift_revocation(
+        &self,
+        request: tonic::Request<LiftRevocationRequest>,
+    ) -> Result<tonic::Response<LiftRevocationResponse>, Status> {
+        self.run("LiftRevocation", request).await
+    }
+
+    async fn list_revocations(
+        &self,
+        request: tonic::Request<ListRevocationsRequest>,
+    ) -> Result<tonic::Response<ListRevocationsResponse>, Status> {
+        self.run("ListRevocations", request).await
+    }
+
+    async fn get_load(
+        &self,
+        request: tonic::Request<GetLoadRequest>,
+    ) -> Result<tonic::Response<GetLoadResponse>, Status> {
+        self.run("GetLoad", request).await
+    }
+
+    async fn list_streams(
+        &self,
+        request: tonic::Request<ListStreamsRequest>,
+    ) -> Result<tonic::Response<ListStreamsResponse>, Status> {
+        self.run("ListStreams", request).await
     }
 }
 
