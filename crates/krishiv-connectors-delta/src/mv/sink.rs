@@ -167,7 +167,7 @@ impl DeltaMvTable {
             .to_vec();
         engine
             .delta_blocking(move |e| {
-                snapshot_plan(e, &s, &n, partitions, FileLimits::default(), None)
+                snapshot_plan(e, &s, &n, partitions, FileLimits::default(), None, None)
             })
             .await?
     }
