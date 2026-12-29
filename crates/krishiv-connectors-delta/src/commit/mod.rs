@@ -7,8 +7,8 @@
 //! 1. Krishiv's writer allow-list ([`crate::features::check_write`]) first.
 //! 2. One kernel transaction per attempt, built on the log pool with the `FileSystemCommitter`
 //!    (a `put_if_absent` of the next commit file), carrying `commitInfo.tags."krishiv.writeId"`
-//!    (the write's id, fixed for all attempts), `isolationLevel = Serializable` and
-//!    `readVersion`.
+//!    (the write's id, fixed for all attempts), `isolationLevel` (`Serializable`;
+//!    `SnapshotIsolation` for `OPTIMIZE` and `REORG`, as Delta) and `readVersion`.
 //! 3. A lost race (`Conflicted`) reads every newer commit ([`winner`]): one carrying this write's
 //!    id means the commit landed; otherwise each is checked in order ([`conflict`]), and the
 //!    transaction is built again on the snapshot **at the last checked version**, never at the
@@ -32,7 +32,7 @@
 //! - Delta retries with no wait between attempts and no time bound; Krishiv has both.
 //! - Delta's idempotency key is `commitInfo.txnId`; the kernel owns that field and regenerates it
 //!   per attempt, so Krishiv's is the `krishiv.writeId` tag (ADR 0014 update 2026-11-13).
-//! - Every Delta table is checked at Serializable, also one whose stored level is
+//! - Every commit that changes data is checked at Serializable, also on a table whose stored level is
 //!   `WriteSerializable` (stricter, never looser).
 
 pub mod actions;
@@ -40,10 +40,12 @@ pub mod column_mapping;
 mod committer;
 pub mod conflict;
 pub(crate) mod metadata;
+pub(crate) mod prepared;
 pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;
 pub mod winner;
+pub mod writer;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -55,8 +57,9 @@ use krishiv_exec::planner::IngestMarks;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, held_ingest_mark, latest_snapshot, map_row, replace_lost,
-    write_id_row, write_id_schema,
+    CommitFailure, WINNERS_PER_READ, commit_info, commit_info_schema, commit_known,
+    held_ingest_mark, latest_snapshot, map_row, replace_lost, with_record_counts, write_id_row,
+    write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -85,6 +88,9 @@ impl ReadSet {
     }
 }
 
+/// The isolation level of every commit that changes data.
+const SERIALIZABLE: &str = "Serializable";
+
 /// The operation a commit records (`commitInfo.operation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitOperation {
@@ -103,6 +109,11 @@ pub enum CommitOperation {
     /// `UPGRADE PROTOCOL`, …): for commits of injected actions ([`actions`]). Never one of the
     /// names above or a create/replace name (the kernel refuses those).
     Custom(&'static str),
+    /// `OPTIMIZE`: files rewritten into other files with the same rows
+    /// ([`CommitOperation::rearranges`]).
+    Optimize,
+    /// `REORG`: as [`CommitOperation::Optimize`], for `REORG TABLE … APPLY (PURGE)`.
+    Reorg,
     /// `VACUUM START`: no actions, before a VACUUM's deletes.
     VacuumStart,
     /// `VACUUM END`: no actions, after a VACUUM's deletes (`status` `COMPLETED` or `FAILED`).
@@ -119,6 +130,8 @@ impl CommitOperation {
             Self::Merge => K::Merge,
             Self::AlterTable => K::AlterTable,
             Self::Custom(name) => K::Custom(name.to_owned()),
+            Self::Optimize => K::Optimize,
+            Self::Reorg => K::Custom("REORG".to_owned()),
             Self::VacuumStart => K::Custom("VACUUM START".to_owned()),
             Self::VacuumEnd => K::Custom("VACUUM END".to_owned()),
         }
@@ -126,7 +139,24 @@ impl CommitOperation {
 
     /// The kernel's `data_change` flag for the operation.
     fn data_change(self) -> bool {
-        !matches!(self, Self::AlterTable)
+        !matches!(self, Self::AlterTable) && !self.rearranges()
+    }
+
+    /// Whether the commit only moves rows between files (`dataChange = false`). Delta commits
+    /// it at `SnapshotIsolation`: files a winner added never conflict with it, only the removal
+    /// of a file it read.
+    #[must_use]
+    pub fn rearranges(self) -> bool {
+        matches!(self, Self::Optimize | Self::Reorg)
+    }
+
+    /// `commitInfo.isolationLevel` of the operation.
+    fn isolation_level(self) -> &'static str {
+        if self.rearranges() {
+            "SnapshotIsolation"
+        } else {
+            SERIALIZABLE
+        }
     }
 }
 
@@ -197,6 +227,9 @@ pub struct SinkTxn {
     pub version: i64,
     /// Extra `commitInfo.tags`, after the write id's.
     pub tags: Vec<(String, String)>,
+    /// The writer's `txn` ([`writer`]). Every attempt is refused when the sink's newest commit
+    /// is of a run outside its lineage, before the epoch is compared. Its tag is in `tags`.
+    pub writer: Option<writer::WriterTxn>,
 }
 
 /// The bounds of the commit loop.

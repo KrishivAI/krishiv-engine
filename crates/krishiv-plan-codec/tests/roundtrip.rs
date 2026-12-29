@@ -76,6 +76,11 @@ variants!(
     TableWrite,
     StreamDeltaScan,
     StreamDeltaJoin,
+    StreamSymmetricJoin,
+    StreamDedup,
+    StreamLimit,
+    StreamTopN,
+    StreamWindow,
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
@@ -124,6 +129,11 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TableWrite { .. } => Variant::TableWrite,
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
+        PhysNode::StreamDedup(_) => Variant::StreamDedup,
+        PhysNode::StreamLimit(_) => Variant::StreamLimit,
+        PhysNode::StreamTopN(_) => Variant::StreamTopN,
+        PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
@@ -777,6 +787,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "table_write_conflict"
             | "table_write_base_iceberg"
             | "table_delete_where"
             | "table_write_ingest_mark"
@@ -843,7 +854,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
                 || n.starts_with("vector_carrier")
-                || n.starts_with("stream_exchange") =>
+                || n.starts_with("stream_exchange")
+                || n.starts_with("stream_join")
+                || n.starts_with("stream_dedup")
+                || n.starts_with("stream_limit")
+                || n.starts_with("stream_topn")
+                || n.starts_with("stream_window") =>
             {
                 6
             }
@@ -857,6 +873,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "hash_join_single_match"
             | "nested_loop_existence"
             | "exchange_hash_key_group"
+            | "exchange_hash_key_group_v2"
             | "exchange_filters"
             | "nested_loop_split"
             | "unmatched_build"
@@ -1864,6 +1881,21 @@ fn a_corrupt_table_write_is_refused() {
             }
         }),
         "read files listed but marked unknown",
+    );
+    let on_conflict = |f: &dyn Fn(&mut pb::RowLevelWriteRequest)| {
+        edit("table_write_conflict", &|t| {
+            if let Some(Request::RowLevel(r)) = &mut t.request {
+                f(r);
+            }
+        })
+    };
+    corrupt(
+        &on_conflict(&|r| r.conflict_columns.clear()),
+        "a conflict filter without its columns",
+    );
+    corrupt(
+        &on_conflict(&|r| r.conflict_filter = None),
+        "conflict columns without their filter",
     );
 }
 

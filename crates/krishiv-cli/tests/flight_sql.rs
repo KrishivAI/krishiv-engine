@@ -33,8 +33,8 @@ fn start(spill: &std::path::Path, conf: &[&str]) -> (Running, bool) {
     start_inner(spill, conf, false)
 }
 
-/// [`start`], also reading the admin address and the token the server prints once (only with
-/// `krishiv.metrics.enabled=true` or the `ui` feature: pass the former).
+/// [`start`], also reading the admin address and the token the server prints once (not with
+/// `krishiv.metrics.enabled=false`, unless the `ui` feature is on).
 fn start_with_admin_token(spill: &std::path::Path, conf: &[&str]) -> (Running, bool) {
     start_inner(spill, conf, true)
 }
@@ -42,8 +42,8 @@ fn start_with_admin_token(spill: &std::path::Path, conf: &[&str]) -> (Running, b
 fn start_inner(spill: &std::path::Path, conf: &[&str], want_token: bool) -> (Running, bool) {
     // Without either, the server never prints a token and the read below would wait for ever.
     assert!(
-        !want_token || cfg!(feature = "ui") || conf.contains(&"krishiv.metrics.enabled=true"),
-        "the admin token is printed only with krishiv.metrics.enabled=true or the `ui` feature"
+        !want_token || cfg!(feature = "ui") || !conf.contains(&"krishiv.metrics.enabled=false"),
+        "the admin token is not printed with krishiv.metrics.enabled=false without the `ui` feature"
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_krishiv"))
         .args([

@@ -35,12 +35,15 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
-# The `EXPLAIN VERBOSE` JSON document.
+# The pipeline deployment record (`pipelines/record.rs`); the stored view records (`mv/store.rs`); the `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 # The token verifier (ADR 0050): JWS/JWK parsing always, signatures (`verify`) with feature `oidc`.
 krishiv-jose = { path = "../krishiv-jose", version = "=0.3.0" }
 # Static token digests (`auth/tokens.rs`, P3-T002).
 sha2.workspace = true
+# OpenLineage run ids, which are version 5 UUIDs (`events/openlineage.rs`).
+sha1.workspace = true
 # Row hashes for the agent table (`xxhash3_128`, v1 frozen in `agent.rs`).
 twox-hash = { workspace = true, features = ["xxhash3_128"] }
 # Selector patterns of the resource group file (`resource_groups/config.rs`).
@@ -64,11 +67,13 @@ prost = { workspace = true, optional = true, features = ["std"] }
 chrono = { workspace = true, optional = true, features = ["alloc"] }
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 # Server TLS (P3-T002 PR-14c; design §3.5): rustls on the aws-lc-rs provider, never OpenSSL.
-rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -107,8 +112,12 @@ tls = ["dep:rustls"]
 # OIDC access tokens (`auth::OidcConfig`): JWT signatures on aws-lc-rs, the JWK set fetched over
 # HTTPS (reqwest, rustls). Off by default; a server build turns it on.
 oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
+# OpenLineage events over HTTP (`krishiv.openlineage.url`); the file transport is always there.
+openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
+jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -146,6 +155,14 @@ path = "tests/it.rs"
 [[test]]
 name = "otlp_collector"
 required-features = ["telemetry-otlp"]
+
+[[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_secrets"
+required-features = ["jdbc"]
 
 [[test]]
 name = "log_records"
@@ -200,6 +217,10 @@ required-features = ["delta"]
 
 [[test]]
 name = "delta_ddl"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_optimize"
 required-features = ["delta"]
 
 [[test]]

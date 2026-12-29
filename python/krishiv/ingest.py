@@ -477,10 +477,8 @@ class IngestStream:
         call = _Call(self, start)
         try:
             with self._changed:
-                if not self._changed.wait_for(
-                    lambda: call.opened is not None or call.ended or self._aborted, wait
-                ):
-                    raise IngestException("The server did not answer the ingest call within the retry timeout")
+                if not self._changed.wait_for(lambda: call.opened is not None or call.ended or self._aborted, wait):
+                    raise TimeoutError("The server did not answer the ingest call within the retry timeout")
                 if self._aborted:
                     raise IngestException("The ingest stream was aborted")
                 if call.opened is not None:
@@ -536,13 +534,20 @@ class IngestStream:
         pause = _FIRST_PAUSE
         failed_at: float | None = None
         before = self._committed
+        previous: Exception | None = None
         while True:
             try:
                 if call is None:
                     left = self._retry_timeout
                     if failed_at is not None:
                         left = max(0.0, left - (time.monotonic() - failed_at))
-                    call = self._open(_START_NEW if self._committed is None else _START_RESUME, left)
+                    try:
+                        call = self._open(_START_NEW if self._committed is None else _START_RESUME, left)
+                    except TimeoutError:
+                        # Why the stream had to be opened again says more than the silence.
+                        if previous is None:
+                            raise
+                        raise previous from None
                 self._send(call)
                 with self._changed:
                     ended = call.ended
@@ -557,7 +562,7 @@ class IngestStream:
                         return
                 raise IngestException("The server ended the call before it committed every row")
             except Exception as error:
-                call = None
+                call, previous = None, error
                 with self._changed:
                     if self._aborted:
                         return

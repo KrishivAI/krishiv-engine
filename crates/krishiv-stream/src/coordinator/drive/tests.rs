@@ -103,6 +103,8 @@ struct Script {
     /// A `Stop` is read during the step with this index.
     stop_at: Option<usize>,
     stops: u32,
+    /// The run is recovering from a fall-back until this many steps have run.
+    recovering_for: usize,
 }
 
 impl Script {
@@ -119,6 +121,7 @@ impl Script {
             closes: 0,
             stop_at: None,
             stops: 0,
+            recovering_for: 0,
         }
     }
 }
@@ -150,6 +153,10 @@ impl EpochRunner for Script {
         self.replay
     }
 
+    fn is_recovering(&self) -> bool {
+        self.at < self.recovering_for
+    }
+
     fn set_bound(&mut self, bound: CutBound) {
         self.bounds.push(bound);
     }
@@ -157,6 +164,7 @@ impl EpochRunner for Script {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        _at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         self.wrapped_asked.push(wrapped.clone());
         std::future::ready(Ok(Some(Offsets::new()))).boxed_local()
@@ -336,6 +344,27 @@ fn t4_once_after_an_undurable_record_runs_only_that_record() {
                 .to_owned()
         ]
     );
+    assert_eq!(script.closes, 1);
+}
+
+/// After a fall-back a `Once` run does not end on a replayed record: it goes on until the epoch
+/// that takes the first checkpoint past the skipped ones has run, with all data in its cut.
+#[test]
+fn t4_once_after_a_fall_back_runs_until_it_has_recovered() {
+    let env = Env::at(0);
+    let mut script = Script::new(&env, vec![Step::Ran(5), Step::Ran(5), Step::Ran(5)]);
+    script.replay = true;
+    script.recovering_for = 2;
+    let end = run(
+        Profile::Triggered(TriggeredKind::Once),
+        DriverConf::default(),
+        &[source(0, true, Some("MaxFiles: 1"))],
+        &mut script,
+        &env,
+    );
+    assert_eq!(end, Some(DriveEnd::Terminated));
+    assert_eq!(script.starts_ms.len(), 2);
+    assert_eq!(script.bounds, vec![CutBound::All]);
     assert_eq!(script.closes, 1);
 }
 

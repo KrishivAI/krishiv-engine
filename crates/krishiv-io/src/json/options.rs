@@ -5,7 +5,9 @@
 use std::sync::LazyLock;
 
 use crate::error::Result;
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec, on_bad_record_spec,
+};
 use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
 use krishiv_kernels::csv::ParseMode;
 
@@ -69,6 +71,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         flag("allowUnquotedControlChars", false, "Allow raw control characters in strings.");
         flag("allowNonNumericNumbers", true, "Accept `NaN` and `Infinity` as numbers, and `NaN`, `Infinity`, `+INF`, `-INF` strings in float and double columns.");
         mode_spec();
+        on_bad_record_spec();
         conf("columnNameOfCorruptRecord", OptionKind::String, OptionDefault::Str("_corrupt_record"), "spark.sql.columnNameOfCorruptRecord", "The column that receives malformed records in PERMISSIVE mode.");
         string("dateFormat", "The pattern of DATE values (default: Spark's lenient grammar).");
         string("timestampFormat", "The pattern of TIMESTAMP values.");
@@ -77,6 +80,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
         crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(EXACT_STRINGS_CONF, OptionKind::Bool, OptionDefault::Bool(true), EXACT_STRINGS_CONF, "The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written.");
+        conf(SORT_KEYS_CONF, OptionKind::Bool, OptionDefault::Bool(true), SORT_KEYS_CONF, "The session's `krishiv.io.json.sortKeys` (from its Spark profile): whether `sortKeys` takes effect (Spark 4.2 and later).");
         conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2).");
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
@@ -97,9 +101,9 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         flag("inferTimestamp", false, "Inference reads timestamp-like strings as timestamps.");
         // No default: unset turns the fallback on under LEGACY (`JacksonParser`).
         OptionSpec { default: OptionDefault::None, ..flag("enableDateTimeParsingFallback", false, "Parse with the lenient grammar when the pattern fails (default: on under `timeParserPolicy=LEGACY`, else off).") };
-        flag("sortKeys", false, "Write: sort the fields of a record by name (refused when on: not implemented).");
-        flag("pretty", false, "Write: indent records over several lines (refused when on: not implemented).");
-        flag("writeNonAsciiCharacterAsCodePoint", false, "Write: escape non-ASCII characters as `\\uXXXX` (refused when on: not implemented).");
+        flag("sortKeys", false, "Write: sort columns, struct fields and map keys by name (ignored under Spark profiles before 4.2).");
+        flag("pretty", false, "Write: indent records over several lines.");
+        flag("writeNonAsciiCharacterAsCodePoint", false, "Write: escape non-ASCII characters as `\\uXXXX`.");
         flag("useUnsafeRow", false, "Accepted, no effect (a Spark-internal read path).");
         string("compression", "Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy.");
         string("codec", "Alias of `compression`.");
@@ -129,6 +133,9 @@ fn mode_spec() -> OptionSpec {
 
 /// The session's `krishiv.io.json.exactStrings`.
 pub(super) const EXACT_STRINGS_CONF: &str = "krishiv.io.json.exactStrings";
+
+/// The session's `krishiv.io.json.sortKeys`.
+pub(super) const SORT_KEYS_CONF: &str = "krishiv.io.json.sortKeys";
 
 /// The session's `krishiv.io.json.surrogates`.
 pub(super) const SURROGATES_CONF: &str = "krishiv.io.json.surrogates";
@@ -210,6 +217,12 @@ pub(crate) struct JsonOptions {
     /// is not a string as written ([`EXACT_STRINGS_CONF`]).
     pub exact_strings: bool,
     pub line_sep: LineSep,
+    /// Write: indent records over several lines.
+    pub pretty: bool,
+    /// Write: sort fields and map keys by name (`sortKeys`, under [`SORT_KEYS_CONF`]).
+    pub sort_keys: bool,
+    /// Write: non-ASCII characters as `\uXXXX`.
+    pub escape_non_ascii: bool,
     pub drop_field_if_all_null: bool,
     pub ignore_null_fields: bool,
     /// `ignoreCorruptFiles` (or `spark.sql.files.ignoreCorruptFiles`): inference keeps the lines of a broken
@@ -231,15 +244,6 @@ impl JsonOptions {
     pub(crate) fn new(o: &FormatOptions, writing: bool) -> Result<Self> {
         if writing {
             write_codec(o)?;
-            // Spark's generator honours these; the writer does not yet.
-            for name in ["sortKeys", "pretty", "writeNonAsciiCharacterAsCodePoint"] {
-                if o.bool(name) == Some(true) {
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: format!("the JSON write option {name}=true"),
-                    }
-                    .into());
-                }
-            }
         }
         if let Some(l) = o.str("locale") {
             krishiv_kernels::json::check_locale(l)?;
@@ -290,6 +294,10 @@ impl JsonOptions {
             charset_named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
             exact_strings: o.bool(EXACT_STRINGS_CONF).unwrap_or(true),
             line_sep,
+            pretty: o.bool("pretty").unwrap_or(false),
+            sort_keys: o.bool("sortKeys").unwrap_or(false)
+                && o.bool(SORT_KEYS_CONF).unwrap_or(true),
+            escape_non_ascii: o.bool("writeNonAsciiCharacterAsCodePoint").unwrap_or(false),
             drop_field_if_all_null: o.bool("dropFieldIfAllNull").unwrap_or(false),
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),

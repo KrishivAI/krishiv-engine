@@ -9,10 +9,12 @@
 //! not look at. A line that is not a JSON object, a file action without a path and a protocol
 //! without its versions are `INTERNAL_ERROR`: a winner Krishiv cannot read fails the commit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::{FileSlice, KernelError};
 use krishiv_common::error::{InternalError, KrishivError};
+use object_store::path::Path;
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -185,6 +187,75 @@ pub fn read_one(
     version: u64,
     table: &str,
 ) -> Result<Option<WinningCommit>, KrishivError> {
+    let Some((url, bytes)) = read_bytes(engine, version, table)? else {
+        return Ok(None);
+    };
+    parse(engine, version, &bytes, url.as_str()).map(Some)
+}
+
+/// The store paths the commit at `version` names: the files of its `add`, `remove` and `cdc`
+/// actions and their deletion vector files. A caller deletes files this set does not hold, so
+/// whatever cannot be read as a path under the table root is an error and not left out.
+///
+/// # Errors
+/// No commit file at `version`; a store failure; a line that cannot be read; a path outside the
+/// table root (a shallow clone's).
+pub(crate) fn files_of(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<HashSet<Path>, KrishivError> {
+    let (source, bytes) = read_bytes(engine, version, table)?
+        .ok_or_else(|| internal(&format!("no commit file at version {version}")))?;
+    let unreadable = |what: &str, e: &dyn std::fmt::Display| {
+        internal(&format!(
+            "commit {source} has {what} that cannot be read: {e}"
+        ))
+    };
+    let root = engine.root();
+    let mut files = HashSet::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        check_depth(engine.limits(), source.as_str(), line)?;
+        let action: Map<String, Value> =
+            serde_json::from_slice(line).map_err(|e| unreadable("a line", &e))?;
+        for file in ["add", "remove", "cdc"]
+            .iter()
+            .filter_map(|k| action.get(*k))
+        {
+            let path = file
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| unreadable("a file action", &"it has no path"))?;
+            let url = root
+                .url()
+                .join(path)
+                .map_err(|e| unreadable("a path", &e))?;
+            files.insert(root.confine(&url).map_err(|e| unreadable("a path", &e))?);
+            let Some(dv) = file.get("deletionVector").filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let dv: DeletionVectorDescriptor = serde_json::from_value(dv.clone())
+                .map_err(|e| unreadable("a deletion vector", &e))?;
+            if let Some(url) = dv
+                .absolute_path(root.url())
+                .map_err(|e| from_kernel(&e, table))?
+            {
+                files.insert(root.confine(&url).map_err(|e| unreadable("a path", &e))?);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The URL and bytes of the commit file of `version`; none when there is no such file.
+fn read_bytes(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<Option<(Url, bytes::Bytes)>, KrishivError> {
     use delta_kernel::StorageHandler as _;
     let storage = engine.storage();
     let url = commit_url(engine.table_root(), version)?;
@@ -202,7 +273,7 @@ pub fn read_one(
         .ok_or_else(|| internal("a commit file read returned nothing"))?
         .map_err(|e| from_kernel(&e, table))?;
     check_size(engine.limits(), url.as_str(), bytes.len() as u64)?;
-    parse(engine, version, &bytes, url.as_str()).map(Some)
+    Ok(Some((url, bytes)))
 }
 
 /// The actions of the commit file `bytes` of `version`.

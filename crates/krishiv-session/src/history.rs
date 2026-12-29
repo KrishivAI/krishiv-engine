@@ -18,6 +18,7 @@ use krishiv_common::error::{
     KrishivError,
 };
 
+use crate::cancel::CancelReason;
 use crate::system::{Finished, OperatorRow, QueryRow};
 
 /// Finished rows one principal keeps; its oldest finished row goes first.
@@ -549,11 +550,18 @@ impl QueryHistory {
     /// Marks the query `id` of session `session` finished.
     pub(crate) fn finish(&self, session: &str, id: &str, done: &Finished<'_>) {
         self.update(session, id, |row| {
-            row.state = done.state;
+            // The result cap may have closed the row first, as cancelled (`cancel::cap_result`).
+            let capped = row.state == "cancelled"
+                && row.cancel_reason == Some(CancelReason::ResultLimit.as_str());
+            if !capped {
+                row.state = done.state;
+            }
             row.ended_ms = Some(crate::system::now_ms());
             row.wall_ns = Some(done.wall_ns);
             row.peak_memory_bytes = Some(done.peak_memory_bytes);
-            row.error_class = done.error_class.map(str::to_owned);
+            if !capped {
+                row.error_class = done.error_class.map(str::to_owned);
+            }
             row.operators = done
                 .operators
                 .iter()
@@ -563,6 +571,12 @@ impl QueryHistory {
                 })
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
+            if done.state == "finished" {
+                if let Some(written) = &done.wrote {
+                    row.used.wrote(written);
+                }
+                row.used.files_pending();
+            }
             row.live = None;
             if let Some(t) = &done.totals {
                 row.workload_class = Some(t.workload_class);
@@ -986,6 +1000,32 @@ mod tests {
             finished + row("big", 30 << 20).heap_bytes() <= MAX_BYTES + (1 << 20),
             "{finished}"
         );
+    }
+
+    #[test]
+    fn a_rows_reads_and_writes_count_against_the_byte_bound() {
+        let log = crate::system::QueryLog::default();
+        let mut row = log.snapshot_row_for_tests("1");
+        let without = row.heap_bytes();
+        let used = crate::events::SecurableRef {
+            kind: "table".to_owned(),
+            name: "n".repeat(100),
+            privilege: "SELECT".to_owned(),
+            columns: vec!["c".repeat(200)],
+            catalog: None,
+            schema: None,
+            table: None,
+            format: None,
+            table_uuid: None,
+            snapshot_id: None,
+            reference: None,
+            outcome: None,
+            location: Some("l".repeat(300)),
+        };
+        row.used.reads = vec![used.clone()].into();
+        row.used.writes = vec![used].into();
+        let strings = "table".len() + 100 + "SELECT".len() + 200 + 300;
+        assert!(row.heap_bytes() >= without + 2 * strings);
     }
 
     /// Rows added past the capacity while everything ran are trimmed as

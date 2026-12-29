@@ -254,7 +254,7 @@ def test_a_reconnect_without_an_answer_ends_with_the_retry_time(table: Table) ->
     table.before_commit.append(fail("gone", flight.FlightUnavailableError))
     stream.append(rows(1), 1)
     try:
-        with pytest.raises(IngestException, match="did not answer"):
+        with pytest.raises(IngestException, match="gone"):
             stream.flush(20)
     finally:
         answer.set()

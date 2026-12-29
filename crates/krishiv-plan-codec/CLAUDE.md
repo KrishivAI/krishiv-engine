@@ -52,9 +52,15 @@ Feature `mode_built_values` (proto `AGGREGATE_FUNCTION_MODE_BUILT` with a `ModeV
 
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 
+Feature `table_write_conflict` (Optimization): a row-level write's `conflict_filter` and `conflict_columns` (proto `RowLevelWriteRequest` 10 and 11; design 0.4-iceberg-merge-on-read §4), always both or neither, one alone is refused as corrupt; without them the commit's check takes every row as read. Golden `tests/golden/table_write_conflict/`; code in `src/write_base.rs`.
+
 Feature `table_delete_where` (Semantic): a row-level write marked `DELETE_WHERE_OPTION`, Spark's metadata-only `deleteWhere` (no input rows; an older reader would run the rewriter over nothing and delete nothing); golden `tests/golden/table_delete_where/`.
 
 Feature `ingest_mark` (Semantic): an append with `INGEST_MARK_OPTION`, a push-ingest stream's offset committed with its rows (an older reader would commit the rows without it); golden `tests/golden/table_write/table_write_ingest_mark.bin`.
 
 Feature `stream_exchange` (Semantic; proto `Node` 36 `StreamExchangeNode`, 37 `StreamExchangeSourceNode`, 0.4 S1): a stream plan's exchange and its fragment-leaf source; an older reader refuses the plan. Goldens: `tests/golden/stream_exchange/`.
 Feature `ivm_v1` (proto `Node` 38 to 42; 36 and 37 are S1's `stream_exchange`): the five incremental-view stream nodes (change feed, delta join, incremental and recompute aggregates, distinct; design 0.4-M1 §8). Code in `src/encode_stream.rs` and `src/decode_stream.rs`. Change-feed versions are never compared (Iceberg snapshot ids are unordered). A stream aggregate with partial output, unique keys or a sorted-runs key is refused on both sides. Golden `tests/golden/ivm_v1/`.
+
+Feature `stream_dedup_v1` (Semantic; proto `Node` 44 `StreamDedupNode`, P4-T032): `dropDuplicates` and `dropDuplicatesWithinWatermark` of a stream; an older reader refuses the plan. Code in `src/encode_stream.rs` and `src/decode_stream.rs`; golden `tests/golden/stream_dedup_v1/`.
+Features `stream_limit_v1` and `stream_topn_v1` (Semantic; proto `Node` 45 `StreamLimitNode` and 46 `StreamTopNNode`, P4-T034): LIMIT and the top N of each partition of a stream; an older reader refuses the plan. Same files; goldens `tests/golden/stream_limit_v1/` and `tests/golden/stream_topn_v1/`.
+Feature `stream_window_v1` (Semantic; proto `Node` 48 `StreamWindowNode`, P4-T034): the window functions of a stream; an older reader refuses the plan. Its functions list their own features as a batch `Window`'s do. Same files; golden `tests/golden/window/stream_window_{changes,append}.bin`.

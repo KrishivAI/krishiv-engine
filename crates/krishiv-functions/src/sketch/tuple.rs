@@ -80,6 +80,9 @@ pub trait Value: Copy + PartialOrd + std::fmt::Debug {
     /// Little-endian image of the value.
     fn write(self, out: &mut SketchBytes);
     /// Read the image back.
+    ///
+    /// # Errors
+    /// `InvalidData` when the sketch bytes are too short to hold the summary.
     fn read(cursor: &mut SketchSlice<'_>) -> Result<Self, Error>;
     /// The value widened to `f64` (a `_double` summary result).
     fn as_f64(self) -> f64;
