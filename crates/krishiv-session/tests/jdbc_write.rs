@@ -78,6 +78,7 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     assert!(error.to_string().contains("sslrootcert"), "{error}");
     let other = format!("jdbc:mysql://h/d?password={PASSWORD}");
     let error = server.refuses(&s, |w| w.option("url", &other));
+    // As in Spark, where no registered driver takes the URL.
     assert_eq!(
         class(&error),
         "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
