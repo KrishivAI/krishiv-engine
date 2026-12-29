@@ -147,6 +147,8 @@ mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod table_functions;
 #[cfg(feature = "hudi")]
