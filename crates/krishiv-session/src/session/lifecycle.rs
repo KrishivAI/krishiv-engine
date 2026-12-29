@@ -673,6 +673,8 @@ impl Session {
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
             mode: state.mode,
+            // Every caller passes a policy over this session's, which holds the data-only wrapper.
+            data_only: state.data_only,
             managed: state.managed.clone(),
         };
         let config = runtime.current_config();
