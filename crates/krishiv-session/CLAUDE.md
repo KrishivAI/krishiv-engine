@@ -27,6 +27,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads
+- `src/iceberg_paths.rs` `DataFrame` reads of an Iceberg path become reads of the internal path catalog, before Bind
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`
 - `src/events/http.rs` (feature `events-http`) the HTTP sender of the event file (EN-B1, experimental)
 - `src/partition_advice.rs` partition advice from the persisted history
@@ -58,7 +59,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
-- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps` (`catalog_registry/deps.rs`), `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/catalog_registry/views.rs` `CallerViews`, the view half of a declared catalog
 - `src/table_commands/declared_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query; a Hive metastore's (`StoredView::metastore`) by column name, under equal settings only
@@ -89,6 +90,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
+- `src/table_commands/iceberg_path.rs` `Session::save_iceberg`, `format("iceberg").save(path)` on an existing table
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
 - `src/table_commands/change_column.rs` `ALTER COLUMN` on a file-source table, and `refuse_constraint`
 - `src/char_write.rs` the write side of `CHAR(n)` / `VARCHAR(n)` columns and `output_columns`

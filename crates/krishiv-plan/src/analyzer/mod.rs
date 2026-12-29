@@ -136,6 +136,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod resolve_signatures;
 mod row_policy;
 mod setops;
 mod sqlfn;

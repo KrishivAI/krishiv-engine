@@ -1253,15 +1253,7 @@ impl Session {
                 Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
-                Some(crate::sql_functions::ViewSource {
-                    parser,
-                    next_source: {
-                        let state = Arc::clone(&self.state);
-                        Arc::new(move || {
-                            SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
-                        })
-                    },
-                }),
+                Some(self.view_source(parser)),
             )
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),

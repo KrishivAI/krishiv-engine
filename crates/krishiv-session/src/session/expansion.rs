@@ -13,6 +13,12 @@ impl Session {
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
     ) -> Result<Expansion, KrishivError> {
+        // A read of an Iceberg path becomes a read of the path catalog before anything is expanded.
+        let path_qualifier = self.path_qualifier();
+        let plan = &match path_qualifier.as_deref() {
+            Some(qualify) => crate::iceberg_paths::rewrite(plan, qualify)?,
+            None => Arc::clone(plan),
+        };
         let mut source = CatalogViewSource::new(
             &*env.analysis.catalogs,
             &env.config,
@@ -37,6 +43,7 @@ impl Session {
         source: &CatalogViewSource<'_>,
     ) -> Result<Expansion, KrishivError> {
         let next_source = || self.next_source_id();
+        let path_qualifier = self.path_qualifier();
         let file_format = |name: &str| {
             env.analysis
                 .files
@@ -75,6 +82,7 @@ impl Session {
                     )
                 }),
                 stored_body: false,
+                iceberg_paths: path_qualifier.as_deref().map(|q| q as _),
                 catalog_views: Some(source),
                 declared: Some(env.catalog.declared_views()),
                 file_format: Some(&file_format),
