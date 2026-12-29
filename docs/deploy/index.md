@@ -51,7 +51,7 @@ curl -s http://127.0.0.1:8080/healthz     # 200
 curl -s http://127.0.0.1:8080/readyz      # 200
 ```
 
-`/metrics` answers `401` without the admin token. For local use on a loopback address,
+`/metrics` answers `401` without a token; a token of any role may scrape it. For local use on a loopback address,
 `--conf krishiv.server.metrics.public=true` lets it answer without one (aggregate counters only), and
 `krishiv server` folds each query's metrics into it by default (`krishiv.metrics.enabled` is true in server mode;
 `--conf krishiv.metrics.enabled=false` turns `/metrics` off). The [web console](#the-web-console) is served on
@@ -84,7 +84,8 @@ These settings belong to the single-node server. The Spark Connect listener has 
 
 Without authentication settings the server binds loopback only, and the admin port (`/metrics`, the web UI) prints a
 random token at start. A build without the web UI prints it too, to fetch `/metrics`; it opens the whole admin
-API, not only `/metrics`, so keep standard output out of logs that others read, or configure tokens. To serve another address, configure at least one method with `--conf` (these settings are
+API, not only `/metrics`, so keep standard output out of logs that others read, or configure tokens. Loopback does not separate the users of one host: without authentication, any local user can
+connect and act with the file rights of the user the server runs as. To serve another address, configure at least one method with `--conf` (these settings are
 read by the server itself and never become session configuration):
 
 - **Tokens:** `krishiv.auth.tokens.<name>.secret` (an `env:` or `file:` reference; a file readable by group or others
@@ -118,6 +119,10 @@ keeps the connection it has; to end its access at once, restart the server.
 
 With client certificates on, the server resumes no TLS session, so every new connection makes a full handshake, and it
 does not tell clients which CAs it accepts: a client with several certificates must be told which one to use.
+
+The server does not check client certificates for revocation (no CRL or OCSP). A certificate and its key work until
+the certificate expires, so issue short-lived certificates. To cut one off sooner, remove its name from the
+`krishiv.auth.roles.*` lists and restart the server, or replace the client CA as above and restart.
 
 Every refused request is counted on `/metrics`: `krishiv_auth_failed_total` (unauthenticated or throttled, by port and
 method) and `krishiv_auth_denied_total` (permission denied, by port and privilege). The `krishiv::auth` and
