@@ -117,8 +117,8 @@ pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
 };
 pub use sql_session::{
-    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
-    IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SORT_KEYS,
+    IO_JSON_SURROGATES, IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
     IO_PARQUET_VARIANT_ANNOTATE, IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_FORCED,
     IO_PARQUET_VARIANT_INFER, IO_PARQUET_VARIANT_MAX_DEPTH, IO_PARQUET_VARIANT_MAX_WIDTH,
     IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
@@ -171,6 +171,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_TEXT_JAVA_CHARSETS,
     &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SORT_KEYS,
     &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_PARQUET_VARIANT_ANNOTATE,
@@ -229,6 +230,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SESSION_MEMORY_LIMIT,
     &SYSTEM_QUERIES_CAPACITY,
     &HISTORY_PATH,
+    &SYSTEM_CATALOG,
     &COMPUTE_ID,
     &EVENTS_FILE_PATH,
     &EVENTS_FILE_MAX_BYTES,
@@ -335,10 +337,13 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STATE_BLOCK_CACHE_BYTES,
     &STREAM_MIN_EPOCHS_TO_RETAIN,
     &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
+    &STREAM_RESTORE_ON_DEFINITION_CHANGE,
     &STREAM_RECOVERY_VERIFY_STATE,
     &STREAM_RECOVERY_MAX_FAILED_STARTS,
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_WRITER_TOKEN,
+    &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_STATE_TTL,
     &STREAM_STATE_TTL_CLOCK,
     &EXPERIMENTAL_IVM,
@@ -519,6 +524,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_READINESS_REQUIRED,
     &SERVER_MEMBER_ID,
     &SERVER_ALLOW_CORE_DUMPS,
+    &TELEMETRY_OTLP_ENDPOINT,
+    &TELEMETRY_OTLP_HEADERS_FILE,
+    &TELEMETRY_OTLP_QUERY_TEXT,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
     &SERVER_ROLE,
@@ -849,6 +857,23 @@ pub static SYSTEM_QUERIES_CAPACITY: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+};
+
+/// The declared catalog behind the three-part `system.jobs` names (E10).
+pub static SYSTEM_CATALOG: ConfigEntry = ConfigEntry {
+    key: "krishiv.system.catalog",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The name of a declared catalog whose `jobs` schema answers the three-part names \
+          `system.jobs.runs` and `system.jobs.task_runs`; `SHOW SCHEMAS IN system` then lists \
+          `jobs`. The names are read-only, and access to them is decided by the grants on the \
+          named catalog's tables. A session that may not see that catalog does not see them. \
+          Two-part names (`system.queries`) always stay this compute's own. When unset, `system` \
+          has no schemas.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Where finished queries' profiles are kept (P3-T051).
@@ -1614,7 +1639,8 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
     doc: "When true, every query that reaches execution folds its metrics into the engine's \
           metrics registry once, at query end (`Session::metrics`, `krishiv.metrics()`); \
           when false the fold is skipped entirely. Engine gauges (memory, spill disk, \
-          metadata cache size, build info) are evaluated when the snapshot is read either way.",
+          metadata cache size, build info) are evaluated when the snapshot is read either way. `krishiv server` sets it to true unless \
+          `--conf` names it.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",

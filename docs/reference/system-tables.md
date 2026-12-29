@@ -88,6 +88,10 @@ GROUP BY principal;
 - **The rows are in memory**, with the same limits as [`system.query_history`](#systemquery_history). They are not a
   billing record: a dropped event or a full table loses rows.
 
+`client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
+client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
+are null when there is neither.
+
 ## `system.capabilities`
 
 Stability: stable since 0.3 for the row shape and the `surface` rows. The `format` rows and the `version` and
