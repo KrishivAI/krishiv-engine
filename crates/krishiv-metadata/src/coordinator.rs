@@ -101,6 +101,15 @@ impl Coordinator {
         let ids = Ids::random()
             .map_err(|e| LogError::io("get random numbers for", dir)(io::Error::other(e)))?;
         make_dir(&RealFs, dir)?;
+        // A refused folder gets no lock file. A server that runs there has
+        // made one, so it is found by its lock and not by this check.
+        let path = dir.join(LOCK);
+        if !path.exists()
+            && let Err(e) = read_with(&RealFs, dir)
+            && !path.exists()
+        {
+            return Err(e);
+        }
         let lock = lock(dir, ids.process_start)?;
         let started = start(
             &RealFs,
@@ -262,6 +271,26 @@ fn lock(dir: &Path, process_start: u64) -> Result<File, LogError> {
             });
         }
         Err(TryLockError::Error(e)) => return Err(LogError::io("lock", &path)(e)),
+    }
+    // Nothing is written before every check is over.
+    if let Decision::First { .. } = decide(
+        &Files::read(&RealFs, &Names::new(dir))?,
+        &Names::new(dir),
+        SUPPORTED,
+    )? {
+        // Without a log, a file of this name can be somebody else's. What a
+        // crash left of ours is at most the number, in digits or zeros.
+        let mut content = Vec::new();
+        (&file)
+            .take(17)
+            .read_to_end(&mut content)
+            .map_err(LogError::io("read", &path))?;
+        if content.len() > 16 || !content.iter().all(|b| b.is_ascii_hexdigit() || *b == 0) {
+            return Err(LogError::NotEmpty {
+                dir: dir.to_path_buf(),
+                name: LOCK.to_owned(),
+            });
+        }
     }
     file.set_len(0)
         .and_then(|()| file.rewind())

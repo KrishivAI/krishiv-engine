@@ -87,7 +87,10 @@ fn checked_folder(config: &Config, dir: &str) -> Result<PathBuf, String> {
     ]
     .into_iter()
     .filter_map(|entry| Some((entry.key, local_path(setting(config, entry)?)?)));
-    for (key, other) in std::iter::once((SPILL_DIR.key, spill)).chain(others) {
+    for (key, other) in std::iter::once((SPILL_DIR.key, spill))
+        .chain(others)
+        .chain(warehouses(config))
+    {
         let other = resolved(&other).ok_or_else(|| {
             refused(format!(
                 "`{}` of {key} cannot be resolved, so it cannot be compared with `{}`",
@@ -100,6 +103,28 @@ fn checked_folder(config: &Config, dir: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(folder)
+}
+
+/// The local warehouse folders, which statements such as `DROP DATABASE ..
+/// CASCADE` delete from. A catalog's warehouse without a `/` is a name in its
+/// service and not a folder.
+fn warehouses(config: &Config) -> impl Iterator<Item = (&str, PathBuf)> {
+    config
+        .explicit_unregistered()
+        .into_iter()
+        .filter(|(key, value)| {
+            *key == "spark.sql.warehouse.dir"
+                || (value.contains('/')
+                    && ["spark.sql.catalog.", "krishiv.catalog."]
+                        .iter()
+                        .filter_map(|prefix| key.strip_prefix(prefix))
+                        .any(|rest| {
+                            rest.split_once('.')
+                                .is_some_and(|(_, field)| field == "warehouse")
+                        }))
+        })
+        .filter(|(_, value)| !value.trim().is_empty())
+        .filter_map(|(key, value)| Some((key, local_path(value)?)))
 }
 
 /// The text of a setting; an empty one counts as not set.
@@ -223,6 +248,31 @@ mod tests {
             }
             assert!(check(&c, &base.join("state/coordinator")).is_ok(), "{key}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_shares_a_place_with_a_warehouse_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let used = base.join("state/used");
+        for key in [
+            "spark.sql.warehouse.dir",
+            "spark.sql.catalog.lake.warehouse",
+            "krishiv.catalog.lake.warehouse",
+        ] {
+            let c = config(&base, &[(key, &used)]);
+            for dir in [base.join("state"), used.clone(), used.join("coordinator")] {
+                let e = check(&c, &dir).unwrap_err();
+                assert!(e.contains(key), "{key}: {e}");
+            }
+            assert!(check(&c, &base.join("state/coordinator")).is_ok(), "{key}");
+        }
+        // A warehouse that a catalog service knows by name is no folder.
+        let c = config(
+            &base,
+            &[("krishiv.catalog.lake.warehouse", Path::new("sales"))],
+        );
+        assert_eq!(warehouses(&c).count(), 0);
     }
 
     #[test]
