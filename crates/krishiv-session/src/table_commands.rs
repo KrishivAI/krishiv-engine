@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -1941,7 +1944,7 @@ mod delta_vacuum;
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
