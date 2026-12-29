@@ -25,17 +25,34 @@ pub trait StreamStateOp: Send + Sync {
     /// restore; `StateBackend::open` is the only restore path).
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>>;
 
-    /// Async, between calls: a sorted `multi_get` of the keys `input` touches into the
-    /// write-through cache. The prefetched entries of the pending batch stay pinned (not
-    /// spillable) until `process` returns for it.
+    /// Async, before [`process`](Self::process): reads the committed state that `batch` (of input
+    /// `input`) touches, a sorted `multi_get` or a range scan, and pins it in `local`.
+    ///
+    /// `budget` is the bytes this call may pin, from the task's memory reservation. An operator
+    /// whose state for one batch can pass it stops there and returns [`PrefetchStep::More`]; one
+    /// that needs no slices ignores the budget and returns [`PrefetchStep::Ready`].
+    ///
+    /// The sliced-batch contract (S0 §3.2). The driver:
+    /// - repeats `prefetch`, then `process`, with the same `(input, batch)` while `prefetch`
+    ///   returns `More`; the `process` after `Ready` finishes the batch;
+    /// - delivers no barrier, watermark, tick or other batch between two slices.
+    ///
+    /// The operator:
+    /// - keeps its cursor in `local` (it may stop inside one row's matches);
+    /// - pins at least one chunk per call, even over the budget, so a batch always advances;
+    /// - keeps a slice's entries pinned (not spillable) until `process` returns for that slice;
+    ///   a `NeedMemory` moves neither the state nor the cursor.
     fn prefetch<'a>(
         &'a self,
-        input: &'a Batch,
+        input: u32,
+        batch: &'a Batch,
+        budget: usize,
         local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>>;
+    ) -> BoxFuture<'a, Result<PrefetchStep>>;
 
     /// Sync and bounded (krishiv-exec rules: `NeedMemory` returns with the state unchanged, never
-    /// half-applied). Filters late rows with the context's [`WatermarkView`].
+    /// half-applied). Filters late rows with the context's [`WatermarkView`]. Consumes the slice the
+    /// last [`prefetch`](Self::prefetch) pinned; the batch is finished only after a `Ready` one.
     ///
     /// # Errors
     /// The operator cannot process the batch (an evaluation or state error of its
@@ -82,6 +99,16 @@ pub trait StreamStateOp: Send + Sync {
     }
 }
 
+/// How far one [`StreamStateOp::prefetch`] got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefetchStep {
+    /// Everything the rest of the batch needs is pinned: the next `process` finishes the batch.
+    Ready,
+    /// Stopped at the budget: `process` consumes this slice, then the driver calls `prefetch`
+    /// again with the same batch.
+    More,
+}
+
 /// Why [`StreamStateOp::emit`] is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmitTrigger {
@@ -116,7 +143,10 @@ pub enum EmitStep {
     Done(Option<Vec<StateSnapshot>>),
 }
 
+#[cfg(test)]
+mod tests;
+
 /// What the crate root re-exports from this module.
 pub(crate) mod exports {
-    pub use super::{EmitStep, EmitTrigger, StreamStateOp};
+    pub use super::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 }
