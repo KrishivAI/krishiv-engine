@@ -25,6 +25,7 @@ mod interval;
 pub(crate) mod jvm_udf;
 mod metric_view;
 mod names;
+mod optimize;
 mod script;
 mod types;
 mod undrop;
@@ -129,6 +130,10 @@ pub(crate) enum Close {
     /// After a comma list of this many elements: dropping, and at the end of
     /// the input (which Spark drops as well) once the list has two elements.
     List(usize),
+    /// After the second or a later argument of a call or `IN` list: the token
+    /// in the way, whatever follows it, and the end of the input are extra
+    /// (ANTLR's sync at the loop back of `(',' argument)*`; Spark 4.2.0 run).
+    Extra,
 }
 
 pub(crate) type PR<T> = Result<T, Fail>;
@@ -194,6 +199,9 @@ pub(crate) struct Parser<'s> {
     /// The `CASE` token a simple `CASE`'s operand must read as a column,
     /// set while that operand is read again (`CASE case - 1 WHEN 0 ...`).
     case_column_at: Option<usize>,
+    /// Inside the condition of `INSERT ... REPLACE ON`, which the rows follow with nothing between:
+    /// a name before `(SELECT ...)` may be the condition's last column.
+    in_replace_on: bool,
     /// How many script statements enclose the cursor (compounds, branches and loop bodies).
     script_depth: usize,
     /// The first error Spark raises after parsing (in `AstBuilder`) that
@@ -508,6 +516,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.spark_3_5_grammar {
+        toks = split_pipe_operators(toks);
+    }
     let parsed = parse_tokens::<R>(src, toks, opts);
     // Spark raises its post-parse (`AstBuilder`) errors only after the
     // unclosed-comment check, so that error wins over them.
@@ -519,6 +530,27 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         (Ok(_), Some(span)) => Err(error::unclosed_comment(span)),
         (Ok(parsed), None) => Ok(parsed),
     }
+}
+
+/// Each `|>` as the two symbols `|` and `>`: the Spark 3.5 lexer has no pipe operator.
+fn split_pipe_operators(toks: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        if t.kind == TokenKind::Sym(Sym::PipeGt) {
+            let middle = t.span.start + 1;
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Pipe),
+                span: Span::new(t.span.start, middle),
+            });
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Gt),
+                span: Span::new(middle, t.span.end),
+            });
+        } else {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// A failed parse, and whether Spark raises it after parsing.
@@ -1127,6 +1159,7 @@ impl<'s> Parser<'s> {
             case_part: None,
             case_memo: HashMap::new(),
             case_column_at: None,
+            in_replace_on: false,
             script_depth: 0,
             deferred: None,
             cast_types: vec![],
@@ -1586,24 +1619,28 @@ impl<'s> Parser<'s> {
         self.paren_list(Self::any_ident)
     }
 
+    /// The index just past `( ident [, ident]* )` when tokens `n..` are that.
+    fn ident_list_end_at(&self, n: usize) -> Option<usize> {
+        if !self.sym_at(n, Sym::LParen) {
+            return None;
+        }
+        let mut k = n + 1;
+        while self.is_ident_at(k, true) {
+            k += 1;
+            if !self.sym_at(k, Sym::Comma) {
+                return self.sym_at(k, Sym::RParen).then_some(k + 1);
+            }
+            k += 1;
+        }
+        None
+    }
+
     /// Whether tokens `n..` are `( ident [, ident]* )` followed by the end of a select item (a
     /// list end or a clause keyword such as `FROM`).
     fn ident_list_ends_item_at(&self, n: usize) -> bool {
-        if !self.sym_at(n, Sym::LParen) {
+        let Some(k) = self.ident_list_end_at(n) else {
             return false;
-        }
-        let mut k = n + 1;
-        loop {
-            if !self.is_ident_at(k, true) {
-                return false;
-            }
-            k += 1;
-            if self.sym_at(k, Sym::Comma) {
-                k += 1;
-            } else {
-                break;
-            }
-        }
+        };
         // The reserved words that may follow a select item (they have no `CLAUSE_WORD` bit).
         const FOLLOWERS: &[&str] = &[
             "FROM",
@@ -1615,11 +1652,9 @@ impl<'s> Parser<'s> {
             "EXCEPT",
             "INTERSECT",
         ];
-        self.sym_at(k, Sym::RParen)
-            && (self.item_end_at(k + 1)
-                || self.any_kw_at(k + 1, FOLLOWERS)
-                || (self.kind(k + 1) == Some(TokenKind::Word)
-                    && self.class(k + 1) & CLAUSE_WORD != 0))
+        self.item_end_at(k)
+            || self.any_kw_at(k, FOLLOWERS)
+            || (self.kind(k) == Some(TokenKind::Word) && self.class(k) & CLAUSE_WORD != 0)
     }
 
     /// Whether token `n` ends a list item: end of input, `,`, `)` or `;`.

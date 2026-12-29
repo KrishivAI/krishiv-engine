@@ -1,9 +1,64 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Session methods of the write path: target paths, qualified paths and the helpers that read the session state.
+//! Session methods of the write path (target paths, qualified paths), running work on the session's executor, and
+//! the helpers that read the session state.
 
 use super::*;
+use crate::events::{COMMITTED, DEDUPLICATED, SKIPPED, Wrote};
 
 impl Session {
+    /// Runs `work` on the session's executor, so that it finds the
+    /// runtime its I/O needs whatever runtime (if any) polls the caller;
+    /// dropping the returned future aborts the work.
+    pub(crate) async fn on_executor<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> Result<T, KrishivError> {
+        // Boxed: the work is held once, not in both futures (`clippy::large_futures` at the callers).
+        self.on_executor_reasoned(Box::pin(work)).await.0
+    }
+
+    /// [`Self::on_executor`], also returning the reason the action was ended
+    /// with before any query of it was reserved, if it was (for the row of a
+    /// statement that ended before its query existed).
+    pub(crate) async fn on_executor_reasoned<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
+    ) -> (Result<T, KrishivError>, Option<crate::CancelReason>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Registered from here on: `cancel` and `interrupt_all` reach the
+        // action during analysis and planning too (`action.rs`).
+        let action = self.state.runtime.actions.begin_tagged(
+            self.state.number,
+            self.operation_id().map(crate::QueryId::as_str),
+            self.tagging(),
+        );
+        let reason = action.reason();
+        let work = ran::in_running_command(work);
+        let task = self.state.runtime.executor.spawn(
+            WorkloadClass::Interactive,
+            Box::pin(async move {
+                // The caller may be gone; its result is then not needed.
+                let _ = tx.send(action.run(work).await);
+            }),
+        );
+        let _abort = AbortOnDrop(task);
+        let result = match rx.await {
+            Ok(result) => result,
+            Err(_) => Err(internal("a session task ended without a result".to_owned())),
+        };
+        (result, reason.ended_with())
+    }
+
+    /// A fresh DataFrame plan id.
+    pub(crate) fn next_plan_id(&self) -> PlanId {
+        PlanId(self.state.plan_ids.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A fresh SQL source id for a view lowering (see `sql_sources`).
+    pub(crate) fn next_source_id(&self) -> SourceId {
+        SourceId(self.state.sql_sources.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
     /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
     pub(crate) async fn run_internal(
@@ -167,6 +222,7 @@ impl Session {
                 parsed.get().copied(),
                 error,
                 self.operation_id(),
+                self.trace_now(),
             );
             self.stamp_row(&id);
             // Ended by `cancel`/`interrupt_all` while it was analyzed (`action.rs`).
@@ -444,7 +500,7 @@ impl Session {
         let user = format.options().without_session_confs(options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
         // The framework options the format schema skips (`maxRecordsPerFile`).
-        max_records_per_file(options, format.name())?;
+        max_records_per_file(options, format.name(), &env.config)?;
         // What the writer would refuse once it exists (a Parquet codec that is not one, a CSV
         // option combination, a schema the format cannot hold): the same check `write` makes.
         format
@@ -484,6 +540,7 @@ impl Session {
             skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
+            table,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         if !skip_duplicate_check {
@@ -579,7 +636,7 @@ impl Session {
                     Some(decided) => decided,
                     None => partition_overwrite_is_dynamic(&env.config, &options)?,
                 };
-        let max_records = max_records_per_file(&options, format.name())?;
+        let max_records = max_records_per_file(&options, format.name(), &env.config)?;
         self.authorize_write_options(&options, &table_options)
             .await?;
         let checked = self.locate_write_path(text, &options, env)?;
@@ -595,26 +652,49 @@ impl Session {
         if dry {
             return Ok(Vec::new());
         }
+        // A DataFrame's write by path is in no statement, so no check of one listed it.
+        let unlisted = table.is_none()
+            && !env.used.writes_a_path()
+            && !super::ran::command_uses().is_some_and(|u| u.writes_a_path());
+        let used = if unlisted {
+            let path = Securable::Path(OptionValue::from_user("path", checked.shown.clone()));
+            Arc::new(env.used.with_write(&path, Privilege::Modify))
+        } else {
+            Arc::clone(&env.used)
+        };
+        let wrote = table.map_or(Wrote::Path, Wrote::Table);
+        // The query's profile waits here for the commit below.
+        let hold: Arc<crate::profile_history::HistoryHold> = Arc::default();
+        let held_env = QueryEnv {
+            history_hold: Some(Arc::clone(&hold)),
+            used,
+            ..env.clone()
+        };
         // The admission permit before anything is replaced: `DirectoryWrite::begin` deletes what
         // an overwrite replaces, which a refused or cancelled query must not have done.
         // Admitted by the caller already (it changed something before this write), else here.
         let mut admitted = Some(match pre.take() {
-            Some(admitted) => admitted,
+            Some(admitted) => {
+                if unlisted {
+                    self.note_used(admitted.log_id(), &held_env);
+                }
+                admitted
+            }
             None => {
-                self.admit_query(env, false, krishiv_sql::StatementClass::Write)
+                self.admit_query(&held_env, false, krishiv_sql::StatementClass::Write)
                     .await?
             }
         });
-        // The query's profile waits here for the commit below.
-        let hold: Arc<crate::profile_history::HistoryHold> = Arc::default();
         // Dropped with the future (a cancelled write), it records the held entry as cancelled.
         let hold_guard = crate::profile_history::HoldGuard::new(
             Arc::clone(&hold),
             self.state.runtime.profile_history.clone(),
         );
-        let held_env = QueryEnv {
-            history_hold: Some(Arc::clone(&hold)),
-            ..env.clone()
+        // The outcome of a write that ends without running its query.
+        let unrun_as = |admitted: Option<&Admitted>, outcome| {
+            if let Some(a) = admitted {
+                self.state.queries.settle_files(a.log_id(), &wrote, outcome);
+            }
         };
         let written = async {
             let job = job_uuid();
@@ -627,6 +707,7 @@ impl Session {
             crate::action::commit_point();
             if super::writes::key_already_committed(&env.config, &options, &io, &store, &at).await?
             {
+                unrun_as(admitted.as_ref(), DEDUPLICATED);
                 return Ok(Vec::new());
             }
             // A key the directory cannot record (no commit log) is refused before `begin`, which deletes
@@ -653,6 +734,7 @@ impl Session {
             .await?
             .map(|w| w.partitioned(!partitions.is_empty() || bucket.is_some())) else {
                 // `ignore` found the path: nothing is written.
+                unrun_as(admitted.as_ref(), SKIPPED);
                 return Ok(Vec::new());
             };
             let write = match &replace_under {
@@ -692,6 +774,19 @@ impl Session {
                 })
             })?;
             let worker = self.worker(env);
+            // The row was made before the query was planned, so without the versions it reads.
+            if let Some(admitted) = &admitted {
+                self.note_used(admitted.log_id(), &held_env);
+                let queries = &self.state.queries;
+                queries.await_files(admitted.log_id(), wrote.clone(), &checked.shown);
+            }
+            // A caller that drops the write from here on, or a run that does not start,
+            // leaves no write `pending`. Declared before the rows, so their own
+            // cancellation is recorded first.
+            let id = admitted.as_ref().map(|a| a.log_id().to_owned());
+            let mut pending = id
+                .as_deref()
+                .map(|id| crate::system::PendingFiles::new(&self.state.queries, id));
             let (rows, _, row_id) = self
                 .run_on_query_logged(&plan, worker, &held_env, false, admitted.take())
                 .await?;
@@ -701,10 +796,10 @@ impl Session {
                 batches.push(batch?);
             }
             drop(rows);
-            let files = committed_files(&batches)?;
             // The query's stream has ended and its `system.queries` row says `finished`: a failure
             // of the steps that follow is the write's outcome, so the row is corrected.
             let after_run = async {
+                let files = committed_files(&batches)?;
                 if let Err(denied) = crate::access::still_physical(
                     self,
                     &checked,
@@ -718,15 +813,25 @@ impl Session {
                     }
                     return Err(denied);
                 }
+                if let Some(pending) = pending.as_mut() {
+                    pending.disarm();
+                }
                 write
                     .commit(&io, format.as_ref(), schema, &parsed, files.clone())
                     .await
             }
             .await;
             let committed = match after_run {
-                Ok(committed) => committed,
+                Ok(committed) => {
+                    let queries = &self.state.queries;
+                    queries.settle_files(&row_id, &wrote, COMMITTED);
+                    committed
+                }
                 Err(error) => {
                     self.state.queries.fail(&row_id, &error);
+                    if let Some(pending) = pending.as_mut() {
+                        pending.disarm();
+                    }
                     return Err(error);
                 }
             };
@@ -880,6 +985,13 @@ impl Session {
         )
     }
 
+    /// `path` in the form two spellings of one location share: [`Session::qualify_path`]'s, or the
+    /// text without its credentials when no store here can place it (no table has such a location).
+    pub(crate) fn comparable_path(&self, path: &str) -> String {
+        self.qualify_path(path)
+            .unwrap_or_else(|_| krishiv_common::redact::redact(path).into_owned())
+    }
+
     /// Registers `batches` (of `schema`) as the temporary table `name`,
     /// replacing any table or view of that name.
     ///
@@ -937,7 +1049,7 @@ impl Session {
 }
 
 /// Aborts a task when dropped.
-pub(super) struct AbortOnDrop(pub(super) krishiv_exec::TaskHandle);
+struct AbortOnDrop(krishiv_exec::TaskHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -1040,10 +1152,21 @@ impl Session {
                 })
             }
             Err(error) => {
-                self.state.queries.record_failed_row(log_id, &error);
+                self.state.queries.record_unadmitted_row(log_id, &error);
                 Err(error)
             }
         }
+    }
+
+    /// Stores on a row what its query, and the command it runs for, used so far.
+    fn note_used(&self, log_id: &str, env: &QueryEnv) {
+        let used = match super::ran::command_uses() {
+            Some(statement) if !Arc::ptr_eq(&statement, &env.used) => {
+                env.used.snapshot_with(&statement)
+            }
+            _ => env.used.snapshot(),
+        };
+        self.state.queries.set_used(log_id, used);
     }
 
     /// Begins the `system.queries` row of a query and waits for its admission permit. A caller
@@ -1069,11 +1192,14 @@ impl Session {
             text,
             class,
             self.operation_id(),
+            self.trace_now(),
         )?;
         crate::action::note_row(&log_id);
         // The request tags join the row's tags at once, so a queued query shows them too.
         self.stamp_row(&log_id);
         *env.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());
+        // Analysis and the write checks are done by now: what the query read and writes.
+        self.note_used(&log_id, env);
         // The command's listed run: a failure of it is this row, and the statement gets no refused row.
         if let Some(row) = command.as_ref().and_then(|c| c.row.as_ref()) {
             *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(log_id.clone());

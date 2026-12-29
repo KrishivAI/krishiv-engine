@@ -312,6 +312,15 @@ fn open_xls(bytes: &[u8], max_cells: usize) -> Result<Xls<Cursor<&[u8]>>, XlsErr
     Xls::new_with_options(Cursor::new(bytes), o)
 }
 
+/// The sheet names, refusing a workbook with none: every workbook has a
+/// sheet, so the file is damaged and the address is not at fault.
+fn some_sheets(names: Vec<String>) -> FormatResult<Vec<String>> {
+    if names.is_empty() {
+        return Err(corrupt("it has no sheets"));
+    }
+    Ok(names)
+}
+
 /// The sheet `sheet` names, among `names`.
 fn resolve(names: &[String], sheet: &Sheet) -> Option<String> {
     match sheet {
@@ -501,7 +510,7 @@ fn read_xlsx(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> For
         return Ok(Outcome::NeedMemory(p.first_budget()));
     }
     let mut wb = Xlsx::new(Cursor::new(bytes)).map_err(xlsx_error)?;
-    let Some(name) = resolve(&wb.sheet_names(), &o.sheet) else {
+    let Some(name) = resolve(&some_sheets(wb.sheet_names())?, &o.sheet) else {
         return Ok(Outcome::Missing);
     };
     let mut collect = Collect::new(o, budget - fixed);
@@ -528,7 +537,7 @@ fn read_xls(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> Form
     };
     let fixed = p.fixed;
     let room = budget - fixed;
-    let Some(name) = resolve(&wb.sheet_names(), &o.sheet) else {
+    let Some(name) = resolve(&some_sheets(wb.sheet_names())?, &o.sheet) else {
         return Ok(Outcome::Missing);
     };
     let range = wb.worksheet_range(&name).map_err(xls_error)?;

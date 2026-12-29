@@ -65,6 +65,7 @@ mod conf;
 mod config_defaults;
 mod dataframe;
 mod delta;
+mod diagnostics;
 mod durable_file;
 pub mod egress;
 pub mod events;
@@ -83,6 +84,7 @@ mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
@@ -114,6 +116,7 @@ mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
@@ -136,6 +139,7 @@ mod system_groups;
 mod table_commands;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
@@ -188,6 +192,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};

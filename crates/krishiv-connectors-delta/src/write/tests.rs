@@ -700,7 +700,8 @@ fn delta_write_allowed_features() {
     let features = expected("write-features/FEATURES.json");
     let mut written = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
-        if t["refused"].as_bool().unwrap() {
+        // `clustering` is written since D3: the fixture records that the oracle refused it.
+        if t["refused"].as_bool().unwrap() && name != "clustering" {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -721,7 +722,8 @@ fn delta_write_refusals() {
     let mut refused = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
         // `column-defaults` is written since D5 (DF-7): the session fills the defaults first.
-        if !t["refused"].as_bool().unwrap() || name == "column-defaults" {
+        // `clustering` is written since D3.
+        if !t["refused"].as_bool().unwrap() || name == "column-defaults" || name == "clustering" {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -1193,8 +1195,10 @@ fn column_mapping_writes_physical_names_and_field_ids() {
 mod checkpoint;
 mod dml;
 mod dvs;
+mod layout;
 mod lifecycle;
 mod merge;
+mod optimize;
 mod options;
 mod readback;
 mod replace;

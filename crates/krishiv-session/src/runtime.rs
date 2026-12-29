@@ -79,6 +79,8 @@ pub struct EngineRuntime {
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
     pub(crate) profile_history: Option<Arc<crate::profile_history::ProfileHistory>>,
+    /// The rows of `system.query_history` and `system.usage`, kept from the event bus.
+    pub(crate) records: Arc<crate::records::RecordStore>,
     /// The result cache: the process-wide one for a private runtime (sessions
     /// built alone share it, as before), a store of its own for a supplied
     /// runtime (ADR 0037 §6 holds per runtime).
@@ -354,6 +356,13 @@ impl EngineRuntime {
         self.history.events().compute_id()
     }
 
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
+    }
+
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
     #[must_use]
     pub fn event_queue_depth(&self) -> usize {
@@ -499,11 +508,15 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks)?);
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let interval = config
             .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
             .and_then(krishiv_common::config::ConfigValue::as_duration)
             .filter(|d| !d.is_zero() && events.is_active());
+        // After `interval`: the store alone must not start the sampler, so `system.usage` gets progress rows only
+        // where a sink was configured.
+        let records = Arc::new(crate::records::RecordStore::default());
+        events.register(Arc::clone(&records) as Arc<dyn crate::events::EventSink>);
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -547,6 +560,7 @@ impl EngineRuntime {
             history: Arc::clone(&history),
             _sampler: sampler,
             profile_history,
+            records,
             catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
             invalidation,
             warehouse: Arc::new(Warehouse::default()),
@@ -1072,11 +1086,12 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        catalogs: &crate::catalog_registry::CatalogRegistry,
     ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
@@ -1115,7 +1130,10 @@ impl EngineRuntime {
             )));
         }
         Self::register_http_sender(config, &bus)?;
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
         Ok(bus)
@@ -1307,6 +1325,16 @@ mod tests {
                 .unwrap();
             assert_eq!(rt._sampler.is_some(), sampling, "{interval}");
         }
+    }
+
+    /// The record store alone, which every runtime has, starts no sampler.
+    #[test]
+    fn a_runtime_without_a_sink_starts_no_sampler() {
+        let rt = EngineRuntime::builder()
+            .config("krishiv.events.progressInterval", "1s")
+            .build()
+            .unwrap();
+        assert!(rt._sampler.is_none());
     }
 
     /// A query reserved after its session closed is refused, and a
