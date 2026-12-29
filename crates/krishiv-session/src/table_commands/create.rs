@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Creating, dropping, truncating and analyzing tables, and row-level changes.
 
+use super::column_mapping::{self, Assigned, write_lineage};
 use krishiv_plan::analyzer::SparkProfile;
 
 use super::*;
@@ -579,6 +580,14 @@ impl Session {
         let analysis = df.analyzed_in(self.query_env()).await?;
         crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
         table.columns = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+        // delta-spark creates every nested field, element and value of a query's column nullable,
+        // so the catalog keeps the same types as the log (`write_new_delta`).
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            for c in &mut table.columns {
+                c.data_type = c.data_type.as_nullable();
+            }
+        }
         let name = TableName {
             namespace: table.namespace.clone(),
             name: table.name.clone(),
@@ -613,6 +622,19 @@ impl Session {
         } else {
             df.clone()
         };
+        let (df, row) = df.for_write();
+        let lineage = write_lineage(&env, &analysis.analyzed, || {
+            let output = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+            let columns = table.columns.iter().filter_map(|c| {
+                let ordinal = output.iter().position(|o| o.name == c.name)?;
+                let gets = Assigned::Output {
+                    ordinal,
+                    cast: false,
+                };
+                Some((c.name.clone(), gets))
+            });
+            columns.collect()
+        });
         // A managed table's directory is made here, exclusively: that creation is the proof that this
         // statement owns it (a concurrent CTAS of the same table loses it and fails with
         // `LOCATION_ALREADY_EXISTS`), and the guard removes it again if the statement fails or is
@@ -754,6 +776,7 @@ impl Session {
                 Some(r) => self.replace_entry(&r.old, table)?,
                 None => self.add_table(table, mode, true).await?,
             }
+            self.record_lineage(row.id(), lineage);
             return Ok(());
         }
         if replace.is_some() {
@@ -768,6 +791,8 @@ impl Session {
         };
         let key =
             super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
+        // A row admitted before the table was looked up is the one this write runs as.
+        let admitted = pre.as_ref().map(|p| p.log_id().to_owned());
         let dirs = self
             .write_table_rows(&table, &df, write_mode, key.as_deref(), None, pre)
             .await?;
@@ -782,6 +807,7 @@ impl Session {
         self.add_table(table, mode, true).await?;
         // `RepairTableCommand`: the partitions written, with their file statistics.
         self.register_partitions(&name, &dirs, true);
+        self.record_lineage(admitted.or_else(|| row.id()), lineage);
         Ok(())
     }
 
@@ -1031,6 +1057,27 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
+        // A declared catalog's table is emptied as `DELETE` without a condition does it: Spark
+        // commits an Iceberg `delete` for either.
+        if self.declared_write_parts(&t.table, &env)?.is_some() {
+            if t.partition.is_some() {
+                return Err(unsupported(
+                    "TRUNCATE TABLE ... PARTITION in a declared catalog",
+                ));
+            }
+            let changes = super::RowChanges {
+                targets: &[],
+                values: &[],
+                condition: None,
+                options: &[],
+                more: &[],
+                sources: &[],
+            };
+            return Box::pin(
+                self.exec_row_level_change(&t.table, None, "DELETE", &changes, original),
+            )
+            .await;
+        }
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
@@ -1216,6 +1263,11 @@ impl Session {
         // Each assigned column is analyzed as a reference, so an unknown one is the analyzer's own
         // error (with its suggestions), not a message of ours.
         let plain = self.with_locals(Vec::new());
+        // An alias hides the table's name, in a `SET` target as in any reference.
+        let mut from = quoted.clone();
+        if let Some(alias) = alias {
+            from.push_str(&format!(" AS `{}`", alias.value.replace('`', "``")));
+        }
         for target in changes.targets {
             let written = target
                 .parts
@@ -1223,7 +1275,7 @@ impl Session {
                 .map(|p| format!("`{}`", p.value.replace('`', "``")))
                 .collect::<Vec<_>>()
                 .join(".");
-            let sql = format!("SELECT {written} FROM {quoted}");
+            let sql = format!("SELECT {written} FROM {from}");
             plain.analyze_variable_query(&sql).await?;
         }
         let slice = |e: &krishiv_sql::ast::Expr| {
@@ -1242,10 +1294,7 @@ impl Session {
         if select.is_empty() {
             select.push("1".to_owned());
         }
-        let mut sql = format!("SELECT {} FROM {quoted}", select.join(", "));
-        if let Some(alias) = alias {
-            sql.push_str(&format!(" AS `{}`", alias.value.replace('`', "``")));
-        }
+        let mut sql = format!("SELECT {} FROM {from}", select.join(", "));
         if let Some(condition) = changes.condition {
             sql.push_str(&format!(" WHERE {}", slice(condition)));
         }
@@ -1285,18 +1334,21 @@ impl Session {
                 .iter()
                 .zip(changes.values)
                 .map(|(target, value)| {
-                    // `SET t.c = ..`: the qualifier names the target (its alias or table name).
+                    // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1
-                        && (parts[0].eq_ignore_ascii_case(&alias)
-                            || parts[0].eq_ignore_ascii_case(&name.name))
-                    {
+                    if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
-                        nested: parts.len() > 1,
+                        declared_default: crate::command::is_bare_default(value)
+                            && target_columns.as_ref().is_some_and(|columns| {
+                                columns.iter().any(|c| {
+                                    c.default.is_some() && c.name.eq_ignore_ascii_case(parts[0])
+                                })
+                            }),
                         column: parts.join("."),
+                        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
                         value: if crate::command::is_bare_default(value) {
                             // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
                             // none); a nested field has no default of its own and stays refused.
@@ -1334,6 +1386,29 @@ impl Session {
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
+                let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
+                    column_mapping::updated(
+                        target_columns.as_deref().unwrap_or_default(),
+                        assignments.iter().zip(
+                            changes
+                                .values
+                                .iter()
+                                .map(|v| crate::command::is_bare_default(v)),
+                        ),
+                        &analysis.analyzed.output,
+                    )
+                });
+                if let Some(written) = lineage.as_mut() {
+                    let columns = target_columns.as_deref().unwrap_or_default();
+                    for column in column_mapping::retaining(columns, &assignments) {
+                        let sql = format!("SELECT `{}` FROM {from}", column.replace('`', "``"));
+                        // Lineage never fails a write.
+                        if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                            column_mapping::retain(written, &column, &kept.analyzed);
+                        }
+                    }
+                }
+                self.record_lineage(crate::session::command_row(), lineage);
                 return Ok(done);
             }
         }

@@ -31,7 +31,7 @@ pub mod predicate;
 pub mod scan;
 mod summary;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
@@ -44,7 +44,8 @@ use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::planner::{
-    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableProvider,
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableIdentity,
+    TableProvider,
 };
 use krishiv_io::{FieldMapping, ScanOptions};
 use krishiv_optimizer::TableStats;
@@ -463,6 +464,26 @@ impl DeltaTable {
         self.inner.snapshot.version()
     }
 
+    /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
+    /// timestamp when the table keeps those, else the modification time of its commit file.
+    ///
+    /// # Errors
+    /// When the commit cannot be read, for one because log cleanup removed its file.
+    pub async fn commit_time_us(&self) -> Result<i64, KrishivError> {
+        let snapshot = Arc::clone(&self.inner.snapshot);
+        let root = self.inner.engine.table_root().as_str().to_owned();
+        let millis = self
+            .inner
+            .engine
+            .delta_blocking(move |e| {
+                snapshot
+                    .get_timestamp(e)
+                    .map_err(|err| from_kernel(&err, &root))
+            })
+            .await??;
+        Ok(millis.saturating_mul(1000))
+    }
+
     /// The table's columns in the engine's Arrow forms.
     #[must_use]
     pub fn schema(&self) -> SchemaRef {
@@ -505,6 +526,26 @@ impl DeltaTable {
             .iter()
             .map(|p| p.field.name().clone())
             .collect()
+    }
+
+    /// The table's properties (`metaData.configuration`).
+    #[must_use]
+    pub fn properties(&self) -> BTreeMap<String, String> {
+        self.inner
+            .snapshot
+            .table_configuration()
+            .metadata()
+            .configuration()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// The table's comment (`metaData.description`).
+    #[must_use]
+    pub fn description(&self) -> Option<String> {
+        let metadata = self.inner.snapshot.table_configuration().metadata();
+        metadata.description().map(str::to_owned)
     }
 
     /// The live files, in the kernel's order.
@@ -623,9 +664,27 @@ impl DeltaTable {
     }
 }
 
+/// The identity of the table at `engine`'s root whose `metaData.id` is `id`, at `version`.
+pub(crate) fn identity_of(engine: &DeltaEngine, id: &str, version: u64) -> TableIdentity {
+    let mut identity = TableIdentity::of_format("delta");
+    identity.table_uuid = Some(id.to_owned());
+    identity.snapshot_id = Some(version.to_string());
+    identity.location = Some(hadoop_path(engine.table_root()));
+    identity
+}
+
 impl TableProvider for DeltaTable {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(self.delta_scan()))
+    }
+
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.inner.snapshot;
+        Some(identity_of(
+            &self.inner.engine,
+            snapshot.table_configuration().metadata().id(),
+            snapshot.version(),
+        ))
     }
 
     /// The live rows: every file's `numRecords` less its deletion vector's cardinality, when

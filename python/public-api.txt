@@ -276,6 +276,10 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## spark_connect.py
+__all__
+__all__ = ['token_file_channel_builder']
+def token_file_channel_builder(url: str, token_file: str | os.PathLike[str] | None=None) -> Any
 ## sql/__init__.py
 __all__
 __all__ = ['Catalog', 'Column', 'DataFrame', 'DataFrameNaFunctions', 'DataFrameReader', 'DataFrameStatFunctions', 'DataFrameWriter', 'DataFrameWriterV2', 'GroupedData', 'Observation', 'Row', 'RuntimeConfig', 'SparkSession', 'UDFRegistration', 'Window', 'WindowSpec', 'functions', 'types']

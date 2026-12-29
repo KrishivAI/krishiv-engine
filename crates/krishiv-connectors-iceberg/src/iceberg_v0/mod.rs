@@ -53,6 +53,7 @@ pub(crate) mod types;
 pub(crate) mod validate;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
+pub(crate) mod write_outcome;
 
 #[cfg(test)]
 mod append_tests;
@@ -63,6 +64,8 @@ mod azure_tests;
 mod baseline_tests;
 #[cfg(test)]
 mod commit_tests;
+#[cfg(test)]
+mod convert_race_tests;
 #[cfg(test)]
 mod cow_fault_tests;
 #[cfg(test)]
