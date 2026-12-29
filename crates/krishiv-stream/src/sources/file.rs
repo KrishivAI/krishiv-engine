@@ -140,7 +140,7 @@ pub struct FileSourceOptions {
     /// `cloudFiles.allowOverwrites`: whether a file with a new modification time is read again.
     /// One overwritten between its selection and its reading can be read twice.
     pub allow_overwrites: bool,
-    /// The pattern the files must match, from [`FileSourceOptions::glob_of`]; `None` when the
+    /// The pattern the files must match, from `FileSourceOptions::glob_of`; `None` when the
     /// store does the matching. The store then lists everything under the pattern's base.
     pub path_glob: Option<PathGlob>,
 }
