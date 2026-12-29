@@ -41,7 +41,7 @@ If you configure no tokens, the server prints a random start-up token, as before
 ## Which OIDC access tokens are accepted
 
 With `krishiv.auth.oidc.issuer` set, the server also accepts access tokens (JWTs) from that OIDC provider.
-[Deployment](deploy.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
+[Deployment](index.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
 all of these hold:
 
 - **Signature:** a key from the issuer's key set signed it, with an algorithm listed in
@@ -132,9 +132,9 @@ Embedded use, where the Python or Rust code runs in your own process, is not aff
 
 ## The Spark Connect server
 
-It is part of 0.3 (see [Deployment](deploy.md)). The authentication and TLS settings on this page and in the deployment guide apply to it.
+It is part of 0.3 (see [Deployment](index.md)). The authentication and TLS settings on this page and in the deployment guide apply to it.
 
 ## What is not in this release
 
 - **OpenID Connect (OIDC) access tokens, up to 0.3.2.** Those builds refuse the `krishiv.auth.oidc.*` settings at
-  start-up: use static tokens there. Later builds accept them (see [Deployment](deploy.md)).
+  start-up: use static tokens there. Later builds accept them (see [Deployment](index.md)).
