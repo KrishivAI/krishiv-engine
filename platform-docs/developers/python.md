@@ -103,6 +103,7 @@ An operation that takes time answers `202` with an operation. `client.wait` wait
 - For work of the organization, such as making a workspace, leave it out.
 
 ```python
+# Needs an install with the enterprise features: without them a second workspace answers 409.
 started = client.request("create_workspace", body={"name": "reports"})
 client.wait(started.body)
 ```
@@ -137,6 +138,7 @@ again: the server runs it once and repeats its [first answer](../reference/api/i
 import uuid
 
 key = str(uuid.uuid4())
+# Needs an install with the enterprise features: without them a second workspace answers 409.
 started = client.request("create_workspace", body={"name": "reports"}, idempotency_key=key)
 ```
 

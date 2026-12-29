@@ -66,6 +66,46 @@ sign-in takes this form:
 `krishiv mcp config` prints this setup for a client, with your address filled in *(design: the command and its
 flags are not fixed yet)*.
 
+**LangChain and LlamaIndex**: their MCP clients take the sign-in of the MCP Python SDK. You give it a place to keep
+the tokens, a function that opens the browser and one that receives the code on your loopback address.
+
+```python
+from mcp.client.auth import OAuthClientProvider
+from mcp.shared.auth import OAuthClientMetadata
+
+url = "http://localhost:8470/w/default/mcp"
+auth = OAuthClientProvider(
+    server_url=url,
+    client_metadata=OAuthClientMetadata(
+        client_name="My agent",
+        redirect_uris=["http://127.0.0.1:50123/callback"],
+        token_endpoint_auth_method="none",
+    ),
+    storage=storage,  # get and set the tokens and the client's registration
+    redirect_handler=open_browser,  # async (url): open it for the person
+    callback_handler=receive_code,  # async (): the (code, state) of the redirect
+)
+```
+
+With `langchain-mcp-adapters`:
+
+```python
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+client = MultiServerMCPClient({"krishiv": {"transport": "streamable_http", "url": url, "auth": auth}})
+tools = await client.get_tools()
+```
+
+With `llama-index-tools-mcp`:
+
+```python
+from llama_index.tools.mcp import BasicMCPClient, McpToolSpec
+
+tools = await McpToolSpec(BasicMCPClient(url, auth=auth)).to_tool_list_async()
+```
+
+An agent that runs with no person [signs in with its own credential](#an-agent-signs-in) instead.
+
 ## Signing in
 
 Every request carries `Authorization: Bearer <token>`. A person signs in in the browser with OAuth 2.1 and PKCE;
@@ -78,6 +118,13 @@ resource metadata, which a client reads to find where to sign in:
 ```text
 GET /.well-known/oauth-protected-resource/w/{workspace}/mcp
 GET /.well-known/oauth-protected-resource/w/{workspace}/mcp/c/{compute}
+```
+
+The metadata names the authorization server, `<console address>/auth`. A client reads where to register, where to
+send the browser and where to get tokens from its metadata (RFC 8414):
+
+```text
+GET /.well-known/oauth-authorization-server/auth
 ```
 
 A sign-in code works once, for 60 seconds, and the consent lasts 30 days. A refresh token is replaced at each use;

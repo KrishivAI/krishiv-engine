@@ -34,6 +34,7 @@ not give `RUN CODE`.
 | `GET`, `POST`, `DELETE /api/v1/w/{ws}/grants` | A workspace's grants. |
 | `GET`, `POST`, `DELETE /api/v1/org/grants` | Grants at the organization level. |
 | `GET /api/v1/w/{ws}/shared` | What is shared with you. |
+| `GET`, `POST /api/v1/w/{ws}/access-requests` | [Requests for access](#ask-for-access). |
 
 At the organization level, `MANAGE` is granted on a team or on a service principal, and `USE` on a service principal.
 `USE` means that you may have work run as that service principal; `MANAGE` on it includes this. No role includes it:
@@ -213,3 +214,42 @@ denied, the answer names the missing link, for example the `USE` on a parent.
 
 Asking about yourself needs only `USE` on the workspace and is not recorded. Asking about someone else needs
 `MANAGE` and is recorded in the audit log.
+
+## Ask for access
+
+When you may see an object but not do what you asked for, a refusal can say whom to ask. The `403` then carries
+`details.access_request`: the `object` to ask for, its `name` and its `owner` (`id` and `name`). An object you may not
+see stays a `404` with no details, so a refusal never tells you that a hidden object exists.
+
+In this release only refusals on a volume's files carry these details. The routes below do not depend on them: you can
+ask for any table, streaming table, view, materialized view, metric view or volume you can see, and for a tag. Alerts,
+apps, deployments, jobs and pipelines are in the table for when grants on them are served; until then a request for one
+is `404`.
+
+| Object | Verbs you can ask for |
+|---|---|
+| table, streaming table, volume, alert | `READ`, `WRITE` |
+| view, metric view, deployment | `READ` |
+| materialized view, app | `READ`, `RUN` |
+| job, pipeline | `READ`, `RUN`, `WRITE` |
+| tag | `USE`, `READ`, `WRITE` |
+
+The object's owner, or the members of the team that owns it, get a [notice](tokens.md#notices) of a new request, and
+you get one of the decision.
+
+Nobody can ask for `MANAGE`, or for any verb on another kind of object. Grant those directly.
+
+| Route | What it does |
+|---|---|
+| `POST /api/v1/w/{ws}/access-requests` | Asks for `verbs` on `object`, with an optional `message` of at most 500 characters. Only a person can ask. |
+| `GET /api/v1/w/{ws}/access-requests` | Your own requests, and the open ones of others on objects you hold `MANAGE` on. Newest first. |
+| `POST /api/v1/w/{ws}/access-requests/{request}:approve` | Grants `verbs`, which may be fewer or others than were asked for, and closes the request. |
+| `POST /api/v1/w/{ws}/access-requests/{request}:decline` | Closes the request and grants nothing. |
+
+- You have one open request for each object. Asking again replaces its verbs and its message.
+- You can have 100 open requests in a workspace. One more is `quota_exceeded`.
+- Approving and declining need `MANAGE` on the object, and nobody decides their own request.
+- An approval is a grant like any other: it takes effect as a grant does, and it is removed as one. If the person has
+  left the workspace, the approval is `409` and grants nothing.
+- A request that was decided is `409` for the next person who tries.
+- The audit log records who asked, approved and declined. It does not record the message.

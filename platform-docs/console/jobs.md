@@ -15,8 +15,9 @@ is in [SQL tasks](../reference/jobs/sql-tasks.md).
 ## Find a job
 
 **Jobs** lists the jobs you can see, with the last ten runs of each, the last run, the next run and the owner. The filter
-**Last run failed** keeps only the jobs whose last run failed. A job made by a project's deploy is marked **Managed by a
-project**: change it in the project's files and deploy again, not here.
+**Last run failed** keeps only the jobs whose last run failed, and the search keeps the jobs whose name starts with what
+you type, in any case. **Compute** keeps the jobs set to run on one compute. A job made by a project's deploy is marked
+**Managed by a project**: change it in the project's files and deploy again, not here.
 
 The API's list, `GET /api/v1/w/{ws}/jobs`, narrows further than the page does:
 
@@ -40,11 +41,18 @@ Choose **New job**. A job has a name, which no other job of the workspace has, a
 | Field of a task | What to enter |
 |---|---|
 | Key | The task's short name: a lowercase letter, then lowercase letters, digits or `_`, 64 characters at most. |
-| Type | **SQL**, with one statement in each box. **Python** tasks are not run yet, and a job with one is not saved. |
+| Type | **SQL**, with one statement in each box. **Python** and **container** tasks are not run yet, and a job with one is not saved. |
 | Runs after | The tasks that end before this one starts. The lists cannot make a loop. |
 | Retries | 0 to 10. |
 | Wait before a retry | 30 seconds when empty. Each later retry waits twice as long, up to 15 minutes. |
 | Time limit | In minutes, for one attempt. 1 hour when empty. |
+
+A **For each** task runs one SQL or Run job task once for each item of a list. It is created through the API: the
+list (`items`, at most 1,000 strings, or a task value of a task that runs before it), how many run at once
+(`concurrency`, 1 to 100, 1 when empty) and the task to run (`task`). A statement reads its item as `:item`. The
+console shows such a task, and saving the job keeps it.
+A repair that runs a For each task again runs every item again, also the items that succeeded. The job has no
+parameter `item`, which is the item's name.
 
 **Compute, time limit and parameters** holds the settings of the whole job:
 
@@ -101,8 +109,19 @@ Open a run to see its state, who or what started it, its times, its parameters, 
 to its queries. The page updates itself while the run is going. A run that waits says for what, for example the
 previous run, the workspace's quota or a compute.
 
-When a run failed, the page starts with what failed: the task, the attempt, its error class and a link to the query. The
-page does not show logs yet.
+When a run failed, the page starts with what failed: the task, its error, a link to the query and a link to the job's
+editor. Below it are the order of the tasks, as a graph or a table, and a timeline of when each task ran.
+
+Choose a task to see its attempts and the **log** of one of them: what each statement did, and the error that stopped it.
+The log follows the task while it runs. The page's address keeps the task and the attempt, so a copied link opens the
+same log.
+
+A SQL task whose definition has `"capture_result": true` keeps the first rows of its last statement. Below the log, its
+**output** gives the number of rows and their size. **Show rows** reads the rows: only the principal the attempt ran as
+can do this, and each read is in the audit log.
+
+For a job with more than one task, the **Runs** tab shows each task in the last 20 runs, or the last 8 on a phone. A cell
+opens that run on that task.
 
 **Cancel run** stops a run that is queued, waiting or running. Its running tasks are stopped first, so the state is
 **Cancelling** until they have.
@@ -135,6 +154,20 @@ page then shows the new attempts as the next repair pass.
 
 For programs, `GET /api/v1/w/{ws}/runs/tasks?runs=<id>,<id>` answers the latest attempt of each task of up to 25 runs in
 one call, in the order asked. Runs you may not read are left out.
+
+## What a run cost
+
+> **Draft.** An install cannot set rates for its compute sizes yet, so `cost` is always `null`. The console does not
+> show it.
+
+`GET /api/v1/w/{ws}/runs` and `GET /api/v1/w/{ws}/runs/{run}` answer `cost` for each run: the whole running time of the
+run's own job compute, and the run's queries' share of other computes, at the operator's rates of today. It is in the
+smallest unit of the operator's currency. Whoever may read the run sees it, including the part from a shared compute.
+
+`cost` grows until the usage hours are final. It is `null` when a size that ran has no rate, when nothing is charged to
+the run yet, from 35 days after the run was queued, and in the answer to a change such as a cancel.
+
+The queries of SQL tasks on a shared compute are not metered yet.
 
 ## Who may do what
 

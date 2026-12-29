@@ -110,6 +110,13 @@ before it. They keep running until someone changes or stops them.
 last month, in UTC. Workspace admins see everyone's use. Others see their own queries, and the unused time of the
 computes that their teams own.
 
+The top of the page is always about this month, whatever period you choose. If the workspace has a budget of its own,
+it shows what was used, what is expected by the end of the month, and the budget. A warning names each budget you can
+see that is over or on its way over. The page checks the first 50 budgets; **Budgets** has them all.
+
+Below it, one line names what grew most in the last 7 full days against the 7 days before. There is no line when the
+growth is small, when the week before had no use, or when figures of either week are missing.
+
 You can group by person, agent, job, compute, team, day or cost tag. An organization admin declares the cost tags, up
 to 10, with `PUT /api/v1/org/cost-tags`.
 
@@ -118,6 +125,17 @@ to 10, with `PUT /api/v1/org/cost-tags`.
 - Hours are kept for 35 days. For a period that starts earlier the page shows the queries without hours, and it cannot
   group them by team or cost tag.
 - The figures of the last hours can still change.
+- On a wide screen, a bar in each row compares it with the highest row, for the figure you chose. There is none when you
+  group by day.
+- **Search by name** hides the other rows. **Download** saves all rows as a CSV file, also the hidden ones. When there
+  are more groups than the page lists, the file has only the listed ones and its name ends in `-partial`.
+- **Unknown person** is someone the platform has no name for. Their id is below it.
+
+Workspace admins also see **Expected cost this month**, an estimate of what the workspace's computes will have cost
+when the month ends: the cost so far, plus the median daily cost of the last 7 days for each day left. It is the same
+rule as the forecast on **Budgets**. It appears once the month has enough days to work it out, and only when the install has a cost
+rate for every size that ran. If a rate is missing, the page names the sizes. The API gives the same figure with
+`GET /api/v1/w/{ws}/usage/forecast`.
 
 > **Draft.** Cost needs a rate for each compute size, and `platformd` has no setting for rates yet. Until then the
 > pages show hours and no cost, and a budget can only be in core hours.
@@ -135,6 +153,8 @@ own teams.
 | Amount | A whole number from 1 to 5,000,000,000 |
 | Alerts at | 1 to 5 percentages of the amount, each from 1 to 1,000 |
 | Also alert | When the month is forecast to end over the amount, or when a day's use is more than twice what is usual for that weekday (the median of the four weeks before) and more than 1% of the amount |
+
+**Edit** and **Delete** are in the menu at the end of each budget's row.
 
 What a budget is for and its unit cannot be changed later. Make a new budget instead.
 

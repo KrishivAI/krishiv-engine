@@ -1,5 +1,5 @@
 ---
-description: "Governed tags in the console: make a tag with a fixed list of values, put it on data, and give read access to everything that carries it."
+description: "Governed tags in the console: make a tag with a fixed list of values, put it on data, give read access to everything that carries it, and add row filters and column masks."
 ---
 
 # Governed tags
@@ -60,9 +60,39 @@ Putting on a tag, or taking one off, can therefore change who reads the data. Ch
 
 ## Delete a tag
 
-Deleting a tag takes it off all data and removes the grants on it. People who could read data only through the tag
-lose that access. This cannot be undone.
+Deleting a tag takes it off all data and removes the grants on it, its row filters and its column masks. People who
+could read data only through the tag lose that access. This cannot be undone.
 
 ## Row filters and column masks
 
-The console has no pages for row filters and column masks yet.
+A policy decides what a compute shows of the data with a tag:
+
+- A **column mask** shows another value in place of the value of each column with the tag.
+- A **row filter** decides which rows of each table with the tag are shown. A table also has the tag when its schema or
+  its catalog has it.
+
+No compute applies policies yet. Until one does, a table that a policy applies to refuses every read and every commit,
+for owners and admins too. Create a policy only on a tag whose data nobody needs to read now.
+
+To see the policies of a tag, open the tag. You need `USE` on the tag. To create or delete a policy, you need `MANAGE`.
+
+1. On the tag's page, under **Row filters and column masks**, select **New policy**.
+2. Fill in the form, and select **Create policy**.
+
+| Field | Rule |
+| --- | --- |
+| What it does | **Column mask** or **Row filter**. |
+| For the value | One value of the tag, or **Every value**. The field is there only when the tag has allowed values. |
+| Value to show | For a mask: a SQL expression. `col` is the value of the column, as in `concat(left(col, 2), '***')`. |
+| Show a row when | For a row filter: a SQL condition over the columns of the table, as in `array_contains(:groups, region)`. |
+| Teams left out | The policy does not apply to people in these teams. It applies to everyone else, owners and admins too. |
+
+An expression has at most 4,000 characters. `:groups` is the list of the reader's teams. When an expression is not
+valid, the form says at which character and why.
+
+A table with several row filters shows the rows that any of them shows. A column with two masks refuses the read.
+
+You cannot edit a policy. To change one, delete it and create another: open the menu at the end of its row, and select
+**Delete**.
+
+[Access](../reference/identity/access.md) has the full rules of policies.

@@ -31,6 +31,32 @@ to at most one workspace, taken from `{ws}` in `/api/v1/w/{ws}/...`.
 | `POST /api/v1/org/workspaces/{ws}:restore`, `:retry` | Restore a deleted workspace; retry creating the first workspace, `default`. |
 | `GET`, `PUT /api/v1/w/{ws}/settings/{key}` | A workspace's settings. |
 
+## Personal storage quota
+
+A workspace can limit how much each person and service principal stores in their personal schemas. The quota is
+`personal_storage`, in bytes, counted over all of the holder's personal schemas in the workspace.
+
+A holder's limit is the first of these that is set:
+
+1. the holder's own limit;
+2. the workspace's default, the holder `default`;
+3. the workspace setting `schema.personal_quota_bytes` (100 GB unless changed).
+
+A limit of `null` means no limit. A table commit or file change that adds bytes and would take the holder over
+the limit is refused with `403 quota_exceeded`. Lowering a limit below what is used deletes nothing, and changes
+that add no bytes still go through.
+
+| Route | |
+|---|---|
+| `GET /api/v1/w/{ws}/quotas` | The default and your own quota. An organization admin or the workspace's admin sees every holder's. |
+| `PUT /api/v1/w/{ws}/quotas/personal_storage/{holder}` | Sets a limit: `{"limit": 5000000000}` or `{"limit": null}`. `{holder}` is a `usr_` or `sp_` id, or `default`. Organization or workspace admin. Audited as `quota.set`. |
+
+Each quota shows its `limit`, what is used (`in_use`) and a `state`: `ok`, `warned` from 80% of the limit, or
+`exceeded` at the limit. No notice is sent when the state changes. The default has no use and no state.
+
+The `ETag` is the quota's version, `"0"` for a holder with no limit of its own. Send it as
+[`If-Match`](../api/index.md#versions-etag-and-if-match) so that two admins do not overwrite each other.
+
 ## Naming rules
 
 These rules apply to the names of workspaces, computes, jobs, pipelines, connections, teams, service principals
@@ -59,6 +85,10 @@ refused with `409` and the class `KRISHIV_SERVICE_PRINCIPAL_NAME_TAKEN`.
 Names made before these rules stay as they are and keep working. The rules apply when a name is next changed.
 
 ## Creating, deleting and restoring a workspace
+
+Only an install with the enterprise features holds more than one workspace. Without them, a create or a restore
+that would make a second one answers `409 conflict`, and another name does not help. Workspaces that already exist
+stay readable.
 
 **Create.** `POST /api/v1/org/workspaces` answers `202` with an [operation](../api/index.md). The workspace is
 `creating` until it is ready, and then `active`. A workspace that is still being created refuses other requests

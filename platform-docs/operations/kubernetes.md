@@ -13,7 +13,6 @@ checkout of the repository. For an install that you use, take the [Docker Compos
 |---|---|
 | `platformd`: console, API, health and metrics | Runs, as one Pod, with a PostgreSQL that you provide |
 | The engine's operator, which runs the `KrishivCluster` object that `platformd` makes for each compute | You install it from the engine's repository. No compute member has run on a real cluster yet |
-| The platform's own operator, which makes Pods from `KrishivCompute` objects | Runs, for objects that you make yourself. `platformd` makes none, and a later release removes it |
 | Computes made in the console | No: the chart sets none of the `KRISHIV_COMPUTES_KUBERNETES_*` settings |
 | Managed tables and sample data | No: the chart does not set `KRISHIV_STORAGE_ROOT` |
 | Volumes | No: the chart sets no object store |
@@ -26,10 +25,8 @@ The chart has no value for further environment variables, so these limits cannot
 
 - Kubernetes 1.33 or later, `kubectl` and Helm.
 - A PostgreSQL server that the cluster can reach, and an administrator's login to it.
-- Images of `platformd`, `krishiv-operator` and the log collector that the cluster can pull. The chart asks for
-  `<images.registry>/platformd`, `<images.registry>/operator` and `<images.registry>/collector`, with the chart's
-  `appVersion` as the tag unless `images.tag` is set. The collector runs beside the engine in every compute
-  member's Pod that the platform's own operator makes.
+- An image of `platformd` that the cluster can pull. The chart asks for `<images.registry>/platformd`, with the chart's
+  `appVersion` as the tag unless `images.tag` is set.
 - A checkout of the engine's repository, for two of its charts, and an image of `krishiv-cluster-operator` that the
   cluster can pull.
 - A network plugin that enforces NetworkPolicy. Without one, the chart's policy has no effect.
@@ -127,13 +124,11 @@ The commands below run in the root of the checkout, on the cluster of your curre
    operator may also delete any Pod there. So give nobody else rights on that namespace, and run
    nothing else in it, not even the computes of a second Krishiv install.
 
-6. **Install the charts**, the resource definitions first. The definition of `KrishivCluster` and the operator for it
+6. **Install the charts**, the resource definition first. The definition of `KrishivCluster` and the operator for it
    come from the engine's repository; `ENGINE` is the path of its checkout and `ENGINE_TAG` the tag of the operator's
-   image. The engine's chart of definitions has the same name as the platform's, so its release gets another one here.
-   The engine's operator goes into the compute namespace, because it runs only the objects of its own namespace:
+   image. The engine's operator goes into the compute namespace, because it runs only the objects of its own namespace:
 
    ```sh
-   helm install krishiv-crds charts/krishiv-crds -n krishiv --wait
    helm install krishiv-engine-crds ENGINE/charts/krishiv-crds -n krishiv --wait
    helm install krishiv-cluster-operator ENGINE/charts/krishiv-cluster-operator -n krishiv-computes --wait \
      -f engine-operator.yaml --set image.tag=ENGINE_TAG
@@ -163,16 +158,14 @@ go through the first sign-in, it uses a stand-in for the engine's definition, an
 |---|---|---|
 | `installId` | none, required | The name of this install |
 | `computeNamespace` | `krishiv-computes` | Where members run |
-| `images.registry`, `images.tag` | `ghcr.io/krishivai`, the chart's `appVersion` | Where the images come from |
+| `images.registry`, `images.tag` | `ghcr.io/krishivai`, the chart's `appVersion` | Where the `platformd` image comes from |
 | `platformd.databaseSecret` | `krishiv-database` | The Secret of step 3 |
 | `platformd.consoleUrl` | none, required | The address people open in the browser |
 | `platformd.allowPlainHttpInCluster` | `false` | Must be `true` to install |
 | `platformd.persistence.size`, `.storageClassName` | `1Gi`, the cluster's default | The volume for the platform's keys |
-| `operator.imagePrefixes` | `images.registry` | The image names that a `KrishivCompute` you make yourself may use |
-| `operator.engineMinVersion` | `0.4.0` | The oldest engine that a `KrishivCompute` you make yourself may use |
 
-`charts/krishiv/values.yaml` has the rest. The two `operator` values do not limit the computes of `platformd`. To limit
-those, set these values of the engine's operator, in `engine-operator.yaml`:
+`charts/krishiv/values.yaml` has the rest. To limit the images and versions of computes, set these values of the
+engine's operator, in `engine-operator.yaml`:
 
 | Value | Default | Meaning |
 |---|---|---|
@@ -195,15 +188,12 @@ is on the object's `Ready` condition:
 kubectl -n krishiv-computes get krishivclusters -o yaml
 ```
 
-A `KrishivCompute` that you made yourself is refused by the platform's own operator: its phase is `Refused`, with the
-reason `ImageNotAllowed` (its image matches no `operator.imagePrefixes`) or `EngineTooOld`.
-
 ## Upgrade and uninstall
 
-- **Upgrade:** run the new version's migration (step 4, after deleting the old Job), then upgrade `krishiv-crds` and
+- **Upgrade:** run the new version's migration (step 4, after deleting the old Job), then upgrade
   `krishiv-engine-crds`, then the engine's operator with the same `engine-operator.yaml`, then `krishiv`. A migration
-  takes only a database of the minor version before it. The `krishiv` chart refuses to install over resource
-  definitions that are missing or too old.
+  takes only a database of the minor version before it. The `krishiv` chart refuses to install over a resource
+  definition that is missing or too old.
 - **Upgrade from a version that made `KrishivCompute` objects for computes:** stop every compute in the console before
   the upgrade, and start them again after it. The new `platformd` has no rights on those objects, so it could not stop
   a member that still runs. List what is left, and delete the objects of stopped computes:
@@ -212,11 +202,14 @@ reason `ImageNotAllowed` (its image matches no `operator.imagePrefixes`) or `Eng
   kubectl -n krishiv-computes get krishivcomputes -l krishiv.ai/compute
   ```
 
-  The `krishiv` chart refuses the upgrade while the compute namespace has such an object. Objects that you made
-  yourself, without the label `krishiv.ai/compute`, may stay.
+  The `krishiv` chart refuses the upgrade while the compute namespace has such an object. Delete the `KrishivCompute`
+  objects that you made yourself before the upgrade too, while the old operator still runs: this version has no operator
+  for them. After the upgrade, remove the old chart of definitions with `helm uninstall krishiv-crds -n krishiv`. The
+  definition itself stays in the cluster. When no install in the cluster uses it any more, delete it, which also
+  deletes every object of its kind that is left: `kubectl delete crd krishivcomputes.compute.krishiv.ai`.
 
-  Such an install has no engine's operator yet. Write `engine-operator.yaml` (step 5), and after the two charts of
+  Such an install has no engine's operator yet. Write `engine-operator.yaml` (step 5), and after the chart of
   definitions, before `krishiv`, install the operator with the command of step 6. Without the operator, or without
   those values, no compute starts after the upgrade.
-- **Uninstall:** the volume `krishiv-platformd-data` and the resource definitions stay. The volume holds the keys that
+- **Uninstall:** the volume `krishiv-platformd-data` and the resource definition stay. The volume holds the keys that
   belong to this database. `platformd` does not start over the same database without them, so keep both or delete both.

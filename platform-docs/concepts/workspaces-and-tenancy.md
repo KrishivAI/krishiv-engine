@@ -36,6 +36,9 @@ installs.
 
 ## When to add a workspace
 
+Only an install with the enterprise features holds more than one workspace. Without them an install has one, and
+creating or restoring a second answers `409`. Workspaces that already exist stay readable.
+
 Add one when a group needs its own members, catalogs and computes: production apart from development, or finance apart
 from marketing. Stay with one when only some tables differ in who may read them. A grant on a schema or a table does
 that, and people can still join the data in one query.

@@ -62,8 +62,9 @@ terraform {
 # Reads KRISHIV_ENDPOINT and KRISHIV_TOKEN.
 provider "krishiv" {}
 
-resource "krishiv_workspace" "analytics" {
-  name = "analytics"
+# An install without the enterprise features holds one workspace, so use the one it has.
+variable "workspace_id" {
+  type = string
 }
 
 resource "krishiv_team" "data" {
@@ -75,7 +76,7 @@ resource "krishiv_service_principal" "ci" {
 }
 
 resource "krishiv_compute" "main" {
-  workspace_id = krishiv_workspace.analytics.id
+  workspace_id = var.workspace_id
   name         = "main"
   size         = "small"
   idle_timeout = 900
@@ -83,9 +84,13 @@ resource "krishiv_compute" "main" {
 ```
 
 ```sh
+export TF_VAR_workspace_id=...   # from GET /api/v1/org/workspaces
 tofu plan
 tofu apply
 ```
+
+With the enterprise features an install holds more than one workspace, and `krishiv_workspace` makes them. Without
+them, making a second one fails with `409`.
 
 The size names are your installation's: `GET /api/v1/w/{ws}/compute-sizes` lists them. A new compute starts stopped.
 

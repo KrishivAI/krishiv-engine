@@ -72,3 +72,30 @@ the same version, and refuses anything else. 0.1 has no upgrade: `--reuse` refus
 | 2 | Something is missing on the host; the line that starts with `missing:` says what |
 | 3 | An install is already there, or `--reuse` or `--replace` could not be used |
 | 64 | Wrong arguments |
+
+## Program secrets
+
+> **Draft.** No route accepts these secrets yet, so an install has no reason to make one today.
+
+A program of the install that asks `platformd` for a certificate proves who it is with a bootstrap secret.
+`platformd admin init --program-secret <program>:<role>:<path>` makes a secret and writes it to `<path>`, with mode
+`0440`. Repeat the flag for more than one. `platformd` keeps only the SHA-256 of each secret.
+
+| Program | Roles |
+|---|---|
+| `krishiv-dataplane` | `default`, `files`, `platform-mcp` |
+| `krishiv-router` | `default` |
+| `krishiv-collector` | `default` |
+
+For example, `platformd admin init --no-link --program-secret krishiv-router:default:/etc/krishiv/router.secret`.
+
+A second run refuses a pair that already has a secret. Add `--rotate` to write a new one; the old one is still
+accepted for 24 hours. Add `--rotate --now` to stop accepting the old one at once, for example after a leak.
+
+The secrets are stored before the files are written. If a file cannot be written, the command still writes the
+others and shows the link, then exits with 1 and names each failed path. Those secrets are already stored, so run
+the command again with `--rotate` for those pairs.
+
+`platformd admin program-secret list` shows each pair that has a secret, and until when (in unix seconds) its earlier
+secrets are accepted. `platformd admin program-secret remove <program>:<role>` drops the current and earlier secrets
+of one pair. It does not delete the file.

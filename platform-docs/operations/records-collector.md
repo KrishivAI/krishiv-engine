@@ -8,8 +8,8 @@ description: "The krishiv-collector sidecar, which posts a compute member's even
 yet accepted in a buffer file, and posts them to the platform's compute-internal listener.
 
 **It does not work end to end on Kubernetes yet.** The compute-internal listener serves plain HTTP on loopback,
-and the collector posts only over HTTPS. The Kubernetes operator does not give the sidecar the volumes and
-settings below. The Docker compute backend writes no event file, and members running in user mode are not
+and the collector posts only over HTTPS. A compute on Kubernetes starts no collector beside its members. The
+Docker compute backend writes no event file, and members running in user mode are not
 collected.
 
 ## Settings
@@ -43,4 +43,6 @@ left out.
 ## What is counted
 
 The platform counts what ingest did with the records: see the `krishiv_platform_records_*` series in
-[platform metrics](../reference/platform-metrics.md). The collector serves no metrics of its own.
+[platform metrics](../reference/platform-metrics.md). The collector serves no metrics of its own. A full buffer stops it reading; its records posts then
+say so, the platform counts them (`krishiv_platform_records_collector_buffer_full_total`), and the
+compute's page shows a warning until a post arrives from a buffer with room.

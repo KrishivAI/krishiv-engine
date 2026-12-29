@@ -44,9 +44,27 @@ credential or approve a device sign-in.
 | `GET`, `POST /api/v1/me/tokens`; `DELETE /api/v1/me/tokens/{token}` | Your personal and CLI tokens. |
 | `DELETE /api/v1/me/tokens/current` | Ends the token the request presents (the CLI's sign-out). Needs scope `write`: a `read` or `run` token gets `403` `KRISHIV_TOKEN_SCOPE` (delete it from the console's My tokens page). A console session gets `400` `KRISHIV_NOT_A_TOKEN`. |
 | `GET /api/v1/me/sessions`; `DELETE .../{session}`; `POST /api/v1/me/sessions:revoke-all` | Your sessions; sign out everywhere. |
+| `GET /api/v1/me/notices`; `POST .../{notice}:dismiss` | Your notices, newest first, and dismissing one: see [Notices](#notices). |
 | `/api/v1/org/service-principals/{service_principal}/tokens` | A service principal's tokens (organization admins). |
 | `POST /api/v1/w/{ws}/computes/{compute}/tokens` | A compute token. Needs `RUN` on that compute, and a console session or a token with scope `write`: a compute token has no scope, so a `read` or `run` token cannot get one. `503` when the server has no signing key, which it makes when computes are set up. |
 | `POST /api/v1/w/{ws}/computes/{compute}/statement-tokens` | A statement token, on the same terms. **Draft:** it answers `409` `KRISHIV_STATEMENTS_UNAVAILABLE` until the compute takes statements from a page. |
+
+## Notices
+
+A notice tells one person of one thing that happened to them. The person gets it in the same change that caused it,
+and only that person can list or dismiss it.
+
+| `kind` | When |
+|---|---|
+| `credential.enrolled` | A passkey or an authenticator app was added to your account. If you did not add it, delete it and change your password. |
+| `share.received` | Somebody granted you, or a team you are in, a verb on an object of a workspace you are a member of. |
+| `access_request.received` | Somebody asks for access to an object you, or your team, own. |
+| `access_request.approved`, `access_request.declined` | Your request for access was decided. |
+
+`subject_kind` and `subject_id` name the credential, the object or the request; `workspace` is absent for a notice of
+your account. An object without an active owner has nobody to tell of a request: the people who manage access to the
+object find it in the list of requests. A notice is removed 30 days after you dismiss it, or 90 days after it was
+written if you never do.
 
 ## Exchanging a workload's token
 

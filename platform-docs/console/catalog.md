@@ -8,7 +8,27 @@ description: "The console's Catalog, Files and Access pages: browse tables, give
 workspace. **Files** shows the files in its volumes, and **Access** shows who may do what. Every page lists only what you may
 use. Something you have no access to is not shown, and opening its address says "Not found, or not visible to you".
 
+## The catalogs a new workspace has
+
+| Catalog | What is in it |
+|---|---|
+| Named after the workspace | Your tables. It starts with the schema `shared` |
+| `users` | One schema for each person, `users.<name>`, with the volume `files`. The person owns it |
+| `admin` | Empty at first |
+| `system` | Holds what the workspace keeps for itself |
+
+The person who made the workspace owns these catalogs. A workspace made before an upgrade gets them after it. If a
+catalog already has one of these names, it is left as it is and that default is not made. A default catalog that you
+drop is not made again, and renaming the workspace does not rename its catalog.
+
 ## Browse
+
+**Catalog** in the menu lists the catalogs you may see, each with its type, its owner, how many schemas it has and when
+it was created. The number of schemas is empty for an external database, and when it could not be read. A number with
+"or more" means that the catalog has more schemas than were counted. An owner of **You** means the catalog is yours.
+Tick **Mine** to see only those, or choose a **Type**. Both are kept in the address, so a link opens the same list. If
+you may create catalogs, **New catalog** asks for a name and an optional comment, makes a catalog that belongs to you,
+and opens its page. If you may create tables, **Load data** starts from a file, see [Load data](load-data.md).
 
 Open a catalog to see its schemas, and a schema to see its objects. If you know the name, type it under **Go to**,
 for example `main.sales.orders`.
@@ -36,6 +56,7 @@ An object opens on these tabs. Each kind of object has only the tabs that apply 
 | History | tables | Each commit, newest first: what was done, by whom, and the snapshot |
 | Health | tables | A grade for the state of the table's files, and the reasons for it, see [Table health](#table-health) |
 | Branches | managed Iceberg tables | The branches of this table, see [Branches](#branches) |
+| Lineage | tables, views, metric views | What the object is made from and what is made from it, see [Lineage](#lineage) |
 | Permissions | every object | Who has access, see [Give access](#give-access) |
 | Details | every object | What is recorded about the object |
 
@@ -86,6 +107,25 @@ A metric view defines measures, such as revenue, and the dimensions to group the
 
 You need `READ` on the metric view to see its definition. Without it, the tab shows only how many dimensions and
 measures there are. To query the metric view, you also need access to read its source.
+
+### Lineage
+
+The **Lineage** tab shows the objects this one is made from and the objects made from it, as a graph and as a table
+with the same content. Choose **+** on a card to see one step more. On a phone only the table is shown.
+
+- The tab names what is recorded, such as notebooks and SQL, and since when, and what is not recorded. An object with no
+  lineage may still be in use by something that is not recorded.
+- You see only objects you may see. A connection that runs through others says "Through objects you cannot see".
+- **Used by** lists the views whose stored definition reads the object, with the time of the oldest analysis shown. It
+  comes from the definitions, not from what has run. It names the views that are not fully analysed, and what is not
+  looked at: saved queries, dashboards, jobs, single queries, Python tasks and clients outside the platform.
+- **Check a change** lists what dropping or renaming the object, or dropping one of its columns, would affect. It
+  changes nothing. Lineage is recorded for whole objects, so the list for a column has everything that depends on the
+  object, also what does not use that column.
+
+**Rename** and **Drop** on the page of a table, view or metric view show the same list before they go ahead. If the
+list cannot be read, the console says so and you can go on without it. What can be undone is under
+[Bring back something that was dropped](#bring-back-something-that-was-dropped).
 
 ### Views and functions
 
@@ -260,8 +300,11 @@ moving an object to another schema also needs `CREATE` for its kind there.
 
 ## Files in a volume
 
-> **Draft.** The `platformd` binary serves the files of a volume, but nothing yet lets you create a volume, in the
-> console or through the API. Until then the menu has no **Files** entry.
+> **Draft.** You create a volume through the API. The console has no button for it yet.
+
+To create one, send `POST /api/v1/w/{ws}/schemas/{sch}/volumes` with its `name`, and optionally a `comment` and
+`"versions": true` to keep earlier versions of its files. You need `CREATE VOLUME` on the schema, or to be a
+workspace admin, and you become the volume's owner.
 
 A volume holds files next to your tables. **Files** lists the volumes you may read; a volume's page in the catalog
 shows the same files. Reading needs `READ` on the volume, and changing files needs `WRITE`. An install without storage
@@ -313,3 +356,14 @@ it cannot be brought back.
 - **A file deleted earlier**: choose **Restore a deleted file** and type the path it had.
 
 A file or version whose content the volume no longer holds cannot come back, and the list says so.
+
+Once a day, old versions are removed: a version goes when it is not among the newest 30 of its file, or was replaced
+more than 30 days ago. Renaming or moving a file does not count as replacing it. The present version of a file is never removed. The last version of a deleted file is kept for 30 days.
+
+On an object store that keeps versions, files written to the store directly are recorded as versions too.
+
+### Access to one folder
+
+A grant can cover one folder of a volume. It reaches the files under that folder only, and with `WRITE` it also lets
+you upload there. A list above the folder shows the granted folders alone. Someone who holds only folder grants
+reaches the files through the volume's id in the API: the volume is not listed for them yet.
