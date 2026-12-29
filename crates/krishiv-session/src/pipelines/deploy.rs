@@ -205,6 +205,21 @@ fn check_member(
             }
             _ => return invalid("is not a full name of catalog, namespace and table"),
         }
+        // The quarantine table is a Delta table of the session catalog, not one beside the dataset.
+        let checks = super::checks::checks_from_properties(
+            &member.name.join("."),
+            &member.table_properties,
+            false,
+        )?;
+        if declared
+            && checks
+                .iter()
+                .any(|c| c.action == super::checks::CheckAction::Quarantine)
+        {
+            return Err(super::unsupported(
+                "quarantine checks on a pipeline dataset of a declared catalog",
+            ));
+        }
     } else if member.name.len() != 1 {
         return invalid("is a temporary view or a sink, whose name has one part");
     }

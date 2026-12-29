@@ -531,9 +531,11 @@ impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
     /// # Errors
-    /// `KRISHIV_PIPELINE_CHECK_INVALID` for a member with a check that is not valid, `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the analysis
-    /// of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE` for definitions
-    /// given as Spark Connect relations or with client code. A dry run fails as the deploy would.
+    /// `KRISHIV_PIPELINE_CHECK_INVALID` for a member with a check that is not valid,
+    /// `KRISHIV_PIPELINE_*` for a graph, a location or a change that is refused, the errors of the
+    /// analysis of its definitions, `INSUFFICIENT_PERMISSIONS`, and `KRISHIV_UNSUPPORTED_FEATURE`
+    /// for definitions given as Spark Connect relations or with client code, and for `quarantine`
+    /// checks on a dataset of a declared catalog. A dry run fails as the deploy would.
     pub async fn deploy(&self, request: DeployRequest) -> Result<DeployPlan, KrishivError> {
         check_member_checks(&request.graph)?;
         deploy::deploy(self.session, request).await

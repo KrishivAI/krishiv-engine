@@ -58,9 +58,26 @@ fn key() -> PipelineKey {
 
 /// Deploys the pipeline `p`: the materialized view `lake.db.t` over `query`.
 fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
+    deploy_checked(s, query, &[])
+}
+
+/// Deploys the dataset with checks, each a name, an expression and an action.
+fn deploy_checked(
+    s: &Session,
+    query: &str,
+    checks: &[(&str, &str, &str)],
+) -> Result<(), KrishivError> {
     let name = ["lake", "db", "t"].map(str::to_owned).to_vec();
     let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
     member.source = Some(Definition::Sql(query.to_owned()));
+    for (check, expr, action) in checks {
+        for (part, value) in [("expr", expr), ("action", action)] {
+            let property = format!("krishiv.check.{check}.{part}");
+            member
+                .table_properties
+                .insert(property, (*value).to_owned());
+        }
+    }
     let mut graph = PipelineGraph::default();
     graph.members.push(member);
     let request = DeployRequest::new(key(), Surface::Api, graph);
@@ -143,4 +160,66 @@ fn a_read_only_catalog_is_refused() {
     );
     assert_eq!(snapshots(&server), 0);
     assert_eq!(rows(&s, TARGET), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+}
+
+#[test]
+fn warn_writes_every_row_and_drop_leaves_the_failing_rows_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    sql(
+        &s,
+        "CREATE TABLE src (id BIGINT, name STRING) USING parquet",
+    );
+    sql(&s, "INSERT INTO src VALUES (10, 'x'), (11, 'y')");
+    let query = "SELECT id, name FROM src";
+    deploy_checked(&s, query, &[("big", "id > 10", "warn")]).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(10, "x"), (11, "y")]));
+    // A row whose check is NULL fails it.
+    sql(&s, "INSERT INTO src VALUES (NULL, 'z')");
+    deploy_checked(&s, query, &[("big", "id > 10", "drop")]).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    assert_eq!(snapshots(&server), 2);
+}
+
+#[test]
+fn a_failed_fail_check_commits_nothing_and_a_passing_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    sql(
+        &s,
+        "CREATE TABLE src (id BIGINT, name STRING) USING parquet",
+    );
+    sql(&s, "INSERT INTO src VALUES (10, 'x'), (11, 'y')");
+    let checks = [("small", "id < 12", "fail"), ("big", "id > 10", "drop")];
+    deploy_checked(&s, "SELECT id, name FROM src", &checks).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    sql(&s, "INSERT INTO src VALUES (12, 'secret')");
+    let error = run(&s).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_PIPELINE_CHECK_FAILED");
+    assert!(!error.to_string().contains("secret"), "{error}");
+    assert_eq!(rows(&s, TARGET), pairs(&[(11, "y")]));
+    assert_eq!(snapshots(&server), 1);
+}
+
+#[test]
+fn a_check_that_cannot_run_is_refused_at_deploy() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    for (action, class) in [
+        ("ignore", "KRISHIV_PIPELINE_CHECK_INVALID"),
+        ("quarantine", "KRISHIV_UNSUPPORTED_FEATURE"),
+    ] {
+        let checks = [("big", "id > 10", action)];
+        let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
+        assert_eq!(error.error_class().name(), class, "{action}: {error}");
+    }
 }

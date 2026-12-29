@@ -6,6 +6,9 @@
 //! that is tried again is not made twice. The table must exist, in a declared catalog that takes
 //! writes. The rows are held in memory until the commit.
 //!
+//! The dataset's checks ([`checks`]) run over the query's rows before the commit: a failed `fail`
+//! check ends the refresh with the table as it was, and `drop` leaves its failing rows out.
+//!
 //! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
 //! tables of the session catalog.
 
@@ -21,6 +24,7 @@ use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
 use super::analysis;
+use super::checks::{self, CheckContext, CheckDef, CheckRun, Checked};
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, Refresher, case_sensitive, stored_request};
@@ -61,6 +65,9 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
             quoted(&member.ident)
         )));
     };
+    let dataset = spec.name.join(".");
+    // From the record: the request made from it has only what the analysis reads.
+    let checks = checks::checks_from_properties(&dataset, &member.options.table_properties, false)?;
     // A session of its own: the settings and temporary views of one member are not the next's.
     let session = owner.deploy_session(
         Arc::clone(&owner.state.runtime.catalog_store),
@@ -84,7 +91,9 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         .map_or(0, |c| c.epoch)
         .checked_add(1)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
-    let (schema, rows) = rows(&df, spec.schema.as_ref(), sensitive).await?;
+    let context = CheckContext::new(&dataset, &run.run_id);
+    let (schema, rows) =
+        checked_rows(df, context, &checks, spec.schema.as_ref(), sensitive).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await?;
@@ -106,6 +115,54 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         "refreshed a pipeline dataset in full"
     );
     Ok(refresh)
+}
+
+/// The rows of `df` that the dataset's checks let through, as [`rows`] gives them. Without
+/// checks the query runs once and nothing is cached.
+///
+/// # Errors
+/// `KRISHIV_PIPELINE_CHECK_FAILED` when a `fail` check has a failing row, and the errors of the
+/// checks and of the query.
+async fn checked_rows(
+    df: DataFrame,
+    context: CheckContext<'_>,
+    checks: &[CheckDef],
+    declared: Option<&StructType>,
+    sensitive: bool,
+) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+    if checks.is_empty() {
+        return rows(&df, declared, sensitive).await;
+    }
+    match checks::apply(df, context, checks).await? {
+        Checked::Failed(failed) => {
+            log_checks(context, &failed.checks);
+            Err(failed.error)
+        }
+        Checked::Passed(passed) => {
+            log_checks(context, &passed.checks);
+            let found = rows(&passed.rows, declared, sensitive).await;
+            let released = passed.release().await;
+            let found = found?;
+            released?;
+            Ok(found)
+        }
+    }
+}
+
+/// Logs what each check of a refresh counted. Never a row value or the check's expression.
+fn log_checks(context: CheckContext<'_>, checks: &[CheckRun]) {
+    for check in checks {
+        tracing::info!(
+            target: "krishiv::pipelines",
+            run = %context.run_id,
+            dataset = %context.dataset,
+            check = %check.name,
+            action = ?check.action,
+            passed = check.passed,
+            failed = check.failed,
+            "checked the rows of a pipeline dataset"
+        );
+    }
 }
 
 /// Refuses a member this refresher does not compute.
