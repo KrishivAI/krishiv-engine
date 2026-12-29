@@ -554,6 +554,12 @@ async fn a_graph_is_started_once() {
     let plan: serde_json::Value =
         serde_json::from_str(plan.strip_prefix("Plan: ").expect("a plan")).expect("JSON");
     assert_eq!(plan["change"], "added", "{plan}");
+    assert!(
+        plan["kind"].is_string() && plan["reads"].is_array(),
+        "{plan}"
+    );
+    assert!(plan["graph_fingerprint"].is_string(), "{plan}");
+    assert!(plan["compared_version"].is_null(), "{plan}");
     assert_eq!(plan["effect"], "initial", "{plan}");
     assert_eq!(plan["schema"]["type"], "struct", "{plan}");
     let again = pipeline(&run, run_of(&g, |_| ()))

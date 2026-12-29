@@ -45,6 +45,8 @@ mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+
+pub(crate) use analysis::{case_sensitivity, folded};
 pub(crate) use storage::managed_root;
 pub(crate) mod store;
 mod system_tests;
@@ -435,6 +437,11 @@ pub enum Effect {
 pub struct MemberPlan {
     /// The dataset's name.
     pub name: DatasetName,
+    /// Its kind; for a removed member, the kind it was deployed as.
+    pub kind: MemberKind,
+    /// The datasets its queries name in the new graph, qualified, a temporary view of the graph by
+    /// its name alone. Empty for a removed member.
+    pub reads: Vec<DatasetName>,
     /// How it differs.
     pub class: MemberClass,
     /// The decision that applies, for a changed member.
@@ -464,6 +471,10 @@ pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     /// The deployment version now current, `None` when nothing is deployed.
     pub version: Option<u64>,
+    /// The fingerprint of the requested graph: its definitions and who reads whom.
+    pub graph_fingerprint: String,
+    /// The deployment version the graph was compared with, `None` when nothing was deployed.
+    pub compared_version: Option<u64>,
     /// Every member of the old and new graphs.
     pub members: Vec<MemberPlan>,
 }

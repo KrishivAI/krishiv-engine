@@ -63,10 +63,12 @@ impl PyPipelineGraph {
     }
 
     fn new_of(session: &Session, spec: PipelineSpec) -> Self {
-        let graph = spec.graph(NameScope {
-            catalog: session.catalog().current_catalog(),
-            database: session.catalog().current_database(),
-        });
+        let graph = spec
+            .graph(NameScope {
+                catalog: session.catalog().current_catalog(),
+                database: session.catalog().current_database(),
+            })
+            .case_sensitive(session.parser_options().case_sensitive);
         Self {
             session: session.clone(),
             spec,

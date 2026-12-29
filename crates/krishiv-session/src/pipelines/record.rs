@@ -265,6 +265,17 @@ impl From<MemberKind> for StoredKind {
     }
 }
 
+impl From<StoredKind> for MemberKind {
+    fn from(kind: StoredKind) -> Self {
+        match kind {
+            StoredKind::MaterializedView => Self::MaterializedView,
+            StoredKind::StreamingTable => Self::StreamingTable,
+            StoredKind::TemporaryView => Self::TemporaryView,
+            StoredKind::Sink => Self::Sink,
+        }
+    }
+}
+
 /// A stored [`Surface`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

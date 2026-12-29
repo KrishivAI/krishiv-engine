@@ -2688,6 +2688,7 @@ pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_flow(&mut self
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_sink(&mut self, krishiv_session::pipeline_graph::GraphSink)
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_table(&mut self, krishiv_session::pipeline_graph::GraphTable)
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_view(&mut self, krishiv_session::pipeline_graph::GraphView)
+pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::case_sensitive(self, bool) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::finish(&self) -> core::result::Result<krishiv_session::pipeline_graph::RegisteredGraph, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::flow_names(&self, &str, &str, &krishiv_sql::ParserOptions) -> core::result::Result<(krishiv_session::pipeline_graph::GraphName, krishiv_session::pipeline_graph::GraphName), krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::is_sink(&self, &krishiv_session::pipeline_graph::GraphName) -> bool
@@ -2938,6 +2939,8 @@ impl core::fmt::Debug for krishiv_session::pipelines::AnalysisInputs
 pub fn krishiv_session::pipelines::AnalysisInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::AnalysisInputs
 #[non_exhaustive] pub struct krishiv_session::pipelines::DeployPlan
+pub krishiv_session::pipelines::DeployPlan::compared_version: core::option::Option<u64>
+pub krishiv_session::pipelines::DeployPlan::graph_fingerprint: alloc::string::String
 pub krishiv_session::pipelines::DeployPlan::members: alloc::vec::Vec<krishiv_session::pipelines::MemberPlan>
 pub krishiv_session::pipelines::DeployPlan::pipeline_id: core::option::Option<alloc::string::String>
 pub krishiv_session::pipelines::DeployPlan::version: core::option::Option<u64>
@@ -2987,8 +2990,10 @@ pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::M
 pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
 pub krishiv_session::pipelines::MemberPlan::downstream: bool
 pub krishiv_session::pipelines::MemberPlan::effect: krishiv_session::pipelines::Effect
+pub krishiv_session::pipelines::MemberPlan::kind: krishiv_session::pipelines::MemberKind
 pub krishiv_session::pipelines::MemberPlan::lints: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::name: krishiv_session::pipelines::DatasetName
+pub krishiv_session::pipelines::MemberPlan::reads: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::MemberPlan::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::schema: core::option::Option<krishiv_types::nested::StructType>
 impl core::clone::Clone for krishiv_session::pipelines::MemberPlan

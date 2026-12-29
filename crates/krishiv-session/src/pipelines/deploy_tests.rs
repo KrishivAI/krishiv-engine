@@ -333,6 +333,69 @@ async fn deploy_dry_run_no_state_change() {
 }
 
 #[tokio::test]
+async fn a_dry_run_names_each_members_kind_reads_and_what_it_was_compared_with() {
+    let f = Fixture::new().await;
+    let mut dry = f.request(
+        "p",
+        vec![
+            view("cleaned", "SELECT k, v FROM src WHERE k > 0"),
+            mv(
+                "totals",
+                "SELECT c.k, count(*) AS n FROM cleaned c JOIN src s ON c.k = s.k GROUP BY c.k",
+            ),
+        ],
+    );
+    dry.dry_run = true;
+    let plan = deploy(&f.session, dry).await;
+    assert_eq!(plan.compared_version, None);
+    assert!(!plan.graph_fingerprint.is_empty());
+    let src = dataset("src");
+    assert_eq!(member(&plan, "cleaned").kind, MemberKind::TemporaryView);
+    assert_eq!(member(&plan, "cleaned").reads, vec![src.clone()]);
+    assert_eq!(member(&plan, "totals").kind, MemberKind::MaterializedView);
+    assert_eq!(
+        member(&plan, "totals").reads,
+        vec![vec!["cleaned".to_owned()], src.clone()]
+    );
+
+    let graph = vec![table("events", "SELECT * FROM src")];
+    let first = deploy(&f.session, f.request("p", graph.clone())).await;
+    let mut dry = f.request("p", vec![mv("m", "SELECT k FROM src")]);
+    dry.dry_run = true;
+    let changed = deploy(&f.session, dry).await;
+    assert_eq!(changed.compared_version, first.version);
+    assert_ne!(changed.graph_fingerprint, first.graph_fingerprint);
+    // A removed member keeps the kind it was deployed as, and reads nothing.
+    assert_eq!(member(&changed, "events").class, MemberClass::Removed);
+    assert_eq!(member(&changed, "events").kind, MemberKind::StreamingTable);
+    assert!(member(&changed, "events").reads.is_empty());
+    assert_eq!(member(&changed, "m").reads, vec![src]);
+
+    let again = deploy(&f.session, f.request("p", graph)).await;
+    assert_eq!(again.graph_fingerprint, first.graph_fingerprint);
+    assert_eq!(again.compared_version, first.version);
+}
+
+#[tokio::test]
+async fn a_dry_run_with_a_selection_has_effects_only_for_it_and_its_readers() {
+    let f = Fixture::new().await;
+    let mut dry = f.request(
+        "p",
+        vec![
+            mv("a", "SELECT k FROM src"),
+            mv("reader", "SELECT k FROM a"),
+            mv("other", "SELECT v FROM src"),
+        ],
+    );
+    dry.dry_run = true;
+    dry.selection = vec![dataset("a")];
+    let plan = deploy(&f.session, dry).await;
+    assert_eq!(member(&plan, "a").effect, Effect::Initial);
+    assert_eq!(member(&plan, "reader").effect, Effect::Initial);
+    assert_eq!(member(&plan, "other").effect, Effect::None);
+}
+
+#[tokio::test]
 async fn deploy_dry_run_stores_no_evolved_view_schema() {
     let f = Fixture::new().await;
     f.sql("CREATE TABLE base (k INT) USING parquet").await;
