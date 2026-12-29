@@ -2,6 +2,7 @@
 //! Tests of `expire_snapshots` (`maintenance/expire.rs`, PR-36e): the retention rule over real
 //! tables, the metadata commit and the cleanup of the files only the removed snapshots reached.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64};
 
@@ -380,6 +381,101 @@ fn a_tag_references_only_its_head() {
     let p = plan(&meta, &Defaults::of(&meta, FAR), &young).unwrap();
     assert!(!p.snapshots.contains(&second), "{p:?}");
     assert!(p.snapshots.is_empty(), "{p:?}");
+}
+
+fn tagged(meta: TableMetadata, tags: &[(&str, i64)], max_ref_age_ms: Option<i64>) -> TableMetadata {
+    edit(meta, |mut b| {
+        for (name, id) in tags {
+            let tag = SnapshotReference::new(*id, SnapshotRetention::Tag { max_ref_age_ms });
+            b = b.set_ref(name, tag).unwrap();
+        }
+        b
+    })
+}
+
+#[test]
+fn the_history_down_to_the_oldest_stream_tag_is_kept() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let (oldest, second, third, fourth) = (ids[4], ids[3], ids[2], ids[1]);
+    let removed = |tags: &[(&str, i64)]| {
+        let meta = tagged(catalog.metadata(), tags, None);
+        plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1)))
+            .unwrap()
+            .snapshots
+            .into_iter()
+            .collect::<HashSet<_>>()
+    };
+    // Any other tag keeps its own snapshot only.
+    assert_eq!(
+        removed(&[("release", second)]),
+        HashSet::from([oldest, third, fourth])
+    );
+    assert_eq!(
+        removed(&[("krishiv_cdc_a", second)]),
+        HashSet::from([oldest])
+    );
+    assert_eq!(
+        removed(&[("krishiv_cdc_a", fourth), ("krishiv_cdc_b", second)]),
+        HashSet::from([oldest])
+    );
+}
+
+#[test]
+fn a_stream_tag_off_main_keeps_only_its_own_snapshot() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    // `main` rolled back to the second snapshot; the stream's commit is no longer in its history.
+    let meta = tagged(catalog.metadata(), &[("krishiv_cdc_a", ids[1])], None);
+    let meta = edit(meta, |b| {
+        let main = SnapshotRetention::Branch {
+            min_snapshots_to_keep: None,
+            max_snapshot_age_ms: None,
+            max_ref_age_ms: None,
+        };
+        b.set_ref("main", SnapshotReference::new(ids[3], main))
+            .unwrap()
+    });
+    let p = plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1))).unwrap();
+    assert_eq!(
+        p.snapshots.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([ids[0], ids[2], ids[4]])
+    );
+}
+
+#[test]
+fn a_stream_tag_does_not_age_out() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let tags = [("krishiv_cdc_a", ids[3]), ("release", ids[3])];
+    let meta = tagged(catalog.metadata(), &tags, Some(1));
+    let p = plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1))).unwrap();
+    assert_eq!(p.refs, ["release"]);
+    assert_eq!(p.snapshots, [ids[4]]);
+}
+
+#[test]
+fn a_snapshot_between_main_and_a_stream_tag_cannot_be_expired_by_id() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let meta = tagged(catalog.metadata(), &[("krishiv_cdc_a", ids[3])], None);
+    let expire = |id: i64| {
+        let by_id = ExpireArgs {
+            snapshot_ids: vec![id],
+            ..args(Some(5))
+        };
+        plan(&meta, &Defaults::of(&meta, FAR), &by_id)
+    };
+    let error = expire(ids[2]).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("Cannot expire {}.", ids[2])) && error.contains("krishiv_cdc_*"),
+        "{error}"
+    );
+    assert_eq!(expire(ids[4]).unwrap().snapshots, [ids[4]]);
 }
 
 /// Explicit ids add to the age rule's removals (Java's `RemoveSnapshots` applies both).
