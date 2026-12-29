@@ -172,6 +172,8 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             actor: Some("agent-7".into()),
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: Vec::new(),
             stage_id: None,
             task_id: None,
@@ -195,6 +197,7 @@ fn finished(state: &str, reads: Vec<SecurableRef>, writes: Vec<SecurableRef>) ->
         reads,
         writes,
         result_cache_hit: false,
+        plan_shape: None,
         refused: false,
     })))
 }
