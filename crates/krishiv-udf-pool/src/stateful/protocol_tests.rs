@@ -931,6 +931,11 @@ async fn a_later_epoch_defines_the_same_variables_again() {
             client
                 .ok(processor(Processor::DeleteIfExists(command("gone"))))
                 .await;
+            // A variable the state has cannot go once the query runs, and it stays usable after the refusal.
+            client
+                .refused(processor(Processor::DeleteIfExists(command("v"))))
+                .await;
+            client.ok(value("v", Value::Exists(wire::Exists {}))).await;
             // Another schema, another kind and a new variable: the state's variables are fixed.
             let other = wire::StateCallCommand {
                 schema: json("other"),
@@ -948,4 +953,36 @@ async fn a_later_epoch_defines_the_same_variables_again() {
         })
     }
     run(script).await;
+}
+
+#[tokio::test]
+async fn names_and_iterator_ids_have_a_longest_length() {
+    run(|mut c, _| {
+        Box::pin(async move {
+            c.key(1).await;
+            let id = "i".repeat(MAX_ITERATOR_ID + 1);
+            let keys = map(
+                "m",
+                Map::Keys(wire::Keys {
+                    iterator_id: id.clone(),
+                }),
+            );
+            for request in [keys, list_timers(&id), expired(&id)] {
+                let refusal = c.refused(request).await;
+                assert!(
+                    refusal.contains("the id of an iterator is too long"),
+                    "{refusal}"
+                );
+            }
+            let name = "n".repeat(MAX_VARIABLE_NAME + 1);
+            let refusal = c
+                .refused(processor(Processor::GetValueState(command(&name))))
+                .await;
+            assert!(
+                refusal.contains("the name of a state variable is too long"),
+                "{refusal}"
+            );
+        })
+    })
+    .await;
 }

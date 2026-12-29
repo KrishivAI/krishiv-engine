@@ -183,3 +183,15 @@ fn too_many_open_marks_are_refused() {
     bytes.resize(MAX_NODES + 3, b'(');
     assert!(refusal(&bytes).contains("it holds too many values"));
 }
+
+/// The memo keeps a value for each entry, and each read of it copies the value: both are one or two bytes of input.
+#[test]
+fn a_memo_used_too_often_is_refused() {
+    let mut memoized = b"\x80\x05N".to_vec();
+    memoized.resize(MAX_NODES + 4, 0x94);
+    assert!(refusal(&memoized).contains("it holds too many values"));
+
+    let mut read = b"\x80\x05N\x94".to_vec();
+    read.extend(b"h\x00".repeat(MAX_NODES + 1));
+    assert!(refusal(&read).contains("it holds too many values"));
+}

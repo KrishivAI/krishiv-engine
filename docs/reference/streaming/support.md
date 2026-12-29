@@ -7,9 +7,10 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 
 - **honoured**: Krishiv acts on the value or records it, and `SET` gives no warning.
 - **no effect**: the value is stored and read back, changes nothing, and warns once.
+- **`true` refused**: the value is stored and read back, and warns once. With `true`, a streaming query does not start: it fails with `KRISHIV_UNSUPPORTED_FEATURE`.
 - **refused**: the setting is static in Spark, so `SET` fails with `CANNOT_MODIFY_STATIC_CONFIG`.
 
-16 honoured, 84 with no effect, 5 refused.
+16 honoured, 82 with no effect, 2 with `true` refused, 5 refused.
 
 | Setting | Default | Spark | Result |
 |---|---|---|---|
@@ -55,8 +56,8 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 | `spark.sql.streaming.offsetLog.formatVersion` | `1` | 4.2-4.3 | no effect |
 | `spark.sql.streaming.optimizeOneRowPlan.enabled` | `false` | 3.5-4.3 | no effect |
 | `spark.sql.streaming.pollingDelay` | `10ms` | 3.5-4.3 | honoured |
-| `spark.sql.streaming.queryEvolution.enableSinkEvolution` | `false` | 4.2-4.3 | no effect |
-| `spark.sql.streaming.queryEvolution.enableSourceEvolution` | `false` | 4.2-4.3 | no effect |
+| `spark.sql.streaming.queryEvolution.enableSinkEvolution` | `false` | 4.2-4.3 | `true` refused |
+| `spark.sql.streaming.queryEvolution.enableSourceEvolution` | `false` | 4.2-4.3 | `true` refused |
 | `spark.sql.streaming.ratioExtraSpaceAllowedInCheckpoint` | `0.3` | 4.0-4.3 | no effect |
 | `spark.sql.streaming.realTimeMode.allowlistCheck` | `true` | 4.1-4.3 | no effect |
 | `spark.sql.streaming.realTimeMode.asyncProgressTrackingByDefault.enabled` | `true` | 4.3 | no effect |
@@ -226,7 +227,7 @@ operator and schema checks below apply to the stored state of an operator.
 | `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | never raised |  |
 | `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | never raised |  |
 | `FLATMAPGROUPSWITHSTATE_USER_FUNCTION_ERROR` | 4.2.1, 4.3.0 | never raised |  |
-| `ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE` | 4.2.1, 4.3.0 | never raised |  |
+| `ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE` | 4.2.1, 4.3.0 | raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.NULL_VALUE` | 4.2.1, 4.3.0 | never raised |  |
 | `INCOMPATIBLE_STREAMING_VIEW_READ` | 4.2.1, 4.3.0 | never raised |  |
 | `INVALID_FLOW_QUERY_TYPE.BATCH_RELATION_FOR_STREAMING_TABLE` | 4.2.1, 4.3.0 | never raised |  |
@@ -251,9 +252,9 @@ operator and schema checks below apply to the stored state of an operator.
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAM_LIFECYCLE_ALREADY_COMPLETED` | 4.2.1, 4.3.0 | never raised |  |
 | `SPARK_CONNECT_ILLEGAL_STATE.STREAM_LIFECYCLE_EVENT_SEND_AFTER_SHUTDOWN` | 4.2.1, 4.3.0 | never raised |  |
 | `STATEFUL_CHILDREN_NOT_SUPPORTED_IN_SEQUENTIAL_STREAMING_UNION` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` | 4.2.1, 4.3.0 | never raised |  |
+| `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` | 4.2.1, 4.3.0 | raised |  |
+| `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE` | 4.2.1, 4.3.0 | raised |  |
+| `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` | 4.2.1, 4.3.0 | raised |  |
 | `STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL` | 4.2.1, 4.3.0 | never raised |  |
 | `STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE` | 4.2.1, 4.3.0 | never raised |  |
 | `STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE` | 4.2.1, 4.3.0 | never raised |  |
@@ -335,8 +336,8 @@ operator and schema checks below apply to the stored state of an operator.
 | `STREAMING_QUERY_EVOLUTION_ERROR.CONTINUOUS_PROCESSING_NOT_SUPPORTED` | 4.3.0 | never raised |  |
 | `STREAMING_QUERY_EVOLUTION_ERROR.DUPLICATE_SOURCE_NAMES` | 4.2.1, 4.3.0 | never raised |  |
 | `STREAMING_QUERY_EVOLUTION_ERROR.INVALID_SINK_NAME` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_QUERY_EVOLUTION_ERROR.INVALID_SOURCE_NAME` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
+| `STREAMING_QUERY_EVOLUTION_ERROR.INVALID_SOURCE_NAME` | 4.2.1, 4.3.0 | raised |  |
+| `STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED` | 4.2.1, 4.3.0 | raised |  |
 | `STREAMING_QUERY_EVOLUTION_ERROR.UNNAMED_STREAMING_SINKS_WITH_ENFORCEMENT` | 4.2.1, 4.3.0 | never raised |  |
 | `STREAMING_QUERY_EVOLUTION_ERROR.UNNAMED_STREAMING_SOURCES_WITH_ENFORCEMENT` | 4.2.1, 4.3.0 | never raised |  |
 | `STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_CHECKPOINTING_INTERVAL_NON_ZERO` | 4.3.0 | never raised |  |

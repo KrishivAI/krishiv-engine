@@ -99,6 +99,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Pickled<'_>, KrishivError> {
         stack: Vec::new(),
         marks: Vec::new(),
         memo: Vec::new(),
+        gets: 0,
     };
     while !reader.step()? {}
     if !reader.rest.is_empty() {
@@ -121,6 +122,8 @@ struct Reader<'a> {
     /// The stack's length at each open `MARK`.
     marks: Vec<usize>,
     memo: Vec<NodeId>,
+    /// How many values were read back from the memo: each puts an entry on the stack without a new node.
+    gets: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -253,6 +256,10 @@ impl<'a> Reader<'a> {
                     *slot = top;
                 }
             }
+            // One value can be written again and again, so the nodes do not bound the memo.
+            std::cmp::Ordering::Equal if self.memo.len() >= MAX_NODES => {
+                return Err(refused("it holds too many values"));
+            }
             std::cmp::Ordering::Equal => self.memo.push(top),
             std::cmp::Ordering::Greater => return Err(refused("its memo has a gap")),
         }
@@ -260,6 +267,10 @@ impl<'a> Reader<'a> {
     }
 
     fn get(&mut self, at: usize) -> Result<(), KrishivError> {
+        if self.gets >= MAX_NODES {
+            return Err(refused("it holds too many values"));
+        }
+        self.gets += 1;
         let id = self
             .memo
             .get(at)

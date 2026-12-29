@@ -7,11 +7,13 @@ where a test says that the engine cannot run something yet (``KRISHIV_UNSUPPORTE
 
 from __future__ import annotations
 
+import gc
 import subprocess
 import sys
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -298,6 +300,37 @@ assert called.wait(60)
 """
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False)
     assert (done.returncode, done.stdout, done.stderr) == (0, "active: False\n", "")
+
+
+@pytest.mark.parametrize("sink", ["foreach", "foreachBatch"])
+def test_a_sinks_callback_does_not_keep_the_session(spark: SparkSession, sink: str) -> None:
+    # The running query holds the callback alone, so what the callback holds lives as long as the query.
+    session = spark.newSession()
+    frame = session.readStream.format("rate").load()
+    writer = getattr(frame.writeStream, sink)(lambda *_: None)
+    callback = writer._foreach if sink == "foreach" else writer._foreach_batch
+    held = [weakref.ref(session), weakref.ref(frame)]
+    del session, frame, writer
+    gc.collect()
+    assert callback is not None
+    assert [each() for each in held] == [None, None]
+
+
+def test_streaming_without_pyarrow() -> None:
+    # pyarrow is an extra: only `foreach` needs it here, and says so before the query starts.
+    script = """
+import sys
+sys.modules["pyarrow"] = None
+from krishiv.sql import SparkSession
+frame = SparkSession.builder.getOrCreate().readStream.format("rate").load()
+frame.writeStream.foreachBatch(lambda batch, epoch: None)
+try:
+    frame.writeStream.foreach(print)
+except ImportError as error:
+    print("krishiv[pyarrow]" in str(error))
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "True\n", "")
 
 
 def test_a_file_reader_takes_pysparks_positional_options(spark: SparkSession, tmp_path) -> None:

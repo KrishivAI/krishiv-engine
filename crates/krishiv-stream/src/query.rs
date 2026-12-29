@@ -362,7 +362,13 @@ async fn run_epochs(
     let driver = DriverConf::from_settings(settings)?;
     let sources = std::slice::from_ref(&run.source);
     let end = drive(profile, driver, sources, epochs, env).await?;
-    if end == DriveEnd::Cancelled || epochs.close_group().await?.is_none() {
+    // A stop has closed the group itself, and its loop takes no more calls.
+    let closed = match end {
+        DriveEnd::Cancelled => false,
+        DriveEnd::Stopped => true,
+        _ => epochs.close_group().await?.is_some(),
+    };
+    if !closed {
         return Ok(DriveEnd::Cancelled);
     }
     io.end_tasks();

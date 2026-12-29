@@ -30,6 +30,8 @@ Paths are relative to this crate.
   the kill makes the next start fall back past it, also with a second kill during the fall-back. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)
 - `tests/wide_state_sim.rs` (0.4 S8) wide keys (`krishiv_state::wide`) over SlateDb on a throttled object store: the host is killed around every barrier step and at every simulated millisecond of a commit, restarts from a retained epoch, and equals a plain model after each restore; every case also runs with the overlay's spill runs, whose files a killed host does not leave
+- `tests/stream_join_oracle.rs` (0.4 S13) batch == stream for the join of two streams: random schedules (skewed and NULL keys, a side without a watermark,
+  NULL times, crashes, 1 or 3 tasks) over `SymmetricJoin` equal the batch join; a new join type or bound joins `TYPES` / `On`
 - `src/wire.rs` the length-prefixed request/reply messages (`Reply::Done` carries a map task's partials and the bytes it read; the worker counts them with a `ReadBudget` of the task's own set on the task's `QueryContext`, which its scans charge through `IoContext::charging`, and the coordinator charges them to the query's `QueryContext::read_budget`, AGN2); `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map

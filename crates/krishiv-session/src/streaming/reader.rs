@@ -122,7 +122,9 @@ impl DataStreamReader {
         self
     }
 
-    /// Spark's refusal of an invalid name, and ours of source evolution.
+    /// Spark's refusal of an invalid name, and whether a valid one would count: with source
+    /// evolution on. The caller refuses that; the start refuses the setting for every query,
+    /// so an unnamed stream loads as in Spark.
     fn check_name(&self) -> Result<bool, KrishivError> {
         if let Some(name) = &self.name
             && (name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
@@ -132,7 +134,7 @@ impl DataStreamReader {
             }
             .into());
         }
-        Ok(super::flag(&self.session, super::SOURCE_EVOLUTION))
+        Ok(self.name.is_some() && super::flag(&self.session, super::SOURCE_EVOLUTION))
     }
 
     /// The stream as a frame, with a file source's folder in the option `path`.
@@ -158,7 +160,7 @@ impl DataStreamReader {
         }
         if self.check_name()? {
             return Err(super::unsupported(format!(
-                "a stream with `{}`",
+                "a named stream with `{}`",
                 super::SOURCE_EVOLUTION
             )));
         }
@@ -178,6 +180,12 @@ impl DataStreamReader {
             ]);
             (ReadSource::files(name, Vec::new(), self.options), schema)
         } else if name == "socket" {
+            // A connection to any address the caller names, which no path rule covers.
+            if self.session.state.mode.restricted() {
+                return Err(self
+                    .session
+                    .refuse_read_only(krishiv_sql::StatementClass::Session));
+            }
             if self.schema.is_some() {
                 return Err(LegacyErrorTemp2242 {
                     provider: "TextSocketSourceProvider".to_owned(),
@@ -294,7 +302,7 @@ impl DataStreamReader {
         // Without source evolution Spark takes a name here and ignores it.
         if self.check_name()? {
             return Err(super::unsupported(format!(
-                "a stream with `{}`",
+                "a named stream with `{}`",
                 super::SOURCE_EVOLUTION
             )));
         }

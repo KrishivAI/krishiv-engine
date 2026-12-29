@@ -42,12 +42,26 @@ const NOTHING: i32 = 2;
 const PAGE_TIMERS: usize = 1_000;
 /// Iterators one key may have, ended ones included. Beyond it the ended ones are forgotten.
 const MAX_ITERATORS: usize = 10_000;
+/// The longest iterator id a worker may use. PySpark sends UUIDs.
+const MAX_ITERATOR_ID: usize = 256;
+/// The longest name of a state variable, in bytes.
+const MAX_VARIABLE_NAME: usize = 4_096;
+/// The most state variables of one operator.
+const MAX_VARIABLES: usize = 1_024;
 
 fn misuse(what: impl std::fmt::Display) -> KrishivError {
     InternalError {
         message: format!("the Python worker sent a wrong state request: {what}"),
     }
     .into()
+}
+
+/// The ids are kept as keys, so their length is bounded as well as their number.
+fn check_iterator(id: &str) -> Result<()> {
+    if id.len() > MAX_ITERATOR_ID {
+        return Err(misuse("the id of an iterator is too long"));
+    }
+    Ok(())
 }
 
 /// Whether the user's code caused `error`: what it asked for is unsupported (SQLSTATE class 0A), its data is wrong
@@ -371,6 +385,7 @@ impl StateProtocol {
 
     /// The call's timers are the ones that are due, so the time in the request adds nothing.
     fn expired_timers(&mut self, iterator: String) -> Result<Vec<u8>> {
+        check_iterator(&iterator)?;
         if self.expired_cursors.len() >= MAX_ITERATORS
             && !self.expired_cursors.contains_key(&iterator)
         {
@@ -464,6 +479,8 @@ impl StateProtocol {
                 }
                 state.delete_if_exists(&call.state_name).await?;
                 self.variables.retain(|v| v.name != call.state_name);
+                // Else a later definition of the name would bring the deleted variable back.
+                self.earlier.retain(|v| v.name != call.state_name);
                 Ok(ok())
             }
             None => Err(misuse("Invalid method call")),
@@ -485,6 +502,9 @@ impl StateProtocol {
                     call.state_name
                 ),
             ));
+        }
+        if call.state_name.len() > MAX_VARIABLE_NAME {
+            return Err(misuse("the name of a state variable is too long"));
         }
         if call.ttl.is_some_and(|ttl| ttl.duration_ms > 0) {
             let feature = format!("a time to live for the state variable {}", call.state_name);
@@ -513,6 +533,9 @@ impl StateProtocol {
         if let Some(at) = self.earlier.iter().position(same) {
             self.variables.push(self.earlier.swap_remove(at));
             return Ok(ok());
+        }
+        if self.variables.len() + self.earlier.len() >= MAX_VARIABLES {
+            return Err(misuse("too many state variables"));
         }
         let schema = |codec: &RowCodec| Arc::new(Schema::new(codec.fields().clone()));
         let id = state.define(VariableDefinition {
@@ -545,6 +568,7 @@ impl StateProtocol {
         iterator: String,
         scan: Scan,
     ) -> Result<Option<(StatePage, bool)>> {
+        check_iterator(&iterator)?;
         let (id, page) = match self.cursors.get_mut(&iterator) {
             Some(None) => return Ok(None),
             Some(Some(cursor)) if cursor.scan != scan => {

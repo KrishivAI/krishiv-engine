@@ -194,6 +194,38 @@ fn an_available_now_query_writes_its_rows_and_ends() {
 }
 
 #[test]
+fn progress_names_an_unreported_check_as_the_one_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let input = source(&[1]);
+    let new = starting(
+        Arc::clone(&input),
+        StreamTrigger::ProcessingTime { interval_ms: 50 },
+        Checkpoint::Temporary,
+        &seen,
+        None,
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    // Returns only after a check that found nothing, too soon after the batch to be reported.
+    block_on(q.process_all_available()).unwrap();
+    let column = Arc::new(Int64Array::from(vec![2]));
+    input
+        .add(RecordBatch::try_new(schema(), vec![column]).unwrap())
+        .unwrap();
+    block_on(q.process_all_available()).unwrap();
+    block_on(q.stop()).unwrap();
+
+    let progress = q.recent_progress();
+    let batches: Vec<_> = progress.iter().filter(|p| p.num_input_rows() > 0).collect();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0].previous_timestamp_ms, None);
+    let previous = batches[1].previous_timestamp_ms.unwrap();
+    assert!(previous > batches[0].timestamp_ms, "{previous}");
+    assert!(previous < batches[1].timestamp_ms, "{previous}");
+}
+
+#[test]
 fn a_temporary_checkpoint_lives_as_long_as_its_query() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir, &[]);

@@ -103,6 +103,10 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
+    // Made before the query runs: a view that is refused must not leave a query behind that the caller cannot stop.
+    let shown = shown
+        .map(|name| memory_view(&session, name, &schema))
+        .transpose()?;
     let mut restoring = None;
     let checkpoint = match &request.checkpoint {
         Some(text) => {
@@ -137,23 +141,37 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         },
     )
     .await?;
-    if let Some(name) = shown {
+    if let Some((name, table)) = shown {
         // As Spark: the view is made once the query runs, and replaces one of the same name.
-        let tables = Arc::clone(&session.state.streams.tables);
-        let table = name.clone();
-        let made = session.register_batch_source(
-            &name,
-            "memory",
-            schema,
-            Arc::new(move || Ok(tables.rows(&table))),
-        );
-        if let Err(refused) = made {
-            // The caller gets no handle, so the query must not go on without one.
-            query.stop().await?;
-            return Err(refused);
-        }
+        let case_sensitive = session.query_env().analysis.conf.case_sensitive;
+        session.state.catalog.put(&name, table, case_sensitive);
+        session.state.cache.forget_view(&name, case_sensitive);
     }
     Ok(query)
+}
+
+/// The temporary view a memory query's rows are read by, with every refusal
+/// [`Session::register_batch_source`] has. It is in the catalog only once the query runs.
+fn memory_view(
+    session: &Session,
+    name: String,
+    schema: &SchemaRef,
+) -> Result<(String, crate::catalog::TempTable), KrishivError> {
+    if session.state.mode.restricted() {
+        return Err(session.refuse_read_only(krishiv_sql::StatementClass::Session));
+    }
+    if crate::catalog::is_unwritable_view_name(&name) {
+        return Err(crate::catalog::reserved_temp_view_name(&name));
+    }
+    let tables = Arc::clone(&session.state.streams.tables);
+    let rows = name.clone();
+    let table = session.source_table(
+        "memory",
+        Arc::clone(schema),
+        Arc::new(move || Ok(tables.rows(&rows))),
+        None,
+    )?;
+    Ok((name, table))
 }
 
 /// The folder of epoch records a memory query goes on from, `None` for a new query. Only a complete result can go on

@@ -395,14 +395,15 @@ impl<'p, 'b> Builder<'p, 'b> {
             let pickle = cell.map_or(0, |(p, _)| p);
             let items = items.map(Vec::as_slice);
             valid.push(items.is_some());
-            lengths.push(items.map_or(0, <[_]>::len));
+            let len = items.map_or(0, <[_]>::len);
+            self.room(children.len().saturating_add(len))?;
+            lengths.push(len);
             children.extend(
                 items
                     .unwrap_or_default()
                     .iter()
                     .map(|id| Some((pickle, *id))),
             );
-            self.room(children.len())?;
         }
         let values = self.build(element, &children)?;
         let offsets = OffsetBuffer::from_lengths(lengths);
@@ -435,12 +436,13 @@ impl<'p, 'b> Builder<'p, 'b> {
             };
             let pickle = cell.map_or(0, |(p, _)| p);
             valid.push(entries.is_some());
-            lengths.push(entries.map_or(0, <[_]>::len));
+            let len = entries.map_or(0, <[_]>::len);
+            self.room(keys.len().saturating_add(len))?;
+            lengths.push(len);
             for (k, v) in entries.unwrap_or_default() {
                 keys.push(Some((pickle, *k)));
                 values.push(Some((pickle, *v)));
             }
-            self.room(keys.len())?;
         }
         let keys = self.build(key, &keys)?;
         if keys.logical_null_count() > 0 {

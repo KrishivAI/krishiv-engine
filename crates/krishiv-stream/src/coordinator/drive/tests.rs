@@ -120,6 +120,9 @@ struct Script {
     /// A `Stop` is read during the step with this index.
     stop_at: Option<usize>,
     stops: u32,
+    /// A `Stop` ends the wait with this index before what it waits for is done.
+    cut_wait: Option<usize>,
+    waits: usize,
     /// The run is recovering from a fall-back until this many steps have run.
     recovering_for: usize,
 }
@@ -138,6 +141,8 @@ impl Script {
             closes: 0,
             stop_at: None,
             stops: 0,
+            cut_wait: None,
+            waits: 0,
             recovering_for: 0,
         }
     }
@@ -202,8 +207,12 @@ impl EpochRunner for Script {
         &'a mut self,
         sleep: BoxFuture<'a, ()>,
     ) -> LocalBoxFuture<'a, Result<Option<()>, KrishivError>> {
+        let cut = self.cut_wait == Some(self.waits);
+        self.waits += 1;
         Box::pin(async move {
-            sleep.await;
+            if !cut {
+                sleep.await;
+            }
             Ok(Some(()))
         })
     }
@@ -554,6 +563,36 @@ fn a_stop_ends_the_run_after_the_step_that_read_it() {
         assert_eq!(end, Some(DriveEnd::Stopped));
         assert_eq!((script.at, script.stops, script.closes), (2, 1, 0));
     }
+}
+
+/// A `Stop` read while the check before an epoch is still waiting ends the run: the epoch does not
+/// run unchecked, and it is no internal error.
+#[test]
+fn a_stop_during_the_check_before_an_epoch_runs_no_epoch() {
+    let available_now = Profile::Triggered(TriggeredKind::AvailableNow);
+    let once = Profile::Triggered(TriggeredKind::Once);
+    for (profile, cut_wait) in [(every(0), 1), (available_now, 1), (once, 0)] {
+        let env = Env::at(0);
+        let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+        script.cut_wait = Some(cut_wait);
+        let end = run(profile, DriverConf::default(), &[], &mut script, &env);
+        assert_eq!(end, Some(DriveEnd::Stopped), "{profile:?}");
+        assert_eq!((script.at, script.stops), (cut_wait, 1), "{profile:?}");
+    }
+}
+
+/// `Trigger.Once` replays every recorded epoch after a fall-back; a `Stop` read during one of them
+/// starts no further one.
+#[test]
+fn a_stop_ends_a_once_run_between_its_replayed_epochs() {
+    let env = Env::at(0);
+    let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+    script.recovering_for = 3;
+    script.stop_at = Some(0);
+    let once = Profile::Triggered(TriggeredKind::Once);
+    let end = run(once, DriverConf::default(), &[], &mut script, &env);
+    assert_eq!(end, Some(DriveEnd::Stopped));
+    assert_eq!((script.at, script.stops, script.closes), (1, 1, 0));
 }
 
 #[test]

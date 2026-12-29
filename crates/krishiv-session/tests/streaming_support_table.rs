@@ -24,7 +24,10 @@ fn rows(heading: &str) -> BTreeMap<String, Vec<String>> {
         let mut cells = line.trim_matches('|').split('|').map(str::trim);
         let name = cells.next().unwrap().trim_matches('`').to_owned();
         let rest = cells.map(str::to_owned).collect();
-        assert!(out.insert(name.clone(), rest).is_none(), "{name} is listed twice");
+        assert!(
+            out.insert(name.clone(), rest).is_none(),
+            "{name} is listed twice"
+        );
     }
     out
 }
@@ -51,9 +54,21 @@ fn every_streaming_setting_is_listed_and_behaves_as_listed() {
                 let warning = Config::new().set(key, value);
                 assert!(matches!(warning, Ok(Some(_))), "{key}: {warning:?}");
             }
+            // What a start does with `true` is in `streaming_refusals.rs`.
+            "`true` refused" => {
+                let warning = Config::new().set(key, "true");
+                assert!(matches!(warning, Ok(Some(_))), "{key}: {warning:?}");
+                assert!(
+                    key.contains(".queryEvolution."),
+                    "{key} is not refused at a start"
+                );
+            }
             "refused" => {
                 let error = session.conf().set(key, value).expect_err(key);
-                assert!(error.to_string().contains("CANNOT_MODIFY_STATIC_CONFIG"), "{key}: {error}");
+                assert!(
+                    error.to_string().contains("CANNOT_MODIFY_STATIC_CONFIG"),
+                    "{key}: {error}"
+                );
             }
             other => panic!("{key}: unknown result {other}"),
         }
@@ -110,7 +125,7 @@ fn camel(name: &str) -> String {
         .collect()
 }
 
-/// Every identifier in the non-test, non-generated sources of the crates.
+/// Every identifier in the non-test, non-generated sources of the crates, comments left out.
 fn source_words(dir: &Path, in_src: bool, words: &mut BTreeSet<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path: PathBuf = entry.unwrap().path();
@@ -123,7 +138,9 @@ fn source_words(dir: &Path, in_src: bool, words: &mut BTreeSet<String>) {
         } else if in_src && name.ends_with(".rs") {
             let text = std::fs::read_to_string(&path).unwrap();
             words.extend(
-                text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                text.lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
                     .filter(|w| w.starts_with(|c: char| c.is_ascii_uppercase()))
                     .map(str::to_owned),
             );
@@ -139,18 +156,33 @@ fn every_streaming_condition_is_listed_and_raised_ones_are_in_the_sources() {
         assert!(conditions.contains_key(name), "{name} is not listed");
     }
     let mut words = BTreeSet::new();
-    source_words(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), false, &mut words);
+    source_words(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+        false,
+        &mut words,
+    );
     for (name, cells) in &conditions {
         assert!(vendored.contains(name), "{name} is not a Spark condition");
         let mut wanted = vec![camel(name)];
         if !name.contains('.') {
             wanted.push(name.clone());
-            wanted.extend(classes[name].iter().map(|sub| camel(&format!("{name}_{sub}"))));
+            wanted.extend(
+                classes[name]
+                    .iter()
+                    .map(|sub| camel(&format!("{name}_{sub}"))),
+            );
         }
         let found = wanted.iter().any(|w| words.contains(w));
         let listed = cells[1].as_str();
-        assert!(["raised", "never raised", "not applicable"].contains(&listed), "{name}: {listed}");
+        assert!(
+            ["raised", "never raised", "not applicable"].contains(&listed),
+            "{name}: {listed}"
+        );
         assert_eq!(found, listed == "raised", "{name} is listed as {listed}");
-        assert_eq!(listed == "not applicable", !cells[2].is_empty(), "{name}: reason");
+        assert_eq!(
+            listed == "not applicable",
+            !cells[2].is_empty(),
+            "{name}: reason"
+        );
     }
 }

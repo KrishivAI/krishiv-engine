@@ -287,6 +287,10 @@ impl DataStreamWriter {
     async fn check(mut self, path: Option<&str>) -> Result<StreamingQuery, KrishivError> {
         let df = self.df.clone();
         let session = df.session.clone();
+        // A streaming query writes: its checkpoint, and mostly its sink.
+        if session.state.mode.reads_only() {
+            return Err(session.refuse_read_only(krishiv_sql::StatementClass::Write));
+        }
         let analysis = session
             .on_executor(async move { df.analysis().await })
             .await?;
@@ -392,6 +396,15 @@ impl DataStreamWriter {
             (None, "noop") => Target::Noop,
             _ => return Err(refused(&sink, partitioned)),
         };
+        // The caller's own code, and a view in the session: neither is for a session with limits.
+        if session.state.mode.restricted()
+            && matches!(
+                target,
+                Target::Foreach(_) | Target::ForeachBatch(_) | Target::Memory
+            )
+        {
+            return Err(session.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if partitioned {
             return Err(refused(&sink, partitioned));
         }

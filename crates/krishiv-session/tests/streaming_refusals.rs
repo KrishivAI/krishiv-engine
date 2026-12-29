@@ -583,3 +583,105 @@ fn source_names_and_query_evolution() {
         assert_eq!(class(named("a").load().unwrap_err()), ACCEPTED);
     });
 }
+
+/// A stream of the `rate` source in `session`.
+fn rate(session: &Session) -> DataFrame {
+    session.read_stream().format("rate").load().unwrap()
+}
+
+/// The class of a start that must be refused, with nothing left running.
+async fn refused(
+    session: &Session,
+    writer: krishiv_session::DataStreamWriter,
+    what: &str,
+) -> String {
+    let answer = writer.start().await;
+    let class = match answer {
+        Ok(_) => "started".to_owned(),
+        Err(e) => e.error_class().name().to_owned(),
+    };
+    assert!(session.streams().active().is_empty(), "{what} left a query");
+    class
+}
+
+#[test]
+fn a_read_only_session_starts_no_streaming_query() {
+    const REFUSED: &str = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    block_on(async {
+        let full = session().await.unwrap();
+        let session = full.new_read_only_session_with_profile(full.spark_profile());
+        for format in ["noop", "console"] {
+            let writer = rate(&session).write_stream().format(format);
+            assert_eq!(refused(&session, writer, format).await, REFUSED, "{format}");
+        }
+        let writer = rate(&session)
+            .write_stream()
+            .format("memory")
+            .query_name("m");
+        assert_eq!(refused(&session, writer, "memory").await, REFUSED);
+        let writer = rate(&session).write_stream().foreach_batch(|_, _| Ok(()));
+        assert_eq!(refused(&session, writer, "foreachBatch").await, REFUSED);
+        let e = session
+            .read_stream()
+            .format("socket")
+            .option("host", "127.0.0.1")
+            .option("port", "9")
+            .load()
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), REFUSED);
+    });
+}
+
+#[test]
+fn a_session_without_paths_runs_no_callback_view_socket_or_checkpoint() {
+    const REFUSED: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().to_str().unwrap();
+    block_on(async {
+        let full = session().await.unwrap();
+        let session = full.new_no_paths_session_with_profile(full.spark_profile());
+        let writer = rate(&session)
+            .write_stream()
+            .format("memory")
+            .query_name("m");
+        assert_eq!(refused(&session, writer, "memory").await, REFUSED);
+        assert!(
+            session.table("m").collect().await.is_err(),
+            "no view is left"
+        );
+        let writer = rate(&session).write_stream().foreach_batch(|_, _| Ok(()));
+        assert_eq!(refused(&session, writer, "foreachBatch").await, REFUSED);
+        let writer = rate(&session)
+            .write_stream()
+            .format("noop")
+            .option("checkpointLocation", dir);
+        assert_eq!(refused(&session, writer, "checkpoint").await, REFUSED);
+        let files = session.read_stream().format("text").load_path(dir).unwrap();
+        let writer = files.write_stream().format("noop");
+        assert_eq!(refused(&session, writer, "file source").await, REFUSED);
+        let e = session
+            .read_stream()
+            .format("socket")
+            .option("host", "127.0.0.1")
+            .option("port", "9")
+            .load()
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), REFUSED);
+    });
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_memory_query_with_a_reserved_view_name_never_starts() {
+    const RESERVED: [&str; 2] = ["__krishiv_snapshot_a", "__KRISHIV_cache_a"];
+    block_on(async {
+        let session = session().await.unwrap();
+        for name in RESERVED {
+            let writer = rate(&session)
+                .write_stream()
+                .format("memory")
+                .query_name(name);
+            assert_ne!(refused(&session, writer, name).await, "started", "{name}");
+        }
+    });
+}

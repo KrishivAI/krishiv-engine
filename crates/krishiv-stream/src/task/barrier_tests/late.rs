@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::late_rows::{LateRows, LateRowsWriter};
+use crate::operator::PrefetchStep;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use krishiv_types::stream::SinkId;
 
@@ -37,10 +38,12 @@ impl StreamStateOp for Dropper {
     }
     fn prefetch<'a>(
         &'a self,
-        _input: &'a Batch,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
         _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async { Ok(PrefetchStep::Ready) })
     }
     fn process(
         &self,

@@ -437,6 +437,137 @@ async fn a_source_that_refuses_the_bounded_triggers_runs_with_another() {
     assert!(started && end.is_ok(), "{end:?}");
 }
 
+/// A source whose commit deletes what it read. It notes how many commit markers exist when it is told.
+struct Destructive {
+    inner: Arc<MemorySource>,
+    root: CheckpointRoot,
+    told: Mutex<Vec<usize>>,
+}
+
+impl std::fmt::Debug for Destructive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Destructive").finish_non_exhaustive()
+    }
+}
+
+impl StreamSource for Destructive {
+    fn id(&self) -> SourceId {
+        self.inner.id()
+    }
+    fn schema(&self) -> SchemaRef {
+        self.inner.schema()
+    }
+    fn replayable(&self) -> bool {
+        self.inner.replayable()
+    }
+    fn refuses_bounded_triggers(&self) -> bool {
+        self.inner.refuses_bounded_triggers()
+    }
+    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
+        self.inner.splits()
+    }
+    fn initial_offset(
+        &self,
+        split: SplitId,
+        at_query_start: bool,
+    ) -> BoxFuture<'_, Result<SourceOffset, KrishivError>> {
+        self.inner.initial_offset(split, at_query_start)
+    }
+    fn latest_offset<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.latest_offset(start, limit)
+    }
+    fn supports_available_now(&self) -> bool {
+        self.inner.supports_available_now()
+    }
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.prepare_available_now(start)
+    }
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.latest_offset_until(start, limit, until)
+    }
+    fn read_units(
+        &self,
+        split: SplitId,
+        from: SourceOffset,
+        to: Option<SourceOffset>,
+    ) -> BoxFuture<'_, Result<Vec<ReadUnit>, KrishivError>> {
+        self.inner.read_units(split, from, to)
+    }
+    fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>, KrishivError>> {
+        self.inner.reader(unit)
+    }
+    fn combine_positions(
+        &self,
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError> {
+        self.inner.combine_positions(split, units)
+    }
+    fn committed<'a>(&'a self, offsets: &'a Offsets) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async move {
+            let store: &dyn CheckpointStore = &self.root;
+            let markers = store.list("commits/").await?.len();
+            self.told.lock().unwrap().push(markers);
+            self.inner.committed(offsets).await
+        }
+        .boxed()
+    }
+    fn committed_is_destructive(&self) -> bool {
+        true
+    }
+}
+
+/// Before the marker is durable a restart runs the epoch again, so the source must still hold its rows. The newest
+/// epoch is held back too: a source is told of it only once a later one has committed.
+#[tokio::test]
+async fn a_destructive_source_is_told_only_after_the_marker_of_a_later_epoch() {
+    let query = Query::new();
+    let source = Arc::new(Destructive {
+        inner: query.source.clone(),
+        root: query.root.clone(),
+        told: Mutex::default(),
+    });
+    for value in 1..=2 {
+        query.source.add(rows(&[value])).unwrap();
+        let calls = Arc::new(Calls::default());
+        let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
+        run.lowered = lowered(leaf(), source.clone(), vec![0]).unwrap();
+        run_query(run, &Checks, &Env::default(), |_| {})
+            .await
+            .unwrap();
+        let told = source.told.lock().unwrap().clone();
+        let markers = query.names("commits/").await.len();
+        assert!(markers >= 1, "run {value} committed nothing");
+        assert!(told.iter().all(|seen| *seen >= 2), "{told:?}");
+    }
+}
+
+/// A stop ends the loop, which then takes no more calls: closing the open group after it would fail the run.
+#[tokio::test]
+async fn a_stopped_run_ends_without_an_error() {
+    let query = Query::new();
+    query.source.add(rows(&[1])).unwrap();
+    let calls = Arc::new(Calls::default());
+    let run = query.run(
+        calls.sink(),
+        StreamTrigger::ProcessingTime { interval_ms: 0 },
+    );
+    let end = run_query(run, &Checks, &Env::default(), |cancel| cancel.stop()).await;
+    assert!(matches!(end, Ok(DriveEnd::Stopped)), "{end:?}");
+}
+
 /// Spark pins `relevantSQLConfs` in the first record: a session that changed one later does not
 /// change the query.
 #[tokio::test]

@@ -8,10 +8,9 @@ PySpark's errors; formats, options, output modes and what the engine can run are
 from __future__ import annotations
 
 import re
+import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-
-import pyarrow as pa
 
 from krishiv import _native
 from krishiv.errors import (
@@ -386,6 +385,7 @@ class _RowWriter:
 
     def rows(self, stream: _native.ArrowStream) -> None:
         try:
+            pa = _convert.require_pyarrow("foreach")
             self._rows = _convert.rows_of(pa.table(stream), self._spatial_schema)
         except BaseException as e:
             self._error = e
@@ -525,8 +525,11 @@ class DataStreamWriter:
         ``f`` runs in this process, on the query's thread, so it is not pickled as in PySpark.
         """
         _check_foreach(f)
-        spatial_schema = self._df._spatial_schema
-        self._foreach = lambda: _RowWriter(f, spatial_schema)
+        _convert.require_pyarrow("foreach")
+        # The schema, not the bound method: the running query holds this callback, and a reference to the
+        # DataFrame would keep an abandoned session alive (as in `foreachBatch`).
+        schema = self._df._spatial_schema()
+        self._foreach = lambda: _RowWriter(f, lambda: schema)
         self._foreach_batch = None
         return self
 
@@ -535,8 +538,17 @@ class DataStreamWriter:
 
         An epoch can run again after a failure, with the same id: use it to write each epoch once.
         """
-        session = self._df._session
-        self._foreach_batch = lambda native, epoch_id: func(DataFrame(native, session), epoch_id)
+        # The running query holds this callback, and the session stops its queries when it goes away: a strong
+        # reference here would keep an abandoned session, and so its query, alive until the process ends.
+        session = weakref.ref(self._df._session)
+
+        def call(native: Any, epoch_id: int) -> None:
+            alive = session()
+            if alive is None:
+                raise RuntimeError("the session of this streaming query is gone")
+            func(DataFrame(native, alive), epoch_id)
+
+        self._foreach_batch = call
         self._foreach = None
         return self
 

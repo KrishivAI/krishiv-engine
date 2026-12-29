@@ -183,6 +183,46 @@ fn another_principal_does_not_replace_a_run() {
     block_on(old.stop()).unwrap();
 }
 
+/// A session of `name` on `rt`; `ana` is an administrator there.
+fn granted(rt: &Arc<EngineRuntime>, name: &str) -> Session {
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let policy = Arc::new(crate::grants::GrantsPolicy::new(
+        grants,
+        Arc::new(crate::AllowAll),
+        name == "ana",
+    ));
+    Session::builder()
+        .runtime(Arc::clone(rt))
+        .principal(Principal::new(name, PrincipalKind::User))
+        .access_policy(Arc::clone(&policy) as Arc<dyn crate::AccessPolicy>)
+        .grants(policy)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn an_administrator_replaces_a_run_of_the_same_runtime_only() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let other = EngineRuntime::builder().build().unwrap();
+    let id = unique();
+    let bob = granted(&rt, "bob");
+    let old = start(&bob, query(&id, None)).unwrap();
+    assert!(old.is_active());
+
+    let admin = granted(&rt, "ana");
+    let limited = admin.new_read_only_session_with_profile(admin.spark_profile());
+    for refused in [&granted(&rt, "mia"), &limited, &granted(&other, "ana")] {
+        let err = start(refused, query(&id, None)).unwrap_err();
+        assert_eq!(err.error_class(), ErrorClass::KrishivStreamQueryIdActive);
+        assert!(old.is_active());
+    }
+
+    let new = start(&admin, query(&id, None)).unwrap();
+    assert!(!old.is_active());
+    assert!(new.is_active());
+    block_on(new.stop()).unwrap();
+}
+
 #[test]
 fn starts_racing_for_one_id_leave_one_run() {
     let s = session(&[]);
@@ -287,6 +327,25 @@ fn a_failure_while_running_ends_the_query_with_stream_failed() {
     assert!(row.error.is_some());
     // Stopping a failed query is not an error.
     block_on(q.stop()).unwrap();
+}
+
+#[test]
+fn a_failed_query_shows_its_error_redacted_and_cut() {
+    let s = session(&[]);
+    let (q, tell) = start_told(&s, Some("fails_with_a_secret"));
+    let message = format!("password=Canary-7f3a9c, user=bob {}", "x".repeat(100_000));
+    tell.send(Err(krishiv_common::error::InternalError { message }.into()))
+        .unwrap();
+    block_on(q.await_termination()).unwrap_err();
+    let shown = [
+        q.status().message,
+        row(s.runtime(), "fails_with_a_secret").error.unwrap(),
+    ];
+    for text in shown {
+        assert!(text.contains("user=bob"), "{text}");
+        assert!(!text.contains("Canary-7f3a9c"), "{text}");
+        assert!(text.len() < 10_000, "{} bytes", text.len());
+    }
 }
 
 #[test]
@@ -584,6 +643,34 @@ fn a_session_that_closes_does_not_wait_forever() {
     assert!(q.is_active(), "the body ignored the request");
     tell.send(Ok(DriveEnd::Cancelled)).unwrap();
     block_on(q.await_termination()).unwrap();
+}
+
+#[test]
+fn a_session_closed_on_a_current_thread_runtime_does_not_block_it() {
+    let s = session(&[]);
+    let (q, tell) = start_told(&s, None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    // The body ignores the request to stop: a wait would last the whole default time.
+    runtime.block_on(async { s.close() });
+    assert!(begun.elapsed() < Duration::from_secs(2));
+    assert!(q.is_active());
+    tell.send(Ok(DriveEnd::Cancelled)).unwrap();
+    block_on(q.await_termination()).unwrap();
+}
+
+#[test]
+fn a_session_closed_on_a_multi_thread_runtime_waits_for_its_queries() {
+    let s = session(&[]);
+    let q = start(&s, query(&unique(), None)).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async { s.close() });
+    assert!(!q.is_active());
 }
 
 #[test]

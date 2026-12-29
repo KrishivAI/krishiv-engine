@@ -26,7 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `ack.rs` what a task acks at a barrier
 - `context.rs` `StreamTaskContext`, the per-task context
 - `operator.rs` `StreamStateOp`, the stateful operator trait
-- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file)
+- `join.rs` + `join/` the symmetric stream-stream join
+- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder

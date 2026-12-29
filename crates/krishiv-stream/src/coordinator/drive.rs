@@ -103,7 +103,9 @@ pub trait DriverEnv: Send + Sync {
 
     /// The tick found no new data, called every time: [`Progress::Idle`] is throttled, and a
     /// caller that waits until all available data is processed must see the first one.
-    fn idle(&self) {}
+    /// `started_ms` is when the tick started. A throttled [`Progress::Idle`] of the same tick
+    /// comes first.
+    fn idle(&self, _started_ms: i64) {}
 
     /// Asked before each epoch; an error ends the query, once the epochs that already ran are
     /// committed. A cancel of the query does not wait for the answer.
@@ -378,15 +380,19 @@ async fn one_epoch(
     runner: &mut dyn EpochRunner,
     env: &dyn DriverEnv,
 ) -> Result<(EpochOutcome, i64), KrishivError> {
-    let mut verdict = Ok(());
+    let mut verdict = None;
     let asked = runner
         .idle(Box::pin(async {
-            verdict = env.before_epoch().await;
+            verdict = Some(env.before_epoch().await);
         }))
         .await?;
     if asked.is_none() {
         return Ok((EpochOutcome::Cancelled, env.now_ms()));
     }
+    // A stop ends the wait before the check has answered: no epoch runs unchecked.
+    let Some(verdict) = verdict else {
+        return Ok((runner.stop().await?, env.now_ms()));
+    };
     if let Err(refused) = verdict {
         // The epochs that ran were allowed, so their open commit group is closed first. A close
         // that fails or is cancelled leaves the group to the next start, as any other failure.
@@ -443,14 +449,14 @@ async fn epoch_batched(
             EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
             EpochOutcome::Ran(_) => idle.executed(env.now_ms()),
             EpochOutcome::NoData => {
-                env.idle();
                 let now = env.now_ms();
                 if idle.idle(now) {
                     env.progress(Progress::Idle {
                         pending: runner.next_epoch(),
-                        at_ms: now,
+                        at_ms: trigger_ms,
                     });
                 }
+                env.idle(trigger_ms);
                 // Spark sleeps `pollingDelay` after a tick that cut nothing; a `Cancel` or a
                 // task's loss is seen during the sleep.
                 let sleep = env.sleep_until(now.saturating_add(millis(conf.polling_delay)));
@@ -488,6 +494,9 @@ async fn once(
     // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5). After a
     // fall-back all of them run, then a new epoch if none of them could be a checkpoint.
     loop {
+        if runner.stop_requested() {
+            return stop(runner).await;
+        }
         if !runner.has_replay() {
             runner.set_bound(CutBound::All);
         }

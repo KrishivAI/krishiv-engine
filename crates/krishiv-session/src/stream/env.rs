@@ -30,7 +30,7 @@ pub(super) struct Reported {
     sink: String,
     /// Spark does not count the rows given to `foreachBatch`.
     sink_counts: bool,
-    /// When the last report's check started; `i64::MIN` before the first.
+    /// When the last check started, reported or not; `i64::MIN` before the first.
     previous_ms: AtomicI64,
 }
 
@@ -122,7 +122,12 @@ impl DriverEnv for Env {
         self.launch.tick();
     }
 
-    fn idle(&self) {
+    fn idle(&self, started_ms: i64) {
+        // Spark's next progress names this check as the one before it, also when the check itself
+        // was too soon after the last report to be reported.
+        self.reported
+            .previous_ms
+            .store(started_ms, Ordering::Relaxed);
         self.launch.idle();
     }
 

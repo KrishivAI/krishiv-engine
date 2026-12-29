@@ -344,6 +344,12 @@ impl LocalCancel {
     pub fn cancel(&self) {
         let _ = self.0.unbounded_send(CoordinatorEvent::Cancel);
     }
+
+    /// Asks the loop to stop after the epoch it runs, as a stop between two triggers does.
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
+        let _ = self.0.unbounded_send(CoordinatorEvent::Stop);
+    }
 }
 
 /// The coordinator's transport and checkpoint store for a query in this process. Dropping it aborts
@@ -705,7 +711,6 @@ struct ClosedEpoch {
 #[derive(Debug, Clone, Default)]
 struct OpenEpoch {
     txns: Vec<PreparedTxn>,
-    offsets: BTreeMap<SplitId, SourceOffset>,
 }
 
 #[derive(Debug)]
@@ -873,11 +878,6 @@ impl CheckpointWriter for LocalWriter {
                 .filter(|t| t.epoch == epoch)
                 .cloned()
                 .collect(),
-            offsets: state
-                .offsets
-                .iter()
-                .map(|(split, offset)| (split.split.clone(), offset.clone()))
-                .collect(),
         };
         state.open.insert(epoch, open);
         Ok(manifest)
@@ -885,13 +885,12 @@ impl CheckpointWriter for LocalWriter {
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            let (committed_through, txns, offsets) = {
+            let (committed_through, txns) = {
                 let state = lock(&self.state);
                 let group = state.open.range(..=epoch);
                 (
                     state.committed_through,
                     group.flat_map(|(_, e)| e.txns.iter().cloned()).collect(),
-                    state.open.get(&epoch).map(|e| e.offsets.clone()),
                 )
             };
             // The function of a batch-scoped sink ran before the manifest (`BatchSinkHook::call`).
@@ -907,9 +906,7 @@ impl CheckpointWriter for LocalWriter {
                     state.committed_through = Some(epoch);
                 }
             }
-            if let Some(offsets) = offsets {
-                self.source.committed(&offsets).await?;
-            }
+            // The source is told by the loop, once the commit marker is durable.
             Ok(())
         })
     }
