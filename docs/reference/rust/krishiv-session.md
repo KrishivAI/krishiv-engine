@@ -161,6 +161,19 @@ Everything, including durable writes, DDL and cluster changes.
     ```
 
 - **Copy**
+- **CustomError**
+  - ```rust
+    fn as_any(self: &Self) -> &dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_any_mut(self: &mut Self) -> &mut dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_box_any(self: Box<T>) -> Box<dyn Any + Sync + Send> { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -947,6 +960,19 @@ The peer failed too often and is refused for a while.
     ```
 
 - **Copy**
+- **CustomError**
+  - ```rust
+    fn as_any(self: &Self) -> &dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_any_mut(self: &mut Self) -> &mut dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_box_any(self: Box<T>) -> Box<dyn Any + Sync + Send> { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -13389,6 +13415,12 @@ pub struct Pipelines<'s> {
   pub async fn resume(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
   ```
   Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
+
+- ```rust
+  pub async fn transfer(self: &Self, key: &PipelineKey, kind: PrincipalKind, owner: &str) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Gives the pipeline to another owner: it stops, and no run starts until the new owner
+  resumes it. The new owner keeps the tenant of the old one.
 
 - ```rust
   pub async fn status(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }

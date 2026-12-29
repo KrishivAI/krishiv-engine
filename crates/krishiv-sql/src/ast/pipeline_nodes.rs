@@ -182,6 +182,19 @@ impl InsertDirectory {
     }
 }
 
+/// `ALTER PIPELINE name OWNER TO [USER: | SERVICE:] owner`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AlterPipeline {
+    /// The pipeline's name, as written.
+    pub name: String,
+    /// Whether the new owner is a service (`SERVICE:`), not a user.
+    pub service: bool,
+    /// The new owner's name.
+    pub owner: String,
+    /// Source text, from `ALTER` to the end of the statement.
+    pub span: Span,
+}
+
 /// The relation of [`TableFactorKind::Stream`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StreamRelation {

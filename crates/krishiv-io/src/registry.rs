@@ -67,9 +67,10 @@ impl FormatRegistry {
     }
 
     /// The built-in formats (Parquet, CSV, Avro, JSON, text, ORC, which
-    /// reads but does not write, and Excel): the only formats a session sees,
-    /// so no other format becomes user-visible by accident. Excel is a Krishiv
-    /// extension, not an Apache Spark source (see [`crate::excel`]).
+    /// reads but does not write, Excel and MCAP): the only formats a session
+    /// sees, so no other format becomes user-visible by accident. Excel and
+    /// MCAP are Krishiv extensions, not Apache Spark sources (see
+    /// [`crate::excel`]); MCAP is in preview.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -85,6 +86,8 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         let _ = r.register(Arc::new(crate::image_source::ImageFormat));
+        // Not a Spark source: a Krishiv extension, read-only, in preview.
+        let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
@@ -209,6 +212,7 @@ mod tests {
                 "image",
                 "json",
                 "libsvm",
+                "mcap",
                 "orc",
                 "parquet",
                 "text",
