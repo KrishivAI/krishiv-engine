@@ -227,6 +227,7 @@ impl Session {
             .ok_or_else(|| KrishivUnsupportedFeature {
                 feature: format!("{procedure} on a table that is not an Iceberg table"),
             })?;
+        super::note_target_read(&*provider);
         let columns = probe
             .analyzed
             .output
@@ -302,6 +303,16 @@ impl Session {
         let check = || crate::action::current_error().map_or(Ok(()), Err);
         let outcome = run_rewrite(batch.as_ref(), planned, run, check).await;
         // A failed call may have committed some of its groups.
+        if let Some(committed) = batch.committed_outcome()
+            && let Some(used) = crate::session::command_uses()
+        {
+            used.note_committed(crate::events::Written {
+                target: crate::events::Wrote::of_request(quoted),
+                outcome: committed,
+                table_uuid: None,
+                location: None,
+            });
+        }
         self.refresh_files();
         let outcome = outcome?;
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);

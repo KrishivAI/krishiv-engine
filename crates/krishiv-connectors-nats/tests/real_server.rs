@@ -18,6 +18,7 @@ use async_nats::jetstream;
 use krishiv_connectors_nats::{NatsSink, NatsSource};
 use krishiv_exec::testing::standalone_task_context;
 use krishiv_store::egress::{EgressPolicy, EgressScope, PrivateAddresses, ProviderEndpoints};
+use krishiv_stream::WriterId;
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::sink::{StreamSink, StreamSinkWriter};
 use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource};
@@ -91,6 +92,7 @@ static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTaskContext {
         partition: 0,
     },
     generation: 0,
+    writer: WriterId([1; 16]),
     conf: Arc::default(),
     key_groups: 0..1,
     released: krishiv_stream::ReleasedThrough::default(),

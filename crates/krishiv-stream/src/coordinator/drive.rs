@@ -204,6 +204,11 @@ pub trait EpochRunner {
     /// [`EpochBatchedLoop::has_replay`].
     fn has_replay(&self) -> bool;
 
+    /// [`EpochBatchedLoop::is_recovering`].
+    fn is_recovering(&self) -> bool {
+        false
+    }
+
     /// [`EpochBatchedLoop::set_bound`].
     fn set_bound(&mut self, bound: CutBound);
 
@@ -211,6 +216,7 @@ pub trait EpochRunner {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>>;
 
     /// The epoch the next cut takes (an idle progress's pending batch id).
@@ -249,6 +255,10 @@ impl EpochRunner for EpochBatchedLoop<'_> {
         EpochBatchedLoop::has_replay(self)
     }
 
+    fn is_recovering(&self) -> bool {
+        EpochBatchedLoop::is_recovering(self)
+    }
+
     fn set_bound(&mut self, bound: CutBound) {
         EpochBatchedLoop::set_bound(self, bound);
     }
@@ -256,8 +266,11 @@ impl EpochRunner for EpochBatchedLoop<'_> {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
-        Box::pin(EpochBatchedLoop::available_now_targets(self, wrapped))
+        Box::pin(EpochBatchedLoop::available_now_targets(
+            self, wrapped, at_us,
+        ))
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -424,15 +437,19 @@ async fn once(
             ));
         }
     }
-    // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5).
-    if !runner.has_replay() {
-        runner.set_bound(CutBound::All);
-    }
-    let (outcome, _) = one_epoch(runner, env).await?;
-    match outcome {
-        EpochOutcome::Cancelled => Ok(DriveEnd::Cancelled),
-        EpochOutcome::Stopped => Ok(DriveEnd::Stopped),
-        EpochOutcome::Ran(_) | EpochOutcome::NoData => terminate(runner).await,
+    // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5). After a
+    // fall-back all of them run, then a new epoch if none of them could be a checkpoint.
+    loop {
+        if !runner.has_replay() {
+            runner.set_bound(CutBound::All);
+        }
+        let (outcome, _) = one_epoch(runner, env).await?;
+        match outcome {
+            EpochOutcome::Cancelled => return Ok(DriveEnd::Cancelled),
+            EpochOutcome::Stopped => return Ok(DriveEnd::Stopped),
+            EpochOutcome::Ran(_) if runner.has_replay() || runner.is_recovering() => {}
+            EpochOutcome::Ran(_) | EpochOutcome::NoData => return terminate(runner).await,
+        }
     }
 }
 
@@ -475,7 +492,8 @@ async fn available_now(
             ));
         }
     }
-    let Some(targets) = runner.available_now_targets(&wrapped).await? else {
+    let at_us = env.now_ms().saturating_mul(1000);
+    let Some(targets) = runner.available_now_targets(&wrapped, at_us).await? else {
         return Ok(DriveEnd::Cancelled);
     };
     runner.set_bound(CutBound::UpTo { targets, wrapped });
