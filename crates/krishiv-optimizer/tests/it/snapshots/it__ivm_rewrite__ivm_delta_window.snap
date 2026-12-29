@@ -1,0 +1,8 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, sum(c) OVER (PARTITION BY a ORDER BY b) AS s FROM t WHERE c > 0"
+---
+Linear #1: Project [a#0, _we0#4 AS s#3]
++- RecomputeGroups #2 (window_partition): Window [sum(c#2) OVER (PARTITION BY a#0 ORDER BY b#1 ASC NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS _we0#4], [a#0], [b#1 ASC NULLS FIRST]
+   +- Linear #3: Filter (c#2 > 0L)
+      +- DeltaScan #4 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]

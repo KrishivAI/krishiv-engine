@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_optimizer::ivm::{IvmOptions, Rewrite, incrementalize, refresh_reasons};
+use krishiv_optimizer::ivm::{
+    IvmOptions, Rewrite, incrementalize, refresh_reasons_with, unique_keys,
+};
 use krishiv_optimizer::{NoStatistics, Options, optimize_with_udfs_options};
 use krishiv_plan::ivm::reason::{
     IncrementalMode, OperatorAnnotation, RefreshReason, RefreshReasons,
@@ -42,14 +44,16 @@ impl Session {
             },
             _ => return Err(not_a_view()),
         };
+        let case_sensitive = env.parser.case_sensitive;
         let (plan, columns) = self.incremental_input(query, env, redacted).await?;
-        let mut reasons = refresh_reasons(&plan).as_slice().to_vec();
+        let options = ivm_options(&plan, &columns, maintenance, case_sensitive);
+        let mut reasons = refresh_reasons_with(&plan, &options).as_slice().to_vec();
         if mode_of(maintenance) == IncrementalMode::Never {
             reasons.push(RefreshReason::IncrementalNever);
         }
         let mut explain = IncrementalExplain::default();
         let mut lints: Vec<Lint> = Vec::new();
-        let rewrite = incrementalize(&plan, &IvmOptions::default())?;
+        let rewrite = incrementalize(&plan, &options)?;
         if let Rewrite::Full(reason) = &rewrite
             && !reasons.contains(reason)
         {
@@ -124,7 +128,13 @@ impl Session {
         let Some(query) = view_query(c).filter(|_| mode == IncrementalMode::Always) else {
             return Ok(());
         };
-        let (plan, _) = self.incremental_input(query, env.clone(), redacted).await?;
+        let (plan, columns) = self.incremental_input(query, env.clone(), redacted).await?;
+        let options = ivm_options(
+            &plan,
+            &columns,
+            c.maintenance.as_ref(),
+            env.parser.case_sensitive,
+        );
         let name = match &c.table.name {
             ast::DdlName::Parts(n) => n
                 .parts
@@ -135,8 +145,8 @@ impl Session {
             _ => String::from("IDENTIFIER(...)"),
         };
         // The rewrite can refuse a plan the classification accepts; EXPLAIN shows both.
-        let mut reasons = refresh_reasons(&plan).as_slice().to_vec();
-        if let Rewrite::Full(reason) = incrementalize(&plan, &IvmOptions::default())?
+        let mut reasons = refresh_reasons_with(&plan, &options).as_slice().to_vec();
+        if let Rewrite::Full(reason) = incrementalize(&plan, &options)?
             && !reasons.contains(&reason)
         {
             reasons.push(reason);
@@ -181,6 +191,43 @@ impl Session {
             .map(|c| c.name.clone())
             .collect();
         Ok((plan, columns))
+    }
+}
+
+/// What the view's declaration tells the incrementalization pass: its `PRIMARY KEY`, as positions in `columns`, when
+/// every name is one output column and the key holds one the plan proves unique. Any other key is left out: the
+/// answer is then the one for a view without a key, and refusing the key is the job of the check at `CREATE`.
+fn ivm_options(
+    plan: &Plan,
+    columns: &[String],
+    maintenance: Option<&ViewMaintenance>,
+    case_sensitive: bool,
+) -> IvmOptions {
+    let names = maintenance.map_or(&[][..], |m| &m.primary_key[..]);
+    let position = |name: &str| {
+        let mut at = columns.iter().enumerate().filter(|(_, c)| {
+            if case_sensitive {
+                c.as_str() == name
+            } else {
+                c.to_lowercase() == name.to_lowercase()
+            }
+        });
+        match (at.next(), at.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    };
+    let pk: Option<Vec<usize>> = names.iter().map(|n| position(&n.value)).collect();
+    match pk {
+        Some(pk)
+            if !pk.is_empty()
+                && unique_keys(plan.root())
+                    .iter()
+                    .any(|k| k.iter().all(|c| pk.contains(c))) =>
+        {
+            IvmOptions::default().with_primary_key(pk)
+        }
+        _ => IvmOptions::default(),
     }
 }
 

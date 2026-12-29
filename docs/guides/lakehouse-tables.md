@@ -25,7 +25,7 @@ SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region;
 | `DELETE`, `UPDATE` and `MERGE INTO` | yes, copy-on-write (a changed file is rewritten); see [Delta DML](delta-dml.md) |
 | `OPTIMIZE [FULL] [WHERE ...] [ZORDER BY ...]`, `REORG TABLE ... APPLY (PURGE)` | yes; see [Compact small files](delta-dml.md#compact-small-files) |
 | Liquid clustering: `CLUSTER BY` in `CREATE TABLE`, `ALTER TABLE ... CLUSTER BY` | yes; `writeTo(...).clusterBy(...)` is refused, as Delta Lake refuses it; see [Liquid clustering](delta-dml.md#liquid-clustering) |
-| Deletion vectors on write | not written; rows are rewritten |
+| Deletion vectors on write | written on tables with `delta.enableDeletionVectors = true`; other tables rewrite the rows' files |
 | Change data feed read | yes: `option("readChangeFeed", "true")` with a start (and an end) as a version or a timestamp, `table_changes` and `table_changes_by_path` in SQL; the rows carry `_change_type`, `_commit_version` and `_commit_timestamp`. Refusals: [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads) |
 
 Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image, the Python wheel and the release `krishiv` binary are built
@@ -106,7 +106,8 @@ and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` t
 for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
-and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
+and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
+through the catalog's signer under vended storage; writing it or running a procedure on it is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 

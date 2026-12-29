@@ -2008,6 +2008,7 @@ dependencies = [
  "krishiv-store",
  "reqwest",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tracing",
  "url",

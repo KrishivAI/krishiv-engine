@@ -269,7 +269,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p krishiv-sim --release --locked --test state_crash_sweep -- --nocapture
 
-  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB's stored answers, and the per-rule differential of
+  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB on the same files, and the per-rule differential of
   # design P2-T072b through the executor at TPC-H and TPC-DS SF1.
   tpcds-sf1:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -302,10 +302,10 @@ jobs:
           uv run krishiv-datasets tpcds --sf 1
       - name: Build the server
         run: cargo build --release -p krishiv-cli --features server --locked
-      - name: TPC-DS answers through Spark Connect
+      - name: TPC-DS rows against DuckDB through Spark Connect
         run: |
           tests/connect-clients/run.sh --server-bin target/release/krishiv --clients tpcds \
-            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-answers 1 --out target/tpcds-sf1
+            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-check --out target/tpcds-sf1
       - name: Rules on and off return the same rows (SF1)
         if: ${{ !cancelled() }}
         run: |
@@ -355,9 +355,6 @@ jobs:
           cargo test --release --locked -p krishiv-cli --features server --test server -- --ignored
       - name: Skewed join, 10M rows
         if: ${{ !cancelled() }}
-        env:
-          # The hot key does not fit the test's 256 MiB default (see its doc comment).
-          KRISHIV_SKEW_MIB: "1024"
         run: cargo test --release --locked -p krishiv-exec --test hash_join zipf_full_size -- --ignored
 
   # UAT-EM-6: the `krishiv` command line of main, with the release features (binaries.yml `RELEASE_FEATURES`), as an
@@ -688,7 +685,8 @@ jobs:
 
   # Iceberg round trip (P3-T028b, PR-53b): Spark 4.1.0 + Iceberg 1.12.0 makes tables with position deletes, a DV and an
   # evolved schema and spec; Krishiv appends and runs copy-on-write DELETE/UPDATE; Spark reads, time travels and runs
-  # merge-on-read DML on top; Krishiv reads the result. The Rust steps are `#[ignore]`d tests.
+  # merge-on-read DML on top; Krishiv reads the result. The Rust steps are `#[ignore]`d tests. Then Krishiv runs DDL
+  # and a SQL MERGE on a throw-away REST catalog and Spark reads the result.
   iceberg-roundtrip:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -716,6 +714,8 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/iceberg_roundtrip.sh
+      - name: Krishiv runs DDL and MERGE on a REST catalog, Spark reads
+        run: tests/scripts/iceberg_rest_ddl_interop.sh "$RUNNER_TEMP/iceberg-rest-interop"
       - name: Keep the tables and the JSON records of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -819,6 +819,20 @@ jobs:
         run: "for t in v4.3.0 v4.2.1 v4.1.4 v4.0.5 v3.5.9; do bash tests/scripts/import_spark_golden.sh $t; done"
       - name: Golden ratchet per Spark version
         run: "cargo test -p krishiv-testkit --release --locked --test golden_profiles -- --ignored"
+      # docs/reference/compat/datafusion-spark.md is generated from both reports (DFS-4b).
+      - name: Spark conformance summary page is current
+        run: |
+          cargo build --release --locked -p krishiv-testkit --bin golden-report
+          report="${CARGO_TARGET_DIR:-target}/release/golden-report"
+          "$report" --engine session --tag v4.2.0 --out "$RUNNER_TEMP/v42.json"
+          "$report" --engine session --tag dfspark/v56.1.0 --spark-tag v4.2.0 --out "$RUNNER_TEMP/dfspark.json"
+          cargo xtask compat-summary \
+            --name "datafusion-spark v56.1.0 (Spark 4.2)" --report "$RUNNER_TEMP/dfspark.json" \
+            --known tests/spark-golden/dfspark/v56.1.0 --skips tests/spark-golden/dfspark/v56.1.0/skips.json \
+            --name "Spark 4.2 goldens" --report "$RUNNER_TEMP/v42.json" --known tests/spark-golden \
+            --check docs/reference/compat/datafusion-spark.md
+          "$report" --engine session --tag v4.3.0 --out "$RUNNER_TEMP/v43.json"
+          cargo xtask docs-compat --report "$RUNNER_TEMP/v43.json" --check docs/concepts/compatibility.md
 
   # The recorded Spark function values (tests/fixtures/spark-<version>/function-matrix), replayed under each
   # version's profile against tests/parity/function-matrix/<version>.json (audit SC-07).
@@ -925,6 +939,39 @@ jobs:
           for _ in $(seq 60); do (echo > /dev/tcp/127.0.0.1/15002) 2>/dev/null && break; sleep 1; done
           uv run --script tests/scripts/queryflux_flightsql.py --addr 127.0.0.1:15002 --user queryflux --token "$QF_TOKEN" \
             || { cat server.log; exit 1; }
+
+  # The examples of docs/guides/mlflow.md against `krishiv server` over Spark Connect.
+  mlflow-connect:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - uses: $/.github/actions/setup-uv
+      - name: Build the server
+        run: cargo build --locked -p krishiv-cli --features server
+      - name: The guide's examples against the server
+        run: |
+          script=tests/scripts/mlflow_connect.py
+          uv sync --script "$script"
+          python="$(uv python find --script "$script")"
+          target/debug/krishiv server --port 0 --connect-port 15002 \
+            --conf "krishiv.python.worker.executables=$python" > server.log 2>&1 &
+          for _ in $(seq 60); do (echo > /dev/tcp/127.0.0.1/15002) 2>/dev/null && break; sleep 1; done
+          uv run --script "$script" --url sc://127.0.0.1:15002 || { cat server.log; exit 1; }
 
   # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
   # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
@@ -1314,7 +1361,7 @@ jobs:
 
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1332,7 +1379,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, mlflow-connect]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
