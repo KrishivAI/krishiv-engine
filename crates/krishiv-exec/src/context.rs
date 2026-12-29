@@ -17,8 +17,10 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{
     ConsumerHandle, ConsumerId, MemoryPool, Reservation, Seat, SpillOwner, SpillSignal, SpillStats,
 };
+use krishiv_types::bad_record::{BadRecordMemory, BadRecords};
 
 use crate::cancel::CancellationToken;
+use crate::cores::{CoreBudget, ExtraCore};
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
@@ -104,6 +106,10 @@ pub struct ExecConfig {
     /// A pipeline group starts once every pipeline it depends on has ended,
     /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
     pub dataflow_scheduling: bool,
+    /// The most cores the query uses at once in one process
+    /// (`krishiv.query.maxCores`; `None`: no limit). See
+    /// [`CoreBudget`](crate::CoreBudget).
+    pub max_cores: Option<usize>,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -134,6 +140,7 @@ impl Default for ExecConfig {
             union_output_partitioning: true,
             coalesce_input: true,
             dataflow_scheduling: true,
+            max_cores: None,
         }
     }
 }
@@ -202,6 +209,11 @@ impl ExecConfig {
             .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(false);
+        let max_cores = config
+            .get(&krishiv_common::config::QUERY_MAX_CORES)
+            .and_then(krishiv_common::config::ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -227,6 +239,7 @@ impl ExecConfig {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            max_cores,
             ..Self::default()
         }
     }
@@ -275,6 +288,10 @@ pub struct QueryContext {
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
+    /// The query's budget of cores (`krishiv.query.maxCores`), when it has one: made from
+    /// [`ExecConfig::max_cores`] on first use, unless it was given one.
+    core_budget: OnceLock<Arc<CoreBudget>>,
+    bad_records: OnceLock<Arc<BadRecords>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
     observed: Mutex<BTreeMap<(String, u32), Observed>>,
@@ -335,6 +352,7 @@ mod forward_observed_tests {
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_types::bad_record::{BadRecord, BadRecords};
 
     use crate::aggregate::Finalizer;
     use crate::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -382,6 +400,33 @@ mod forward_observed_tests {
         task.forward_observed_to(&parent).unwrap();
         assert_eq!(task.pool().reserved(), 0);
         assert_eq!(parent.pool().reserved(), once);
+    }
+
+    /// Bad records waiting for their writer are pool memory, whichever context they were
+    /// given to, and a pool without room fails the add.
+    #[test]
+    fn held_bad_records_are_charged_to_the_pool() {
+        let error =
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: "boom".to_owned(),
+            });
+        let record = || BadRecord::new(*b"raw", &error);
+        // What one record takes, read from a pool without a limit.
+        let free = query(1, root().child("q", None));
+        let kept = Arc::new(BadRecords::default());
+        free.set_bad_records(Arc::clone(&kept));
+        kept.push(record()).unwrap();
+        let one = free.pool().reserved();
+        assert!(one > 0);
+        let ctx = query(1, root().child("q", Some(one)));
+        let kept = Arc::new(BadRecords::default());
+        assert!(ctx.set_bad_records(Arc::clone(&kept)));
+        kept.push(record()).unwrap();
+        assert_eq!(ctx.pool().reserved(), one);
+        let e = kept.push(record()).unwrap_err();
+        assert_eq!(e.error_class().name(), "UNABLE_TO_ACQUIRE_MEMORY", "{e}");
+        assert_eq!(kept.take().len(), 1);
+        assert_eq!(ctx.pool().reserved(), 0);
     }
 
     /// A parent that cannot hold the partials fails the forward and leaves nothing charged to
@@ -509,6 +554,8 @@ impl QueryContext {
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
             read_budget: OnceLock::new(),
+            core_budget: OnceLock::new(),
+            bad_records: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -528,6 +575,43 @@ impl QueryContext {
     #[must_use]
     pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
         self.read_budget.get()
+    }
+
+    /// Gives the context another one's core budget: a part of a query that runs in a context of
+    /// its own (a stage's task, a recursive round, a shared broadcast build) stays within the one
+    /// limit of the whole query. Before anything runs in it; `false` if it had a budget.
+    pub fn set_core_budget(&self, budget: Arc<CoreBudget>) -> bool {
+        self.core_budget.set(budget).is_ok()
+    }
+
+    /// The query's core budget, when it has a limit ([`ExecConfig::max_cores`]).
+    #[must_use]
+    pub fn core_budget(&self) -> Option<&Arc<CoreBudget>> {
+        match self.config.max_cores {
+            Some(limit) => Some(self.core_budget.get_or_init(|| CoreBudget::new(limit))),
+            None => self.core_budget.get(),
+        }
+    }
+
+    /// A core for one more thread that the query starts itself, outside the executor; hold it
+    /// while the thread runs. `None` when the query's limit leaves none free now: do the work on
+    /// the threads there are.
+    pub(crate) fn try_extra_core(&self) -> Option<ExtraCore> {
+        ExtraCore::try_take(self.core_budget())
+    }
+
+    /// Sets where the query's tasks keep the records `onBadRecord=dead_letter`
+    /// leaves out: a write sets it before its tasks start and stores what they
+    /// kept. Whether it was set by this call (it is set once).
+    pub fn set_bad_records(&self, kept: Arc<BadRecords>) -> bool {
+        charge_bad_records(&self.pool, &kept);
+        self.bad_records.set(kept).is_ok()
+    }
+
+    /// Where the query keeps its bad records, if it stores them.
+    #[must_use]
+    pub fn bad_records(&self) -> Option<&Arc<BadRecords>> {
+        self.bad_records.get()
     }
 
     /// A driver's partial states of an observation: its task metric, sent
@@ -583,6 +667,21 @@ impl QueryContext {
             }
         }
         Ok(())
+    }
+
+    /// Moves the bad records this query kept, and its count of them, to `parent`: a task that
+    /// succeeded hands over what it skipped, so an attempt that failed counts for nothing. Does
+    /// nothing when either query keeps none.
+    ///
+    /// # Errors
+    /// `parent` already keeps as many bytes of bad records as one query may.
+    #[doc(hidden)]
+    pub fn forward_bad_records_to(&self, parent: &Self) -> Result<()> {
+        let (Some(own), Some(kept)) = (self.bad_records(), parent.bad_records()) else {
+            return Ok(());
+        };
+        kept.count(own.take_count());
+        kept.extend(own.take())
     }
 
     fn observed_consumer(&self) -> Arc<ConsumerHandle> {
@@ -942,6 +1041,28 @@ impl QueryContext {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct OperatorId(pub u32);
 
+/// The pool consumer that holds the bad records not yet written.
+#[derive(Debug)]
+struct ReservedBadRecords(Reservation);
+
+impl BadRecordMemory for ReservedBadRecords {
+    fn charge(&mut self, bytes: usize) -> std::result::Result<(), KrishivError> {
+        self.0.try_grow(bytes).map_err(KrishivError::from)
+    }
+
+    fn release(&mut self) {
+        self.0.shrink(self.0.size());
+    }
+}
+
+/// Charges what `kept` holds to `pool` until its writer takes it.
+fn charge_bad_records(pool: &Arc<dyn MemoryPool>, kept: &BadRecords) {
+    if kept.keeps() {
+        let consumer = ConsumerHandle::register(Arc::clone(pool), "bad-records", None);
+        kept.charge_to(Box::new(ReservedBadRecords(consumer.reservation())));
+    }
+}
+
 /// What one driver passes to one operator: the query, the executor (for
 /// `spawn_blocking` and the I/O runtime) and the operator's memory
 /// consumer.
@@ -983,6 +1104,8 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// This task's own bad records, in place of the query's.
+    bad_records: Option<Arc<BadRecords>>,
 }
 
 impl fmt::Debug for TaskContext {
@@ -1018,6 +1141,7 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            bad_records: None,
         }
     }
 
@@ -1034,6 +1158,24 @@ impl TaskContext {
         name: &'static str,
     ) -> Self {
         Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context, keeping the task's bad records in `kept` instead of
+    /// the query's: a streaming task stores its own with each epoch.
+    #[must_use]
+    pub fn with_bad_records(mut self, kept: Arc<BadRecords>) -> Self {
+        charge_bad_records(&self.query.pool, &kept);
+        self.bad_records = Some(kept);
+        self
+    }
+
+    /// Where the task keeps the records `onBadRecord=dead_letter` leaves out;
+    /// `None` when nothing stores them.
+    #[must_use]
+    pub fn bad_records(&self) -> Option<&Arc<BadRecords>> {
+        self.bad_records
+            .as_ref()
+            .or_else(|| self.query.bad_records())
     }
 
     /// The same context for the driver of lane `lane` out of `lanes`.

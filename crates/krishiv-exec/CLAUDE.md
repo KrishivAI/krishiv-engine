@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `cohort.rs` `reserve_in_cohort`: a request the pool refuses waits while another member of a query cohort holds memory it frees on its own
 - `loom_model.rs`
 - `operators/` stateless operators: `scan.rs` MemoryScan + `ScanPushdown`
+- `bad_rows.rs` `BadRows`, the rows skipped under `onBadRecord=skip` or `dead_letter`; `physical/instantiate/bad_records.rs` which operators skip
 - `filter.rs`
 - `project.rs`
 - `limit.rs`
@@ -67,9 +68,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
+- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13)
+- `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
+- `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
+- `src/planner/subquery.rs` uncorrelated scalar and `EXISTS` subqueries: one sink per deterministic plan, one per occurrence otherwise
 - `src/operators/mod.rs` stateless operators
 - `src/aggregate/mod.rs` hash aggregate; `src/join/mod.rs` hash join
 - `src/rows/mod.rs` row-table layout and pages shared by aggregate and join
@@ -78,7 +83,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
+- `src/ivm/partitions.rs` `RecomputePartitions`: the same recompute with several output rows per key (windows)
+- `src/ivm/ordered.rs` the ordered states: `TopN` (`ORDER BY` under a `LIMIT`), `AsOf` (as-of joins) and `ThetaJoin` (joins with no equality), over one key layout in sort order
+- `src/ivm/fixpoint.rs` a recursive CTE's change level by level (`LoopState`), and `LoopJoin`, the join state inside its recursive term
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight
+- `src/ivm/serve_index.rs` `ServeIndexOp`'s state: `norm(pk)` → the full output row
+- `src/ivm/temporal.rs` `TemporalFilterOp`'s state: rows that appear or expire as the refresh time moves
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`

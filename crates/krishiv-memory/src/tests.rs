@@ -199,6 +199,42 @@ fn a_begun_spill_is_started_and_its_guard_always_completes() {
     assert!(next.started() && SpillTicket::ready(1).started());
 }
 
+/// A request is unanswered until its owner begins it, whichever of the
+/// owner's consumers it is for, and each new one wakes the task that polled.
+#[test]
+fn an_owner_owes_an_answer_until_it_begins_the_spill() {
+    #[derive(Default)]
+    struct Wakes(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let wakes = Arc::new(Wakes::default());
+    let waker = std::task::Waker::from(Arc::clone(&wakes));
+    let woken = || wakes.0.load(std::sync::atomic::Ordering::Relaxed);
+    let owner = SpillOwner::new();
+    let (a, b) = (owner.signal(), owner.signal());
+    let owes = || {
+        let mut cx = std::task::Context::from_waker(&waker);
+        owner.poll_unanswered(&mut cx).is_ready()
+    };
+    assert!(!owes(), "nothing requested");
+    drop(b.request_spill(10));
+    assert_eq!(woken(), 1);
+    assert!(owes());
+    let service = b.begin().unwrap();
+    assert!(!owes(), "a spill in progress is answered");
+    drop(b.request_spill(20));
+    assert!(!owes(), "a request during a spill joins it");
+    drop(a.request_spill(5));
+    assert_eq!(woken(), 3);
+    assert!(owes(), "its other consumer was asked");
+    a.begin().unwrap().complete(5);
+    service.complete(20);
+    assert!(!owes());
+}
+
 /// The trait's defaults: scratch is an ordinary reservation and a
 /// spill-only reserve is the fast path, for pools without arbitration.
 #[tokio::test(start_paused = true)]
