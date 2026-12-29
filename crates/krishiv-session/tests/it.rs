@@ -464,6 +464,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "on_bad_record.rs"]
+mod on_bad_record;
 #[path = "openlineage.rs"]
 mod openlineage;
 #[path = "orc_reads.rs"]
