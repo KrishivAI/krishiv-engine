@@ -11,8 +11,8 @@ use krishiv_types::interval_parse::parse_string;
 
 use super::{Checker, R, at};
 use crate::ast::{
-    ColumnConstraintKind, CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory,
-    PipelineDatasetKind, RefreshSchedule, TableConstraintKind, TableElement, ViewMaintenance,
+    CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory, PipelineDatasetKind,
+    RefreshSchedule, TableElement, ViewMaintenance,
 };
 
 impl Checker<'_> {
@@ -20,6 +20,23 @@ impl Checker<'_> {
     pub(super) fn pipeline_dataset(&self, c: &CreatePipelineDataset) -> R {
         let t = &c.table;
         self.ddl_name(&t.name)?;
+        // Spark refuses these first (`visitCreatePipelineDataset`), before any other clause check. The
+        // `PRIMARY KEY (...)` maintenance clause is outside the column list and is not affected (ADR 0018).
+        let constrained = t.elements.iter().any(|e| match e {
+            TableElement::Column(column) => !column.constraints.is_empty(),
+            TableElement::Constraint(_) => true,
+        });
+        if constrained {
+            return Err(at(
+                LegacyErrorTemp0035 {
+                    message: "Pipeline datasets do not currently support column constraints. \
+                              Please remove any CHECK, UNIQUE, PK, and FK constraints specified \
+                              on the pipeline dataset."
+                        .to_owned(),
+                },
+                c.span,
+            ));
+        }
         for element in &t.elements {
             if let TableElement::Column(column) = element {
                 self.column_def(column, t.span)?;
@@ -92,22 +109,6 @@ fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance, case_sens
         return Err(at(
             DuplicateClauses {
                 clause_name: clause.to_owned(),
-            },
-            c.span,
-        ));
-    }
-    // A key written in the column list (inline or as a constraint) next to the clause is a second one.
-    let listed = c.table.elements.iter().filter(|e| match e {
-        TableElement::Column(d) => d
-            .constraints
-            .iter()
-            .any(|k| matches!(k.kind, ColumnConstraintKind::PrimaryKey)),
-        TableElement::Constraint(k) => matches!(k.kind, TableConstraintKind::PrimaryKey(_)),
-    });
-    if listed.count() + usize::from(!view.primary_key.is_empty()) > 1 {
-        return Err(at(
-            DuplicateClauses {
-                clause_name: "PRIMARY KEY".to_owned(),
             },
             c.span,
         ));
