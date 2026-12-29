@@ -119,7 +119,7 @@ impl DataFrame {
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// assert!(!s.sql("SELECT 1").is_streaming().await?);
+    /// assert!(!s.sql("SELECT 1").await?.is_streaming().await?);
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();
     /// ```
@@ -142,7 +142,8 @@ impl DataFrame {
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// let e = s.sql("SELECT 1").write_stream().format("noop").start().await.unwrap_err();
+    /// let one = s.sql("SELECT 1").await?;
+    /// let e = one.write_stream().format("noop").start().await.unwrap_err();
     /// assert_eq!(e.error_class().name(), "WRITE_STREAM_NOT_ALLOWED");
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();
