@@ -126,6 +126,10 @@ permission to write there; when they may not delete, the object stays and does n
 A store that fails the check is refused with
 [`KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE`](../reference/errors/index.md), and nothing is committed.
 
+## Private addresses
+
+A store on a private network address (for example a MinIO server on `10.x` or `192.168.x`) is refused unless the server allows it: set `krishiv.io.egress.privateAddresses=allow`, or list the networks in `krishiv.io.egress.allowedCidrs`. The refusal names `krishiv.io.egress.allowedCidrs`. See the [configuration reference](../reference/config/index.md).
+
 ## On a shared server
 
 In server mode with authentication on, reads and writes by path are confined to the prefixes in
