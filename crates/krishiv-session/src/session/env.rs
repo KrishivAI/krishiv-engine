@@ -86,6 +86,7 @@ pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOp
             cfg!(feature = "delta"),
             conf::get(config, "spark.sql.extensions").as_deref(),
         ),
+        stream_relations: profile >= SparkProfile::V4_1,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
             .for_release(profile.code())
     }
