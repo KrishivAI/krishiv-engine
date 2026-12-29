@@ -29,7 +29,8 @@
 //! consumer and parked as its grant credit (the operator's retry `try_grow` takes it), as the
 //! pipeline driver does; `FlushOutput::NeedMemory` the same way without aborting a query (no
 //! credit means the step takes its fallback). A stateful `NeedMemory` asks the operator to
-//! `spill`; when that frees nothing the bytes are reserved as for a stateless stage.
+//! `spill`; when that frees nothing the bytes are reserved as for a stateless stage. What a
+//! `prefetch` slice pins is reserved before the call and held until that slice is processed.
 //!
 //! **Acks.** The ack of `Barrier(e)` carries the barrier's source positions, the rows read and
 //! written since the last ack and, at a checkpoint barrier only, the stateful stages' state
@@ -48,7 +49,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
-use krishiv_memory::MemoryError;
+use krishiv_memory::{MemoryError, Reservation};
 use krishiv_state::StateSnapshot;
 use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
@@ -112,8 +113,26 @@ enum Slot {
     },
 }
 
-/// The bytes one [`StreamStateOp::prefetch`] may pin before it slices the batch.
-const PREFETCH_BYTES: usize = 8 << 20;
+/// Most bytes of state one `prefetch` slice may pin before it returns `More`.
+const PREFETCH_BUDGET: usize = 16 << 20;
+
+/// Smallest budget worth a reservation; below it a slice gets none and pins one chunk.
+const PREFETCH_FLOOR: usize = 64 << 10;
+
+/// Reserves what the next slice pins and returns it with that budget: `PREFETCH_BUDGET`,
+/// halved until the pool has twice that free, so `process` keeps room for what the slice adds.
+fn reserve_slice(ctx: &TaskContext) -> (Reservation, usize) {
+    let mut r = ctx.consumer().reservation();
+    let mut budget = PREFETCH_BUDGET;
+    while budget >= PREFETCH_FLOOR {
+        if r.try_grow(2 * budget).is_ok() {
+            r.shrink(budget);
+            return (r, budget);
+        }
+        budget /= 2;
+    }
+    (r, 0)
+}
 
 struct Pending {
     input: u32,
@@ -121,6 +140,8 @@ struct Pending {
     /// What the last [`StreamStateOp::prefetch`] of this batch returned; `None` before the next
     /// one.
     prefetched: Option<PrefetchStep>,
+    /// What the prefetched slice pins; dropped once the slice is processed.
+    pinned: Option<Reservation>,
     /// Whether the stage's [`EventTime`] has read the batch.
     timed: bool,
 }
@@ -521,6 +542,7 @@ impl BarrierStep {
                         input,
                         batch,
                         prefetched: None,
+                        pinned: None,
                         timed: false,
                     });
                 }
@@ -594,6 +616,7 @@ impl BarrierStep {
                 input: 0,
                 batch,
                 prefetched: None,
+                pinned: None,
                 timed: false,
             });
             return None;
@@ -632,7 +655,11 @@ impl BarrierStep {
                     .as_mut()
                     .ok_or_else(|| internal("stateful operator state missing".to_owned()))?;
                 if p.prefetched.is_none() {
-                    let step = op.prefetch(p.input, &p.batch, PREFETCH_BYTES, local);
+                    // The last slice's reservation goes before the next one is asked for.
+                    p.pinned = None;
+                    let (pinned, budget) = reserve_slice(&self.task.exec);
+                    p.pinned = Some(pinned);
+                    let step = op.prefetch(p.input, &p.batch, budget, local);
                     p.prefetched = Some(step.await?);
                 }
                 let out = op.process(p.input, &p.batch, local)?;
@@ -656,6 +683,7 @@ impl BarrierStep {
                         if p.prefetched == Some(PrefetchStep::More) =>
                     {
                         p.prefetched = None;
+                        p.pinned = None;
                         self.pending[s] = Some(p);
                         self.drain_bad().await?;
                         return Ok(b);

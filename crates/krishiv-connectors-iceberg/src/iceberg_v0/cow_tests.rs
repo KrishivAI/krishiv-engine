@@ -38,9 +38,18 @@ use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, id_field, ixn_schema, render, session, write_parquet};
 use super::scan::read_manifest_files;
 use super::sink_tests::{
-    Catalog, PerDriver, expected, input_schema, parquet_files, provider, range, read_back, run,
+    Catalog, DRIVERS, PerDriver, expected, input_schema, parquet_files, provider, range, read_back,
+    run,
 };
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, encode_dv};
+
+/// `batches`, joined into one when a query gave more of them than [`PerDriver`] has drivers.
+fn at_most_one_per_driver(schema: &SchemaRef, batches: Vec<RecordBatch>) -> Vec<RecordBatch> {
+    if batches.len() <= DRIVERS {
+        return batches;
+    }
+    vec![arrow_select::concat::concat_batches(schema, &batches).unwrap()]
+}
 
 /// A provider whose scan is `0`.
 pub(super) struct Over(pub(super) Arc<dyn ScanPushdown>);
@@ -231,8 +240,9 @@ impl<'a> Dml<'a> {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
         // As the session builds it: every statement here scanned its target.
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
-            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
+        let mut request =
+            RowLevelWrite::new(self.op, "`db`.`t`", Arc::clone(&schema), touched, None)
+                .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
@@ -242,7 +252,7 @@ impl<'a> Dml<'a> {
         let sink = self.table.rewriter(&request)?;
         let input = Arc::new(PerDriver {
             schema: self.input(),
-            batches,
+            batches: at_most_one_per_driver(&schema, batches),
             stall: false,
         });
         run(self.env, sink, input, None).0
@@ -272,10 +282,22 @@ impl<'a> Dml<'a> {
         )
     }
 
+    /// A copy-on-write `MERGE` as the session's join leaves it: `matched` picks the touched
+    /// files, `select` gives the rows they keep or change, `inserted` the new ones.
+    pub(super) fn merge(
+        &self,
+        matched: &str,
+        select: &str,
+        inserted: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        self.rewrite(self.find(matched), select, inserted)
+    }
+
     /// A merge-on-read statement: the rows `select` gives over the whole snapshot (ending with
     /// the row id) into the rewriter, which recognizes them by the row id columns.
     pub(super) fn merge_on_read(&self, select: &str) -> Result<(), KrishivError> {
         let (sink, schema, batches) = self.mor_parts(select);
+        let batches = at_most_one_per_driver(&schema, batches);
         let input = Arc::new(PerDriver {
             schema,
             batches,

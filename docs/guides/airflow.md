@@ -1,7 +1,7 @@
 # Use Apache Airflow with Krishiv
 
 `airflow-provider-krishiv` ([`integrations/airflow-provider-krishiv`](../../integrations/airflow-provider-krishiv)) lets
-tasks in Apache Airflow 3 run SQL and PySpark against a [`krishiv server`](deploy.md). It is Alpha and not on PyPI yet:
+tasks in Apache Airflow 3 run SQL and PySpark against a [`krishiv server`](../deploy/index.md). It is Alpha and not on PyPI yet:
 
 ```sh
 pip install './integrations/airflow-provider-krishiv[pyspark]'   # leave out [pyspark] for SQL only

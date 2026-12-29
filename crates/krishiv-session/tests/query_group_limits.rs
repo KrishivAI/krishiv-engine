@@ -2,9 +2,9 @@
 //! Per-query limits a resource group fixes (AGN1/AGN2 rest): `perQueryExecutionTimeLimit` and
 //! `perQueryScanLimit` hold beside the session's `krishiv.query.maxExecutionTime` and
 //! `krishiv.query.maxScanBytes`, the smaller winning, so a session can lower them but never raise
-//! them; `perQueryResultRowsLimit` and `perQueryResultBytesLimit` cancel a read that returns more
-//! (`KRISHIV_QUERY_RESULT_LIMIT`, `cancelled|result_limit`), counted after the whole plan, and never
-//! stop a write.
+//! them, and so does `perQueryCoreLimit` beside `krishiv.query.maxCores`; `perQueryResultRowsLimit`
+//! and `perQueryResultBytesLimit` cancel a read that returns more (`KRISHIV_QUERY_RESULT_LIMIT`,
+//! `cancelled|result_limit`), counted after the whole plan, and never stop a write.
 #![cfg(test)]
 
 use arrow_array::Array as _;
@@ -12,6 +12,7 @@ use arrow_array::cast::AsArray;
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::{ExecutorConfig, TokioExecutor};
 use krishiv_session::events::{EngineEvent, EventSink, QueryEventKind};
 use krishiv_session::{EngineRuntime, Session};
 use std::sync::{Arc, Mutex};
@@ -24,11 +25,18 @@ fn group_file(name: &str) -> std::path::PathBuf {
     dir.join("resource-groups.json")
 }
 
-/// A session of a runtime whose group file is `groups` (every query in group `root`).
+/// A session of a runtime whose group file is `groups` (every query in group `root`), on four
+/// compute threads whatever the machine has.
 fn session(name: &str, groups: &str) -> Session {
     let path = group_file(name);
     std::fs::write(&path, groups).unwrap();
+    let executor = TokioExecutor::new(&ExecutorConfig {
+        compute_threads: 4,
+        ..ExecutorConfig::default()
+    })
+    .unwrap();
     let rt = EngineRuntime::builder()
+        .executor(executor)
         .config(
             "krishiv.workload.resourceGroups.file",
             path.to_string_lossy().into_owned(),
@@ -480,4 +488,145 @@ fn the_byte_cap_counts_the_rows_returned_not_the_buffers_behind_them() {
     )
     .expect("a thousand 64-byte strings are past 4096 bytes");
     assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}
+
+/// The most drivers a pipeline of `sql` ran: how many cores the query took for itself.
+fn drivers(s: &Session, sql: &str) -> u64 {
+    let profile = block_on(block_on(s.sql(sql)).unwrap().explain_analyze()).unwrap();
+    let pipelines = profile.metrics.pipelines.values();
+    pipelines.map(|p| p.drivers).max().unwrap()
+}
+
+#[test]
+fn a_session_cannot_raise_its_groups_core_limit_but_can_lower_it() {
+    let query = "SELECT id % 7 AS k, sum(id) FROM range(0, 4000000, 1, 16) GROUP BY id % 7";
+    let s = session("cores", &groups(r#""perQueryCoreLimit": 2"#));
+    assert_eq!(drivers(&s, query), 2, "the group's limit");
+    for (cores, used) in [("3", 2), ("1", 1), ("0", 2)] {
+        s.conf().set("krishiv.query.maxCores", cores).unwrap();
+        assert_eq!(drivers(&s, query), used, "krishiv.query.maxCores = {cores}");
+    }
+
+    // Without a group's limit the session's holds alone.
+    let s = session("cores-session", &groups(r#""priority": 50"#));
+    assert_eq!(drivers(&s, query), 4, "every core of the engine");
+    s.conf().set("krishiv.query.maxCores", "2").unwrap();
+    assert_eq!(drivers(&s, query), 2);
+    for bad in ["-1", "two", "1.5"] {
+        let e = s.conf().set("krishiv.query.maxCores", bad).expect_err(bad);
+        assert_eq!(class(&e), "KRISHIV_INVALID_CONFIG_VALUE", "{bad}: {e}");
+    }
+}
+
+/// Runs `sql` to its end on a thread of its own and hands over how it ended: a query that hangs
+/// fails the test instead of the test run.
+fn ended_in_time(
+    s: &Session,
+    sql: &str,
+    while_running: impl FnOnce(&Session),
+) -> Option<KrishivError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (on, text) = (s.clone(), sql.to_owned());
+    std::thread::spawn(move || tx.send(ended_by(&on, &text)));
+    while_running(s);
+    rx.recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// A query under a core limit that fails or is cancelled while its drivers hold and wait for its
+/// cores ends, and leaves the engine's threads to the queries after it.
+#[test]
+fn a_query_under_a_core_limit_that_fails_or_is_cancelled_gives_its_cores_back() {
+    let after = "SELECT id % 7 AS k, sum(id) FROM range(0, 4000000, 1, 16) GROUP BY id % 7";
+    // The rows come from a join under an aggregate, so several pipelines have run or wait.
+    let fails = "SELECT a.id % 5, sum(CASE WHEN a.id = 299999 THEN CAST(raise_error('boom') AS BIGINT) \
+                 ELSE b.id END) FROM range(0, 300000, 1, 8) a JOIN range(0, 300000, 1, 8) b \
+                 ON a.id = b.id GROUP BY a.id % 5";
+    let long = "SELECT id % 7, count(*) FROM range(0, 40000000000, 1, 16) GROUP BY id % 7";
+    for cores in ["1", "2"] {
+        let s = session(&format!("cores-end-{cores}"), &groups(r#""priority": 50"#));
+        let limited = s.new_session();
+        limited.conf().set("krishiv.query.maxCores", cores).unwrap();
+
+        let e = ended_in_time(&limited, fails, |_| ()).expect("one row raises");
+        assert_eq!(class(&e), "USER_RAISED_EXCEPTION", "{cores} cores: {e}");
+        assert!(
+            settled(&s, fails)[0].starts_with("failed|"),
+            "{cores} cores"
+        );
+
+        let e = ended_in_time(&limited, long, |s| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while s.interrupt_all().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "never started");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        })
+        .expect("cancelled");
+        assert_eq!(class(&e), "OPERATION_CANCELED", "{cores} cores: {e}");
+
+        limited
+            .conf()
+            .set("krishiv.query.maxExecutionTime", "1s")
+            .unwrap();
+        let e = ended_in_time(&limited, long, |_| ()).expect("past the time limit");
+        assert_eq!(class(&e), "KRISHIV_QUERY_TIMEOUT", "{cores} cores: {e}");
+        assert!(
+            settled(&s, long)
+                .iter()
+                .all(|r| r.starts_with("cancelled|")),
+            "{cores} cores"
+        );
+
+        limited
+            .conf()
+            .unset("krishiv.query.maxExecutionTime")
+            .unwrap();
+
+        // Both sessions share the threads: each query gets what it may use, and ends.
+        assert!(ended_in_time(&limited, after, |_| ()).is_none());
+        assert_eq!(drivers(&limited, after), cores.parse::<u64>().unwrap());
+        assert!(ended_in_time(&s, after, |_| ()).is_none());
+        assert_eq!(drivers(&s, after), 4);
+    }
+}
+
+/// Every column of the rows `sql` returns (`None`: a null), sorted.
+fn sorted_rows(s: &Session, sql: &str) -> Vec<Vec<Option<i64>>> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let mut rows = Vec::new();
+    for b in &batches {
+        let columns: Vec<_> = b
+            .columns()
+            .iter()
+            .map(AsArray::as_primitive::<arrow_array::types::Int64Type>)
+            .collect();
+        rows.extend((0..b.num_rows()).map(|i| {
+            let row = columns.iter().map(|c| c.is_valid(i).then(|| c.value(i)));
+            row.collect::<Vec<_>>()
+        }));
+    }
+    rows.sort_unstable();
+    rows
+}
+
+/// Every kind of plan ends on one core, where a query that kept its core while it waited for work
+/// of its own would hang, with the rows it returns without a limit.
+#[test]
+fn a_query_on_one_core_returns_what_it_returns_on_all() {
+    let s = session("cores-shapes", &groups(r#""priority": 50"#));
+    let limited = s.new_session();
+    limited.conf().set("krishiv.query.maxCores", "1").unwrap();
+    for sql in [
+        "SELECT a.id FROM range(0, 300000, 1, 8) a JOIN range(0, 300000, 3, 8) b ON a.id = b.id",
+        "SELECT id % 50000, count(*), max(id) FROM range(0, 400000, 1, 8) GROUP BY id % 50000",
+        "SELECT id, sum(id) OVER (PARTITION BY id % 9 ORDER BY id) FROM range(0, 100000, 1, 8)",
+        "SELECT id FROM range(0, 200000, 1, 8) UNION SELECT id * 2 FROM range(0, 200000, 1, 8)",
+        "WITH RECURSIVE t(n) AS (SELECT 1L UNION ALL SELECT n + 1 FROM t WHERE n < 40) \
+         SELECT n FROM t",
+    ] {
+        let want = sorted_rows(&s, sql);
+        assert!(!want.is_empty(), "{sql}");
+        assert_eq!(sorted_rows(&limited, sql), want, "{sql}");
+    }
 }
