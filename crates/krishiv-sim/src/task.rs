@@ -347,6 +347,9 @@ struct Settings {
     /// `krishiv.exec.dataflowScheduling`; absent: the default.
     #[prost(bool, optional, tag = "20")]
     dataflow_scheduling: Option<bool>,
+    /// `krishiv.query.maxCores`, or a resource group's lower limit; absent: no limit.
+    #[prost(uint64, optional, tag = "21")]
+    max_cores: Option<u64>,
 }
 
 fn wide(v: usize) -> u64 {
@@ -381,6 +384,7 @@ impl Settings {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            max_cores,
         } = c.clone();
         Self {
             batch_size: wide(batch_size),
@@ -405,6 +409,7 @@ impl Settings {
             coalesce_input: Some(coalesce_input),
             join_direct_index: Some(join_direct_index),
             dataflow_scheduling: Some(dataflow_scheduling),
+            max_cores: max_cores.map(wide),
         }
     }
 
@@ -446,6 +451,7 @@ impl Settings {
             dataflow_scheduling: self
                 .dataflow_scheduling
                 .unwrap_or(ExecConfig::default().dataflow_scheduling),
+            max_cores: self.max_cores.map(|n| narrow(n, "max cores")).transpose()?,
         })
     }
 }
@@ -654,6 +660,7 @@ mod tests {
             join_radix_bits: 3,
             stall_threshold: Duration::from_millis(1_234),
             shared_broadcast_bytes: Some(256 << 10),
+            max_cores: Some(2),
             ..ExecConfig::default()
         };
         let (back, got) = decode_task(&encode_task(&task, &settings).unwrap()).unwrap();
