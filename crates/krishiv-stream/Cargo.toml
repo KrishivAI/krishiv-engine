@@ -53,15 +53,16 @@ serde_json = { workspace = true, features = ["std"] }
 # The hash of a file source's options in its log entries (S0 §5.1).
 sha2.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 # The checkpoint files' `writer` id (S0 §5.1, design D6).
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+# The TTL state against a reference model (S14, T11), among others.
+proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true
 async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 futures = { workspace = true, features = ["executor"] }
-# The TTL state against a reference model (S14, T11).
-proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

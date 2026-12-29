@@ -81,13 +81,17 @@ fn ack(
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
-        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 

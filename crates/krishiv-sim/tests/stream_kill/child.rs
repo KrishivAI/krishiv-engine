@@ -184,6 +184,10 @@ impl CoordinatorIo for Io {
                 new_splits: Vec::new(),
                 rows_in: count,
                 rows_out: count,
+                key_load: Vec::new(),
+                future_rows: Vec::new(),
+                bad_records: 0,
+                source_gaps: Vec::new(),
             };
             self.acks.send(ack).unwrap();
             Ok(())
@@ -322,6 +326,11 @@ impl CheckpointWriter for Io {
             plan_features: BTreeSet::new(),
             source_identities: BTreeMap::new(),
             high_water: BTreeMap::new(),
+            late_rows: BTreeMap::new(),
+            future_rows: BTreeMap::new(),
+            bad_records: 0,
+            source_loss: BTreeMap::new(),
+            data_time_us: None,
         })
     }
 

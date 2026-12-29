@@ -8,14 +8,14 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use krishiv_common::error::{
-    KrishivError, MalformedCsvRecord, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{KrishivError, MalformedCsvRecord};
 use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_types::bad_record::BadRecord;
 
 use super::convert::{Column, Conv, Converter, Kind, Val};
 use super::options::{CsvOptions, Mode};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
+use crate::bad_record::{Kept, keeps_bad, malformed};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
@@ -88,6 +88,7 @@ pub(crate) struct CsvDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    kept: Kept,
 }
 
 /// Spark's `filterCommentAndEmpty`: lines that are white space only or start
@@ -111,15 +112,7 @@ fn failed(cause: KrishivError) -> FormatError {
 }
 
 fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
-    let e: KrishivError = MalformedRecordInParsingWithoutSuggestion {
-        bad_record: raw.to_owned(),
-        fail_fast_mode: "FAILFAST".to_owned(),
-    }
-    .into();
-    failed(match cause {
-        Some(c) => e.with_cause(c),
-        None => e,
-    })
+    failed(malformed(raw, cause))
 }
 
 impl CsvDecoder {
@@ -223,6 +216,7 @@ impl CsvDecoder {
             held_text: 0,
             line_room: LineRoom::default(),
             metrics,
+            kept: Kept::new(keeps_bad(o)),
         })
     }
 
@@ -413,7 +407,14 @@ impl CsvDecoder {
         }
         if bad {
             match self.o.mode {
-                Mode::DropMalformed => return Ok(()),
+                Mode::DropMalformed => {
+                    // A record before the split is the previous split's to count.
+                    if self.prefix.is_none() {
+                        self.metrics.bad_records += 1;
+                        self.kept.text(raw, None, cause)?;
+                    }
+                    return Ok(());
+                }
                 Mode::FailFast => {
                     return Err(fail_fast(raw, cause));
                 }
@@ -661,5 +662,9 @@ impl Decoder for CsvDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }

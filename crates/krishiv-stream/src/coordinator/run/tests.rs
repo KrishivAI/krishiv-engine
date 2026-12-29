@@ -2,7 +2,7 @@
 //! Tests for the epoch-batched coordinator loop over a fake io and the memory store.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
-    TaskId,
+    TaskId, WatermarkId,
 };
 use tokio::sync::mpsc;
 
@@ -19,12 +19,15 @@ use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::hint_path;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
+use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::data_loss::{SourceGap, SourceLoss};
+use crate::late_rows::LateRowsAlert;
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
 use crate::manifest::Manifest;
 use crate::manifest::tests::sample;
@@ -109,13 +112,17 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
-        late_rows: Vec::new(),
         ended_splits: Vec::new(),
         new_splits: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 
@@ -149,6 +156,8 @@ impl CheckpointWriter for FakeWriter {
     }
 }
 
+type FutureCall = (u64, BTreeMap<WatermarkId, u64>, BTreeMap<WatermarkId, u64>);
+
 /// One source with one split `s0` whose end is `end`; every `StartEpoch` is acked at once unless
 /// `lose` is set, then the task is reported lost instead.
 struct FakeIo {
@@ -180,6 +189,30 @@ struct FakeIo {
     limits: Mutex<Vec<ReadLimit>>,
     /// `AvailableNow` targets asked (S4 §3.2).
     prepared: AtomicUsize,
+    /// The late rows every ack reports.
+    late: Mutex<Vec<(u32, u64)>>,
+    /// The hot and wide keys every ack reports.
+    key_load: Mutex<Vec<crate::key_load::KeyLoad>>,
+    /// The future rows every ack reports.
+    future: Mutex<Vec<(WatermarkId, u64)>>,
+    /// Every `future_rows` call: the epoch, its rows and the totals.
+    future_calls: Mutex<Vec<FutureCall>>,
+    /// The bad records every ack reports.
+    bad: AtomicU64,
+    /// Every `bad_records` call: the epoch, its records and the total.
+    bad_calls: Mutex<Vec<(u64, u64, u64)>>,
+    /// The gaps every ack reports.
+    read_gaps: Mutex<Vec<SourceGap>>,
+    /// The gaps the source finds at every cut.
+    cut_gaps: Mutex<Vec<SourceGap>>,
+    /// Every `source_gaps` call: the epoch and its new gaps.
+    gap_calls: Mutex<Vec<(u64, Vec<SourceGap>)>>,
+    /// What `head` answers; `None` is a source that knows none.
+    newest: Mutex<Option<u8>>,
+    /// Every `epoch_facts`, `late_rows` and `data_time` call.
+    facts: Mutex<Vec<(u64, EpochFacts)>>,
+    alerts: Mutex<Vec<(LateRowsAlert, BTreeMap<u32, u64>)>>,
+    times: Mutex<Vec<Option<i64>>>,
 }
 
 /// A `foreachBatch` fake. A call with an event set sends it, then runs until its actions are
@@ -300,6 +333,19 @@ impl FakeIo {
             hook: None,
             limits: Mutex::new(Vec::new()),
             prepared: AtomicUsize::new(0),
+            late: Mutex::new(Vec::new()),
+            key_load: Mutex::new(Vec::new()),
+            future: Mutex::new(Vec::new()),
+            future_calls: Mutex::new(Vec::new()),
+            bad: AtomicU64::new(0),
+            bad_calls: Mutex::new(Vec::new()),
+            read_gaps: Mutex::new(Vec::new()),
+            cut_gaps: Mutex::new(Vec::new()),
+            gap_calls: Mutex::new(Vec::new()),
+            newest: Mutex::new(None),
+            facts: Mutex::new(Vec::new()),
+            alerts: Mutex::new(Vec::new()),
+            times: Mutex::new(Vec::new()),
         }
     }
 
@@ -328,6 +374,11 @@ impl CoordinatorIo for FakeIo {
             } else {
                 CoordinatorEvent::Ack(BarrierAck {
                     generation: self.generation.load(Ordering::SeqCst),
+                    late_rows: self.late.lock().map(|l| l.clone()).unwrap_or_default(),
+                    key_load: self.key_load.lock().map(|l| l.clone()).unwrap_or_default(),
+                    future_rows: self.future.lock().map(|l| l.clone()).unwrap_or_default(),
+                    bad_records: self.bad.load(Ordering::SeqCst),
+                    source_gaps: self.read_gaps.lock().map(|l| l.clone()).unwrap_or_default(),
                     ..ack(context.epoch, task)
                 })
             };
@@ -389,6 +440,65 @@ impl CoordinatorIo for FakeIo {
             return Box::pin(std::future::pending());
         }
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    fn head(&self, _source: SourceId, cut: &Offsets) -> Option<Offsets> {
+        let newest = self.newest.lock().ok().and_then(|n| *n)?;
+        Some(cut.keys().map(|s| (s.clone(), off(newest))).collect())
+    }
+
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at.bytes[0] >= head.bytes[0]
+    }
+
+    fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
+        if let Ok(mut all) = self.facts.lock() {
+            all.push((epoch.0, facts.clone()));
+        }
+    }
+
+    fn late_rows(&self, alert: &LateRowsAlert, totals: &BTreeMap<u32, u64>) {
+        if let Ok(mut all) = self.alerts.lock() {
+            all.push((alert.clone(), totals.clone()));
+        }
+    }
+
+    fn future_rows(
+        &self,
+        epoch: EpochId,
+        rows: &BTreeMap<WatermarkId, u64>,
+        totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+        if let Ok(mut all) = self.future_calls.lock() {
+            all.push((epoch.0, rows.clone(), totals.clone()));
+        }
+    }
+
+    fn bad_records(&self, epoch: EpochId, records: u64, total: u64) {
+        if let Ok(mut all) = self.bad_calls.lock() {
+            all.push((epoch.0, records, total));
+        }
+    }
+
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        self.cut_gaps.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn source_gaps(
+        &self,
+        epoch: EpochId,
+        gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+        if let Ok(mut all) = self.gap_calls.lock() {
+            all.push((epoch.0, gaps.to_vec()));
+        }
+    }
+
+    fn data_time(&self, at_us: Option<i64>) {
+        if let Ok(mut all) = self.times.lock() {
+            all.push(at_us);
+        }
     }
 
     fn supports_available_now(&self, _source: SourceId) -> bool {
@@ -1822,8 +1932,10 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
 
 mod bound;
 mod driven;
+mod facts;
 mod fall_back;
 mod groups;
+mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.
 fn told(io: &FakeIo) -> Vec<(u64, Option<SourceOffset>)> {
@@ -1835,133 +1947,6 @@ fn told(io: &FakeIo) -> Vec<(u64, Option<SourceOffset>)> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// S0 §6.1: each committed epoch's own positions, after its marker.
-#[tokio::test]
-async fn a_source_is_told_each_committed_epochs_positions() {
-    let io = FakeIo::new(1);
-    let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store);
-    for n in 0..3 {
-        next_epoch(&mut run, &io, n).await;
-    }
-    assert_eq!(
-        told(&io),
-        [(0, Some(off(1))), (1, Some(off(2))), (2, Some(off(3)))]
-    );
-}
-
-/// The call comes after the marker is durable, and its error fails the query.
-#[tokio::test]
-async fn the_marker_is_durable_when_a_source_is_told() {
-    let io = FakeIo::new(1);
-    io.told_fails.store(true, Ordering::SeqCst);
-    let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store);
-    let Err(e) = run.run_epoch(0, &[]).await else {
-        panic!("the source's error fails the query");
-    };
-    assert!(message(&e).contains("cleanup failed"));
-    assert_eq!(told(&io).len(), 1);
-    assert!(store.get(&marker_path(EpochId(0))).is_some());
-}
-
-/// The epoch stays committed, and nothing the source still needs is released: with one manifest
-/// kept, the call's return is what lets epoch 0 go. The restart repeats the call (below).
-#[tokio::test]
-async fn a_cancel_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
-    let io = FakeIo::new(1);
-    let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
-    next_epoch(&mut run, &io, 0).await;
-    io.told_cancels.store(true, Ordering::SeqCst);
-    io.end.store(2, Ordering::SeqCst);
-    assert_eq!(
-        run.run_epoch(1, &[]).await.ok(),
-        Some(EpochOutcome::Cancelled)
-    );
-    assert_eq!(told(&io).len(), 2);
-    assert!(store.get(&marker_path(EpochId(1))).is_some());
-    assert!(store.get(&manifest_path(0)).is_some());
-    assert!(io.releases().is_empty());
-}
-
-/// S0 §5.4 step 3a (iv): a destructive source stays one manifest behind, only when a restart may
-/// fall back.
-#[tokio::test]
-async fn a_destructive_source_is_told_the_manifest_before() {
-    for (hold_back, expected) in [
-        (true, vec![(0, Some(off(1))), (1, Some(off(2)))]),
-        (
-            false,
-            vec![(0, Some(off(1))), (1, Some(off(2))), (2, Some(off(3)))],
-        ),
-    ] {
-        let io = FakeIo::new(1);
-        io.destructive.store(true, Ordering::SeqCst);
-        let store = MemoryCheckpointStore::new();
-        let cfg = LoopConfig {
-            destructive_hold_back: hold_back,
-            ..config(WriterId([7; 16]))
-        };
-        let mut run = new_loop_with(&io, &store, cfg);
-        for n in 0..3 {
-            next_epoch(&mut run, &io, n).await;
-        }
-        assert_eq!(told(&io), expected, "hold back: {hold_back}");
-    }
-}
-
-/// With a commit every second epoch, only an epoch with a marker is told.
-#[tokio::test]
-async fn a_source_is_told_once_per_commit_group() {
-    let io = FakeIo::new(1);
-    let store = MemoryCheckpointStore::new();
-    let cfg = LoopConfig {
-        commit_every: 2,
-        ..config(WriterId([7; 16]))
-    };
-    let mut run = new_loop_with(&io, &store, cfg);
-    for n in 0..4 {
-        next_epoch(&mut run, &io, n).await;
-    }
-    let told = told(&io);
-    assert_eq!(told, [(1, Some(off(2))), (3, Some(off(4)))]);
-    for (epoch, _) in told {
-        assert!(store.get(&marker_path(EpochId(epoch))).is_some());
-    }
-}
-
-/// The attempt before may have ended between the marker and the call: a restart repeats it once.
-#[tokio::test]
-async fn a_restart_tells_the_last_committed_epoch_again() {
-    let io = FakeIo::new(1);
-    let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store);
-    for n in 0..2 {
-        next_epoch(&mut run, &io, n).await;
-    }
-    drop(run);
-    let again = FakeIo::new(1);
-    let at = |n: u8| Offsets::from([(split(), off(n))]);
-    let mut run = new_loop(&again, &store)
-        .resume(Resume {
-            records: stored_records(&store, 10),
-            durable: Some(EpochId(1)),
-            committed: Some(EpochId(1)),
-            manifests: BTreeMap::from([(EpochId(0), at(1)), (EpochId(1), at(2))]),
-            ..Resume::default()
-        })
-        .unwrap_or_else(|e| panic!("resume: {}", message(&e)));
-    log_after(&mut run, Some(EpochId(1)));
-    for n in 2..4 {
-        next_epoch(&mut run, &again, n).await;
-    }
-    assert_eq!(
-        told(&again),
-        [(1, Some(off(2))), (2, Some(off(3))), (3, Some(off(4)))]
-    );
 }
 
 #[tokio::test]

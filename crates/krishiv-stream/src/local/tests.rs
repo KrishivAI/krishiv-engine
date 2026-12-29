@@ -261,6 +261,45 @@ async fn rows_reach_the_sink_and_the_manifest_holds_the_offsets() {
     assert!(run.wait_for_close().await);
 }
 
+/// The totals would start again at zero after a restart if the manifest left them out.
+#[tokio::test]
+async fn the_manifest_holds_the_facts_of_its_own_epoch() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+
+    let path = record_path(EpochId(0));
+    let record = setup.store.get(&path).unwrap();
+    let facts = EpochFacts {
+        bad_records: 7,
+        data_time_us: Some(42),
+        late_rows: BTreeMap::from([(3, 5)]),
+        ..EpochFacts::default()
+    };
+    for (told, bad, data_time, late) in [
+        (EpochId(0), 7, Some(42), facts.late_rows.clone()),
+        // Facts of another epoch are not this one's.
+        (EpochId(9), 0, None, BTreeMap::new()),
+    ] {
+        io.remember_record(&path, &record).await.unwrap();
+        io.epoch_facts(told, &facts);
+        let manifest = io
+            .writer()
+            .manifest(EpochId(0), &[], &BTreeSet::new())
+            .unwrap();
+        assert_eq!(manifest.bad_records, bad);
+        assert_eq!(manifest.data_time_us, data_time);
+        assert_eq!(manifest.late_rows, late);
+    }
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
 #[tokio::test]
 async fn a_panicking_operator_fails_the_epoch_and_every_task_closes() {
     let mut setup = Setup::new();
@@ -509,6 +548,10 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         rows_in: 0,
         rows_out: 0,
         late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     };
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {

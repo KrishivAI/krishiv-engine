@@ -383,6 +383,7 @@ impl Run {
                 partition: 0,
             },
             generation: 0,
+            writer: krishiv_stream::WriterId([1; 16]),
             conf: Arc::new(BTreeMap::new()),
             key_groups: 0..KEY_GROUPS,
             released: krishiv_stream::ReleasedThrough::default(),

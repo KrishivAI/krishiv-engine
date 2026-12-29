@@ -27,10 +27,12 @@ use krishiv_types::stream::{
 
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
+use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
+use crate::data_loss::SourceGap;
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::record::{decode_record, record_path};
 use crate::sink::{
@@ -206,6 +208,7 @@ impl LocalQuery {
                     offsets: self.start.offsets,
                     committed_through: self.start.committed_through,
                     open: BTreeMap::new(),
+                    epoch_facts: None,
                 }),
             },
             source: self.source,
@@ -546,7 +549,6 @@ impl CoordinatorIo for LocalIo {
         self.source.combine_positions(split.split.clone(), units)
     }
 
-    /// The writer, for a batch-scoped sink: the user's function runs before the manifest.
     fn source_committed<'a>(
         &'a self,
         source: SourceId,
@@ -564,6 +566,30 @@ impl CoordinatorIo for LocalIo {
         self.source.id() == source && self.source.committed_is_destructive()
     }
 
+    /// `None` also for a cut of another source or one that names another source's split.
+    fn head(&self, source: SourceId, cut: &Offsets) -> Option<Offsets> {
+        self.check_source(source).ok()?;
+        let cut = self.by_split(cut).ok()?;
+        self.source.head(&cut).map(|head| self.with_source(head))
+    }
+
+    fn reached(&self, split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        split.source == self.source.id() && self.source.reached(&split.split, at, head)
+    }
+
+    fn take_gaps(&self, source: SourceId) -> Vec<SourceGap> {
+        if source == self.source.id() {
+            self.source.take_gaps()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
+        lock(&self.writer.state).epoch_facts = Some((epoch, facts.clone()));
+    }
+
+    /// The writer, for a batch-scoped sink: the user's function runs before the manifest.
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.writer
             .batch_scoped()
@@ -693,6 +719,8 @@ struct WriterState {
     committed_through: Option<EpochId>,
     /// Epochs with a manifest whose group is not committed.
     open: BTreeMap<EpochId, OpenEpoch>,
+    /// What the loop told of the epoch whose manifest it makes next.
+    epoch_facts: Option<(EpochId, EpochFacts)>,
 }
 
 /// Makes the manifests and commits the sink.
@@ -782,6 +810,12 @@ impl CheckpointWriter for LocalWriter {
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
         state.offsets.extend(closed.ends);
+        let facts = state
+            .epoch_facts
+            .take()
+            .filter(|(of, _)| *of == epoch)
+            .map(|(_, facts)| facts)
+            .unwrap_or_default();
         let source = self.source.id();
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
@@ -825,6 +859,11 @@ impl CheckpointWriter for LocalWriter {
                 .into_iter()
                 .map(|(split, offset)| (SourceSplit { source, split }, offset))
                 .collect(),
+            late_rows: facts.late_rows,
+            future_rows: facts.future_rows,
+            bad_records: facts.bad_records,
+            source_loss: facts.source_loss,
+            data_time_us: facts.data_time_us,
         };
         let open = OpenEpoch {
             // The carried ack of an ended task (R15) repeats the transactions of its own epoch.

@@ -514,6 +514,15 @@ impl Stored {
                 .map(|m| (m.epoch, m.source_offsets.clone()))
                 .into_iter()
                 .collect(),
+            late_rows: restored.map(|m| m.late_rows.clone()).unwrap_or_default(),
+            future_rows: restored.map(|m| m.future_rows.clone()).unwrap_or_default(),
+            bad_records: restored.map_or(0, |m| m.bad_records),
+            source_loss: restored.map(|m| m.source_loss.clone()).unwrap_or_default(),
+            // The committed epoch's own: the durable manifest's is a later one while its group
+            // is open, and unknown until that group commits.
+            data_time_us: restored
+                .filter(|m| self.committed == Some(m.epoch))
+                .and_then(|m| m.data_time_us),
         })
     }
 }

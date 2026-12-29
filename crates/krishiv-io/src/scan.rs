@@ -41,6 +41,7 @@ use futures::future::BoxFuture;
 use krishiv_common::config::{Config, ConfigValue, IO_PREFETCH_BYTES};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::Reservation;
+use krishiv_types::bad_record::BadRecord;
 
 use crate::error::{Result, internal};
 use crate::format::{Decoder, FileFormat, MetadataNeeds, ScanUnitMetrics, Step};
@@ -240,6 +241,8 @@ pub struct ScanStream {
     /// The decoder's counters when it was dropped (the split ended).
     final_metrics: ScanUnitMetrics,
     final_row_filter: Option<bool>,
+    /// The bad records of the finished decoder that nobody took yet.
+    final_bad_records: Vec<BadRecord>,
     mapper: Option<SchemaMapper>,
     io: IoContext,
     file: FileRef,
@@ -340,6 +343,7 @@ impl ScanStream {
             decoder: None,
             final_metrics: ScanUnitMetrics::default(),
             final_row_filter: None,
+            final_bad_records: Vec::new(),
             mapper: None,
             io: io.clone(),
             path: file.display_path(),
@@ -612,6 +616,7 @@ impl ScanStream {
         if let Some(d) = self.decoder.take() {
             self.final_metrics = d.metrics();
             self.final_row_filter = d.row_filter_measured();
+            self.final_bad_records = d.take_bad_records();
         }
         self.ready.clear();
         self.in_flight = None;
@@ -909,6 +914,16 @@ impl ScanStream {
         self.decoder
             .as_ref()
             .map_or(self.final_row_filter, |d| d.row_filter_measured())
+    }
+
+    /// The records the decoder dropped since the last call under
+    /// `onBadRecord=dead_letter` ([`Decoder::take_bad_records`]). Call it
+    /// after every [`Self::next_batch`], the last one included.
+    pub fn take_bad_records(&mut self) -> Vec<BadRecord> {
+        match &self.decoder {
+            Some(d) => d.take_bad_records(),
+            None => std::mem::take(&mut self.final_bad_records),
+        }
     }
 
     /// The mapper of this file (`None` when the file was skipped).

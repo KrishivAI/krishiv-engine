@@ -609,6 +609,10 @@ impl CoordinatorIo for Io<'_> {
                     new_splits: Vec::new(),
                     rows_in: count,
                     rows_out: count,
+                    key_load: Vec::new(),
+                    future_rows: Vec::new(),
+                    bad_records: 0,
+                    source_gaps: Vec::new(),
                 })
                 .unwrap();
             Ok(())
