@@ -160,7 +160,7 @@ mod data {
 
     /// The views the caller may see: its own, all with MANAGE, none inside a definer's statement.
     fn visible(sources: &Sources) -> Vec<(MvEntry, Vec<RefreshRecord>)> {
-        let Some(information) = &sources.information else {
+        let (Some(information), Some(store)) = (&sources.information, &sources.mvs) else {
             return Vec::new();
         };
         let principal = &information.principal;
@@ -174,13 +174,13 @@ mod data {
             principal.kind,
         );
         // A store that cannot be read shows no rows.
-        let mut views = sources.mvs.list().unwrap_or_default();
+        let mut views = store.list().unwrap_or_default();
         views.retain(|v| manages || (principal.delegated_by.is_none() && v.entry.owner == own));
         views.sort_by(|a, b| a.entry.name.cmp(&b.entry.name));
         views
             .into_iter()
             .map(|v| {
-                let history = sources.mvs.history(&v.entry.name).unwrap_or_default();
+                let history = store.history(&v.entry.name).unwrap_or_default();
                 (v.entry, history)
             })
             .collect()

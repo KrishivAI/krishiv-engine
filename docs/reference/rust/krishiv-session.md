@@ -7908,7 +7908,7 @@ pub struct MvState {
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
-| `plan_fp` | `Option<String>` | The fingerprint of the analyzed definition the last refresh ran. |
+| `plan_fp` | `Option<String>` | The fingerprint of the analyzed definition the last refresh ran, as<br>`<fingerprint version>:<32 hex digits>`. |
 | `data_time_us` | `Option<i64>` | The view's data time, in microseconds since the Unix epoch: its rows hold every commit<br>of its sources up to then. `None` when unknown. A refresh that finds nothing new moves it. |
 | `source_commit_time_us` | `Option<i64>` | When the newest source commit it read was made, in microseconds since the Unix epoch;<br>`None` when no source tells. |
 
@@ -8639,6 +8639,332 @@ where
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Enum `CheckOutcome`
+
+**Attributes:**
+
+- `Other("#[serde(tag = \"outcome\", rename_all = \"snake_case\")]")`
+- `NonExhaustive`
+
+How a drift check ended.
+
+```rust
+pub enum CheckOutcome {
+    Clean,
+    Drifted {
+        groups: u32,
+        missing: u64,
+        extra: u64,
+        repaired: Option<i64>,
+    },
+    NotChecked {
+        reason: String,
+    },
+    Failed {
+        class: String,
+        message: String,
+    },
+}
+```
+
+##### Variants
+
+###### `Clean`
+
+The table holds the rows its query gives over the recorded source versions.
+
+###### `Drifted`
+
+It did not.
+
+Fields:
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `groups` | `u32` | The groups of rows (by hash of the whole row) that differed. |
+| `missing` | `u64` | The rows the table lacked, duplicates counted. |
+| `extra` | `u64` | The rows the table should not have held, duplicates counted. |
+| `repaired` | `Option<i64>` | The table version of the repair; `None` when the repair did not commit. |
+
+###### `NotChecked`
+
+The view could not be compared; says nothing about drift.
+
+Fields:
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `reason` | `String` | Why. |
+
+###### `Failed`
+
+The check failed; says nothing about drift.
+
+Fields:
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `class` | `String` | The error class. |
+| `message` | `String` | The error text. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> CheckOutcome { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &CheckOutcome) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `CheckRecord`
+
+One drift check in a view's history.
+
+```rust
+pub struct CheckRecord {
+    pub started_us: i64,
+    pub duration_us: u64,
+    pub table_version: Option<i64>,
+    pub source_versions: std::collections::BTreeMap<String, String>,
+    pub rows: u64,
+    pub outcome: CheckOutcome,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `started_us` | `i64` | When it started, in microseconds since the epoch. |
+| `duration_us` | `u64` | How long it ran, in microseconds. |
+| `table_version` | `Option<i64>` | The version of the view's table it compared. |
+| `source_versions` | `std::collections::BTreeMap<String, String>` | The source versions it recomputed the view at. |
+| `rows` | `u64` | The rows the recompute gave. |
+| `outcome` | `CheckOutcome` | How it ended. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn encode(self: &Self) -> Result<Vec<u8>, KrishivError> { /* ... */ }
+  ```
+  The record's stored form.
+
+- ```rust
+  pub fn decode(bytes: &[u8]) -> Result<Self, KrishivError> { /* ... */ }
+  ```
+  Reads [`Self::encode`]'s form.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> CheckRecord { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &CheckRecord) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `StoredMv`
 
 An entry as the store holds it. `revision` changes on every write of the entry and is what
@@ -8851,6 +9177,14 @@ pub struct MemoryMvStore {
     fn history(self: &Self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> { /* ... */ }
     ```
 
+  - ```rust
+    fn record_check(self: &Self, name: &[String], id: &str, record: CheckRecord, keep: usize) -> Result<(), KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn checks(self: &Self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError> { /* ... */ }
+    ```
+
 - **Read**
 - **RefUnwindSafe**
 - **Same**
@@ -8893,6 +9227,8 @@ pub trait MvStore: Send + Sync {
 - `remove`: Removes the view and its history; `false` when there was none.
 - `record`: Appends `record` to the history of the view with id `id` and keeps its newest `keep`
 - `history`: The history of `name`, oldest first.
+- `record_check`: Appends `record` to the drift checks of the view, as [`Self::record`] does to its history.
+- `checks`: The drift checks of `name`, oldest first.
 
 ##### Implementations
 
@@ -9591,7 +9927,6 @@ pub struct GraphTable {
     pub primary_key: Vec<String>,
     pub properties: std::collections::BTreeMap<String, String>,
     pub comment: Option<String>,
-    pub primary_key: Option<Vec<String>>,
     pub location: SourceLocation,
 }
 ```
@@ -9606,10 +9941,9 @@ pub struct GraphTable {
 | `format` | `Option<String>` | The table format, if one was named. |
 | `partition_cols` | `Vec<String>` | The partition columns. |
 | `clustering_columns` | `Vec<String>` | The clustering columns. |
-| `primary_key` | `Vec<String>` | The columns of a `PRIMARY KEY (...)` maintenance clause; empty without one. |
+| `primary_key` | `Vec<String>` | The columns of the `PRIMARY KEY` maintenance clause of a materialized view; empty without one. |
 | `properties` | `std::collections::BTreeMap<String, String>` | The table properties. |
 | `comment` | `Option<String>` | The comment. |
-| `primary_key` | `Option<Vec<String>>` | The columns of the declared `PRIMARY KEY`; only SQL can declare one. |
 | `location` | `SourceLocation` | Where it was defined. |
 
 ##### Implementations
