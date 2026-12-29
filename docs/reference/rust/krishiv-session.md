@@ -7284,20 +7284,6 @@ The longest a raise lasts.
 pub const MAX_RAISE: std::time::Duration = _;
 ```
 
-## Module `pipeline_graph`
-
-The dataflow graph a pipeline is built from: the tables, views, sinks and flows a client defines
-before it runs them (Spark's `GraphRegistrationContext`).
-
-The graph holds definitions, never plans: a flow's query is SQL text or an encoded Spark Connect
-relation, analysed when the pipeline is deployed. Nothing here reads data or touches the catalog, and
-registration accepts what Spark accepts: duplicates are found by [`PipelineGraphBuilder::finish`],
-when the pipeline starts.
-
-`Debug` never shows a property, option, configuration value or query.
-
-```rust
-pub mod pipeline_graph { /* ... */ }
 ## Module `mv`
 
 Materialized views (design `0.4-M3-lake-mvs`): where they are recorded, and their refreshes.
@@ -7323,13 +7309,6 @@ pub mod store { /* ... */ }
 
 ### Types
 
-#### Struct `GraphName`
-
-The name of a dataset or flow, as its parts. Qualified names have three (catalog, schema, name);
-temporary views and sinks keep the parts they were written with.
-
-```rust
-pub struct GraphName(/* private field */);
 #### Type Alias `MvName`
 
 The parts of a view's name, catalog first, as the store keys it.
@@ -7632,9 +7611,6 @@ pub struct MvOwner {
 
 ##### Fields
 
-| Index | Type | Documentation |
-|-------|------|---------------|
-| 0 | `private` | *Private field* |
 | Name | Type | Documentation |
 |------|------|---------------|
 | `name` | `String` | The principal's name. |
@@ -7646,29 +7622,6 @@ pub struct MvOwner {
 ###### Methods
 
 - ```rust
-  pub fn unqualified(parts: Vec<String>) -> Self { /* ... */ }
-  ```
-  A name kept as written: a temporary view's or a sink's.
-
-- ```rust
-  pub fn qualified(parts: Vec<String>, scope: &NameScope) -> Result<Self, KrishivError> { /* ... */ }
-  ```
-  `parts` with a missing catalog or schema taken from `scope`.
-
-- ```rust
-  pub fn parts(self: &Self) -> &[String] { /* ... */ }
-  ```
-  The parts.
-
-- ```rust
-  pub fn quoted(self: &Self) -> String { /* ... */ }
-  ```
-  Every part in backquotes (Spark's `quotedString`).
-
-- ```rust
-  pub fn unquoted(self: &Self) -> String { /* ... */ }
-  ```
-  The parts joined with dots (Spark's `unquotedString`).
   pub fn new(name: impl Into<String>, tenant: Option<String>, kind: PrincipalKind) -> Self { /* ... */ }
   ```
   The owner of a view `name` creates.
@@ -7694,140 +7647,6 @@ pub struct MvOwner {
 - **CastableFrom**
 - **Clone**
   - ```rust
-    fn clone(self: &Self) -> GraphName { /* ... */ }
-    ```
-
-- **CloneToUninit**
-  - ```rust
-    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
-    ```
-
-- **Comparable**
-  - ```rust
-    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
-    ```
-
-- **Debug**
-  - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
-    ```
-
-- **Eq**
-- **Equivalent**
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
-    ```
-
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
-    ```
-
-- **ErasedDestructor**
-- **Freeze**
-- **From**
-  - ```rust
-    fn from(t: T) -> T { /* ... */ }
-    ```
-    Returns the argument unchanged.
-
-- **Hash**
-  - ```rust
-    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
-    ```
-
-- **Instrument**
-- **Into**
-  - ```rust
-    fn into(self: Self) -> U { /* ... */ }
-    ```
-    Calls `U::from(self)`.
-
-- **Ord**
-  - ```rust
-    fn cmp(self: &Self, other: &GraphName) -> $crate::cmp::Ordering { /* ... */ }
-    ```
-
-- **PartialEq**
-  - ```rust
-    fn eq(self: &Self, other: &GraphName) -> bool { /* ... */ }
-    ```
-
-- **PartialOrd**
-  - ```rust
-    fn partial_cmp(self: &Self, other: &GraphName) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
-    ```
-
-- **Read**
-- **RefUnwindSafe**
-- **Same**
-- **Send**
-- **StructuralPartialEq**
-- **Sync**
-- **ToOwned**
-  - ```rust
-    fn to_owned(self: &Self) -> T { /* ... */ }
-    ```
-
-  - ```rust
-    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
-    ```
-
-- **TryFrom**
-  - ```rust
-    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
-    ```
-
-- **TryInto**
-  - ```rust
-    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
-    ```
-
-- **Unpin**
-- **UnsafeUnpin**
-- **UnwindSafe**
-- **WithSubscriber**
-#### Struct `NameScope`
-
-The catalog and schema an unqualified name belongs to.
-
-```rust
-pub struct NameScope {
-    pub catalog: String,
-    pub database: String,
-}
-```
-
-##### Fields
-
-| Name | Type | Documentation |
-|------|------|---------------|
-| `catalog` | `String` | The catalog. |
-| `database` | `String` | The schema. |
-
-##### Implementations
-
-###### Trait Implementations
-
-- **Allocation**
-- **Any**
-  - ```rust
-    fn type_id(self: &Self) -> TypeId { /* ... */ }
-    ```
-
-- **Borrow**
-  - ```rust
-    fn borrow(self: &Self) -> &T { /* ... */ }
-    ```
-
-- **BorrowMut**
-  - ```rust
-    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
-    ```
-
-- **CastableFrom**
-- **Clone**
-  - ```rust
-    fn clone(self: &Self) -> NameScope { /* ... */ }
     fn clone(self: &Self) -> MvOwner { /* ... */ }
     ```
 
@@ -7876,7 +7695,6 @@ where
 
 - **PartialEq**
   - ```rust
-    fn eq(self: &Self, other: &NameScope) -> bool { /* ... */ }
     fn eq(self: &Self, other: &MvOwner) -> bool { /* ... */ }
     ```
 
@@ -7916,14 +7734,6 @@ where
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
-#### Struct `SourceLocation`
-
-Where a definition was written, for error messages.
-
-```rust
-pub struct SourceLocation {
-    pub file: Option<String>,
-    pub line: Option<u32>,
 #### Struct `MvDefinition`
 
 The definition a view was created with.
@@ -7943,8 +7753,6 @@ pub struct MvDefinition {
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `file` | `Option<String>` | The file, as the client named it. |
-| `line` | `Option<u32>` | The 1-based line of the definition's first token. |
 | `query` | `String` | The query's text, as written. |
 | `current_catalog` | `String` | The catalog that was current at `CREATE`: names in `query` resolve against it. |
 | `current_namespace` | `Vec<String>` | The namespace that was current at `CREATE`. |
@@ -7975,7 +7783,6 @@ pub struct MvDefinition {
 - **CastableFrom**
 - **Clone**
   - ```rust
-    fn clone(self: &Self) -> SourceLocation { /* ... */ }
     fn clone(self: &Self) -> MvDefinition { /* ... */ }
     ```
 
@@ -8129,9 +7936,6 @@ pub struct MvState {
 
 - **Default**
   - ```rust
-    fn default() -> SourceLocation { /* ... */ }
-    ```
-
     fn default() -> MvState { /* ... */ }
     ```
 
@@ -8170,7 +7974,6 @@ where
 
 - **PartialEq**
   - ```rust
-    fn eq(self: &Self, other: &SourceLocation) -> bool { /* ... */ }
     fn eq(self: &Self, other: &MvState) -> bool { /* ... */ }
     ```
 
@@ -8210,45 +8013,6 @@ where
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
-#### Enum `FlowQuery`
-
-The query of a flow, as the client gave it.
-
-```rust
-pub enum FlowQuery {
-    Sql(String),
-    Connect {
-        relation: Vec<u8>,
-        spark_version: String,
-    },
-}
-```
-
-##### Variants
-
-###### `Sql`
-
-SQL text.
-
-Fields:
-
-| Index | Type | Documentation |
-|-------|------|---------------|
-| 0 | `String` |  |
-
-###### `Connect`
-
-An encoded Spark Connect relation. This crate does not read it.
-
-Fields:
-
-| Name | Type | Documentation |
-|------|------|---------------|
-| `relation` | `Vec<u8>` | The `spark.connect.Relation` message. |
-| `spark_version` | `String` | The Spark version of the protocol it is encoded in. |
-
-##### Implementations
-
 #### Struct `MvEntry`
 
 One materialized view.
@@ -8314,7 +8078,6 @@ pub struct MvEntry {
 - **CastableFrom**
 - **Clone**
   - ```rust
-    fn clone(self: &Self) -> FlowQuery { /* ... */ }
     fn clone(self: &Self) -> MvEntry { /* ... */ }
     ```
 
@@ -8325,9 +8088,6 @@ pub struct MvEntry {
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
-    ```
-
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
     ```
 
@@ -8366,7 +8126,6 @@ where
 
 - **PartialEq**
   - ```rust
-    fn eq(self: &Self, other: &FlowQuery) -> bool { /* ... */ }
     fn eq(self: &Self, other: &MvEntry) -> bool { /* ... */ }
     ```
 
@@ -8406,14 +8165,6 @@ where
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
-#### Enum `GraphTableKind`
-
-Whether a table is refreshed whole or appended to.
-
-```rust
-pub enum GraphTableKind {
-    MaterializedView,
-    StreamingTable,
 #### Enum `RefreshTrigger`
 
 **Attributes:**
@@ -8434,13 +8185,6 @@ pub enum RefreshTrigger {
 
 ##### Variants
 
-###### `MaterializedView`
-
-`CREATE MATERIALIZED VIEW`, `@dp.materialized_view`.
-
-###### `StreamingTable`
-
-`CREATE STREAMING TABLE`, `dp.create_streaming_table`, `@dp.table`.
 ###### `Create`
 
 `CREATE MATERIALIZED VIEW`'s first refresh.
@@ -8480,7 +8224,6 @@ A pipeline run.
 - **CastableFrom**
 - **Clone**
   - ```rust
-    fn clone(self: &Self) -> GraphTableKind { /* ... */ }
     fn clone(self: &Self) -> RefreshTrigger { /* ... */ }
     ```
 
@@ -8964,8 +8707,819 @@ pub struct StoredMv {
 
 - **PartialEq**
   - ```rust
-    fn eq(self: &Self, other: &GraphTableKind) -> bool { /* ... */ }
     fn eq(self: &Self, other: &StoredMv) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `MemoryMvStore`
+
+An [`MvStore`] that lives as long as the process.
+
+```rust
+pub struct MemoryMvStore {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new() -> Self { /* ... */ }
+  ```
+  An empty store.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> MemoryMvStore { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **MvStore**
+  - ```rust
+    fn get(self: &Self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn list(self: &Self) -> Result<Vec<StoredMv>, KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn create(self: &Self, entry: MvEntry) -> Result<Option<u64>, KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn replace(self: &Self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn remove(self: &Self, name: &[String]) -> Result<bool, KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn record(self: &Self, name: &[String], id: &str, record: RefreshRecord, keep: usize) -> Result<(), KrishivError> { /* ... */ }
+    ```
+
+  - ```rust
+    fn history(self: &Self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Traits
+
+#### Trait `MvStore`
+
+The store of materialized views. Every method is atomic.
+
+```rust
+pub trait MvStore: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `get`: The view named `name`, if there is one.
+- `list`: Every view, ordered by name.
+- `create`: Adds `entry` and returns its revision; `None`, writing nothing, when its name is taken.
+- `replace`: Replaces the entry of `entry.name` when it is still at `revision`, and returns the new
+- `remove`: Removes the view and its history; `false` when there was none.
+- `record`: Appends `record` to the history of the view with id `id` and keeps its newest `keep`
+- `history`: The history of `name`, oldest first.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `MemoryMvStore`
+
+### Constants and Statics
+
+#### Constant `ENTRY_FORMAT_VERSION`
+
+The format [`MvEntry::encode`] writes. A reader takes this one and the one before it.
+
+```rust
+pub const ENTRY_FORMAT_VERSION: u32 = 1;
+```
+
+## Module `pipeline_graph`
+
+The dataflow graph a pipeline is built from: the tables, views, sinks and flows a client defines
+before it runs them (Spark's `GraphRegistrationContext`).
+
+The graph holds definitions, never plans: a flow's query is SQL text or an encoded Spark Connect
+relation, analysed when the pipeline is deployed. Nothing here reads data or touches the catalog, and
+registration accepts what Spark accepts: duplicates are found by [`PipelineGraphBuilder::finish`],
+when the pipeline starts.
+
+`Debug` never shows a property, option, configuration value or query.
+
+```rust
+pub mod pipeline_graph { /* ... */ }
+```
+
+### Types
+
+#### Struct `GraphName`
+
+The name of a dataset or flow, as its parts. Qualified names have three (catalog, schema, name);
+temporary views and sinks keep the parts they were written with.
+
+```rust
+pub struct GraphName(/* private field */);
+```
+
+##### Fields
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `private` | *Private field* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn unqualified(parts: Vec<String>) -> Self { /* ... */ }
+  ```
+  A name kept as written: a temporary view's or a sink's.
+
+- ```rust
+  pub fn qualified(parts: Vec<String>, scope: &NameScope) -> Result<Self, KrishivError> { /* ... */ }
+  ```
+  `parts` with a missing catalog or schema taken from `scope`.
+
+- ```rust
+  pub fn parts(self: &Self) -> &[String] { /* ... */ }
+  ```
+  The parts.
+
+- ```rust
+  pub fn quoted(self: &Self) -> String { /* ... */ }
+  ```
+  Every part in backquotes (Spark's `quotedString`).
+
+- ```rust
+  pub fn unquoted(self: &Self) -> String { /* ... */ }
+  ```
+  The parts joined with dots (Spark's `unquotedString`).
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GraphName { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Hash**
+  - ```rust
+    fn hash<__H: $crate::hash::Hasher>(self: &Self, state: &mut __H) { /* ... */ }
+    ```
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Ord**
+  - ```rust
+    fn cmp(self: &Self, other: &GraphName) -> $crate::cmp::Ordering { /* ... */ }
+    ```
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GraphName) -> bool { /* ... */ }
+    ```
+
+- **PartialOrd**
+  - ```rust
+    fn partial_cmp(self: &Self, other: &GraphName) -> $crate::option::Option<$crate::cmp::Ordering> { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `NameScope`
+
+The catalog and schema an unqualified name belongs to.
+
+```rust
+pub struct NameScope {
+    pub catalog: String,
+    pub database: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `catalog` | `String` | The catalog. |
+| `database` | `String` | The schema. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> NameScope { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &NameScope) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `SourceLocation`
+
+Where a definition was written, for error messages.
+
+```rust
+pub struct SourceLocation {
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `file` | `Option<String>` | The file, as the client named it. |
+| `line` | `Option<u32>` | The 1-based line of the definition's first token. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceLocation { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> SourceLocation { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceLocation) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `FlowQuery`
+
+The query of a flow, as the client gave it.
+
+```rust
+pub enum FlowQuery {
+    Sql(String),
+    Connect {
+        relation: Vec<u8>,
+        spark_version: String,
+    },
+}
+```
+
+##### Variants
+
+###### `Sql`
+
+SQL text.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
+
+###### `Connect`
+
+An encoded Spark Connect relation. This crate does not read it.
+
+Fields:
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `relation` | `Vec<u8>` | The `spark.connect.Relation` message. |
+| `spark_version` | `String` | The Spark version of the protocol it is encoded in. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> FlowQuery { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &FlowQuery) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `GraphTableKind`
+
+Whether a table is refreshed whole or appended to.
+
+```rust
+pub enum GraphTableKind {
+    MaterializedView,
+    StreamingTable,
+}
+```
+
+##### Variants
+
+###### `MaterializedView`
+
+`CREATE MATERIALIZED VIEW`, `@dp.materialized_view`.
+
+###### `StreamingTable`
+
+`CREATE STREAMING TABLE`, `dp.create_streaming_table`, `@dp.table`.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GraphTableKind { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GraphTableKind) -> bool { /* ... */ }
     ```
 
 - **Read**
@@ -9479,12 +10033,6 @@ Collects the definitions of one pipeline, in the order they arrive.
 
 ```rust
 pub struct PipelineGraphBuilder {
-#### Struct `MemoryMvStore`
-
-An [`MvStore`] that lives as long as the process.
-
-```rust
-pub struct MemoryMvStore {
     // Some fields omitted
 }
 ```
@@ -9550,9 +10098,6 @@ pub struct MemoryMvStore {
   pub fn finish(self: &Self) -> Result<RegisteredGraph, KrishivError> { /* ... */ }
   ```
   The finished graph, checked in Spark's order: something to run, then outputs, then flows.
-  pub fn new() -> Self { /* ... */ }
-  ```
-  An empty store.
 
 ###### Trait Implementations
 
@@ -9691,11 +10236,6 @@ pub struct RegisteredGraph {
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
     ```
 
-- **Default**
-  - ```rust
-    fn default() -> MemoryMvStore { /* ... */ }
-    ```
-
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -9710,35 +10250,6 @@ pub struct RegisteredGraph {
     fn into(self: Self) -> U { /* ... */ }
     ```
     Calls `U::from(self)`.
-
-- **MvStore**
-  - ```rust
-    fn get(self: &Self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn list(self: &Self) -> Result<Vec<StoredMv>, KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn create(self: &Self, entry: MvEntry) -> Result<Option<u64>, KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn replace(self: &Self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn remove(self: &Self, name: &[String]) -> Result<bool, KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn record(self: &Self, name: &[String], id: &str, record: RefreshRecord, keep: usize) -> Result<(), KrishivError> { /* ... */ }
-    ```
-
-  - ```rust
-    fn history(self: &Self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> { /* ... */ }
-    ```
 
 - **Read**
 - **RefUnwindSafe**
@@ -9840,44 +10351,6 @@ pub use spec::SpecError;
 
 ```rust
 pub use sql::register_sql;
-### Traits
-
-#### Trait `MvStore`
-
-The store of materialized views. Every method is atomic.
-
-```rust
-pub trait MvStore: Send + Sync {
-    /* Associated items */
-}
-```
-
-##### Required Items
-
-###### Required Methods
-
-- `get`: The view named `name`, if there is one.
-- `list`: Every view, ordered by name.
-- `create`: Adds `entry` and returns its revision; `None`, writing nothing, when its name is taken.
-- `replace`: Replaces the entry of `entry.name` when it is still at `revision`, and returns the new
-- `remove`: Removes the view and its history; `false` when there was none.
-- `record`: Appends `record` to the history of the view with id `id` and keeps its newest `keep`
-- `history`: The history of `name`, oldest first.
-
-##### Implementations
-
-This trait is implemented for the following types:
-
-- `MemoryMvStore`
-
-### Constants and Statics
-
-#### Constant `ENTRY_FORMAT_VERSION`
-
-The format [`MvEntry::encode`] writes. A reader takes this one and the one before it.
-
-```rust
-pub const ENTRY_FORMAT_VERSION: u32 = 1;
 ```
 
 ## Module `pipelines`
@@ -9918,6 +10391,12 @@ pub type DatasetName = Vec<String>;
 
 What identifies a pipeline, by the surface that deploys it.
 
+It has no equality: two spellings of one `storage` URI name one pipeline,
+so keys are compared only in their parsed form.
+
+`Debug` writes the scheme and length of a `storage` URI, which can hold a
+password or a signature.
+
 ```rust
 pub enum PipelineKey {
     Storage(String),
@@ -9930,7 +10409,7 @@ pub enum PipelineKey {
 
 ###### `Storage`
 
-The `storage` URI of a Spark Declarative Pipelines run.
+The `storage` URI of a Spark Declarative Pipelines run, as sent.
 
 Fields:
 
@@ -9991,17 +10470,7 @@ Fields:
 
 - **Debug**
   - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
-    ```
-
-- **Eq**
-- **Equivalent**
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
-    ```
-
-  - ```rust
-    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
     ```
 
 - **ErasedDestructor**
@@ -10019,16 +10488,10 @@ Fields:
     ```
     Calls `U::from(self)`.
 
-- **PartialEq**
-  - ```rust
-    fn eq(self: &Self, other: &PipelineKey) -> bool { /* ... */ }
-    ```
-
 - **Read**
 - **RefUnwindSafe**
 - **Same**
 - **Send**
-- **StructuralPartialEq**
 - **Sync**
 - **ToOwned**
   - ```rust
@@ -12570,6 +13033,12 @@ pub struct Pipelines<'s> {
   pub async fn resume(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
   ```
   Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
+
+- ```rust
+  pub async fn transfer(self: &Self, key: &PipelineKey, kind: PrincipalKind, owner: &str) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Gives the pipeline to another owner: it stops, and no run starts until the new owner
+  resumes it. The new owner keeps the tenant of the old one.
 
 - ```rust
   pub async fn status(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
