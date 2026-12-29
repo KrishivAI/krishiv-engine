@@ -625,3 +625,31 @@ fn an_unknown_field_or_payload_is_named() {
         refused_as_newer(&changed, "an unknown field", "not known to this release");
     }
 }
+
+#[test]
+fn a_refused_folder_keeps_its_files_and_gets_no_lock() {
+    let open = |dir: &std::path::Path| crate::Coordinator::open(dir, "test");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("notes.txt"), "theirs").unwrap();
+    assert!(matches!(open(dir), Err(LogError::NotEmpty { .. })));
+    assert!(!dir.join("lock").exists());
+
+    // A file of somebody else with the lock's name is not written over.
+    for other_files in [true, false] {
+        if !other_files {
+            std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        }
+        std::fs::write(dir.join("lock"), "the lock of another program").unwrap();
+        assert!(matches!(open(dir), Err(LogError::NotEmpty { .. })));
+        let kept = std::fs::read_to_string(dir.join("lock")).unwrap();
+        assert_eq!(kept, "the lock of another program");
+    }
+
+    // What a crash of our own first start can leave is taken.
+    for left in [&b""[..], b"0123abcd", &[0; 16]] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("lock"), left).unwrap();
+        assert!(open(tmp.path()).unwrap().is_first_start());
+    }
+}
