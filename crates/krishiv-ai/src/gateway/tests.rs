@@ -217,7 +217,7 @@ async fn the_calls_of_a_query_share_one_exchange_and_another_query_has_its_own()
 }
 
 #[tokio::test]
-async fn a_token_is_asked_for_the_querys_remaining_time() {
+async fn a_token_is_asked_for_the_time_the_query_has_left() {
     let (world, provider) = World::default().provider();
     let now = Instant::now();
     let cx = query("a").with_deadline(now + Duration::from_secs(40));
