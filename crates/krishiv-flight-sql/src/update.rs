@@ -19,7 +19,7 @@ use prost::Message;
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
-use crate::call::{CallSession, tagged, traced};
+use crate::call::{CallSession, traced};
 use crate::cookies::{SessionCookie, session_cookie};
 use crate::server::FlightSqlServer;
 use crate::statement::{
@@ -115,13 +115,7 @@ impl FlightSqlServer {
         let query_start = now_micros();
         let gate = entry.shared().await;
         let session = entry.session();
-        let options = || {
-            tagged(
-                traced(QueryOptions::new().query_start(query_start), metadata),
-                metadata,
-            )
-            .map_err(|e| op_failed(&op, &e))
-        };
+        let options = || traced(QueryOptions::new().query_start(query_start), metadata);
         let class = match session
             .sql_query_with(sql, options()?)
             .await

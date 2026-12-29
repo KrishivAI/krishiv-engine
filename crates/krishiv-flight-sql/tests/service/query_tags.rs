@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `x-krishiv-query-tags` request header: the query tags of the statements a call starts.
+//! The `krishiv-operation-tags` request header: the query tags of the statements a call starts.
 
 use arrow_flight::sql::CommandStatementUpdate;
 
@@ -11,7 +11,7 @@ fn with_tags<T>(message: T, cookie: Option<&str>, tags: &str) -> Request<T> {
     let mut request = authed(message, OPS, cookie);
     request
         .metadata_mut()
-        .insert("x-krishiv-query-tags", tags.parse().expect("header"));
+        .insert("krishiv-operation-tags", tags.parse().expect("header"));
     request
 }
 

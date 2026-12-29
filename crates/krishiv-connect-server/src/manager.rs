@@ -38,7 +38,7 @@
 //! exclusively around the copy (`clone`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,12 @@ impl SessionLimits {
 #[derive(Debug)]
 pub struct SessionEntry {
     session: Session,
+    /// The statement-API statements running in it now ([`StatementUse`]); the idle sweep
+    /// keeps a session that has one.
+    statements: AtomicUsize,
+    /// Set once the statement API answered for this session, so it must be named by its
+    /// server-side id from then on (ADR 0067, NB-E3).
+    statement_answered: AtomicBool,
     caller: Authenticated,
     client_user_id: String,
     /// The session id the client sent: what Spark's own messages name (`SessionHolder.sessionId`).
@@ -249,7 +255,45 @@ impl Drop for ArgumentViews<'_> {
     }
 }
 
+/// One statement-API statement running in a kept session: the idle sweep keeps the session
+/// while it lives, and the idle timeout counts from its end.
+#[derive(Debug)]
+pub(crate) struct StatementUse {
+    manager: Arc<SessionManager>,
+    entry: Arc<SessionEntry>,
+}
+
+impl StatementUse {
+    pub(crate) fn new(manager: Arc<SessionManager>, entry: Arc<SessionEntry>) -> Self {
+        entry.statements.fetch_add(1, Ordering::Relaxed);
+        Self { manager, entry }
+    }
+
+    pub(crate) fn entry(&self) -> &Arc<SessionEntry> {
+        &self.entry
+    }
+}
+
+impl Drop for StatementUse {
+    fn drop(&mut self) {
+        self.entry
+            .last_access
+            .store(self.manager.now_ms(), Ordering::Relaxed);
+        self.entry.statements.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl SessionEntry {
+    /// Whether the statement API already answered for this session.
+    pub(crate) fn statement_answered(&self) -> bool {
+        self.statement_answered.load(Ordering::Relaxed)
+    }
+
+    /// Records that it did.
+    pub(crate) fn set_statement_answered(&self) {
+        self.statement_answered.store(true, Ordering::Relaxed);
+    }
+
     /// The `Catalog.createTable` relations this session ran.
     pub(crate) fn created_tables(
         &self,
@@ -640,6 +684,8 @@ impl SessionManager {
             gate: tokio::sync::RwLock::new(()),
             argument_views: Mutex::default(),
             argument_views_freed: tokio::sync::Notify::new(),
+            statements: AtomicUsize::new(0),
+            statement_answered: AtomicBool::new(false),
         })
     }
 
@@ -998,6 +1044,31 @@ impl SessionManager {
         })
     }
 
+    /// The kept statement-API session the caller saw as `observed`. Looks up only: a session
+    /// that is gone is never made again (ADR 0067, NB-E3).
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` for one that ended; `INVALID_HANDLE.SESSION_CHANGED` for
+    /// another server-side id, or an id this process does not hold for the caller.
+    pub(crate) fn get_kept(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        observed: &str,
+    ) -> Result<Arc<SessionEntry>, KrishivError> {
+        self.get_observed(caller, session_id, Some(observed), Surface::Statement)
+            .map_err(|e| {
+                if e.error_class().name() == "INVALID_HANDLE.SESSION_NOT_FOUND" {
+                    InvalidHandleSessionChanged {
+                        handle: session_id.to_owned(),
+                    }
+                    .into()
+                } else {
+                    e
+                }
+            })
+    }
+
     /// The live session, if there is one, without any check (Spark's
     /// `getIsolatedSessionIfPresent`). Counts as an access.
     #[must_use]
@@ -1044,6 +1115,31 @@ impl SessionManager {
         Some(self.close_released(&key, &entry, false))
     }
 
+    /// [`Self::release`] without reconnect, only while `entry` is still the session of this id:
+    /// compared and removed under one lock, so a session made under the id after the caller
+    /// looked `entry` up is never ended. `false` if it was not.
+    pub(crate) fn release_observed(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) -> bool {
+        let key = Self::key(caller, session_id);
+        {
+            let mut inner = self.lock();
+            let same = inner
+                .live
+                .get(&key)
+                .is_some_and(|live| Arc::ptr_eq(live, entry));
+            if !same || Self::remove_locked(&mut inner, &key).is_none() {
+                return false;
+            }
+            inner.closed.insert(key.clone(), self.limits.tombstones);
+        }
+        self.close_released(&key, entry, false);
+        true
+    }
+
     /// Whether `owner` has the live session `session_id` (P3-T101 §2 H5). Not an
     /// access: unlike [`Self::get_if_present`] it does not stamp the session, so a
     /// caller that polls (Flight SQL's sweep) keeps no session from the idle
@@ -1082,6 +1178,34 @@ impl SessionManager {
             entry
         };
         Some(self.close_released(&key, &entry, true))
+    }
+
+    /// Removes `owner`'s session `session_id` again when its first statement was refused after
+    /// the session was made for it: only while the map still holds `entry`, no other statement or
+    /// operation uses it and no answer named it. No tombstone: no client was told of it.
+    pub(crate) fn release_unused(
+        &self,
+        owner: &SessionOwner,
+        session_id: &str,
+        entry: &Arc<SessionEntry>,
+    ) {
+        let key = Key {
+            owner: owner.clone(),
+            session_id: session_id.to_owned(),
+        };
+        {
+            let mut inner = self.lock();
+            let unused = inner.live.get(&key).is_some_and(|live| {
+                Arc::ptr_eq(live, entry)
+                    && live.statements.load(Ordering::Acquire) == 1
+                    && !live.statement_answered()
+                    && live.operations.is_empty()
+            });
+            if !unused || Self::remove_locked(&mut inner, &key).is_none() {
+                return;
+            }
+        }
+        self.close_released(&key, entry, true);
     }
 
     /// Closes `entry`, which left the map as `key`, and tombstones the operations
@@ -1237,10 +1361,13 @@ impl SessionManager {
                 .live
                 .iter()
                 .filter(|(_, e)| {
-                    e.last_access
-                        .load(Ordering::Relaxed)
-                        .saturating_add(timeout)
-                        <= now
+                    // The statement count first: once it reads zero (`Acquire`, paired with
+                    // `StatementUse::drop`), the access time that statement stored is visible.
+                    e.statements.load(Ordering::Acquire) == 0
+                        && e.last_access
+                            .load(Ordering::Relaxed)
+                            .saturating_add(timeout)
+                            <= now
                         && e.session.running_queries() == 0
                         && e.operations.is_empty()
                 })

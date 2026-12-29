@@ -242,11 +242,11 @@ ignores it, so a client must check for `applied` and discard the answer when it 
 
 ## Query tags
 
-A Flight SQL client can tag its statements with the `x-krishiv-query-tags` call header, a
+A Flight SQL client can tag its statements with the `krishiv-operation-tags` call header, a
 comma-separated list. A tag follows the Spark Connect operation-tag rules; an invalid one is refused
 with `KRISHIV_INVALID_OPERATION_TAG`. Tags show in `system.queries`, resource-group selectors match
-them, and cancel by tag stops the statements that carry one. dbt-krishiv sets this header for every
-statement it runs.
+them, and cancel by tag stops the statements that carry one. A query takes its tags from its `DoGet`,
+so send the header on every call of a statement. dbt-krishiv sets it for every statement it runs.
 
 ## Grants in a library session
 

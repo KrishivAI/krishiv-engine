@@ -63,6 +63,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`EXPLAIN FORMAT JSON`, `EXPLAIN ANALYZE`, `EXPLAIN VERBOSE` (Krishiv extensions)](../concepts/known-differences.md#explain-format-json-explain-analyze-explain-verbose-krishiv-extensions) |
 | [Writers leave a `_krishiv_log` directory](../concepts/known-differences.md#writers-leave-a-_krishiv_log-directory) |
 | [An unset `spark.sql.warehouse.dir` has no value](../concepts/known-differences.md#an-unset-sparksqlwarehousedir-has-no-value) |
+| [Time zone rules newer than Spark's](../concepts/known-differences.md#time-zone-rules-newer-than-sparks) |
 | [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
 | [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
@@ -123,6 +124,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [Row filters and column masks (Krishiv extension)](../concepts/known-differences.md#row-filters-and-column-masks-krishiv-extension) |
+| [`SparkContext` and `SparkConf` are stand-ins](../concepts/known-differences.md#sparkcontext-and-sparkconf-are-stand-ins) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |

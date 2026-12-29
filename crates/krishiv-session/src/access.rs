@@ -53,7 +53,7 @@ pub use statement_context::StatementContext;
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session, SessionMode, sql_context};
 pub(crate) use no_paths::mode_not_allowed;
-use no_paths::{data_only_refusal, no_paths_refusal, no_paths_statement, refusal_provider};
+use no_paths::{data_only_refusal, no_paths_refusal, no_paths_statement};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).

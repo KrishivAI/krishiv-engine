@@ -12,6 +12,7 @@
 //!   principals' with `Admin`, so `admin` in `system.queries.cancel_reason` always means someone
 //!   else acted.
 
+use krishiv_session::log_levels;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,9 +43,10 @@ use super::{
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
     ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
+use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
 
@@ -319,7 +321,7 @@ fn tag_matches(selector: &str, tags: &[(String, String)]) -> bool {
         .any(|(k, v)| krishiv_session::resource_groups::tag_matches(selector, k, v))
 }
 
-fn not_found(class: &str, what: &str, id: &str) -> AdminError {
+pub(super) fn not_found(class: &str, what: &str, id: &str) -> AdminError {
     // The SQLSTATE comes from the registry (default profile): `OPERATION_NOT_FOUND` has none of its
     // own (`HY000`), `SESSION_NOT_FOUND` is `08003` only from Spark 4.3.
     let state = if class.ends_with("SESSION_NOT_FOUND") {
@@ -338,7 +340,7 @@ fn not_found(class: &str, what: &str, id: &str) -> AdminError {
 
 impl SessionAdmin {
     /// A refusal that looks like a missing id, written as the denial it is.
-    fn denied(
+    pub(super) fn denied(
         &self,
         call: &Call,
         privilege: Privilege,
@@ -465,6 +467,17 @@ impl AdminApi for SessionAdmin {
         async move { self.do_get_config(&call, &request) }.boxed()
     }
 
+    fn get_diagnostic_bundle(
+        &self,
+        call: &Call,
+        request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // Reads the history store: off the async workers.
+        async move { blocking(move || me.do_get_diagnostic_bundle(&call, &request)).await }.boxed()
+    }
+
     fn set_config_defaults(
         &self,
         call: &Call,
@@ -472,6 +485,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         let call = call.clone();
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
+    }
+
+    fn set_log_level(
+        &self,
+        call: &Call,
+        request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        let call = call.clone();
+        async move { self.do_set_log_level(&call, &request, log_levels::table()) }.boxed()
     }
 
     fn revoke_credentials(

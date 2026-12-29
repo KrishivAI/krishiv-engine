@@ -431,6 +431,30 @@
         }
       }
     },
+    "GetDiagnosticBundleRequest": {
+      "fields": {
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetDiagnosticBundleResponse": {
+      "fields": {
+        "bundle": {
+          "jsonName": "bundle",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "GetDrainStatusRequest": {
       "fields": {}
     },
@@ -1705,6 +1729,54 @@
         }
       }
     },
+    "SetLogLevelRequest": {
+      "fields": {
+        "duration_seconds": {
+          "jsonName": "durationSeconds",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "uint32"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "session_id": {
+          "jsonName": "sessionId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "tenant": {
+          "jsonName": "tenant",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "SetLogLevelResponse": {
+      "fields": {
+        "duration_seconds": {
+          "jsonName": "durationSeconds",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "uint32"
+        }
+      }
+    },
     "Stream": {
       "fields": {
         "backpressure_ratio": {
@@ -1958,6 +2030,17 @@
       "response": "GetConfigResponse",
       "serverStreaming": false
     },
+    "GetDiagnosticBundle": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/queries/{query_id}/diagnostics"
+      },
+      "privilege": "authenticated",
+      "request": "GetDiagnosticBundleRequest",
+      "response": "GetDiagnosticBundleResponse",
+      "serverStreaming": false
+    },
     "GetDrainStatus": {
       "clientStreaming": false,
       "http": {
@@ -2145,6 +2228,17 @@
       "response": "SetConfigDefaultsResponse",
       "serverStreaming": false
     },
+    "SetLogLevel": {
+      "clientStreaming": false,
+      "http": {
+        "method": "PUT",
+        "path": "/logLevels"
+      },
+      "privilege": "authenticated",
+      "request": "SetLogLevelRequest",
+      "response": "SetLogLevelResponse",
+      "serverStreaming": false
+    },
     "ValidateResourceGroupConfig": {
       "clientStreaming": false,
       "http": {
@@ -2158,5 +2252,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 7
+  "revision": 8
 }

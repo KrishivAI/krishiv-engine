@@ -24,7 +24,7 @@ logger = AdapterLogger("Krishiv")
 # dbt-spark turns it off for every connection, and its macros expect that.
 ANSI_MODE = "spark.sql.ansi.enabled"
 # The gRPC header the server reads a statement's query tags from, comma-separated.
-TAGS_HEADER = "adbc.flight.sql.rpc.call_header.x-krishiv-query-tags"
+TAGS_HEADER = "adbc.flight.sql.rpc.call_header.krishiv-operation-tags"
 
 
 def check_seconds(value: Any, name: str) -> None:
