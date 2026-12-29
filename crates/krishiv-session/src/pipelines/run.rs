@@ -40,8 +40,8 @@ use super::storage::located;
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
-    DatasetName, DeployRequest, FlowSpec, MemberKind, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
+    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberKind, MemberSpec, PipelineGraph,
+    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
 };
 use crate::Session;
 
@@ -250,6 +250,32 @@ fn ended(status: RunStatus) -> RunEnd {
     }
 }
 
+/// The deployment of the run that `request`'s writer started before, and `None` for a new request or one without a writer.
+pub(super) async fn repeated(
+    session: &Session,
+    request: &RunRequest,
+) -> Result<Option<DeployPlan>, KrishivError> {
+    let Some(writer) = &request.writer else {
+        return Ok(None);
+    };
+    lifecycle::writable(session)?;
+    let target = lifecycle::resolve(session, &request.key).await?;
+    writer.check_scope(&target.id, &target.shown)?;
+    session
+        .state
+        .runtime
+        .catalog_store
+        .pipelines(|catalog| {
+            let run = catalog.run_of_request(&target.id, writer)?;
+            Ok(run.map(|run| DeployPlan {
+                pipeline_id: Some(target.id.clone()),
+                version: Some(run.version),
+                members: Vec::new(),
+            }))
+        })
+        .map_err(|why| lifecycle::refusal(why, &target.shown))
+}
+
 async fn execute(
     session: &Session,
     request: RunRequest,
@@ -261,6 +287,24 @@ async fn execute(
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
+    if let Some(writer) = &request.writer {
+        writer.check_scope(&target.id, &target.shown)?;
+        // A repeated request changes nothing, so it is found before the resume below. A run that ended needs no wait
+        // for the pipeline either.
+        let ended = store
+            .pipelines(|catalog| {
+                let run = catalog.run_of_request(&target.id, writer)?;
+                Ok(run
+                    .filter(|run| !run.is_open())
+                    .map(|run| run.run_id.clone()))
+            })
+            .map_err(refused)?;
+        if let Some(run_id) = ended {
+            let run = outcome(session, &target.id, run_id)
+                .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+            return Ok(Ran { run, failed: None });
+        }
+    }
 
     let (deployment, awaited) = store
         .pipelines(|catalog| {
@@ -291,6 +335,9 @@ async fn execute(
         epoch: None,
         members: Vec::new(),
         instance: locks.instance.clone(),
+        writer: request.writer.clone(),
+        flows: Vec::new(),
+        ended_by: None,
     };
     let keep = history_retention(session, &deployment);
     let run_id = store

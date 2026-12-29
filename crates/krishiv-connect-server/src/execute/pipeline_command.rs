@@ -36,7 +36,7 @@ use krishiv_session::pipeline_graph::{
     FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable, GraphTableKind, GraphView, NameScope,
     PipelineGraphBuilder, PipelineStart, RunSelection, SourceLocation, parse_name, register_sql,
 };
-use krishiv_session::pipelines::RunEvent;
+use krishiv_session::pipelines::{RunEvent, RunWriter};
 use prost::Message;
 use tokio::sync::mpsc;
 
@@ -242,7 +242,9 @@ fn start_run(
         builder.scope(),
         &session.parser_options(),
     )?;
-    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?;
+    let writer = RunWriter::of_session(session)?;
+    let start =
+        PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?.written_by(writer);
     if !graph.start() {
         return Err(
             SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph {

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The writer a pipeline run is started for (ADR 0085): a token, the pipeline it is valid for and the id of the start.
+
+use krishiv_common::config::{PIPELINES_REQUEST_ID, STREAM_WRITER_SCOPE, STREAM_WRITER_TOKEN};
+use krishiv_common::error::{
+    KrishivError, KrishivPipelineWriterInvalidIncomplete, KrishivPipelineWriterInvalidScopeMismatch,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::Session;
+
+/// The writer a pipeline run is started for.
+///
+/// A control plane that may start the same pipeline from more than one place gives each start a token; a higher token
+/// takes over from a lower one. The request id makes a start repeatable: the same request gets the same run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RunWriter {
+    /// The writer token, 1 or more.
+    pub token: u64,
+    /// What the token is valid for: the pipeline's id.
+    pub scope: String,
+    /// The id of this start, chosen by the caller.
+    pub request_id: String,
+}
+
+impl RunWriter {
+    /// The writer of these three parts, or `None` when none of them is given.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE` when only some of the parts are given. An empty text and the token
+    /// 0 count as missing.
+    pub fn from_parts(
+        token: Option<u64>,
+        scope: Option<String>,
+        request_id: Option<String>,
+    ) -> Result<Option<Self>, KrishivError> {
+        if token.is_none() && scope.is_none() && request_id.is_none() {
+            return Ok(None);
+        }
+        let token = token.filter(|token| *token > 0);
+        let scope = scope.filter(|scope| !scope.trim().is_empty());
+        let request_id = request_id.filter(|id| !id.trim().is_empty());
+        let missing = [
+            (token.is_none(), STREAM_WRITER_TOKEN.key),
+            (scope.is_none(), STREAM_WRITER_SCOPE.key),
+            (request_id.is_none(), PIPELINES_REQUEST_ID.key),
+        ];
+        match (token, scope, request_id) {
+            (Some(token), Some(scope), Some(request_id)) => Ok(Some(Self {
+                token,
+                scope,
+                request_id,
+            })),
+            _ => Err(KrishivPipelineWriterInvalidIncomplete {
+                missing: missing
+                    .iter()
+                    .filter(|(absent, _)| *absent)
+                    .map(|(_, key)| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+            .into()),
+        }
+    }
+
+    /// The writer that `session`'s settings name, or `None` when they name none.
+    ///
+    /// # Errors
+    /// As [`RunWriter::from_parts`].
+    pub fn of_session(session: &Session) -> Result<Option<Self>, KrishivError> {
+        let conf = session.conf();
+        // The setting takes only whole numbers from 1 on; 0 stands for a value that is not one.
+        let token = conf
+            .get(STREAM_WRITER_TOKEN.key)
+            .map(|token| token.trim().parse().unwrap_or(0));
+        Self::from_parts(
+            token,
+            conf.get(STREAM_WRITER_SCOPE.key),
+            conf.get(PIPELINES_REQUEST_ID.key),
+        )
+    }
+
+    /// Refuses a writer whose scope is not the pipeline `id`, shown to the caller as `shown`.
+    pub(super) fn check_scope(&self, id: &str, shown: &str) -> Result<(), KrishivError> {
+        if self.scope == id {
+            return Ok(());
+        }
+        Err(KrishivPipelineWriterInvalidScopeMismatch {
+            scope: self.scope.clone(),
+            pipeline: shown.to_owned(),
+        }
+        .into())
+    }
+}
+
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+mod tests;

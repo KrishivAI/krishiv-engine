@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Which three parts make a writer, and which session settings name one.
+
+use super::*;
+
+fn parts(
+    token: Option<u64>,
+    scope: Option<&str>,
+    request: Option<&str>,
+) -> Result<Option<RunWriter>, KrishivError> {
+    RunWriter::from_parts(
+        token,
+        scope.map(ToOwned::to_owned),
+        request.map(ToOwned::to_owned),
+    )
+}
+
+#[test]
+fn all_three_parts_or_none() {
+    assert_eq!(parts(None, None, None).unwrap(), None);
+    let writer = parts(Some(2), Some("p"), Some("r")).unwrap().unwrap();
+    assert_eq!(
+        (writer.token, &*writer.scope, &*writer.request_id),
+        (2, "p", "r")
+    );
+}
+
+#[test]
+fn some_of_the_parts_are_refused_and_the_missing_ones_named() {
+    let (token, scope, request) = (
+        STREAM_WRITER_TOKEN.key,
+        STREAM_WRITER_SCOPE.key,
+        PIPELINES_REQUEST_ID.key,
+    );
+    for (given, missing) in [
+        (parts(Some(1), None, None), vec![scope, request]),
+        (parts(None, Some("p"), None), vec![token, request]),
+        (parts(None, None, Some("r")), vec![token, scope]),
+        (parts(None, Some("p"), Some("r")), vec![token]),
+        (parts(Some(0), Some("p"), Some("r")), vec![token]),
+        (parts(Some(1), Some(" "), Some("r")), vec![scope]),
+        (parts(Some(1), Some("p"), Some("")), vec![request]),
+    ] {
+        let error = given.unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE"
+        );
+        let missing: Vec<String> = missing.iter().map(|key| format!("`{key}`")).collect();
+        let list = format!("Missing or empty: {}. Set ", missing.join(", "));
+        assert!(error.to_string().contains(&list), "{list}: {error}");
+    }
+}
+
+#[test]
+fn a_session_names_a_writer_in_its_settings() {
+    let session = Session::new().unwrap();
+    assert_eq!(RunWriter::of_session(&session).unwrap(), None);
+    let conf = session.conf();
+    conf.set(STREAM_WRITER_TOKEN.key, "7").unwrap();
+    assert!(RunWriter::of_session(&session).is_err());
+    conf.set(STREAM_WRITER_SCOPE.key, "p").unwrap();
+    conf.set(PIPELINES_REQUEST_ID.key, "r").unwrap();
+    assert_eq!(
+        RunWriter::of_session(&session).unwrap(),
+        parts(Some(7), Some("p"), Some("r")).unwrap()
+    );
+}
+
+#[test]
+fn the_scope_is_the_pipelines_id() {
+    let writer = parts(Some(1), Some("p"), Some("r")).unwrap().unwrap();
+    writer.check_scope("p", "shown").unwrap();
+    let error = writer.check_scope("q", "shown").unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH"
+    );
+    assert!(error.to_string().contains("shown"), "{error}");
+    assert!(!error.to_string().contains("`q`"), "{error}");
+}

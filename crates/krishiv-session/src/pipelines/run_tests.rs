@@ -15,7 +15,7 @@ use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
+    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, RunWriter, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -989,4 +989,83 @@ async fn an_open_run_records_nothing_of_a_removed_member() {
         .await
         .unwrap();
     assert!(recorder.take().contains(&first("base")));
+}
+
+/// A request for a run of everything by the writer `token` of `scope` in the request `request_id`.
+fn written(key: &PipelineKey, token: u64, scope: &str, request_id: &str) -> RunRequest {
+    let mut request = everything(key);
+    request.writer = Some(RunWriter {
+        token,
+        scope: scope.to_owned(),
+        request_id: request_id.to_owned(),
+    });
+    request
+}
+
+async fn id_of(f: &Fixture, key: &PipelineKey) -> String {
+    let status = f.session.pipelines().status(key).await.unwrap();
+    status.pipeline_id
+}
+
+#[tokio::test]
+async fn a_repeated_request_returns_the_first_run_and_starts_nothing() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let id = id_of(&f, &key).await;
+    let recorder = Arc::new(Recorder::default());
+    let first = start(&f.session, written(&key, 1, &id, "q1"), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take().len(), 1);
+    let repeat = start(&f.session, written(&key, 1, &id, "q1"), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(
+        (repeat.run_id, repeat.status),
+        (first.run_id, RunStatus::Succeeded)
+    );
+    fails_with(
+        start(&f.session, written(&key, 2, &id, "q1"), &recorder).await,
+        "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE",
+    );
+    assert!(recorder.take().is_empty(), "neither refreshed anything");
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+}
+
+#[tokio::test]
+async fn a_repeated_request_waits_for_the_run_in_progress() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let id = id_of(&f, &key).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&f.session, written(&key, 1, &id, "q1"), &recorder);
+    recorder.began().await;
+    let repeat = spawn(&f.session, written(&key, 1, &id, "q1"), &recorder);
+    let locks = &f.session.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while locks.waiters().values().sum::<usize>() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the repeat joins the run");
+    recorder.release(8);
+    let ran = running.await.unwrap().unwrap();
+    assert_eq!(repeat.await.unwrap().unwrap().run_id, ran.run_id);
+    assert_eq!(recorder.take().len(), 1, "the work is done once");
+}
+
+#[tokio::test]
+async fn a_writer_of_another_scope_is_refused_and_leaves_no_run() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    fails_with(
+        start(&f.session, written(&key, 1, "other", "q1"), &recorder).await,
+        "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH",
+    );
+    assert!(recorder.take().is_empty());
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert!(runs.is_empty());
 }

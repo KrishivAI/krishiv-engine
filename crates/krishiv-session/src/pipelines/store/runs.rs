@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
-use super::super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
-use super::super::{DatasetName, RunStatus};
+use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
+use super::super::{DatasetName, RunStatus, RunWriter};
 use super::{PipelineCatalog, PipelineRow, PipelineState};
 
 /// Why the catalog refused to start a run or change a pipeline's state.
@@ -20,6 +20,8 @@ pub(crate) enum LifecycleRefused {
     AwaitingOwner,
     /// These members' client code was set by someone other than the new owner.
     ForeignCode(Vec<DatasetName>),
+    /// The request id already started a run of this pipeline with another writer token.
+    RequestInUse(String),
 }
 
 /// A change of a pipeline's state asked for by a caller.
@@ -56,7 +58,8 @@ impl PipelineRow {
 }
 
 impl PipelineCatalog {
-    /// Adds `run` as queued, or joins it to the run that already waits: a pipeline has at most one queued run. Returns
+    /// Adds `run` as queued, or joins it to the run that already waits: a pipeline has at most one queued run
+    /// per writer. A request id that started a run before gets that run, whatever its state. Returns
     /// the id of the run that will do the work.
     pub(crate) fn queue_run(
         &mut self,
@@ -68,16 +71,22 @@ impl PipelineCatalog {
             .rows
             .get(&run.pipeline_id)
             .ok_or(LifecycleRefused::NotFound)?;
+        if let Some(writer) = &run.writer
+            && let Some(repeated) = self.run_of_request(&run.pipeline_id, writer)?
+        {
+            return Ok(repeated.run_id.clone());
+        }
         row.admits_run()?;
         run.version = row.current_version;
         run.run_as = row.owner.clone();
         run.status = RunStatus::Queued;
         let members = self.member_names(&run.pipeline_id, run.version);
         let runs = self.runs.entry(run.pipeline_id.clone()).or_default();
-        if let Some(waiting) = runs
-            .iter_mut()
-            .find(|other| other.status == RunStatus::Queued && other.instance == run.instance)
-        {
+        if let Some(waiting) = runs.iter_mut().find(|other| {
+            other.status == RunStatus::Queued
+                && other.instance == run.instance
+                && other.writer == run.writer
+        }) {
             waiting.selections = joined(&waiting.selections, &run.selections, &members);
             return Ok(waiting.run_id.clone());
         }
@@ -116,6 +125,7 @@ impl PipelineCatalog {
         if let Err(refused) = admitted {
             run.status = RunStatus::Cancelled;
             run.ended_at = Some(now);
+            run.ended_by = Some(EndedBy::Run);
             return Err(refused);
         }
         run.status = RunStatus::Running;
@@ -166,6 +176,7 @@ impl PipelineCatalog {
         run.error = end.error;
         run.epoch = end.epoch;
         run.ended_at = Some(end.at);
+        run.ended_by = Some(EndedBy::Run);
         self.stopping.remove(run_id);
         if let Some(epoch) = end.epoch {
             self.epochs.insert(pipeline_id.to_owned(), epoch);
@@ -196,6 +207,7 @@ impl PipelineCatalog {
             run.error = Some(error(run));
             run.status = RunStatus::Failed;
             run.ended_at = Some(now);
+            run.ended_by = Some(EndedBy::Abandoned);
             self.stopping.remove(&run.run_id);
             abandoned += 1;
         }
@@ -228,6 +240,7 @@ impl PipelineCatalog {
                         RunStatus::Queued => {
                             run.status = RunStatus::Cancelled;
                             run.ended_at = Some(now);
+                            run.ended_by = Some(EndedBy::Run);
                         }
                         RunStatus::Running => {
                             self.stopping.insert(run.run_id.clone());
@@ -265,6 +278,26 @@ impl PipelineCatalog {
             .get(pipeline_id)?
             .iter()
             .find(|run| run.run_id == run_id)
+    }
+
+    /// The run that `writer`'s request started before. The same request with another token is refused.
+    pub(crate) fn run_of_request(
+        &self,
+        pipeline_id: &str,
+        writer: &RunWriter,
+    ) -> Result<Option<&RunRecord>, LifecycleRefused> {
+        let found = self.runs.get(pipeline_id).and_then(|runs| {
+            runs.iter().find_map(|run| {
+                let by = run.writer.as_ref()?;
+                (by.request_id == writer.request_id).then_some((run, by.token))
+            })
+        });
+        match found {
+            Some((_, token)) if token != writer.token => {
+                Err(LifecycleRefused::RequestInUse(writer.request_id.clone()))
+            }
+            found => Ok(found.map(|(run, _)| run)),
+        }
     }
 
     /// The versions open runs still read: a deploy keeps them.

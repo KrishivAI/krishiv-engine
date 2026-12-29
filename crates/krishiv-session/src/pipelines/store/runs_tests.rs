@@ -237,6 +237,10 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
         (left.status, left.ended_at, &left.error),
         (RunStatus::Failed, Some(8), &Some(abandoned()))
     );
+    assert_eq!(left.ended_by, Some(EndedBy::Abandoned));
+    let ended_by = |id| catalog.run("p", id).unwrap().ended_by;
+    assert_eq!(ended_by("ended"), Some(EndedBy::Run));
+    assert_eq!(ended_by("live"), None);
     assert_eq!(status(&catalog, "ended"), RunStatus::Succeeded);
     assert_eq!(status(&catalog, "live"), RunStatus::Running);
 }
@@ -361,4 +365,49 @@ fn an_unknown_pipeline_is_not_found() {
         change(&mut catalog, &ann(), StateChange::Pause),
         Err(LifecycleRefused::NotFound)
     );
+}
+
+/// A request for a run of `p` by the writer `token` in the request `request_id`.
+fn written(id: &str, token: u64, request_id: &str) -> RunRecord {
+    RunRecord {
+        writer: Some(RunWriter {
+            token,
+            scope: "p".to_owned(),
+            request_id: request_id.to_owned(),
+        }),
+        ..request(id, &[])
+    }
+}
+
+#[test]
+fn a_repeated_request_gets_its_run_in_every_state() {
+    let mut catalog = deployed();
+    let queue = |catalog: &mut PipelineCatalog, run| catalog.queue_run(run, 100, |_| false);
+    assert_eq!(queue(&mut catalog, written("r1", 1, "q1")).unwrap(), "r1");
+    assert_eq!(queue(&mut catalog, written("r2", 1, "q1")).unwrap(), "r1");
+    catalog.start_run("p", "r1", 5).unwrap().unwrap();
+    assert_eq!(queue(&mut catalog, written("r3", 1, "q1")).unwrap(), "r1");
+    catalog.finish_run("p", "r1", end(RunStatus::Succeeded));
+    assert_eq!(queue(&mut catalog, written("r4", 1, "q1")).unwrap(), "r1");
+    assert_eq!(status(&catalog, "r1"), RunStatus::Succeeded);
+    assert_eq!(catalog.runs["p"].len(), 1, "a repeat records nothing");
+
+    // Another token is another start, whatever became of the first one.
+    let refused = queue(&mut catalog, written("r5", 2, "q1")).unwrap_err();
+    assert!(
+        matches!(&refused, LifecycleRefused::RequestInUse(id) if id == "q1"),
+        "{refused:?}"
+    );
+    assert_eq!(catalog.runs["p"].len(), 1);
+}
+
+#[test]
+fn runs_of_different_writers_do_not_join() {
+    let mut catalog = deployed();
+    let mut queue = |run| catalog.queue_run(run, 100, |_| true).unwrap();
+    assert_eq!(queue(written("r1", 1, "q1")), "r1");
+    assert_eq!(queue(written("r2", 1, "q2")), "r2");
+    assert_eq!(queue(written("r3", 2, "q3")), "r3");
+    assert_eq!(queue(request("r4", &[])), "r4");
+    assert_eq!(queue(request("r5", &[])), "r4", "neither names a writer");
 }

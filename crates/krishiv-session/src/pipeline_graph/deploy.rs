@@ -19,7 +19,7 @@ use crate::Session;
 use crate::pipelines::{
     self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
     MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest,
-    RunStatus, RunTrigger, Surface,
+    RunStatus, RunTrigger, RunWriter, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -126,6 +126,18 @@ impl PipelineStart {
         self
     }
 
+    /// The writer the run is started for. A dry run has no run and keeps none.
+    ///
+    /// With a writer the pipeline must exist, since the writer's scope is its id, and a request that
+    /// started a run before deploys nothing: it gets that run.
+    #[must_use]
+    pub fn written_by(mut self, writer: Option<RunWriter>) -> Self {
+        if let Some(run) = &mut self.run {
+            run.writer = writer;
+        }
+        self
+    }
+
     /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run has no run
     /// and reports nothing.
     ///
@@ -154,7 +166,14 @@ impl PipelineStart {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(DeployPlan, Option<PipelineRun>, Option<KrishivError>), KrishivError> {
         let pipelines = session.pipelines();
-        let plan = pipelines.deploy(self.deploy).await?;
+        let repeated = match &self.run {
+            Some(run) => pipelines.repeated(run).await?,
+            None => None,
+        };
+        let plan = match repeated {
+            Some(plan) => plan,
+            None => pipelines.deploy(self.deploy).await?,
+        };
         let Some(run) = self.run else {
             return Ok((plan, None, None));
         };
@@ -442,6 +461,37 @@ mod tests {
             assert_eq!(error.error_class().name(), "PIPELINE_RUN_FAILED");
             assert!(error.to_string().contains("r1"), "{error}");
         }
+    }
+
+    const MV: &str = "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a;";
+
+    fn writer(scope: &str) -> Option<RunWriter> {
+        RunWriter::from_parts(Some(1), Some(scope.to_owned()), Some("q1".to_owned())).unwrap()
+    }
+
+    #[test]
+    fn a_writer_is_the_runs_and_a_dry_run_has_none() {
+        let started = |dry| {
+            let start = start(MV, RunSelection::Refresh, dry).unwrap();
+            start.written_by(writer("p")).run.map(|run| run.writer)
+        };
+        assert_eq!(started(false), Some(writer("p")));
+        assert_eq!(started(true), None);
+    }
+
+    #[tokio::test]
+    async fn a_writer_does_not_deploy_a_new_pipeline() {
+        let session = crate::Session::new().unwrap();
+        let start = start(MV, RunSelection::Refresh, false)
+            .unwrap()
+            .written_by(writer("p"));
+        let error = start.start(&session, &mut |_| {}).await.unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_PIPELINE_NOT_FOUND",
+            "{error}"
+        );
+        assert!(session.pipelines().list().await.unwrap().is_empty());
     }
 
     #[test]
