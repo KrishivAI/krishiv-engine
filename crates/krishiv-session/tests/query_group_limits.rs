@@ -513,10 +513,81 @@ fn a_session_cannot_raise_its_groups_core_limit_but_can_lower_it() {
     s.conf().set("krishiv.query.maxCores", "2").unwrap();
     assert_eq!(drivers(&s, query), 2);
     for bad in ["-1", "two", "1.5"] {
+        let e = s.conf().set("krishiv.query.maxCores", bad).expect_err(bad);
+        assert_eq!(class(&e), "KRISHIV_INVALID_CONFIG_VALUE", "{bad}: {e}");
+    }
+}
+
+/// Runs `sql` to its end on a thread of its own and hands over how it ended: a query that hangs
+/// fails the test instead of the test run.
+fn ended_in_time(
+    s: &Session,
+    sql: &str,
+    while_running: impl FnOnce(&Session),
+) -> Option<KrishivError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (on, text) = (s.clone(), sql.to_owned());
+    std::thread::spawn(move || tx.send(ended_by(&on, &text)));
+    while_running(s);
+    rx.recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// A query under a core limit that fails or is cancelled while its drivers hold and wait for its
+/// cores ends, and leaves the engine's threads to the queries after it.
+#[test]
+fn a_query_under_a_core_limit_that_fails_or_is_cancelled_gives_its_cores_back() {
+    let after = "SELECT id % 7 AS k, sum(id) FROM range(0, 4000000, 1, 16) GROUP BY id % 7";
+    // The rows come from a join under an aggregate, so several pipelines have run or wait.
+    let fails = "SELECT a.id % 5, sum(CASE WHEN a.id = 299999 THEN CAST(raise_error('boom') AS BIGINT) \
+                 ELSE b.id END) FROM range(0, 300000, 1, 8) a JOIN range(0, 300000, 1, 8) b \
+                 ON a.id = b.id GROUP BY a.id % 5";
+    let long = "SELECT id % 7, count(*) FROM range(0, 40000000000, 1, 16) GROUP BY id % 7";
+    for cores in ["1", "2"] {
+        let s = session(&format!("cores-end-{cores}"), &groups(r#""priority": 50"#));
+        let limited = s.new_session();
+        limited.conf().set("krishiv.query.maxCores", cores).unwrap();
+
+        let e = ended_in_time(&limited, fails, |_| ()).expect("one row raises");
+        assert_eq!(class(&e), "USER_RAISED_EXCEPTION", "{cores} cores: {e}");
         assert!(
-            s.conf().set("krishiv.query.maxCores", bad).is_err(),
-            "{bad}"
+            settled(&s, fails)[0].starts_with("failed|"),
+            "{cores} cores"
         );
+
+        let e = ended_in_time(&limited, long, |s| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while s.interrupt_all().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "never started");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        })
+        .expect("cancelled");
+        assert_eq!(class(&e), "OPERATION_CANCELED", "{cores} cores: {e}");
+
+        limited
+            .conf()
+            .set("krishiv.query.maxExecutionTime", "1s")
+            .unwrap();
+        let e = ended_in_time(&limited, long, |_| ()).expect("past the time limit");
+        assert_eq!(class(&e), "KRISHIV_QUERY_TIMEOUT", "{cores} cores: {e}");
+        assert!(
+            settled(&s, long)
+                .iter()
+                .all(|r| r.starts_with("cancelled|")),
+            "{cores} cores"
+        );
+
+        limited
+            .conf()
+            .unset("krishiv.query.maxExecutionTime")
+            .unwrap();
+
+        // Both sessions share the threads: each query gets what it may use, and ends.
+        assert!(ended_in_time(&limited, after, |_| ()).is_none());
+        assert_eq!(drivers(&limited, after), cores.parse::<u64>().unwrap());
+        assert!(ended_in_time(&s, after, |_| ()).is_none());
+        assert_eq!(drivers(&s, after), 4);
     }
 }
 
