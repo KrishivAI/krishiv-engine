@@ -24,6 +24,7 @@ use crate::Session;
 use store::runs::StateChange;
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use run::RefreshKind;
 
 mod analysis;
 mod assemble;
@@ -529,6 +530,10 @@ pub struct RunEvent {
     pub member: Option<DatasetName>,
     /// The text shown to the user.
     pub message: String,
+    /// How the member is refreshed, on the events of its refresh.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, as on [`MemberRun::refresh_reasons`].
+    pub refresh_reasons: Vec<String>,
 }
 
 /// A finished run.

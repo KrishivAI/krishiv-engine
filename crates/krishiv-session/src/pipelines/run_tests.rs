@@ -161,6 +161,45 @@ fn fails_with<T: std::fmt::Debug>(result: Result<T, KrishivError>, class: &str) 
 }
 
 #[tokio::test]
+async fn a_run_records_why_each_member_was_refreshed_and_how() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+
+    let mut request = everything(&key);
+    request.full_refresh_all = true;
+    let mut events: Vec<RunEvent> = Vec::new();
+    let refresher: Arc<dyn Refresher> = Arc::<Recorder>::clone(&recorder);
+    run_with(
+        &f.session,
+        request,
+        &mut |event| events.push(event),
+        refresher,
+    )
+    .await
+    .unwrap();
+    let why = vec!["full_refresh_requested".to_owned()];
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event.refresh_kind, Some(RefreshKind::Full));
+        assert_eq!(event.refresh_reasons, why);
+    }
+    assert!(
+        events[0].message.ends_with(" (full_refresh_requested)"),
+        "{}",
+        events[0].message
+    );
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs[0].members[0].refresh_kind, RefreshKind::Full);
+    assert_eq!(runs[0].members[0].refresh_reasons, why);
+    assert_eq!(runs[1].members[0].refresh_kind, RefreshKind::Initial);
+    assert!(runs[1].members[0].refresh_reasons.is_empty());
+}
+
+#[tokio::test]
 async fn a_run_refreshes_members_in_dependency_order_and_the_next_one_continues() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, chain()).await;

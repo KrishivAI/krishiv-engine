@@ -12771,6 +12771,8 @@ Progress of a run.
 pub struct RunEvent {
     pub member: Option<DatasetName>,
     pub message: String,
+    pub refresh_kind: Option<RefreshKind>,
+    pub refresh_reasons: Vec<String>,
 }
 ```
 
@@ -12780,6 +12782,8 @@ pub struct RunEvent {
 |------|------|---------------|
 | `member` | `Option<DatasetName>` | The member it is about, `None` for the run as a whole. |
 | `message` | `String` | The text shown to the user. |
+| `refresh_kind` | `Option<RefreshKind>` | How the member is refreshed, on the events of its refresh. |
+| `refresh_reasons` | `Vec<String>` | Why, as on [`MemberRun::refresh_reasons`]. |
 
 ##### Implementations
 
@@ -13134,6 +13138,12 @@ pub use lifecycle::PipelineStatus;
 
 ```rust
 pub use lifecycle::RunRecord;
+```
+
+#### Re-export `RefreshKind`
+
+```rust
+pub use run::RefreshKind;
 ```
 
 ## Module `resource_groups`

@@ -549,6 +549,8 @@ fn run_dict<'py>(py: Python<'py>, run: &RunRecord) -> PyResult<Bound<'py, PyDict
         row.set_item("status", member.status.as_str())?;
         row.set_item("refresh_id", member.refresh_id.as_deref())?;
         row.set_item("error_class", member.error_class.as_deref())?;
+        row.set_item("refresh_kind", member.refresh_kind.as_str())?;
+        row.set_item("refresh_reasons", &member.refresh_reasons)?;
         row.set_item("downstream", member.downstream)?;
         members.append(row)?;
     }
