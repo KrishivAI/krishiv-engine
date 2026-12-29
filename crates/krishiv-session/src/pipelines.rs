@@ -19,9 +19,14 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::Session;
+use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
+
+pub(crate) use diff::quoted;
+pub(crate) use lifecycle::{VisiblePipeline, visible_pipelines};
+pub(crate) use record::OwnerIdentity;
+pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
@@ -43,6 +48,7 @@ mod storage;
 pub(crate) use analysis::{case_sensitivity, folded};
 pub(crate) use storage::managed_root;
 pub(crate) mod store;
+mod system_tests;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
@@ -66,6 +72,7 @@ pub enum PipelineKey {
 }
 
 impl fmt::Debug for PipelineKey {
+    // A storage URI may hold a credential, so only its scheme and length are printed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Storage(uri) => {
@@ -571,6 +578,23 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `ALTER PIPELINE name OWNER TO owner`.
+    pub(crate) async fn exec_alter_pipeline(
+        &self,
+        a: &krishiv_sql::ast::AlterPipeline,
+    ) -> Result<DataFrame, KrishivError> {
+        let kind = if a.service {
+            PrincipalKind::Service
+        } else {
+            PrincipalKind::User
+        };
+        let key = PipelineKey::Name(a.name.clone());
+        self.pipelines().transfer(&key, kind, &a.owner).await?;
+        self.empty_frame().await
+    }
+}
+
 impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
@@ -633,6 +657,20 @@ impl Pipelines<'_> {
     /// `KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER` while a member runs code the new owner did not deploy.
     pub async fn resume(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         lifecycle::change(self.session, key, StateChange::Resume).await
+    }
+
+    /// Gives the pipeline to another owner: it stops, and no run starts until the new owner
+    /// resumes it. The new owner keeps the tenant of the old one.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `INSUFFICIENT_PERMISSIONS` without `MANAGE` on the cluster.
+    pub async fn transfer(
+        &self,
+        key: &PipelineKey,
+        kind: PrincipalKind,
+        owner: &str,
+    ) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::transfer(self.session, key, kind, owner).await
     }
 
     /// The state of one pipeline.
