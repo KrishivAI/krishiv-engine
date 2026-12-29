@@ -3,13 +3,14 @@ name = "krishiv-ext-guest"
 description = "Write Krishiv user-defined functions in Rust and compile them to WebAssembly"
 readme = "README.md"
 keywords.workspace = true
+categories.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not on a registry until the guest interface is frozen (ADR 0023).
-publish = false
+# The guest interface is experimental in 0.4 (ADR 0022 update).
+publish = true
 
 [lints]
 workspace = true

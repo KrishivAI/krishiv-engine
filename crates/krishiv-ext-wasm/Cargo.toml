@@ -1,14 +1,15 @@
 [package]
 name = "krishiv-ext-wasm"
 description = "Krishiv's sandboxed WebAssembly host for user-defined functions"
+readme = "README.md"
 keywords.workspace = true
+categories.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not on a registry until the owner approves wasmtime and its size (ADR 0022, 0023, 0066).
-publish = false
+publish = true
 
 [lints]
 workspace = true
