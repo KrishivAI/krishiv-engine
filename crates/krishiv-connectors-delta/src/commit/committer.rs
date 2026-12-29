@@ -11,10 +11,16 @@
 //! The injected actions were checked by [`super::actions::prepare`] before the attempt. They are
 //! parsed into action batches with the engine's JSON handler against the kernel's own log
 //! schemas, so the file holds exactly what a reader expects.
+//!
+//! The kernel writes neither the `tags` nor the `clusteringProvider` of an `add`, so the committer
+//! puts those of liquid clustering on the kernel's own `add` batches ([`Injected::cubes`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, StringArray};
+use arrow_array::builder::{MapBuilder, StringBuilder};
+use arrow_array::cast::AsArray;
+use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, StringArray, StructArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use delta_kernel::actions::{LOG_METADATA_SCHEMA, LOG_PROTOCOL_SCHEMA, get_commit_schema};
 use delta_kernel::committer::{CommitMetadata, CommitResponse, Committer, PublishMetadata};
@@ -26,17 +32,26 @@ use serde_json::Value;
 
 use super::actions::Injected;
 use crate::engine::KrishivEngineData;
+use crate::engine::eval::arrow_err;
+use crate::optimize::files::{CUBE_COLUMNS_TAG, CUBE_ID_TAG, LIQUID};
+use crate::optimize::plan::Cube;
 
 /// A kernel committer that adds [`Injected`] actions to the commit file (see the module).
 #[derive(Debug, Clone)]
 pub(crate) struct KrishivCommitter {
     injected: Injected,
+    /// The commit only rearranges files (`OPTIMIZE`, `REORG`).
+    rearranges: bool,
 }
 
 impl KrishivCommitter {
-    /// A committer writing `injected` beside the kernel's actions.
-    pub(crate) fn new(injected: Injected) -> Self {
-        Self { injected }
+    /// A committer writing `injected` beside the kernel's actions; with `rearranges` the
+    /// commitInfo says that the commit is no blind append.
+    pub(crate) fn new(injected: Injected, rearranges: bool) -> Self {
+        Self {
+            injected,
+            rearranges,
+        }
     }
 }
 
@@ -77,6 +92,159 @@ fn parse(
     Ok(FilteredEngineData::with_all_rows_selected(parsed))
 }
 
+/// `data` with the cubes of its added files as their `tags` and `clusteringProvider`; anything
+/// but a batch of `add` actions is returned as it is.
+fn with_cubes(
+    data: FilteredEngineData,
+    cubes: &HashMap<String, Cube>,
+) -> KernelResult<FilteredEngineData> {
+    if action_name(&data)? != "add" {
+        return Ok(data);
+    }
+    let broken = |what: &str| KernelError::internal_error(format!("the kernel's add batch {what}"));
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let adds = batch
+        .column(0)
+        .as_struct_opt()
+        .ok_or_else(|| broken("is not a struct"))?;
+    let paths = adds
+        .column_by_name("path")
+        .and_then(|c| c.as_string_opt::<i32>())
+        .ok_or_else(|| broken("has no path"))?;
+    if adds.column_by_name("tags").is_some() || adds.column_by_name("clusteringProvider").is_some()
+    {
+        return Err(broken("already has tags or a clusteringProvider"));
+    }
+    let mut tags = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
+    let mut providers = StringBuilder::new();
+    for path in paths {
+        let cube = path.and_then(|p| cubes.get(p));
+        if let Some(cube) = cube {
+            let columns = serde_json::to_string(&cube.columns)
+                .map_err(|e| KernelError::generic(format!("a cube's columns: {e}")))?;
+            tags.keys().append_value(CUBE_ID_TAG);
+            tags.values().append_value(&cube.id);
+            tags.keys().append_value(CUBE_COLUMNS_TAG);
+            tags.values().append_value(columns);
+        }
+        tags.append(cube.is_some()).map_err(arrow_err)?;
+        providers.append_option(cube.map(|_| LIQUID));
+    }
+    let (mut fields, mut columns, nulls) = (
+        adds.fields().iter().cloned().collect::<Vec<_>>(),
+        adds.columns().to_vec(),
+        adds.nulls().cloned(),
+    );
+    let added: [(&str, ArrayRef); 2] = [
+        ("tags", Arc::new(tags.finish())),
+        ("clusteringProvider", Arc::new(providers.finish())),
+    ];
+    for (name, column) in added {
+        fields.push(Arc::new(Field::new(name, column.data_type().clone(), true)));
+        columns.push(column);
+    }
+    let adds = StructArray::try_new(fields.into(), columns, nulls).map_err(arrow_err)?;
+    let schema = Schema::new(vec![Field::new("add", adds.data_type().clone(), true)]);
+    let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(adds)]).map_err(arrow_err)?;
+    FilteredEngineData::try_new(
+        Box::new(KrishivEngineData::new(batch)),
+        data.selection_vector().to_vec(),
+    )
+}
+
+/// The operation parameters Delta writes as JSON booleans: the kernel's are strings only.
+const FLAG_PARAMETERS: [&str; 3] = ["auto", "isFull", "applyPurge"];
+
+/// The `commitInfo` batch with `operationParameters` as a struct whose [`FLAG_PARAMETERS`] are
+/// booleans, so the log holds `"auto":false` as delta-spark's does; a commit without such a
+/// parameter is returned as it is.
+fn with_flags(data: FilteredEngineData) -> KernelResult<FilteredEngineData> {
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let Some(info) = batch.column(0).as_struct_opt() else {
+        return Ok(data);
+    };
+    let Some((at, parameters)) = info
+        .fields()
+        .iter()
+        .position(|f| f.name() == "operationParameters")
+        .and_then(|at| Some((at, info.column(at).as_map_opt()?)))
+    else {
+        return Ok(data);
+    };
+    if parameters.len() != 1 || parameters.is_null(0) {
+        return Ok(data);
+    }
+    let entries = parameters.value(0);
+    let (Some(keys), Some(values)) = (
+        entries.column(0).as_string_opt::<i32>(),
+        entries.column(1).as_string_opt::<i32>(),
+    ) else {
+        return Ok(data);
+    };
+    if !keys.iter().flatten().any(|k| FLAG_PARAMETERS.contains(&k)) {
+        return Ok(data);
+    }
+    let mut typed_fields = Vec::with_capacity(keys.len());
+    let mut typed: Vec<ArrayRef> = Vec::with_capacity(keys.len());
+    for (key, value) in keys.iter().zip(values) {
+        let key = key.ok_or_else(|| KernelError::internal_error("a parameter without a name"))?;
+        let flag = value
+            .filter(|_| FLAG_PARAMETERS.contains(&key))
+            .and_then(|v| v.parse::<bool>().ok());
+        let column: ArrayRef = match flag {
+            Some(flag) => Arc::new(BooleanArray::from(vec![flag])),
+            None => Arc::new(StringArray::from(vec![value])),
+        };
+        typed_fields.push(Field::new(key, column.data_type().clone(), true));
+        typed.push(column);
+    }
+    let typed = StructArray::try_new(typed_fields.into(), typed, None).map_err(arrow_err)?;
+    with_info_column(&data, info, at, Arc::new(typed))
+}
+
+/// The `commitInfo` batch with `isBlindAppend: false`, as delta-spark writes it for a commit
+/// that rearranges files; the kernel leaves it null for every commit that is not a blind append.
+fn not_blind(data: &FilteredEngineData) -> KernelResult<FilteredEngineData> {
+    let broken = || KernelError::internal_error("a commitInfo action without isBlindAppend");
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let info = batch.column(0).as_struct_opt().ok_or_else(broken)?;
+    let at = info
+        .fields()
+        .iter()
+        .position(|f| f.name() == "isBlindAppend")
+        .ok_or_else(broken)?;
+    let column = Arc::new(BooleanArray::from(vec![false; info.len()]));
+    with_info_column(data, info, at, column)
+}
+
+/// The `commitInfo` batch `data`, whose action is `info`, with the field at `at` replaced by
+/// `column`.
+fn with_info_column(
+    data: &FilteredEngineData,
+    info: &StructArray,
+    at: usize,
+    column: ArrayRef,
+) -> KernelResult<FilteredEngineData> {
+    let mut fields = info.fields().iter().cloned().collect::<Vec<_>>();
+    let mut columns = info.columns().to_vec();
+    if let (Some(field), Some(old)) = (fields.get_mut(at), columns.get_mut(at)) {
+        *field = Arc::new(Field::new(field.name(), column.data_type().clone(), true));
+        *old = column;
+    }
+    let info =
+        StructArray::try_new(fields.into(), columns, info.nulls().cloned()).map_err(arrow_err)?;
+    let schema = Schema::new(vec![Field::new(
+        "commitInfo",
+        info.data_type().clone(),
+        true,
+    )]);
+    let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(info)]).map_err(arrow_err)?;
+    FilteredEngineData::try_new(
+        Box::new(KrishivEngineData::new(batch)),
+        data.selection_vector().to_vec(),
+    )
+}
+
 impl Committer for KrishivCommitter {
     fn commit(
         &self,
@@ -94,8 +262,13 @@ impl Committer for KrishivCommitter {
                 "the kernel's first commit batch is not commitInfo: Krishiv's actions are not injected",
             ));
         }
+        let first = if self.rearranges {
+            not_blind(&first)?
+        } else {
+            first
+        };
         let injected = &self.injected;
-        let mut head = vec![first];
+        let mut head = vec![with_flags(first)?];
         if let Some(p) = &injected.protocol {
             head.push(parse(engine, &[p], LOG_PROTOCOL_SCHEMA.clone())?);
         }
@@ -114,7 +287,13 @@ impl Committer for KrishivCommitter {
         let all = head
             .into_iter()
             .map(Ok)
-            .chain(actions)
+            .chain(actions.map(|data| {
+                let data = data?;
+                if injected.cubes.is_empty() {
+                    return Ok(data);
+                }
+                with_cubes(data, &injected.cubes)
+            }))
             .chain(tail.into_iter().map(Ok));
         let path = commit_metadata.published_commit_path()?;
         match engine
