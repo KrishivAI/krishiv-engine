@@ -22,6 +22,8 @@ pub mod error;
 mod fixture_tests;
 #[cfg(test)]
 pub(crate) use crate::http_test_server as test_server;
+#[cfg(feature = "session")]
+pub(crate) mod signer;
 #[cfg(test)]
 mod tests;
 pub(crate) use crate::http::transport;
@@ -39,6 +41,8 @@ pub(crate) mod vended;
 #[doc(hidden)]
 pub mod fuzz_entry;
 
+#[cfg(feature = "session")]
+pub(crate) use client::Ddl;
 pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots};
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};

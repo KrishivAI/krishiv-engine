@@ -134,6 +134,7 @@ fn tracing_fixture() -> &'static (OtlpTracing, Requests) {
         let mut config = OtlpConfig::new(&url);
         config.service_name = "krishiv-test".into();
         config.headers.push(("x-api-key".into(), "k".into()));
+        config.query_text = true;
         let tracing = OtlpTracing::new(&config).expect("exporter");
         let subscriber = tracing_subscriber::registry().with(tracing.layer());
         // Actions run on the session's executor threads, so the subscriber is global.
@@ -208,6 +209,59 @@ fn query_spans_reach_the_collector_with_the_database_attributes() {
         sent.iter()
             .any(|(_, h, _)| h.iter().any(|(k, v)| k == "x-api-key" && v == "k"))
     );
+}
+
+/// By default no statement text leaves the process: not the attribute, not another target's
+/// event, not the error's message.
+#[test]
+fn the_default_config_sends_no_statement_text() {
+    let (url, seen) = collector();
+    let tracing = OtlpTracing::new(&OtlpConfig::new(&url)).expect("exporter");
+    let subscriber = tracing_subscriber::registry().with(tracing.layer());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!(
+            "private.span",
+            db.query.text = "SELECT text_marker",
+            db.query.summary = "SELECT",
+            otel.status_code = "ERROR",
+            otel.status_description = "failed on status_marker",
+        );
+        span.in_scope(|| tracing::warn!("warning about event_marker"));
+    });
+    tracing.flush().expect("flush");
+    let (body, request) = wait_for(&seen, |path, body| {
+        (path == "/v1/traces")
+            .then(|| ExportTraceServiceRequest::decode(body).ok())
+            .flatten()
+            .map(|request| (body.to_vec(), request))
+    });
+    let span = request
+        .resource_spans
+        .iter()
+        .flat_map(|r| &r.scope_spans)
+        .flat_map(|s| &s.spans)
+        .find(|s| s.name == "private.span")
+        .expect("the span");
+    let value = |key: &str| {
+        span.attributes
+            .iter()
+            .find(|a| a.key == key)
+            .and_then(|a| a.value.as_ref()?.value.clone())
+    };
+    assert!(matches!(value("db.query.summary"), Some(Value::StringValue(v)) if v == "SELECT"));
+    assert!(value("db.query.text").is_none());
+    let status = span.status.as_ref().expect("an error status");
+    assert_eq!(
+        status.code,
+        opentelemetry_proto::tonic::trace::v1::status::StatusCode::Error as i32
+    );
+    assert_eq!(status.message, "");
+    assert!(span.events.is_empty(), "the warning event was kept");
+    // Nor anywhere else in the request.
+    let body = String::from_utf8_lossy(&body);
+    for gone in ["text_marker", "status_marker", "event_marker"] {
+        assert!(!body.contains(gone), "{gone} left the process");
+    }
 }
 
 /// T068 acceptance: two requests of one session, each with its own `traceparent`, produce

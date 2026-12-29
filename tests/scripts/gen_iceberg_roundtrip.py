@@ -8,7 +8,8 @@ Spark starts each table and has the last word; Krishiv works in between:
    promoted from ``int`` to ``bigint``, one renamed, unpartitioned to ``identity(x)``). It records what Spark reads
    (``SPARK-CREATE.json``).
 2. Krishiv (``roundtrip_tests::krishiv_meets_spark_tables``) reads each table, appends, runs a copy-on-write
-   ``DELETE`` and ``UPDATE`` that touch Spark's files and its own, and records its reads and snapshots
+   ``DELETE`` and ``UPDATE`` that touch Spark's files and its own (and a copy-on-write ``MERGE`` on the
+   evolved table), and records its reads and snapshots
    (``KRISHIV-RT.json``); its last metadata becomes the Hadoop catalog's next ``v<N>.metadata.json``.
 3. ``readback``: Spark reads Krishiv's result and its snapshots, time travels to each Krishiv snapshot, then runs
    merge-on-read ``DELETE``, ``UPDATE`` and ``MERGE`` on top (position deletes or DVs against Krishiv's data files)

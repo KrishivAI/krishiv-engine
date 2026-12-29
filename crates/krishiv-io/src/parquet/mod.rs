@@ -671,4 +671,6 @@ mod store_reads_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod unknown_columns_tests;
+#[cfg(test)]
 mod width_tests;

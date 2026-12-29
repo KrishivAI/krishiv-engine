@@ -17,7 +17,7 @@ use krishiv_exec::planner::{
     TableProviderResolver, operator_total,
 };
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::AnalyzedPlan;
+use krishiv_plan::analyzer::{AnalyzedPlan, SparkProfile};
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
@@ -41,8 +41,8 @@ impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
     }
 }
 
-/// Spark's text for a query that does not plan under the simple and
-/// formatted modes (its message is not part of it).
+/// The line Spark 4 prints above the reason a query does not plan under the
+/// simple and formatted modes.
 const PLANNING_ERROR: &str = "Error occurred during query planning: ";
 
 /// The stages of a query that planned.
@@ -134,7 +134,7 @@ impl Session {
         // Spark's planning failure is one row per line of its text (`ExplainCommand`), as the
         // metric-view refusals give it (`failed`).
         if let Some(rest) = text.strip_prefix(PLANNING_ERROR)
-            && rest.starts_with("\n[INTERNAL_ERROR]")
+            && rest.starts_with('\n')
         {
             let rows = std::iter::once(PLANNING_ERROR)
                 .chain(rest.lines().skip(1))
@@ -547,7 +547,13 @@ impl DataFrame {
         let analysis = match self.analysis().await {
             Ok(a) => a,
             Err(e) if lenient && !self.session.refused_user_code(&e) => {
-                return Ok(failed(mode, &parsed, None, &e));
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -559,7 +565,15 @@ impl DataFrame {
             .await
         {
             Ok(()) => {}
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         }
         // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
@@ -567,7 +581,15 @@ impl DataFrame {
         self.session.register_pending_caches().await;
         let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    Some(&analysis),
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         let shown = substituted.as_ref().unwrap_or(&analysis.analyzed);
@@ -586,7 +608,15 @@ impl DataFrame {
                     }
                     (optimized, tree, scanned)
                 }
-                Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+                Err(e) if lenient => {
+                    return Ok(failed(
+                        mode,
+                        &parsed,
+                        Some(&analysis),
+                        &e,
+                        Some(self.session.state.profile),
+                    ));
+                }
                 Err(e) => return Err(e),
             };
         let planned = Planned {
@@ -677,13 +707,13 @@ impl DataFrame {
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
             Err(e) if lenient && !self.session.refused_user_code(&e) => {
-                return Ok(failed(mode, &parsed, None, &e));
+                return Ok(failed(mode, &parsed, None, &e, None));
             }
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -695,7 +725,7 @@ impl DataFrame {
             .await
         {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -709,7 +739,7 @@ impl DataFrame {
             Err(e) => {
                 let e = withheld_error(&e);
                 return if lenient {
-                    Ok(failed(mode, &parsed, Some(&analysis), &e))
+                    Ok(failed(mode, &parsed, Some(&analysis), &e, None))
                 } else {
                     Err(e)
                 };
@@ -855,12 +885,15 @@ fn subtree_size(node: &ExplainNode) -> usize {
 }
 
 /// What Spark prints for a query that failed: `analysis` is `Some` when
-/// the failure came after analysis.
+/// the failure came after analysis. `reason` is the profile to tell the
+/// failure as; `None` for a withheld explain, whose simple and formatted
+/// texts do not say why.
 fn failed(
     mode: ExplainMode,
     parsed: &str,
     analysis: Option<&Arc<Analysis>>,
     error: &KrishivError,
+    reason: Option<SparkProfile>,
 ) -> String {
     // A metric-view read or `measure(..)` left in the plan: Spark's planner fails before any
     // section prints, and `ExplainCommand` gives the failure's lines whatever the mode.
@@ -893,7 +926,14 @@ fn failed(
         _ if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
             format!("{PLANNING_ERROR}\n{error}")
         }
-        _ => PLANNING_ERROR.to_owned(),
+        // Spark 3.5 prints the exception under the plan's header; 4.0 on, under its own line.
+        _ => match reason {
+            Some(SparkProfile::V3_5) => {
+                format!("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: {error}\n")
+            }
+            Some(_) => format!("{PLANNING_ERROR}\n{error}"),
+            None => PLANNING_ERROR.to_owned(),
+        },
     }
 }
 
