@@ -95,11 +95,10 @@ impl JdbcReads {
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<Vec<TableColumn>, KrishivError> {
         self.require_enabled()?;
-        let target = self
-            .targets(options)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| invalid("url", "it names no server"))?;
+        let servers = self.targets(options)?;
+        if servers.is_empty() {
+            return Err(invalid("url", "it names no server"));
+        }
         let given = reveal(options)?;
         let release = release(self.profile);
         let parsed = Options::parse(
@@ -131,28 +130,37 @@ impl JdbcReads {
         let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
 
         let consumer = self.memory.register("jdbc table", None);
-        let memory = Reservation::new(Arc::clone(&self.memory), consumer);
-        let server = target.clone();
+        let pool = Arc::clone(&self.memory);
         let rule = Arc::clone(&allowed);
         let request = parsed.clone();
         let statement = Statement::schema(&parsed);
-        let described = self
-            .io
-            .spawn(async move {
-                let mut reader = Reader::open(&server, move |ip| rule(ip), memory)
-                    .await
-                    .map_err(|e| failed(&server, &e))?;
-                reader
+        // Dropping this future aborts the task, so a cancelled query leaves no connection behind.
+        let mut task = AbortOnDrop(self.io.spawn(async move {
+            // The hosts in the order written, as pgjdbc: the first that takes the connection.
+            let mut unreached = None;
+            for server in servers {
+                let rule = Arc::clone(&rule);
+                let memory = Reservation::new(Arc::clone(&pool), consumer.clone());
+                let mut reader = match Reader::open(&server, move |ip| rule(ip), memory).await {
+                    Ok(reader) => reader,
+                    Err(e) => {
+                        unreached = Some(failed(&server, &e));
+                        continue;
+                    }
+                };
+                let described = reader
                     .describe(&request)
                     .await
-                    .map_err(|e| describe_error(&server, statement.inner(), &e))
+                    .map_err(|e| describe_error(&server, statement.inner(), &e))?;
+                return Ok((server, described));
+            }
+            Err(unreached.unwrap_or_else(|| invalid("url", "it names no server")))
+        }));
+        let (target, described) = (&mut task.0).await.map_err(|e| {
+            KrishivError::from(InternalError {
+                message: format!("the connection task ended: {e}"),
             })
-            .await
-            .map_err(|e| {
-                KrishivError::from(InternalError {
-                    message: format!("the connection task ended: {e}"),
-                })
-            })??;
+        })??;
 
         let columns = schema_of(&described, &parsed, line)
             .fields()
@@ -225,8 +233,11 @@ impl JdbcReads {
             .iter()
             .map(|(k, v)| (k.clone(), v.expose_secret().to_owned()))
             .collect();
+        // Spark reads its own options in any case; the driver's properties stay as written.
         let address = properties
-            .get("url")
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("url"))
+            .map(|(_, value)| value)
             .ok_or_else(|| invalid("url", "it is required"))?
             .to_owned();
         let os_user = std::env::var("USER").unwrap_or_default();
@@ -250,6 +261,15 @@ impl JdbcReads {
             return Err(unsupported("sslrootcert on a JDBC read"));
         }
         Ok(found.targets)
+    }
+}
+
+/// A connection task, aborted when its caller is dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

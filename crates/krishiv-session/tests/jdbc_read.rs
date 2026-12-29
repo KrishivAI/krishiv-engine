@@ -4,11 +4,13 @@
 #![cfg(all(test, feature = "jdbc"))]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::executor::block_on;
+use futures::future::Either;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::{
@@ -182,4 +184,56 @@ fn a_server_that_cannot_be_reached_is_named_without_the_password() {
         "{error}"
     );
     assert!(!format!("{error} {error:?}").contains(PASSWORD));
+}
+
+#[test]
+fn the_url_key_is_read_in_any_case_and_an_unreached_host_is_passed_over() {
+    let down = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let next = TcpListener::bind("127.0.0.1:0").unwrap();
+    let up = next.local_addr().unwrap().port();
+    // Takes the connection and hangs up: enough to see it was dialled.
+    let dialled = std::thread::spawn(move || next.accept().map(drop).is_ok());
+    let url = format!("jdbc:postgresql://127.0.0.1:{down},127.0.0.1:{up}/d?user=u");
+    let df = enabled()
+        .read()
+        .format("jdbc")
+        .option("URL", &url)
+        .option("dbtable", "t")
+        .load(Vec::<String>::new());
+    block_on(df.collect()).unwrap_err();
+    assert!(dialled.join().unwrap());
+}
+
+#[test]
+fn dropping_the_action_closes_the_connection_being_opened() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (accepted, dialled) = futures::channel::oneshot::channel();
+    // Never answers, and reads until the client hangs up.
+    let closed = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        // Well under the client's own connect timeout.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        accepted.send(()).unwrap();
+        stream.read_to_end(&mut Vec::new()).is_ok()
+    });
+    let url = format!("jdbc:postgresql://127.0.0.1:{port}/d?user=u");
+    let df = enabled()
+        .read()
+        .format("jdbc")
+        .option("url", &url)
+        .option("dbtable", "t")
+        .load(Vec::<String>::new());
+    let action = Box::pin(df.collect());
+    match block_on(futures::future::select(action, dialled)) {
+        Either::Left(_) => panic!("the server never answers"),
+        Either::Right((_, action)) => drop(action),
+    }
+    assert!(closed.join().unwrap(), "the connection stayed open");
 }
