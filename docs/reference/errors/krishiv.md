@@ -620,6 +620,14 @@ SQLSTATE `54000`.
 The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
 ~~~
 
+## KRISHIV_JDBC_READ_FAILED
+
+SQLSTATE `08000`.
+
+~~~text
+Reading from the PostgreSQL server <host>:<port> failed: <message>.
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.
@@ -730,6 +738,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
+~~~
+
+## KRISHIV_MV_CATALOG_UNREADABLE
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR

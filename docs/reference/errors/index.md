@@ -1862,6 +1862,7 @@ Krishiv raises.
 | [`KRISHIV_IVM_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_ivm_state_key_too_large) | `54000` |
 | [`KRISHIV_IVM_WEIGHT_OVERFLOW`](krishiv.md#krishiv_ivm_weight_overflow) | `22003` |
 | [`KRISHIV_JDBC_MESSAGE_TOO_LARGE`](krishiv.md#krishiv_jdbc_message_too_large) | `54000` |
+| [`KRISHIV_JDBC_READ_FAILED`](krishiv.md#krishiv_jdbc_read_failed) | `08000` |
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
@@ -1876,6 +1877,7 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
