@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The join state bounds against Spark 4.2.0's `state cleanup` predicates and its support matrix.
+//! The join state bounds against Spark 4.2.0's and 4.3.0's `state cleanup` predicates and its support matrix.
 
 use serde_json::Value;
 
@@ -117,10 +117,12 @@ fn inputs(watermark: &str, key: Option<bool>) -> JoinInputs {
     }
 }
 
-fn golden() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/spark-golden/streaming/join/spark-4.2.0.json"
+const VERSIONS: [&str; 2] = ["4.2.0", "4.3.0"];
+
+fn golden(version: &str) -> Value {
+    let path = format!(
+        "{}/../../tests/spark-golden/streaming/join/spark-{version}.json",
+        env!("CARGO_MANIFEST_DIR")
     );
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -172,59 +174,69 @@ fn parse_plan(line: &str) -> (i64, [Option<StateCleanup>; 2]) {
 
 /// Every join plan of every scripted run (chains aside): the eviction bounds equal Spark's.
 #[test]
-fn cleanup_matches_spark_4_2_0_join_plans() {
-    let g = golden();
-    let mut checked = 0;
-    for run in g["runs"].as_array().unwrap() {
-        let id = run["id"].as_str().unwrap();
-        if id.starts_with("chain") || run["observed"]["kind"] != "steps" {
-            continue;
-        }
-        let (conjuncts, key) = condition(run["cond"].as_str().unwrap());
-        let inp = inputs(run["wm"].as_str().unwrap_or("both"), key);
-        for step in run["observed"]["steps"].as_array().unwrap() {
-            for line in step["join_plan"].as_array().unwrap() {
-                let line = line.as_str().unwrap();
-                if !line.contains("state cleanup") {
-                    continue;
+fn cleanup_matches_spark_join_plans() {
+    for version in VERSIONS {
+        let g = golden(version);
+        let mut checked = 0;
+        for run in g["runs"].as_array().unwrap() {
+            let id = run["id"].as_str().unwrap();
+            if id.starts_with("chain") || run["observed"]["kind"] != "steps" {
+                continue;
+            }
+            let (conjuncts, key) = condition(run["cond"].as_str().unwrap());
+            let inp = inputs(run["wm"].as_str().unwrap_or("both"), key);
+            for step in run["observed"]["steps"].as_array().unwrap() {
+                for line in step["join_plan"].as_array().unwrap() {
+                    let line = line.as_str().unwrap();
+                    if !line.contains("state cleanup") {
+                        continue;
+                    }
+                    let (eviction, spark) = parse_plan(line);
+                    assert_eq!(
+                        state_cleanup(&conjuncts, &inp, eviction),
+                        spark,
+                        "{version}: {id} at eviction watermark {eviction}"
+                    );
+                    checked += 1;
                 }
-                let (eviction, spark) = parse_plan(line);
-                assert_eq!(
-                    state_cleanup(&conjuncts, &inp, eviction),
-                    spark,
-                    "{id} at eviction watermark {eviction}"
-                );
-                checked += 1;
             }
         }
+        // The 4.2.0 goldens also hold the plans of the join runs.
+        let plans = if version == "4.2.0" { 339 } else { 209 };
+        assert_eq!(checked, plans, "join plans checked in {version}");
     }
-    assert_eq!(checked, 339, "join plans checked");
 }
 
 /// The stream-stream outer and semi cells of the support matrix in append mode: a query starts exactly when
 /// the bound holds.
 #[test]
-fn watermark_bound_matches_spark_4_2_0_support_matrix() {
-    let g = golden();
-    let mut checked = 0;
-    for cell in g["support_matrix"].as_array().unwrap() {
-        if cell["streams"] != "both" || cell["mode"] != "append" {
-            continue;
+fn watermark_bound_matches_spark_support_matrix() {
+    for version in VERSIONS {
+        let g = golden(version);
+        let mut checked = 0;
+        for cell in g["support_matrix"].as_array().unwrap() {
+            if cell["streams"] != "both" || cell["mode"] != "append" {
+                continue;
+            }
+            let kind = match cell["how"].as_str().unwrap() {
+                "left_outer" => JoinKind::LeftOuter,
+                "right_outer" => JoinKind::RightOuter,
+                "full_outer" => JoinKind::FullOuter,
+                "left_semi" => JoinKind::LeftSemi,
+                _ => continue,
+            };
+            let (conjuncts, key) = analyzed(cell["cond"].as_str().unwrap());
+            let inp = inputs(cell["watermark"].as_str().unwrap(), key);
+            let started = cell["observed"]["kind"] == "started";
+            assert_eq!(
+                watermark_bound(kind, &conjuncts, &inp),
+                started,
+                "{version}: {cell}"
+            );
+            checked += 1;
         }
-        let kind = match cell["how"].as_str().unwrap() {
-            "left_outer" => JoinKind::LeftOuter,
-            "right_outer" => JoinKind::RightOuter,
-            "full_outer" => JoinKind::FullOuter,
-            "left_semi" => JoinKind::LeftSemi,
-            _ => continue,
-        };
-        let (conjuncts, key) = analyzed(cell["cond"].as_str().unwrap());
-        let inp = inputs(cell["watermark"].as_str().unwrap(), key);
-        let started = cell["observed"]["kind"] == "started";
-        assert_eq!(watermark_bound(kind, &conjuncts, &inp), started, "{cell}");
-        checked += 1;
+        assert_eq!(checked, 64, "cells checked in {version}");
     }
-    assert_eq!(checked, 64);
 }
 
 #[test]

@@ -48,7 +48,12 @@ Paths are relative to this crate.
 - `src/io/retry.rs` the retry policy of one store request: transient-failure classification, the error reason text, the jitter mix and the `If-Unmodified-Since` limit.
 - `src/io/location.rs` `LocationBytes` (design P3-EN-B §2b): one query's bytes read and written per store, with cloud and region taken from the store's configuration (never guessed); at most `MAX_LOCATIONS` named entries, further stores share one
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys (store, path, size, version), next to the metadata cache, so a later query over the same file versions does not infer again (CSV/JSON `inferSchema` reads every row); bounded in file keys, oldest first; exec's `FileReads` goes through `infer_schema_cached`
-- `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
+- `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options. `onBadRecord` (`fail`, `skip`, `dead_letter`;
+  CSV, JSON, XML, Avro) is read once, in `OptionSchema::parse`, which sets the `mode` the decoders know (`FAILFAST`,
+  `DROPMALFORMED`) and refuses it beside a `mode` the caller set. Every record a decoder drops goes into
+  `ScanUnitMetrics.bad_records` (Avro: the bad record and the rest of its block, which cannot be read after it).
+  `dead_letter` drops the same records and also keeps them for `ScanStream::take_bad_records` (Avro: one entry per block);
+  tests in `src/bad_record_tests.rs` and `src/avro/tests/part2.rs`
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it (Java parses per type; on vectorized readers only decimals written at the column's scale, since Spark shows unscaled digits there but filters on the value; date shapes other than `yyyy-MM-dd` refused); a field marked `krishiv.partition_value` makes `constant_column` read its values so; unpinned readings are refused
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
