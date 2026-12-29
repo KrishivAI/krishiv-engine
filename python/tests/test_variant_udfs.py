@@ -86,3 +86,9 @@ def test_parse_json_gives_spark_bytes(text: str, value: bytes, metadata: bytes) 
 def test_parse_json_refuses_text_that_is_not_json() -> None:
     with pytest.raises(json.JSONDecodeError):
         VariantVal.parseJson("{bad")
+
+
+@pytest.mark.parametrize("wrap", [lambda s: s, lambda s: [s], lambda s: {"a": s}, lambda s: {s: 1}])
+def test_parse_json_refuses_a_variant_over_16_mib(wrap: Callable[[str], Any]) -> None:
+    with pytest.raises(ValueError, match=r"VARIANT_SIZE_LIMIT_EXCEEDED.*larger than 16 MiB"):
+        VariantVal.parseJson(json.dumps(wrap("x" * (17 << 20))))

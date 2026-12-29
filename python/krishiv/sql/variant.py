@@ -211,7 +211,15 @@ def _le(number: int, width: int, *, signed: bool = False) -> bytes:
     return number.to_bytes(width, "little", signed=signed)
 
 
+def _too_large() -> Exception:
+    from krishiv.errors import PySparkValueError
+
+    return PySparkValueError(errorClass="VARIANT_SIZE_LIMIT_EXCEEDED", messageParameters={})
+
+
 def _width(number: int) -> int:
+    if number > 0xFFFFFF:  # offsets have at most three bytes
+        raise _too_large()
     return 1 if number <= 0xFF else 2 if number <= 0xFFFF else 3
 
 
@@ -292,9 +300,7 @@ def _encode_json(text: str) -> tuple[bytes, bytes]:
     metadata += _le(offset, width) + b"".join(names)
     limit = 16 * 1024 * 1024
     if len(value) > limit or len(metadata) > limit:
-        from krishiv.errors import PySparkValueError
-
-        raise PySparkValueError(errorClass="VARIANT_SIZE_LIMIT_EXCEEDED", messageParameters={})
+        raise _too_large()
     return value, bytes(metadata)
 
 
