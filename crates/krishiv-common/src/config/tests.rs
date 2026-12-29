@@ -7,6 +7,7 @@ use super::*;
 use crate::error::ErrorClass;
 
 mod ai;
+mod groups;
 mod handled_booleans;
 mod mcp;
 mod readiness;

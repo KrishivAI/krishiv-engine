@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// How long an answer of a model is kept for equal calls.
 pub static AI_CACHE: ConfigEntry = ConfigEntry {
@@ -22,6 +22,7 @@ pub static AI_CACHE: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most inputs of one embedding or token-count request.
@@ -36,6 +37,7 @@ pub static AI_BATCH_MAX_INPUTS: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most requests one task has in flight.
@@ -49,6 +51,7 @@ pub static AI_MAX_IN_FLIGHT_PER_TASK: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most requests all queries of a session have in flight.
@@ -62,6 +65,7 @@ pub static AI_MAX_IN_FLIGHT_PER_SESSION: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Admin,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// How often a failed request is sent again.
@@ -76,6 +80,7 @@ pub static AI_MAX_RETRIES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most tokens one query's AI functions may use.
@@ -92,6 +97,7 @@ pub static AI_QUERY_MAX_TOKENS: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The most money one query's AI functions may cost.
@@ -107,4 +113,5 @@ pub static AI_QUERY_MAX_COST: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };

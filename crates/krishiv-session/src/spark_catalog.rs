@@ -216,7 +216,9 @@ impl Session {
 
 impl Catalog<'_> {
     async fn run(&self, sql: &str) -> Result<(), KrishivError> {
-        self.session.sql(sql).await?.collect().await?;
+        // Boxed as `Send`: a caller deep in other futures (a pipeline's run) that is spawned would otherwise make the
+        // compiler prove `Send` through the whole query path and reach its recursion limit.
+        self.session.sql_boxed(sql).await?.collect_boxed().await?;
         Ok(())
     }
 

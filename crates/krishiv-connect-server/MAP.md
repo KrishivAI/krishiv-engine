@@ -78,6 +78,7 @@ Paths are relative to this crate.
   `-token`; any other connection that sends the actor or the token id is refused; the statement API refuses a confirmed program; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
+  A pipeline `StartRun` is its own class (`Check::PipelineRun`): a read-only session refuses it like any side effect, a no-paths session does not (grants decide its writes; the pipeline's SQL keeps the no-path rule). Its storage is still checked as a path (`tests/no_paths.rs`).
 - `src/auth/session_open.rs` (MCP-E3 PRs 1 and 2, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
   the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
   `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
@@ -134,6 +135,14 @@ Paths are relative to this crate.
   `src/execute/arrow.rs` Spark's Arrow shapes, batch limits, IPC streams, codecs and chunks, and `check_time_gate` (a `TIME` result needs `spark.sql.timeType.enabled`);
   `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; `AnalyzePlan` `schema` and `tree_string` (`request_schema_plan`) leave `describe` and `summary` empty, as Spark builds them lazily (not inside a pivot without explicit values: its value collection clears `schema_only` before it translates its input, so a `describe()` under one is computed); a `crosstab` is eager there too and is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering a query's; a command's arguments are temporary views while it runs (`execute/sql_command.rs` `with_references`, as Spark 4.2.0); a query's reference aliases drop a client view of the same name (`drop_reference_views`);
   `src/execute/schema.rs` the `schema` response (`DataTypeProtoConverter.toConnectProtoType`)
+- `src/execute/pipeline_command.rs` (P4-T044) `pipeline_command`: creates and drops dataflow graphs, defines outputs,
+  flows and SQL files. The graphs live in `SessionEntry` (`add_pipeline`, `pipeline`, `remove_pipeline`; cleared on
+  close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
+  extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
+  `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
+  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included); the deploy
+  and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
+  They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
   Linux, set with `SessionManager::with_udf_host`; `krishiv server` builds it from its config) and `SessionPython`, each
   session's UDFs: its runtime (`SessionUdfs`, owner = principal and server-side id) is installed on the session only at

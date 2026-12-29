@@ -8,7 +8,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::secret::SecretString;
 pub use krishiv_common::secret_ref::SecretRef;
 pub(crate) use krishiv_common::secret_ref::invalid;
-#[cfg(feature = "tls")]
+#[cfg(feature = "oidc")]
 pub(crate) use krishiv_common::secret_ref::read_private_file;
 
 /// The contents of the public file `path` (a certificate chain or CA file), at most `most`
@@ -47,7 +47,7 @@ pub(crate) fn read_public_file(
     Ok(bytes)
 }
 
-/// The contents of the TLS private key file `path`, at most `most` bytes: as [`read_private_file`],
+/// The contents of the TLS private key file `path`, at most `most` bytes: as `read_private_file`,
 /// and a file of root that its group may read is accepted too. That is how Kubernetes mounts a
 /// Secret for a pod that does not run as root, and it renews such a file in place.
 #[cfg(feature = "tls")]
