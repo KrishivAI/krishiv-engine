@@ -412,10 +412,12 @@ async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
 
     let (status, _) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60001}"#).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!ta.is_finished(), "a refused request cancels nothing");
 
     let (status, own) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60000}"#).await;
     assert_eq!(status, StatusCode::OK, "{own}");
     assert_eq!(own["scope"], "own");
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
     assert_eq!(own["ended"], true, "bob's query still waits: {own}");
     assert!(
         own["runningIds"].as_array().is_none_or(Vec::is_empty),
@@ -428,6 +430,7 @@ async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
     let (status, all) = cancel("carol:operator", r#"{"selector":"etl","waitMs":60000}"#).await;
     assert_eq!(status, StatusCode::OK, "{all}");
     assert_eq!(all["scope"], "all");
+    assert_eq!(all["queryIds"], serde_json::json!([qid(2)]), "{all}");
     assert_eq!(all["ended"], true, "{all}");
     let instance = own["serverInstance"].as_str().unwrap_or_default();
     assert!(!instance.is_empty(), "{own}");

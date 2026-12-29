@@ -589,9 +589,10 @@ async fn running_by_tag_reports_an_open_stream_as_not_ended() {
         .runtime(Arc::clone(&rt))
         .build()
         .unwrap_or_else(|e| panic!("{e}"));
+    // Unread, so its bounded result buffer fills and the statement cannot end.
     let stream = s
         .sql_with(
-            "select count(*) from range(0, 1000000000)",
+            "select id from range(0, 1000000000)",
             QueryOptions::new().operation_id(id(1)).tags(["t"]),
         )
         .await
