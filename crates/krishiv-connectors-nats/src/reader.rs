@@ -137,10 +137,7 @@ impl NatsReader {
             attempt += 1;
             let passes = failure.is_transient()
                 || failure.is_consumer_gone()
-                || matches!(
-                    failure,
-                    NatsFailure::Protocol(_) | NatsFailure::Client { .. }
-                );
+                || matches!(failure, NatsFailure::Protocol(_));
             if attempt >= ATTEMPTS || !passes {
                 return Err(client_error("read messages", &failure));
             }
@@ -387,7 +384,17 @@ impl NatsReader {
         match self.shared.next_match(position.next).await? {
             // It arrived just now, or was lost on its way: a new consumer has it in both cases.
             Some(found) if found <= info.last => page.pull = None,
-            _ => page.position.next = info.end().max(position.next),
+            _ => {
+                // The stream may have dropped messages between the two requests: they count as lost.
+                let later = self.shared.info().await?;
+                let checked = self.shared.check(&page.position, &later)?;
+                if checked == page.position {
+                    page.position.next = info.end().max(position.next);
+                } else {
+                    page.position = checked;
+                    page.pull = None;
+                }
+            }
         }
         Ok(())
     }

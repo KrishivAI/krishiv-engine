@@ -382,6 +382,23 @@ impl Shared {
         start: &Offset,
         share: Option<u64>,
     ) -> Result<Offset> {
+        self.cut_within(shard, start, share, Some(CUT_PAGES)).await
+    }
+
+    /// The end of a batch read that starts at `start`: after the newest record the shard has now. Unlike
+    /// [`Self::cut`], it follows the shard however far that is, because no later epoch reads the rest.
+    pub(crate) async fn tip(&self, shard: &Shard, start: &Offset) -> Result<Offset> {
+        self.cut_within(shard, start, None, None).await
+    }
+
+    /// [`Self::cut`], following the shard for `pages` at most once a record was seen, or to its end.
+    async fn cut_within(
+        &self,
+        shard: &Shard,
+        start: &Offset,
+        share: Option<u64>,
+        pages: Option<usize>,
+    ) -> Result<Offset> {
         let now = now_ms();
         let from = self.check_kept(&shard.id, start).await?;
         let tail = lock(&self.tails).remove(&shard.id);
@@ -389,7 +406,7 @@ impl Shared {
         // The last epoch was cut here, so what follows `from` is short: no window is needed to find its end.
         let resumed = tail.is_some();
         if let Some((_, iterator)) = tail {
-            match self.walk(shard, iterator, &from, share).await? {
+            match self.walk(shard, iterator, &from, share, pages).await? {
                 Walk::Seen(end, tail) => return Ok(self.seen(shard, end, tail)),
                 Walk::Nothing(tail) => {
                     self.seen(shard, from, Some(tail));
@@ -407,7 +424,8 @@ impl Shared {
                 if let Some(iterator) = self
                     .iterator(&shard.id, &IteratorStart::AtTimestamp(time))
                     .await?
-                    && let Walk::Seen(end, tail) = self.walk(shard, iterator, &from, None).await?
+                    && let Walk::Seen(end, tail) =
+                        self.walk(shard, iterator, &from, None, pages).await?
                 {
                     return Ok(self.seen(shard, end, tail));
                 }
@@ -421,7 +439,7 @@ impl Shared {
             let gone = !self.is_known(&shard.id);
             return Ok(if gone { Offset::Ended } else { start.clone() });
         };
-        match self.walk(shard, iterator, &from, share).await? {
+        match self.walk(shard, iterator, &from, share, pages).await? {
             Walk::Seen(end, tail) => Ok(self.seen(shard, end, tail)),
             // Only this walk covered everything after `from`: a window that shows nothing leaves no tail.
             Walk::Nothing(tail) => {
@@ -459,6 +477,7 @@ impl Shared {
         mut iterator: String,
         from: &Offset,
         share: Option<u64>,
+        most: Option<usize>,
     ) -> Result<Walk> {
         let mut last = None;
         let mut rows = 0;
@@ -474,7 +493,8 @@ impl Shared {
                 .await
             {
                 Ok(page) => page,
-                Err(e) if e.code() == Some("ExpiredIteratorException") => {
+                // A batch read must not end where the iterator happened to expire.
+                Err(e) if most.is_some() && e.code() == Some("ExpiredIteratorException") => {
                     return Ok(last.map_or(Walk::NoIterator, |end| Walk::Seen(end, None)));
                 }
                 Err(e) => return Err(client_error("read records", &e)),
@@ -502,7 +522,7 @@ impl Shared {
                 });
             }
             if share.is_none()
-                && pages >= CUT_PAGES
+                && most.is_some_and(|most| pages >= most)
                 && let Some(end) = last
             {
                 return Ok(Walk::Seen(end, Some(next)));

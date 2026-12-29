@@ -89,6 +89,8 @@ async fn bounds(shared: &Shared, split: &str, ending: &Starting) -> Result<Optio
     let from = shared.resolve(split, &start).await?;
     let to = match end {
         Start::Earliest => return Err(internal("a Pulsar read cannot end at `earliest`")),
+        // An end past the topic's cannot be read up to: the table ends where the topic does now.
+        Start::At(position) => position.min(shared.latest(split).await?),
         end => shared.resolve(split, &end).await?,
     };
     unit(SplitId::new(split), &from.encode(), Some(&to.encode()))

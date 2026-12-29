@@ -570,7 +570,15 @@ mod tests {
         let o = read(&[("servers", "a:1, [::1]:2")]).unwrap();
         let expected = [("a".to_owned(), 1), ("::1".to_owned(), 2)];
         assert_eq!(o.connection.client.servers, expected);
-        for text in ["", "a", "a:1,", "rediss://u:hunter2@a:1"] {
+        for text in [
+            "",
+            "a",
+            "a:1,",
+            "a:0",
+            "[::1:2",
+            "::1]:2",
+            "rediss://u:hunter2@a:1",
+        ] {
             let error = refused(&[("servers", text)]);
             assert!(!error.contains("hunter2"), "{error}");
         }

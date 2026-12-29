@@ -42,7 +42,11 @@ impl StreamRef {
         }
         // arn:<partition>:kinesis:<region>:<account>:stream/<name>
         let parts: Vec<&str> = text.split(':').collect();
-        if let ["arn", _, "kinesis", _, _, resource] = parts.as_slice()
+        if let ["arn", partition, "kinesis", region, account, resource] = parts.as_slice()
+            && !partition.is_empty()
+            && !region.is_empty()
+            && account.len() == 12
+            && account.bytes().all(|b| b.is_ascii_digit())
             && resource.strip_prefix("stream/").is_some_and(is_name)
         {
             return Ok(Self::Arn(text.to_owned()));
@@ -198,7 +202,7 @@ impl KinesisClient {
             for shard in take_list(&mut page, "Shards")? {
                 shards.push(read_shard(shard)?);
             }
-            match take_optional_text(&mut page, "NextToken") {
+            match take_optional_text(&mut page, "NextToken")? {
                 // The token names the stream, and the API refuses the name besides it.
                 Some(token) => body = json!({ "NextToken": token }),
                 None => return Ok(shards),
@@ -355,7 +359,7 @@ fn read_page(from: &mut Value, next: &str) -> Result<RecordsPage, KinesisError> 
             .into_iter()
             .map(read_record)
             .collect::<Result<_, _>>()?,
-        next: take_optional_text(from, next),
+        next: take_optional_text(from, next)?,
         millis_behind_latest: from["MillisBehindLatest"].as_u64(),
     })
 }
@@ -390,7 +394,7 @@ fn put_entry(record: &PutRecord) -> Value {
 }
 
 fn read_outcome(mut entry: Value) -> Result<PutOutcome, KinesisError> {
-    if let Some(code) = take_optional_text(&mut entry, "ErrorCode") {
+    if let Some(code) = take_optional_text(&mut entry, "ErrorCode")? {
         return Ok(PutOutcome::Failed(code));
     }
     Ok(PutOutcome::Written {
@@ -412,8 +416,8 @@ fn read_shard(mut shard: Value) -> Result<Shard, KinesisError> {
     Ok(Shard {
         range,
         id: take_text(&mut shard, "ShardId")?,
-        parent: take_optional_text(&mut shard, "ParentShardId"),
-        adjacent_parent: take_optional_text(&mut shard, "AdjacentParentShardId"),
+        parent: take_optional_text(&mut shard, "ParentShardId")?,
+        adjacent_parent: take_optional_text(&mut shard, "AdjacentParentShardId")?,
     })
 }
 
@@ -468,15 +472,19 @@ fn take_list(from: &mut Value, name: &str) -> Result<Vec<Value>, KinesisError> {
     }
 }
 
-fn take_optional_text(from: &mut Value, name: &str) -> Option<String> {
+/// The text `name`, none when the answer leaves it out or gives null.
+fn take_optional_text(from: &mut Value, name: &str) -> Result<Option<String>, KinesisError> {
     match from.get_mut(name).map(Value::take) {
-        Some(Value::String(text)) if !text.is_empty() => Some(text),
-        _ => None,
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() => Ok(Some(text)),
+        _ => Err(KinesisError::Protocol(
+            "a text field is empty or not a text",
+        )),
     }
 }
 
 fn take_text(from: &mut Value, name: &str) -> Result<String, KinesisError> {
-    take_optional_text(from, name).ok_or(KinesisError::Protocol("a text field is missing"))
+    take_optional_text(from, name)?.ok_or(KinesisError::Protocol("a text field is missing"))
 }
 
 #[cfg(test)]

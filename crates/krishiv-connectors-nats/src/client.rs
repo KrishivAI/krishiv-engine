@@ -205,6 +205,10 @@ impl Inner {
     }
 
     async fn open(&self, (host, port): &Node) -> Result<Client, NatsFailure> {
+        // A credential provider's name is pinned to the metadata address: never a server.
+        self.scope
+            .check_redirect(host)
+            .map_err(NatsFailure::Egress)?;
         let timeout = self.settings.timeout;
         let lookup = tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), *port)));
         let found: Vec<IpAddr> = lookup
