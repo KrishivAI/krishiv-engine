@@ -4,7 +4,8 @@
 //! A refresh runs the member's query as the pipeline's owner and replaces the whole table with
 //! its rows. The commit carries the member's mark ([`mark_id`]) and the next epoch, so a commit
 //! that is tried again is not made twice. The table must exist, in a declared catalog that takes
-//! writes. The rows are held in memory until the commit.
+//! writes. The rows are held in memory, charged to the engine's pool, until the commit. The query
+//! reads its sources and never a cached result, and a resource group's result caps do not stop it.
 //!
 //! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
 //! tables of the session catalog.
@@ -14,9 +15,11 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, commit_overwrite};
+use krishiv_memory::MemoryPool;
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
@@ -25,6 +28,7 @@ use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, Refresher, case_sensitive, stored_request};
 use crate::DataFrame;
+use crate::rows_reservation::RowsReservation;
 
 /// Computes a member again in full, whatever kind of refresh it needs.
 pub(super) struct FullRefresher;
@@ -69,6 +73,7 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     );
     let df =
         analysis::prepare_definition(&session, &request.graph.members, &graph, definition).await?;
+    let df = df.uncached().internal();
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
     // Opened before the query runs, so a table that takes no writes fails at once.
@@ -84,7 +89,9 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         .map_or(0, |c| c.epoch)
         .checked_add(1)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
-    let (schema, rows) = rows(&df, spec.schema.as_ref(), sensitive).await?;
+    // Held until the commit: the rows stay charged while they are written.
+    let (schema, rows, _reservation) =
+        rows(&df, spec.schema.as_ref(), sensitive, &owner.state.memory).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await?;
@@ -161,7 +168,8 @@ async fn rows(
     df: &DataFrame,
     declared: Option<&StructType>,
     case_sensitive: bool,
-) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+    memory: &Arc<dyn MemoryPool>,
+) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
     let found = df.schema().await?;
     let names: Vec<&str> = match declared {
         Some(schema) => schema
@@ -187,9 +195,11 @@ async fn rows(
         fields.push(nullable(&Arc::new(field.as_ref().clone().with_name(name))));
     }
     let schema = Arc::new(Schema::new_with_metadata(fields, found.metadata().clone()));
+    let mut reservation = RowsReservation::new(memory);
     let mut rows = Vec::new();
-    for batch in df.collect().await? {
-        let batch = batch
+    let mut stream = df.execute_stream().await?;
+    while let Some(batch) = stream.next().await {
+        let batch = batch?
             .project(&columns)
             .map_err(|e| internal(format!("cannot order a dataset's columns: {e}")))?;
         let columns = batch
@@ -199,12 +209,12 @@ async fn rows(
             .map(|(column, field)| arrow_cast::cast(column, field.data_type()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| internal(format!("cannot make a dataset's column nullable: {e}")))?;
-        rows.push(
-            RecordBatch::try_new(Arc::clone(&schema), columns)
-                .map_err(|e| internal(format!("cannot build a dataset's rows: {e}")))?,
-        );
+        let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
+            .map_err(|e| internal(format!("cannot build a dataset's rows: {e}")))?;
+        reservation.reserve(batch.get_array_memory_size())?;
+        rows.push(batch);
     }
-    Ok((schema, rows))
+    Ok((schema, rows, reservation))
 }
 
 /// `field` and every field inside it as nullable, except a map's key.
@@ -240,4 +250,42 @@ fn map_entries(entries: &FieldRef) -> FieldRef {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::executor::block_on;
+    use krishiv_memory::{MemoryConfig, TreePool};
+
+    use super::*;
+    use crate::Session;
+
+    #[test]
+    fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {
+        let session = Session::new().unwrap();
+        let pool = |limit| -> Arc<dyn MemoryPool> {
+            TreePool::new(&MemoryConfig {
+                limit: Some(limit),
+                quantum: 1,
+                spill_scratch_reserve: 0,
+                resident_guard: false,
+                ..MemoryConfig::default()
+            })
+        };
+        let df = block_on(session.sql("SELECT id FROM range(10000)")).unwrap();
+        let roomy = pool(64 << 20);
+        let (_, batches, reservation) = block_on(rows(&df, None, false, &roomy)).unwrap();
+        let held: usize = batches.iter().map(RecordBatch::get_array_memory_size).sum();
+        assert!(held > 0 && roomy.reserved() >= held, "the rows are charged");
+        drop(reservation);
+        assert_eq!(roomy.reserved(), 0);
+
+        let tiny = pool(1 << 10);
+        assert!(block_on(rows(&df, None, false, &tiny)).is_err());
+        assert_eq!(
+            tiny.reserved(),
+            0,
+            "a refused refresh gives its memory back"
+        );
+    }
 }

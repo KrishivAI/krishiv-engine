@@ -34,6 +34,18 @@ fn optional_table(dir: &std::path::Path) -> WrittenTable {
 
 /// An embedded session with the declared catalog `lake` on `server` and its own warehouse.
 fn session(server: &Server, warehouse: &std::path::Path, write: &str) -> Session {
+    session_with(server, warehouse, write, &[])
+}
+
+/// [`session`] with more runtime settings.
+fn session_with(
+    server: &Server,
+    warehouse: &std::path::Path,
+    write: &str,
+    more: &[(&str, &str)],
+) -> Session {
+    let mut config = vec![("spark.sql.warehouse.dir", warehouse.to_str().unwrap())];
+    config.extend_from_slice(more);
     session_under(
         None,
         DeclMode::Embedded,
@@ -43,7 +55,7 @@ fn session(server: &Server, warehouse: &std::path::Path, write: &str) -> Session
             ("krishiv.catalog.lake.storage", "allowed-prefixes"),
             ("krishiv.catalog.lake.option.write", write),
         ],
-        &[("spark.sql.warehouse.dir", warehouse.to_str().unwrap())],
+        &config,
     )
 }
 
@@ -125,6 +137,35 @@ fn a_run_binds_by_name_and_an_empty_result_empties_the_dataset() {
     sql(&s, "TRUNCATE TABLE src");
     run(&s).unwrap();
     assert_eq!(rows(&s, TARGET), pairs(&[]));
+}
+
+/// A resource group's cap on the rows a query returns does not stop a refresh, which returns none.
+#[test]
+fn a_result_row_limit_does_not_cap_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let groups = warehouse.path().join("resource-groups.json");
+    std::fs::write(
+        &groups,
+        r#"{"rootGroups": [{"name": "root", "hardConcurrencyLimit": 8, "maxQueued": 8,
+            "perQueryResultRowsLimit": 1}], "defaultGroup": "root"}"#,
+    )
+    .unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let file = groups.to_str().unwrap();
+    let limit = [("krishiv.workload.resourceGroups.file", file)];
+    let s = session_with(&server, warehouse.path(), "true", &limit);
+    let query = "SELECT * FROM VALUES (1L, 'x'), (2L, 'y'), (3L, 'z') AS v(id, name)";
+    let capped = block_on(async { s.sql(query).await?.collect().await });
+    assert!(capped.is_err(), "the cap holds for a query");
+    deploy(&s, query).unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    let reader = tempfile::tempdir().unwrap();
+    let reader = session(&server, reader.path(), "false");
+    assert_eq!(
+        rows(&reader, TARGET),
+        pairs(&[(1, "x"), (2, "y"), (3, "z")])
+    );
 }
 
 /// A catalog declared without `option.write` takes no materialized view, and nothing is sent.
