@@ -4189,3 +4189,29 @@ fn identity_covers_a_connector_read_without_its_secret() {
     assert_ne!(bytes, of("other", "a", "canary-value"));
     assert!(!bytes.windows(12).any(|w| w == b"canary-value"));
 }
+
+/// A URL with credentials keeps its location in identity bytes and loses its
+/// password.
+#[test]
+fn identity_follows_a_credential_url_but_not_its_password() {
+    let of = |url: &str| {
+        let mut root = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap()
+            .1
+            .root()
+            .clone();
+        let PhysNode::TableWrite { table, .. } = &mut root else {
+            panic!("not a table write");
+        };
+        let value = krishiv_common::secret::OptionValue::from_user("url", url);
+        table.source =
+            krishiv_plan::ReadSource::connector("range", [("url".to_owned(), value)].into());
+        krishiv_plan_codec::identity(&plan_of(root)).unwrap()
+    };
+    let bytes = of("kafka://user:canary-value@one:9092/t");
+    assert_eq!(bytes, of("kafka://user:rotated@one:9092/t"));
+    assert_ne!(bytes, of("kafka://user:canary-value@two:9092/t"));
+    assert!(!bytes.windows(12).any(|w| w == b"canary-value"));
+}

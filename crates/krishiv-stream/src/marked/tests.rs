@@ -16,11 +16,18 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::context::StreamTaskContext;
 use crate::generation::{EndReason, OnCorruptCheckpoint, VerifyDepth};
 use crate::local::tests::{rows, sink_id, values};
+use crate::lower::tests::{leaf, lowered};
 use crate::query::run_query;
 use crate::query::tests::{Checks, Env, Query};
 use crate::sink::{Delivery, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
+use crate::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
+use crate::sources::memory::MemorySource;
 use crate::trigger::StreamTrigger;
+use arrow_schema::SchemaRef;
+use futures::future::{BoxFuture, FutureExt as _};
+use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use std::collections::BTreeMap;
 
 /// Where a task's commit fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +344,7 @@ async fn a_checkpoint_without_rows_repeats_the_last_mark() {
         .await
         .unwrap();
     assert_eq!(manifest_mark(QUERY, &empty).unwrap(), None);
-    epoch(&mut out, 1, &[1], BarrierKind::Checkpoint)
+    let one = epoch(&mut out, 1, &[1], BarrierKind::Checkpoint)
         .await
         .unwrap();
     let again = epoch(&mut out, 2, &[], BarrierKind::Checkpoint)
@@ -346,8 +353,8 @@ async fn a_checkpoint_without_rows_repeats_the_last_mark() {
     assert_eq!(again.epoch, EpochId(2));
     let named = manifest_mark(QUERY, &again).unwrap().unwrap();
     assert_eq!(
-        named.epoch,
-        EpochId(1),
+        named,
+        manifest_mark(QUERY, &one).unwrap().unwrap(),
         "no transaction was made for epoch 2"
     );
 }
@@ -505,12 +512,162 @@ async fn a_newer_generation_keeps_the_gate_closed() {
 
 // ---- whole runs ----
 
-/// Adds two batches, so both tasks get rows, and runs the query over them.
+/// Adds two batches to the one split of the source, which task 0 reads, and runs the query.
 async fn run_over(query: &Query, sink: &FakeSink, values: [i64; 2]) -> Result<()> {
     for value in values {
         query.source.add(rows(&[value])).unwrap();
     }
     query.available_now(sink.shared()).await.map(drop)
+}
+
+type Offsets = BTreeMap<SplitId, SourceOffset>;
+
+/// Two memory sources as the splits `0` and `1` of one source, so that each of two tasks
+/// reads rows of its own.
+#[derive(Debug)]
+struct TwoSplits([Arc<MemorySource>; 2]);
+
+impl TwoSplits {
+    fn of(&self, split: &SplitId) -> &MemorySource {
+        &self.0[usize::from(*split == SplitId::new("1"))]
+    }
+
+    /// `offsets` of `split` alone, under the one name a memory source knows.
+    fn inner(split: &str, offsets: &Offsets) -> Offsets {
+        offsets
+            .get(&SplitId::new(split))
+            .map(|offset| (SplitId::new("0"), offset.clone()))
+            .into_iter()
+            .collect()
+    }
+
+    /// Both splits' answers under their own names.
+    fn outer(ends: [Offsets; 2]) -> Offsets {
+        ["0", "1"]
+            .into_iter()
+            .zip(ends)
+            .flat_map(|(split, ends)| ends.into_values().map(|end| (SplitId::new(split), end)))
+            .collect()
+    }
+
+    /// Runs the query of `query` with this source once, over what is there.
+    async fn available_now(self: &Arc<Self>, query: &Query, sink: &FakeSink) -> Result<()> {
+        let source: Arc<dyn StreamSource> = Arc::<Self>::clone(self);
+        let mut run = query.run(sink.shared(), StreamTrigger::AvailableNow);
+        run.lowered = lowered(leaf(), source, vec![0]).unwrap();
+        run_query(run, &Checks, &Env::default(), |_| {})
+            .await
+            .map(drop)
+    }
+
+    /// Adds one batch to each split and runs the query over them.
+    async fn run_over(
+        self: &Arc<Self>,
+        query: &Query,
+        sink: &FakeSink,
+        values: [i64; 2],
+    ) -> Result<()> {
+        for (source, value) in self.0.iter().zip(values) {
+            source.add(rows(&[value])).unwrap();
+        }
+        self.available_now(query, sink).await
+    }
+}
+
+impl StreamSource for TwoSplits {
+    fn id(&self) -> SourceId {
+        self.0[0].id()
+    }
+    fn schema(&self) -> SchemaRef {
+        self.0[0].schema()
+    }
+    fn replayable(&self) -> bool {
+        true
+    }
+    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+        async { Ok(vec![SplitId::new("0"), SplitId::new("1")]) }.boxed()
+    }
+    fn initial_offset(
+        &self,
+        split: SplitId,
+        at_query_start: bool,
+    ) -> BoxFuture<'_, Result<SourceOffset>> {
+        self.of(&split)
+            .initial_offset(SplitId::new("0"), at_query_start)
+    }
+    fn latest_offset<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets>> {
+        async move {
+            let [first, second] = [Self::inner("0", start), Self::inner("1", start)];
+            Ok(Self::outer([
+                self.0[0].latest_offset(&first, limit).await?,
+                self.0[1].latest_offset(&second, limit).await?,
+            ]))
+        }
+        .boxed()
+    }
+    fn supports_available_now(&self) -> bool {
+        true
+    }
+    fn prepare_available_now<'a>(&'a self, start: &'a Offsets) -> BoxFuture<'a, Result<Offsets>> {
+        async move {
+            let [first, second] = [Self::inner("0", start), Self::inner("1", start)];
+            Ok(Self::outer([
+                self.0[0].prepare_available_now(&first).await?,
+                self.0[1].prepare_available_now(&second).await?,
+            ]))
+        }
+        .boxed()
+    }
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets>> {
+        async move {
+            let [first, second] = [Self::inner("0", start), Self::inner("1", start)];
+            let [first_until, second_until] = [Self::inner("0", until), Self::inner("1", until)];
+            Ok(Self::outer([
+                self.0[0]
+                    .latest_offset_until(&first, limit, &first_until)
+                    .await?,
+                self.0[1]
+                    .latest_offset_until(&second, limit, &second_until)
+                    .await?,
+            ]))
+        }
+        .boxed()
+    }
+    fn read_units(
+        &self,
+        split: SplitId,
+        from: SourceOffset,
+        to: Option<SourceOffset>,
+    ) -> BoxFuture<'_, Result<Vec<ReadUnit>>> {
+        // The unit carries the name asked for.
+        self.of(&split).read_units(split, from, to)
+    }
+    fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
+        self.of(&unit.split).reader(unit)
+    }
+    fn combine_positions(
+        &self,
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset> {
+        self.of(&split).combine_positions(split, units)
+    }
+    fn committed<'a>(&'a self, _offsets: &'a Offsets) -> BoxFuture<'a, Result<()>> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn committed_is_destructive(&self) -> bool {
+        false
+    }
 }
 
 #[tokio::test]
@@ -529,17 +686,22 @@ async fn a_failure_at_each_point_of_a_commit_loses_and_repeats_no_row() {
             for tasks in [&[0][..], &[1], &[0, 1]] {
                 let case = format!("{point:?} of {tasks:?}, checkpoint: {earlier_checkpoint}");
                 let (query, sink) = (Query::new(), FakeSink::new());
+                let second = MemorySource::new(SourceId(0), rows(&[]).schema());
+                let source = Arc::new(TwoSplits([Arc::clone(&query.source), Arc::new(second)]));
                 let mut expected = vec![3, 4, 5, 6];
                 if earlier_checkpoint {
-                    run_over(&query, &sink, [1, 2]).await.unwrap();
+                    source.run_over(&query, &sink, [1, 2]).await.unwrap();
                     expected = vec![1, 2, 3, 4, 5, 6];
                 }
                 sink.fail(tasks, point);
-                assert!(run_over(&query, &sink, [3, 4]).await.is_err(), "{case}");
+                assert!(
+                    source.run_over(&query, &sink, [3, 4]).await.is_err(),
+                    "{case}"
+                );
                 // The next start fails at the same point, unless its task has nothing to write.
-                let _ = query.available_now(sink.shared()).await;
+                let _ = source.available_now(&query, &sink).await;
                 sink.fail(&[], point);
-                run_over(&query, &sink, [5, 6]).await.expect(&case);
+                source.run_over(&query, &sink, [5, 6]).await.expect(&case);
                 assert_eq!(sink.rows(), expected, "{case}");
             }
         }
@@ -553,6 +715,7 @@ async fn epochs_without_a_checkpoint_pin_the_plan_the_output_and_the_topic() {
     run_over(&query, &sink, [1, 2]).await.unwrap_err();
     sink.fail(&[], Point::Send);
     let written = sink.rows();
+    let names = query.names("generations/").await;
 
     let refused = async |sink: &FakeSink, plan: &[u8]| {
         let mut run = query.run(sink.shared(), StreamTrigger::AvailableNow);
@@ -571,7 +734,7 @@ async fn epochs_without_a_checkpoint_pin_the_plan_the_output_and_the_topic() {
     let error = refused(&other, b"plan").await;
     assert!(error.contains("keeps its progress in topic"), "{error}");
     // Refused before a generation was taken, and nothing was written.
-    assert_eq!(query.names("generations/").await.len(), 2);
+    assert_eq!(query.names("generations/").await, names);
     assert_eq!(sink.rows(), written);
 
     // After a checkpoint the plan may change.

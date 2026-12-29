@@ -331,7 +331,7 @@ async fn a_timeout_above_the_brokers_limit_is_a_wrong_option() {
         .fence(&QUERY, &SinkId::default_single(), 1, 0..1)
         .await
         .expect_err("the broker allows less");
-    assert_eq!(e.error_class(), ErrorClass::KrishivConnectorInvalidOption);
+    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     let text = e.to_string();
     assert!(text.contains("transaction.max.timeout.ms"), "{text}");
 }

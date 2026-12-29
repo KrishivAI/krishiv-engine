@@ -971,6 +971,7 @@ Krishiv raises.
 | [`KAFKA_DATA_LOSS.START_OFFSET_RESET`](k.md#kafka_data_lossstart_offset_reset) | `22000` |
 | [`KAFKA_DATA_SOURCE_NOT_ENABLED`](k.md#kafka_data_source_not_enabled) | `42K02` |
 | [`KAFKA_MALFORMED_RECORD_TIMESTAMP`](k.md#kafka_malformed_record_timestamp) | `22008` |
+| [`KAFKA_NULL_TOPIC_IN_DATA`](k.md#kafka_null_topic_in_data) | - |
 | [`KLL_INVALID_INPUT_SKETCH_BUFFER`](k.md#kll_invalid_input_sketch_buffer) | `22000` |
 | [`KLL_SKETCH_INVALID_QUANTILE_RANGE`](k.md#kll_sketch_invalid_quantile_range) | `22003` |
 | [`KLL_SKETCH_K_MUST_BE_CONSTANT`](k.md#kll_sketch_k_must_be_constant) | `42K0E` |
@@ -1839,6 +1840,7 @@ Krishiv raises.
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
 | [`KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`](krishiv.md#krishiv_kafka_available_now_offsets_lost) | `22000` |
 | [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
+| [`KRISHIV_KAFKA_TRANSACTION_TIMEOUT`](krishiv.md#krishiv_kafka_transaction_timeout) | `08000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |

@@ -267,8 +267,15 @@ pub(crate) fn number<'a>(
 ) -> Result<Option<u64>> {
     get(name)
         .map(|v| {
-            v.parse()
-                .map_err(|_| invalid(name, v, &format!("For input string: \"{v}\"")))
+            v.parse().map_err(|_| {
+                // The reason quotes the value, which is secret for a client option.
+                let shown = if client_option(name).is_some() {
+                    REDACTED
+                } else {
+                    v
+                };
+                invalid(name, v, &format!("For input string: \"{shown}\""))
+            })
         })
         .transpose()
 }

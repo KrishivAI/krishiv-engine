@@ -296,10 +296,12 @@ async fn exactly_once_writes_a_replayed_epoch_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn at_least_once_is_the_default_and_writes_a_replayed_epoch_again() {
-    let mut values = copied_over_a_crash(&[]).await;
-    assert!(values.len() > 20, "{} values", values.len());
-    values.dedup();
-    assert_eq!(values, (0..20).collect::<Vec<_>>());
+    let values = copied_over_a_crash(&[]).await;
+    // How the first ten values fall into epochs is up to timing, so how many are replayed is too.
+    let count = |n| values.iter().filter(|v| **v == n).count();
+    assert!((0..10).all(|n| (1..=2).contains(&count(n))), "{values:?}");
+    assert!((10..20).all(|n| count(n) == 1), "{values:?}");
+    assert!((21..=30).contains(&values.len()), "{values:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

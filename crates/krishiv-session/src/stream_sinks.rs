@@ -80,7 +80,7 @@ impl StreamSinks {
 
     /// The factory of a format, whose name is already in lower case.
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<dyn StreamSinkFactory>> {
-        self.factories.get(name)
+        self.factories.get(&name.to_ascii_lowercase())
     }
 
     /// What a factory may use of this process.

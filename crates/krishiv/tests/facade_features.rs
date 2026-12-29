@@ -34,9 +34,37 @@ fn iceberg_exposes_catalogs() {
 #[cfg(feature = "kafka")]
 #[test]
 fn kafka_exposes_its_crate_and_registers_its_source_and_sink() {
-    let source = std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory);
-    let sink = std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory);
-    let _ = krishiv::EngineRuntime::builder()
-        .stream_source(source)
-        .stream_sink(sink);
+    let runtime = krishiv::EngineRuntime::builder()
+        .stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory))
+        .stream_sink(std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory))
+        .build()
+        .expect("runtime");
+    let session = krishiv::Session::builder()
+        .runtime(runtime)
+        .build()
+        .expect("session");
+    let checkpoint =
+        std::env::temp_dir().join(format!("krishiv-facade-kafka-{}", std::process::id()));
+    let writer = session
+        .read_stream()
+        .format("rate")
+        .load()
+        .expect("load")
+        .write_stream()
+        .format("kafka")
+        .option("topic", "out")
+        .option("checkpointLocation", &checkpoint.to_string_lossy());
+    // The missing option is named by the Kafka sink itself: an unregistered sink fails otherwise.
+    let error = futures::executor::block_on(writer.start()).expect_err("no brokers");
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("kafka.bootstrap.servers"),
+        "{error}"
+    );
+    // Nothing to remove when the start failed before it wrote its checkpoint folder.
+    let _ = std::fs::remove_dir_all(&checkpoint);
 }

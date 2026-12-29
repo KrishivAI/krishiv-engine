@@ -297,6 +297,9 @@ async fn run_generation(
         ));
     }
     let stored = Stored::read(&run.root, restored.map(|m| m.epoch)).await?;
+    if let Some(replay) = &generation.replay {
+        stored.check_recorded(replay, restored)?;
+    }
     let conf = stored.conf(&run.spark_line, &run.settings);
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
@@ -501,6 +504,29 @@ impl Stored {
             conf.extend(record.conf.clone());
         }
         conf
+    }
+
+    /// A run that still writes can add or replace a record between the replay check and this
+    /// read; only the records the check passed are replayed.
+    fn check_recorded(
+        &self,
+        replay: &crate::recovery::Replay,
+        restored: Option<&Manifest>,
+    ) -> Result<(), KrishivError> {
+        let durable = restored.map(|m| m.epoch);
+        for (record, _) in &self.records {
+            let epoch = record.context.epoch;
+            if durable.is_some_and(|d| epoch <= d) {
+                continue;
+            }
+            let checked = replay.recorded.get(&epoch);
+            if checked.is_none() || checked != record.replay.as_ref().map(|r| &r.id) {
+                return Err(crate::checkpoint_file::concurrent_update(
+                    &crate::record::record_path(epoch),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// What the loop continues from. The records past the manifest are replayed, not written

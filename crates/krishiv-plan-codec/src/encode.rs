@@ -53,9 +53,10 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 
 /// Bytes that tell two plans apart and are never decoded: [`encode`], but a
 /// plan it refuses because it cannot travel still has them. A connector
-/// read counts its name, options and declared schema; an inline secret or a
-/// URL with credentials in a source's options or paths counts as present
-/// only, so changing a password keeps the bytes.
+/// read counts its name, options and declared schema. An inline secret counts
+/// as present only and a URL with credentials as its redacted form, so a
+/// changed password keeps the bytes and a changed location does not. The
+/// query's start time is left out.
 ///
 /// # Errors
 /// As [`encode`], without the refusals above.
@@ -117,6 +118,13 @@ fn message(plan: &PhysicalPlan, mut e: Encoder) -> Result<pb::PhysicalPlan> {
         ));
     }
     let (explain, explain_root) = explain_table(plan.explain())?;
+    // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+    // session keeps their seconds, the one case the flag is written true.
+    let mut env = env(plan.env(), features.contains(&Feature::SecondOffsets))?;
+    if e.identity {
+        // The clock of this run: a restarted query is the same plan.
+        env.query_start_micros = 0;
+    }
     Ok(pb::PhysicalPlan {
         format_version: FORMAT_VERSION,
         min_reader_version: legacy_level(&features),
@@ -126,9 +134,7 @@ fn message(plan: &PhysicalPlan, mut e: Encoder) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
-        // session keeps their seconds, the one case the flag is written true.
-        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
+        env: Some(env),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -1381,10 +1387,12 @@ fn read_source_as(
 ) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let option = |key: &str, value: &OptionValue| match value {
-        OptionValue::Secret(SecretValue::Inline(_)) | OptionValue::Url(_) if identity => {
-            // No kind: never a value an encoded plan holds.
+        // No kind: never a value an encoded plan holds. A rotated credential is the same source.
+        OptionValue::Secret(SecretValue::Inline(_)) if identity => {
             Ok(pb::OptionValue { kind: None })
         }
+        // `Display` keeps the location and redacts the credentials.
+        OptionValue::Url(url) if identity => option(key, &OptionValue::Plain(url.to_string())),
         _ => option(key, value),
     };
     let schema_type = |s: &Option<krishiv_types::StructType>| {

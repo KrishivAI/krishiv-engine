@@ -94,11 +94,11 @@ fn wrong_types_are_refused_in_sparks_order() {
         ("topic", int),
     ];
     for (skip, name, wanted) in [
-        (0, "topic", "topic must be a(n) STRING"),
-        (1, "key", "key must be a(n) STRING or BINARY"),
-        (2, "value", "value must be a(n) STRING or BINARY"),
-        (3, "headers", "headers must be a(n) ARRAY<STRUCT<"),
-        (4, "partition", "partition must be a(n) INT"),
+        (0, "topic", "topic must be a(n) string"),
+        (1, "key", "key must be a(n) string or binary"),
+        (2, "value", "value must be a(n) string or binary"),
+        (3, "headers", "headers must be a(n) array<struct<"),
+        (4, "partition", "partition must be a(n) int"),
     ] {
         // The first `skip` columns in the order of the checks get the right type.
         let right = |n: &str| match n {

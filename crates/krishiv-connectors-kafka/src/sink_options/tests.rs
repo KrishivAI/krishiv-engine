@@ -59,7 +59,9 @@ fn spark_refuses_the_serializers() {
 #[test]
 fn what_breaks_the_guarantee_is_refused_only_for_exactly_once() {
     for option in [("kafka.enable.idempotence", "false"), ("kafka.acks", "1")] {
-        assert!(parse(&[option], false).is_ok(), "{option:?}");
+        let kept = parse(&[option], false).unwrap();
+        let name = option.0.trim_start_matches("kafka.");
+        assert_eq!(kept.client.get(name), Some(option.1), "{option:?}");
         assert!(message(&[option], true).contains(option.0));
     }
     assert!(parse(&[("kafka.acks", "-1")], true).is_ok());
@@ -81,6 +83,8 @@ fn bad_numbers_and_a_missing_server_are_refused() {
         true,
     );
     assert!(text.contains("is above"), "{text}");
+    let text = message(&[("kafka.transaction.timeout.ms", "s3cr3t")], true);
+    assert!(!text.contains("s3cr3t"), "{text}");
     let none = SinkOptions::parse(&BTreeMap::new(), false).unwrap_err();
     assert!(none.to_string().contains("configuring Kafka producer"));
 }

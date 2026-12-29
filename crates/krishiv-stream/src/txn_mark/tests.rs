@@ -101,10 +101,10 @@ fn each_mark_is_judged_against_the_checkpoint_and_the_records() {
         MarkVerdict::Refused(MarkRefusal::OtherRecord { task: 0, epoch: 7 })
     );
     // Another record is refused even when a newer generation wrote the mark: a retry cannot help.
-    assert!(matches!(
+    assert_eq!(
         view.judge(&mark(0, 7, 71, 9)),
-        MarkVerdict::Refused(_)
-    ));
+        MarkVerdict::Refused(MarkRefusal::OtherRecord { task: 0, epoch: 7 })
+    );
     assert_eq!(view.judge(&mark(0, 7, 70, 4)), MarkVerdict::Superseded);
     assert_eq!(view.judge(&mark(0, 8, 80, 2)), MarkVerdict::ListAgain);
     // An unfenced writer may still commit, so its mark is not judged yet.
