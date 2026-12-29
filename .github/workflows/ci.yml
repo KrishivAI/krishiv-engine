@@ -1091,6 +1091,16 @@ jobs:
       - name: The committed fuzz/Cargo.lock is current
         working-directory: fuzz
         run: cargo metadata --locked --format-version 1 > /dev/null
+      # The runner was shut down in the middle of this build on some pull requests, with no compile error, while other
+      # runs passed: most likely out of memory, as in the release link of docker.yml. Same swap as there.
+      - name: Add swap for the fuzz build
+        run: |
+          sudo fallocate -l 8G /swap-fuzz
+          sudo chmod 600 /swap-fuzz
+          sudo mkswap /swap-fuzz
+          sudo swapon /swap-fuzz
+          free -h
+          df -h /
       - name: Build every fuzz target
         working-directory: fuzz
         # cargo-fuzz builds for its own compile-time target unless told

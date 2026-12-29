@@ -36,5 +36,6 @@
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",
+  "pipelines": "Declarative pipelines",
   "late-rows": "Late rows in streaming queries"
 }
