@@ -160,7 +160,7 @@ mod data {
 
     /// The views the caller may see: its own, all with MANAGE, none inside a definer's statement.
     fn visible(sources: &Sources) -> Vec<(MvEntry, Vec<RefreshRecord>)> {
-        let Some(information) = &sources.information else {
+        let (Some(information), Some(store)) = (&sources.information, &sources.mvs) else {
             return Vec::new();
         };
         let principal = &information.principal;

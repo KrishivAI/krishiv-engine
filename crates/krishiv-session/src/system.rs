@@ -679,7 +679,8 @@ pub(crate) struct Sources {
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
     /// What lists the session catalog for `information_schema` (`None` in unit tests).
     pub(crate) information: Option<crate::information_schema::Source>,
-    /// The materialized views (`None` in unit tests and in a build without Delta).
+    /// The materialized views (`system.materialized_views`, `system.mv_refreshes`,
+    /// `system.materialized_view_checks`; `None` in unit tests and in a build without Delta).
     pub(crate) mvs: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
