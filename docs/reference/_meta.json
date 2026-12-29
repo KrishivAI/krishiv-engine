@@ -7,6 +7,7 @@
   "config": "Configuration",
   "errors": "Error classes",
   "connect": "Spark Connect",
+  "compat": "Compatibility",
   "metrics-v1": "Metrics",
   "explain-analyze": "EXPLAIN ANALYZE",
   "query-profile-v1.schema": "Query profile schema",
