@@ -26,7 +26,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.caches` | cached relations and checkpoints of the session |
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
-| `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Deploying pipelines](../guides/deploy.md)) |
+| `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Declarative pipelines](../guides/pipelines.md#manage-a-pipeline)) |
 | `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
 | `system.materialized_views` | one per materialized view: state, last refresh and why, freshness, sources and last error; the owner sees their own, `MANAGE` on the cluster sees all ([below](#systemmaterialized_views-and-systemmv_refreshes)) |
 | `system.mv_refreshes` | one per kept refresh of a materialized view, newest first; the same visibility |
