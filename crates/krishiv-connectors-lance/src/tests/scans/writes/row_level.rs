@@ -320,6 +320,59 @@ async fn a_repeated_update_with_the_same_key_lands_once() {
 }
 
 #[tokio::test]
+async fn two_copies_of_a_merge_planned_on_one_version_insert_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("t");
+    let table = six(&folder, &[]).await;
+    let op = RowLevelOperation::Merge;
+    let copy = async || {
+        change(
+            &table,
+            op,
+            columns(),
+            vec![rows(6..8)],
+            Some("job"),
+            End::Done,
+        )
+        .await
+    };
+    copy().await.unwrap();
+    let files = data_files(&folder);
+    copy().await.unwrap();
+    let newest = latest(&folder).await;
+    assert_eq!(numbers(&newest).await.unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(newest.version(), 2);
+    assert_eq!(data_files(&folder), files);
+}
+
+#[tokio::test]
+async fn copies_of_a_merge_that_commit_together_insert_once() {
+    for _ in 0..8 {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("t");
+        let table = six(&folder, &[]).await;
+        let op = RowLevelOperation::Merge;
+        let copy = async || {
+            change(
+                &table,
+                op,
+                columns(),
+                vec![rows(6..8)],
+                Some("job"),
+                End::Done,
+            )
+            .await
+        };
+        let (first, second) = tokio::join!(copy(), copy());
+        first.unwrap();
+        second.unwrap();
+        let newest = latest(&folder).await;
+        assert_eq!(numbers(&newest).await.unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(newest.version(), 2);
+    }
+}
+
+#[tokio::test]
 async fn changes_planned_on_one_version_land_unless_they_touch_the_same_rows() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("t");

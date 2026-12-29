@@ -26,9 +26,9 @@ use lance_table_runtime::{Table, TableBuilder};
 use url::Url;
 
 use crate::error::{from_lance, internal};
+use crate::keyed;
 use crate::metadata::MetadataColumn;
 use crate::scan::{LanceScan, ReadSchemas};
-use crate::sink::IDEMPOTENCY_PROPERTY;
 use crate::{ElsewhereCheck, LanceCaches, LanceSession};
 
 /// Rows one scan unit reads.
@@ -471,11 +471,7 @@ impl LanceTable {
                 Err(Error::DatasetNotFound { .. } | Error::VersionNotFound { .. }) => break,
                 Err(e) => return Err(from_lance(&e, &self.inner.opener.name)),
             };
-            let recorded = transaction
-                .as_ref()
-                .and_then(|t| t.transaction_properties.as_ref())
-                .and_then(|p| p.get(IDEMPOTENCY_PROPERTY));
-            if recorded.is_some_and(|k| k == key) {
+            if transaction.is_some_and(|t| keyed::holds(t.transaction_properties.as_ref(), key)) {
                 return Ok(true);
             }
         }
