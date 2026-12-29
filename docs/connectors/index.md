@@ -23,14 +23,16 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
+| JDBC (PostgreSQL) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | Kafka | no (from 0.4, `readStream` from Rust, preview) | no | from 0.4: micro-batch source | no | no | no | [Kafka](kafka.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
 
-- **JDBC.** `format("jdbc")` and `USING jdbc` are recognised as Spark's JDBC source and fail: there is no JDBC reader or writer. Use a
+- **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL](jdbc.md). Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
-- **Kafka and CDC.** The crates hold no code in 0.3. From 0.4 a Rust program can read Kafka as a stream; see [Kafka](kafka.md) and [CDC](cdc.md).
+- **Kafka and CDC.** No artifact has them. From 0.4 a Rust program can read Kafka as a stream (source builds); the CDC
+  crate has a PostgreSQL source that `readStream` does not reach yet. See [Kafka](kafka.md) and [CDC](cdc.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

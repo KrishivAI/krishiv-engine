@@ -20,6 +20,7 @@ use krishiv_stream::sources::memory::MemorySource;
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
 
+use super::super::env::Reported;
 use super::*;
 use crate::session::Session;
 use crate::stream::rights::tests::Gate;
@@ -123,6 +124,7 @@ fn starting(
         plan: "the plan".to_owned(),
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
+        reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
     }
 }
 
@@ -181,9 +183,46 @@ fn an_available_now_query_writes_its_rows_and_ends() {
     assert!(!q.is_active());
     assert!(q.exception().is_none());
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1, 2, 3])]);
-    assert_eq!(q.explain(), "the plan");
-    assert_eq!(q.last_progress().unwrap().batch_id, 0);
+    assert_eq!(q.explain(), "== Physical Plan ==\nthe plan");
+    let progress = q.last_progress().unwrap();
+    assert_eq!(progress.batch_id, 0);
+    assert_eq!(progress.num_input_rows(), 3);
+    assert_eq!(progress.sources[0].description, "source");
+    assert_eq!(progress.sink.description, "sink");
+    assert_eq!(progress.sink.num_output_rows, 3);
     assert!(temporary(&s).is_empty());
+}
+
+#[test]
+fn progress_names_an_unreported_check_as_the_one_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir, &[]);
+    let seen = Seen::default();
+    let input = source(&[1]);
+    let new = starting(
+        Arc::clone(&input),
+        StreamTrigger::ProcessingTime { interval_ms: 50 },
+        Checkpoint::Temporary,
+        &seen,
+        None,
+    );
+    let q = block_on(start(&s.state, new)).unwrap();
+    // Returns only after a check that found nothing, too soon after the batch to be reported.
+    block_on(q.process_all_available()).unwrap();
+    let column = Arc::new(Int64Array::from(vec![2]));
+    input
+        .add(RecordBatch::try_new(schema(), vec![column]).unwrap())
+        .unwrap();
+    block_on(q.process_all_available()).unwrap();
+    block_on(q.stop()).unwrap();
+
+    let progress = q.recent_progress();
+    let batches: Vec<_> = progress.iter().filter(|p| p.num_input_rows() > 0).collect();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0].previous_timestamp_ms, None);
+    let previous = batches[1].previous_timestamp_ms.unwrap();
+    assert!(previous > batches[0].timestamp_ms, "{previous}");
+    assert!(previous < batches[1].timestamp_ms, "{previous}");
 }
 
 #[test]
@@ -230,7 +269,7 @@ fn a_failed_query_keeps_its_temporary_checkpoint_until_the_session_ends() {
 }
 
 #[test]
-fn force_delete_removes_a_failed_querys_temporary_checkpoint() {
+fn force_delete_removes_the_temporary_checkpoint_of_a_failed_query() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir, &[(FORCE_DELETE_TEMP, "true")]);
     let new = starting(

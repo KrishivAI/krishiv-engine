@@ -156,6 +156,15 @@ impl FileStore for MemStore {
         })
         .boxed()
     }
+    fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Option<FileEntry>>> {
+        let found = self.files.lock().ok().and_then(|f| f.get(path).copied());
+        ready(Ok(found.map(|(size, modified_ms, _)| FileEntry {
+            path: path.to_owned(),
+            size,
+            modified_ms,
+        })))
+        .boxed()
+    }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
         if let Ok(mut f) = self.files.lock() {
             f.remove(path);
@@ -316,6 +325,49 @@ fn option_errors_carry_spark_messages() -> TestResult {
         let err = FileSourceOptions::parse(&options(&pairs)).err().ok_or(id)?;
         let text = err.to_string();
         assert!(text.contains(&golden_message(id)?), "{id}: {text}");
+    }
+    Ok(())
+}
+
+/// Spark 4.2.0 `FileStreamOptions.scala`: the accepted values and the two messages.
+#[test]
+fn the_cache_options_are_checked_and_change_nothing() -> TestResult {
+    for (name, value) in [
+        ("maxCachedFiles", "0"),
+        ("MAXCACHEDFILES", "10000"),
+        ("discardCachedInputRatio", "0"),
+        ("discardCachedInputRatio", "1.0"),
+    ] {
+        FileSourceOptions::parse(&options(&[(name, value)]))?;
+    }
+    for (name, value, rule) in [
+        (
+            "maxCachedFiles",
+            "-1",
+            "an integer greater than or equal to 0",
+        ),
+        (
+            "maxCachedFiles",
+            "many",
+            "an integer greater than or equal to 0",
+        ),
+        (
+            "discardCachedInputRatio",
+            "1.5",
+            "a positive float between 0 and 1",
+        ),
+        (
+            "discardCachedInputRatio",
+            "NaN",
+            "a positive float between 0 and 1",
+        ),
+    ] {
+        let err = FileSourceOptions::parse(&options(&[(name, value)]))
+            .err()
+            .ok_or(value)?
+            .to_string();
+        let message = format!("Invalid value '{value}' for option '{name}', must be {rule}");
+        assert!(err.contains(&message), "{err}");
     }
     Ok(())
 }
@@ -852,5 +904,26 @@ fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
     }
     assert_eq!(batches, [1, 1, 1]);
     assert_eq!(failed, [false, true, false]);
+    Ok(())
+}
+
+/// A cut the read limit held back is not the head: files wait behind it.
+#[test]
+fn the_head_is_known_only_when_a_cut_took_every_listed_file() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let src = source(&store, &[("maxFilesPerTrigger", "3")])?;
+    let mut at = Offsets::new();
+    for split in now(src.splits())? {
+        let offset = now(src.initial_offset(split.clone(), true))?;
+        at.insert(split, offset);
+    }
+    let first = now(src.latest_offset(&at, &ReadLimit::All))?;
+    assert_eq!(src.head(&first), None);
+    let second = now(src.latest_offset(&first, &ReadLimit::All))?;
+    assert_eq!(src.head(&second), Some(second.clone()));
+    for (split, end) in &second {
+        assert!(src.reached(split, end, end) && !src.reached(split, &first[split], end));
+    }
     Ok(())
 }

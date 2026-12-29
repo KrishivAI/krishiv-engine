@@ -28,6 +28,8 @@ use krishiv_udf_sandbox::{EXIT_SANDBOX_FAILED, SandboxError};
 use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
+pub(crate) mod stateful;
+
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -751,8 +753,8 @@ fn drain_stderr(
                 let text = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
                 tracing::debug!(
                     pid = pid.as_raw_nonzero().get(),
-                    "Python UDF worker: {}",
-                    text.trim_end()
+                    output = %text.trim_end(),
+                    "Python UDF worker output"
                 );
                 let mut kept = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.push_str(&text);

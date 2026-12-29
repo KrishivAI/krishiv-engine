@@ -30,6 +30,7 @@ mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
 mod distinct_count;
+mod ivm_drift_check;
 mod ivm_late_retraction;
 mod join_cost;
 mod legacy;
@@ -41,6 +42,7 @@ mod spark_checked;
 mod spark_defaults;
 mod spark_empty_text;
 mod spark_errors;
+mod streaming;
 #[cfg(test)]
 mod text_charsets_tests;
 #[cfg(test)]
@@ -52,6 +54,7 @@ pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
+pub use ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL;
 pub use ivm_late_retraction::IVM_LATE_RETRACTION;
 pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
@@ -62,6 +65,7 @@ pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
+pub use streaming::HONOURED_STREAMING_CONFS;
 
 /// Spark's `DOCROOT`, the documentation address in error messages.
 pub const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
@@ -672,7 +676,11 @@ impl Config {
                     legacy::Verdict::Unknown => {}
                 }
             }
-            if spark_checked::check(key, value)? {
+            if spark_checked::check(key, value)?
+                || streaming::HONOURED_STREAMING_CONFS
+                    .binary_search(&key)
+                    .is_ok()
+            {
                 self.unregistered.insert(key.to_owned(), value.to_owned());
                 return Ok(None);
             }

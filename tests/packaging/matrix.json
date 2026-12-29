@@ -9,7 +9,7 @@
     },
     {
       "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
-      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp",
+      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming",
       "key": "wheel-cp314t",
       "package": "krishiv-python",
       "title": "Free-threaded wheel (cp314t)"

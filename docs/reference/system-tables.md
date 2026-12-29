@@ -27,6 +27,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
 | `system.capabilities` | what this build and server offer |
+| `system.materialized_view_checks` | one per drift check of a materialized view (`krishiv.ivm.driftCheckInterval`): its outcome (`clean`, `drifted`, `not_checked`, `failed`), the rows missing and extra, and the table version of the repair; your own views' unless you may see every query |
 
 Run `DESCRIBE system.<table>` for the columns of your version.
 
@@ -86,6 +87,10 @@ GROUP BY principal;
 - **You see your own rows**, or every row with `MONITOR` on `system`. Rows arrive a moment after the statement ends.
 - **The rows are in memory**, with the same limits as [`system.query_history`](#systemquery_history). They are not a
   billing record: a dropped event or a full table loses rows.
+
+`client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
+client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
+are null when there is neither.
 
 ## `system.capabilities`
 

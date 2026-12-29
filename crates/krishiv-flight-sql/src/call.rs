@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connect_server::operation::validate_tags;
 use krishiv_connect_server::{SessionEntry, SessionOwner};
 use krishiv_session::auth::{Authenticated, Surface};
 use krishiv_session::{QueryOptions, Transport};
@@ -97,12 +98,38 @@ impl Drop for CallSession {
     }
 }
 
-/// `options` with the request's W3C trace headers (`traceparent`, `baggage`) as the inbound trace
-/// of the queries it starts (design P3-T068: per request, untrusted text the session validates;
-/// a non-ASCII value is no header at all).
-pub(crate) fn traced(options: QueryOptions, metadata: &MetadataMap) -> QueryOptions {
+/// `options` with what the request says about the queries it starts: its W3C trace headers
+/// (`traceparent`, `baggage`) as the inbound trace (design P3-T068: per request, untrusted text the
+/// session validates; a non-ASCII value is no header at all) and its `krishiv-operation-tags`
+/// header as request tags.
+///
+/// # Errors
+/// `KRISHIV_INVALID_OPERATION_TAG` for tags Spark Connect would refuse.
+pub(crate) fn traced(
+    options: QueryOptions,
+    metadata: &MetadataMap,
+) -> Result<QueryOptions, Status> {
     let text = |name: &str| metadata.get(name).and_then(|v| v.to_str().ok());
-    options.inbound_trace(text("traceparent"), text("baggage"))
+    let tags = operation_tags(metadata)?;
+    Ok(options
+        .tags(tags.iter())
+        .inbound_trace(text("traceparent"), text("baggage")))
+}
+
+/// The tags of the `krishiv-operation-tags` headers, comma-separated (spaces around a tag are not
+/// part of it), checked as Spark Connect checks `ExecutePlanRequest.tags`.
+pub(crate) fn operation_tags(metadata: &MetadataMap) -> Result<Arc<[Arc<str>]>, Status> {
+    let tags: Vec<String> = metadata
+        .get_all("krishiv-operation-tags")
+        .iter()
+        .flat_map(|v| {
+            String::from_utf8_lossy(v.as_bytes())
+                .split(',')
+                .map(|t| t.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    validate_tags(&tags).map_err(|e| flight_status(&e))
 }
 
 /// The client's `user-agent`, shown as `system.sessions.client_type` (client-asserted).

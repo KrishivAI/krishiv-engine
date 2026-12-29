@@ -35,12 +35,16 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
+# The stored view records (`mv/store.rs`).
+serde = { workspace = true, features = ["std"] }
 # The `EXPLAIN VERBOSE` JSON document.
 serde_json = { workspace = true, features = ["std"] }
 # The token verifier (ADR 0050): JWS/JWK parsing always, signatures (`verify`) with feature `oidc`.
 krishiv-jose = { path = "../krishiv-jose", version = "=0.3.0" }
 # Static token digests (`auth/tokens.rs`, P3-T002).
 sha2.workspace = true
+# OpenLineage run ids, which are version 5 UUIDs (`events/openlineage.rs`).
+sha1.workspace = true
 # Row hashes for the agent table (`xxhash3_128`, v1 frozen in `agent.rs`).
 twox-hash = { workspace = true, features = ["xxhash3_128"] }
 # Selector patterns of the resource group file (`resource_groups/config.rs`).
@@ -71,6 +75,9 @@ krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0
 url = { workspace = true, optional = true }
 # Streaming queries (`stream/`, feature `streaming`).
 krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
+# Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -109,11 +116,15 @@ tls = ["dep:rustls"]
 # OIDC access tokens (`auth::OidcConfig`): JWT signatures on aws-lc-rs, the JWK set fetched over
 # HTTPS (reqwest, rustls). Off by default; a server build turns it on.
 oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
+# OpenLineage events over HTTP (`krishiv.openlineage.url`); the file transport is always there.
+openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
 # Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
 # this process (ADR 0016).
-streaming = ["dep:krishiv-stream"]
+streaming = ["dep:krishiv-stream", "dep:uuid"]
+# `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
+jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -151,6 +162,14 @@ path = "tests/it.rs"
 [[test]]
 name = "otlp_collector"
 required-features = ["telemetry-otlp"]
+
+[[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_secrets"
+required-features = ["jdbc"]
 
 [[test]]
 name = "log_records"

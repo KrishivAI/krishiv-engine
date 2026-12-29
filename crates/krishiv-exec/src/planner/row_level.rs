@@ -20,6 +20,7 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::table::TableIdentity;
 use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
@@ -74,6 +75,10 @@ pub struct RowLevelCapabilities {
     /// The table's commit records the write's `krishiv.write.idempotencyKey` and a commit whose key
     /// the snapshot already has writes nothing (E34); a table without it refuses a key.
     pub idempotent_commit: bool,
+    /// A new value is cast to its column's type whatever the two types are, and a value that does
+    /// not cast fails while the statement runs (delta-spark's `castIfNeeded`). Otherwise a type
+    /// Spark's store assignment does not allow is refused before the statement runs.
+    pub run_time_store_casts: bool,
     /// `MERGE`'s multiple-match check.
     pub cardinality: CardinalityRule,
 }
@@ -85,6 +90,7 @@ impl RowLevelCapabilities {
         Self {
             merge_on_read: false,
             idempotent_commit: false,
+            run_time_store_casts: false,
             cardinality,
         }
     }
@@ -245,7 +251,8 @@ pub enum RowLevelProblem<'a> {
         /// The condition as written.
         condition: &'a str,
     },
-    /// A `MERGE` `UPDATE` clause sets a column twice: the repeated keys as written, in order
+    /// A `MERGE` `UPDATE` clause sets a column twice, or an `UPDATE` sets a struct together with
+    /// one of its own fields: the keys concerned as written, in order
     /// (Spark's `DUPLICATE_ASSIGNMENTS` by default).
     DuplicateAssignment {
         /// The repeated keys.
@@ -456,6 +463,11 @@ pub struct RewriteGroup {
 pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// What the table can do.
     fn capabilities(&self) -> RowLevelCapabilities;
+
+    /// Which table at which version the scans read ([`TableIdentity`]). The default does not know.
+    fn identity(&self) -> Option<TableIdentity> {
+        None
+    }
 
     /// The table at the statement's version. Every scan of one statement reads the same snapshot;
     /// a scan built with `row_id` emits `_krishiv_row_file` and `_krishiv_row_index`.

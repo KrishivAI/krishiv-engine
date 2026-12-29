@@ -20,7 +20,7 @@ use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
-use crate::recovery::VerifyError;
+use crate::recovery::{VerifyError, WriterClaim};
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -31,6 +31,10 @@ struct Checks;
 
 impl StartChecks for Checks {
     fn check_plan(&self, _manifest: &Manifest) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
+    fn check_fall_back(&self, _: &Manifest, _: bool) -> Result<(), KrishivError> {
         Ok(())
     }
 
@@ -122,6 +126,7 @@ impl Query {
                 plan_features: ReaderFeatures::all(),
                 sources: PlanSources::Unnamed(1),
                 started_at_ms: 1_765_000_000_000,
+                claim: WriterClaim::default(),
             },
             key_group_ranges: 2,
             plan_features: BTreeSet::new(),
@@ -432,6 +437,142 @@ async fn a_source_that_refuses_the_bounded_triggers_runs_with_another() {
     assert!(started && end.is_ok(), "{end:?}");
 }
 
+/// A source whose commit deletes what it read. It notes how many commit markers exist when it is told.
+struct Destructive {
+    inner: Arc<MemorySource>,
+    root: CheckpointRoot,
+    told: Mutex<Vec<usize>>,
+}
+
+impl std::fmt::Debug for Destructive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Destructive").finish_non_exhaustive()
+    }
+}
+
+impl StreamSource for Destructive {
+    fn id(&self) -> SourceId {
+        self.inner.id()
+    }
+    fn schema(&self) -> SchemaRef {
+        self.inner.schema()
+    }
+    fn replayable(&self) -> bool {
+        self.inner.replayable()
+    }
+    fn refuses_bounded_triggers(&self) -> bool {
+        self.inner.refuses_bounded_triggers()
+    }
+    fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
+        self.inner.splits()
+    }
+    fn initial_offset(
+        &self,
+        split: SplitId,
+        at_query_start: bool,
+    ) -> BoxFuture<'_, Result<SourceOffset, KrishivError>> {
+        self.inner.initial_offset(split, at_query_start)
+    }
+    fn latest_offset<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.latest_offset(start, limit)
+    }
+    fn supports_available_now(&self) -> bool {
+        self.inner.supports_available_now()
+    }
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.prepare_available_now(start)
+    }
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.inner.latest_offset_until(start, limit, until)
+    }
+    fn read_units(
+        &self,
+        split: SplitId,
+        from: SourceOffset,
+        to: Option<SourceOffset>,
+    ) -> BoxFuture<'_, Result<Vec<ReadUnit>, KrishivError>> {
+        self.inner.read_units(split, from, to)
+    }
+    fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>, KrishivError>> {
+        self.inner.reader(unit)
+    }
+    fn combine_positions(
+        &self,
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError> {
+        self.inner.combine_positions(split, units)
+    }
+    fn committed<'a>(&'a self, offsets: &'a Offsets) -> BoxFuture<'a, Result<(), KrishivError>> {
+        async move {
+            let store: &dyn CheckpointStore = &self.root;
+            let markers = store.list("commits/").await?.len();
+            self.told.lock().unwrap().push(markers);
+            self.inner.committed(offsets).await
+        }
+        .boxed()
+    }
+    fn committed_is_destructive(&self) -> bool {
+        true
+    }
+}
+
+/// Before the marker is durable a restart runs the epoch again, so the source must still hold its rows. The newest
+/// epoch is held back too: a source is told of it only once a later one has committed.
+#[tokio::test]
+async fn a_destructive_source_is_told_only_after_the_marker_of_a_later_epoch() {
+    let query = Query::new();
+    let source = Arc::new(Destructive {
+        inner: std::sync::Arc::<crate::sources::memory::MemorySource>::clone(&query.source),
+        root: query.root.clone(),
+        told: Mutex::default(),
+    });
+    for value in 1..=2 {
+        query.source.add(rows(&[value])).unwrap();
+        let calls = Arc::new(Calls::default());
+        let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
+        run.lowered = lowered(
+            leaf(),
+            std::sync::Arc::<Destructive>::clone(&source),
+            vec![0],
+        )
+        .unwrap();
+        run_query(run, &Checks, &Env::default(), |_| {})
+            .await
+            .unwrap();
+        let told = source.told.lock().unwrap().clone();
+        let markers = query.names("commits/").await.len();
+        assert!(markers >= 1, "run {value} committed nothing");
+        assert!(told.iter().all(|seen| *seen >= 2), "{told:?}");
+    }
+}
+
+/// A stop ends the loop, which then takes no more calls: closing the open group after it would fail the run.
+#[tokio::test]
+async fn a_stopped_run_ends_without_an_error() {
+    let query = Query::new();
+    query.source.add(rows(&[1])).unwrap();
+    let calls = Arc::new(Calls::default());
+    let run = query.run(
+        calls.sink(),
+        StreamTrigger::ProcessingTime { interval_ms: 0 },
+    );
+    let end = run_query(run, &Checks, &Env::default(), |cancel| cancel.stop()).await;
+    assert!(matches!(end, Ok(DriveEnd::Stopped)), "{end:?}");
+}
+
 /// Spark pins `relevantSQLConfs` in the first record: a session that changed one later does not
 /// change the query.
 #[tokio::test]
@@ -446,7 +587,33 @@ async fn a_restart_keeps_the_pinned_settings() {
         run_query(run, &Checks, &Env::default(), |_| {})
             .await
             .unwrap();
-        let stored = Stored::read(&query.root, None).await.unwrap();
+        let chain = [EpochId(0), EpochId(1)];
+        let stored = Stored::read(&query.root, None, &chain).await.unwrap();
         assert_eq!(stored.newest().unwrap().conf[key], "3");
     }
+}
+
+#[test]
+fn a_removed_source_is_named_with_the_epochs_replayed_without_it() {
+    let named = SourceEntry {
+        id: SourceId(3),
+        name: Some("orders".to_owned()),
+    };
+    let unnamed = SourceEntry {
+        id: SourceId(1),
+        name: None,
+    };
+    let line = |entry, replayed: Option<(u64, u64)>| {
+        removed_source_warning(entry, replayed.map(|(a, b)| (EpochId(a), EpochId(b))))
+    };
+    assert_eq!(
+        line(&named, None),
+        "the checkpoint's source `orders` (id 3) is no longer in the query; its id is not used again"
+    );
+    assert_eq!(
+        line(&unnamed, Some((5, 5))),
+        "the checkpoint's source (id 1) is no longer in the query; its id is not used again; \
+         epoch 5 is replayed without its rows"
+    );
+    assert!(line(&named, Some((5, 7))).ends_with("epochs 5 to 7 are replayed without its rows"));
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! P4-T025's acceptance property: over random histories of appends, copy-on-write and
-//! merge-on-read deletes and updates, equality deletes, compactions and rollbacks, the changes
+//! merge-on-read deletes and updates, equality deletes and their conversion, compactions and rollbacks, the changes
 //! of `(s0, s1]` applied to the table at `s0` give the table at `s1`, for every ancestor `s0` of
 //! every snapshot `s1`; a snapshot a rollback left behind is refused as a start.
 
@@ -19,6 +19,7 @@ use proptest::prelude::*;
 
 use super::file_changes;
 use super::rows::tests::{Rows, delta, table_at};
+use crate::iceberg_v0::convert_race_tests::convert;
 use crate::iceberg_v0::cow_tests::{Dml, add_deletes, append, create};
 use crate::iceberg_v0::maintenance_tests::{edit, make_current};
 use crate::iceberg_v0::mor_tests::Mor;
@@ -34,8 +35,10 @@ enum Op {
     Delete(bool, i64),
     /// Renames the rows with `id % 4 = .1`, merge-on-read when `.0`.
     Update(bool, i64),
-    /// Another writer's equality delete of the ids `.0` and `.0 + 1` (v2 only).
+    /// Another writer's equality delete of the ids `.0` and `.0 + 1`.
     Equality(i64),
+    /// Converts the equality deletes to deletion vectors (v3 only).
+    Convert,
     /// Rewrites the small files into one: a `replace` snapshot.
     Compact,
     /// Sets `main` back to an earlier snapshot.
@@ -49,6 +52,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (any::<bool>(), 0..4i64).prop_map(|(m, k)| Op::Update(m, k)),
         1 => (0..12i64).prop_map(Op::Equality),
         2 => Just(Op::Compact),
+        1 => Just(Op::Convert),
         1 => any::<prop::sample::Index>().prop_map(Op::Rollback),
     ]
 }
@@ -147,12 +151,14 @@ fn apply(env: &Env, catalog: &Arc<Catalog>, op: &Op, next_id: &mut i64, seen: &[
                 .unwrap();
         }
         Op::Equality(id) => {
-            let m = catalog.metadata();
-            if m.format_version() as u8 == 2 {
-                let name = format!("eq-{}.parquet", m.last_sequence_number());
-                add_deletes(env, catalog, |_| {
-                    vec![equality_delete(env, &name, &[*id, *id + 1])]
-                });
+            let name = format!("eq-{}.parquet", catalog.metadata().last_sequence_number());
+            add_deletes(env, catalog, |_| {
+                vec![equality_delete(env, &name, &[*id, *id + 1])]
+            });
+        }
+        Op::Convert => {
+            if catalog.metadata().format_version() as u8 == 3 {
+                convert(env, catalog, &[]).unwrap();
             }
         }
         Op::Compact => compact(env, catalog),
@@ -246,6 +252,42 @@ fn a_compaction_is_no_change() {
             ],
         );
     }
+}
+
+#[test]
+fn a_conversion_is_no_change() {
+    check(
+        3,
+        &[
+            Op::Append(5),
+            Op::Equality(1),
+            Op::Append(4),
+            Op::Update(true, 3),
+            Op::Equality(5),
+            Op::Convert,
+            Op::Delete(false, 0),
+        ],
+    );
+    let env = env();
+    let t = create(&env, 3, false, &[]);
+    let catalog = Catalog::new(&t);
+    let mut next_id = 0;
+    for op in [Op::Append(5), Op::Equality(1)] {
+        apply(&env, &catalog, &op, &mut next_id, &[]);
+    }
+    let before = catalog.metadata().current_snapshot_id().unwrap();
+    assert_eq!(convert(&env, &catalog, &[]).unwrap().rows, 2);
+    let after = catalog.metadata().current_snapshot_id().unwrap();
+    assert_ne!(before, after);
+    let table = env
+        .rt
+        .block_on(IcebergTable::load(&env.reg, &catalog.location(), "db", "t"))
+        .unwrap();
+    assert_eq!(
+        delta(&env.rt, &table, Some(before), after),
+        Rows::new(),
+        "the conversion's own snapshot"
+    );
 }
 
 #[test]

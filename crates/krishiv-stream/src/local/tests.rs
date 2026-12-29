@@ -15,15 +15,21 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceEntry;
 
 use super::*;
+use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
-use crate::sinks::foreach::ForeachBatchSink;
+use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
+use crate::sink::{LeftStaged, StagedCleanup};
+use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
 const WRITER: WriterId = WriterId([3; 16]);
+
+/// The slot of the run's `start` entry; its checkpoints take the ones above it.
+const START_SLOT: u64 = 1;
 
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
@@ -115,6 +121,7 @@ impl Setup {
                     query: QueryId(7),
                     task: *task,
                     generation: 1,
+                    writer: WRITER,
                     conf: Arc::new(BTreeMap::new()),
                     key_groups: 0..128,
                     exec: context(&query, &executor, 100),
@@ -151,7 +158,6 @@ impl Setup {
             manifest: ManifestFacts {
                 query_id: QueryId(7),
                 generation: 1,
-                writer: WRITER,
                 key_group_hash: 1,
                 key_groups: 128,
                 key_group_ranges: 2,
@@ -192,6 +198,8 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
             released: Default::default(),
             generation: 1,
             writer: WRITER,
+            start_slot: START_SLOT,
+            start_header: EntryHeader::start(None, None, 1),
             sources: vec![SourceEntry {
                 id: SourceId(0),
                 name: None,
@@ -211,9 +219,17 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
     )
 }
 
+/// The log entry of the checkpoint of `epoch`: one slot per epoch after the `start` entry.
+fn manifest_path(epoch: u64) -> String {
+    entry_path(START_SLOT + 1 + epoch)
+}
+
 fn manifest(setup: &Setup, epoch: u64) -> Manifest {
-    let bytes = setup.store.get(&Manifest::path(EpochId(epoch))).unwrap();
-    Manifest::decode(&bytes).unwrap()
+    let bytes = setup.store.get(&manifest_path(epoch)).unwrap();
+    match decode_entry(&bytes).unwrap().body.unwrap() {
+        EntryBody::Checkpoint(manifest) => *manifest,
+        other => panic!("not a checkpoint: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -240,6 +256,45 @@ async fn rows_reach_the_sink_and_the_manifest_holds_the_offsets() {
     // A manifest is written before its own group commits.
     assert_eq!(zero.sinks[&sink_id()].committed_through, None);
     assert_eq!(one.sinks[&sink_id()].committed_through, Some(EpochId(0)));
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+/// The totals would start again at zero after a restart if the manifest left them out.
+#[tokio::test]
+async fn the_manifest_holds_the_facts_of_its_own_epoch() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+
+    let path = record_path(EpochId(0));
+    let record = setup.store.get(&path).unwrap();
+    let facts = EpochFacts {
+        bad_records: 7,
+        data_time_us: Some(42),
+        late_rows: BTreeMap::from([(3, 5)]),
+        ..EpochFacts::default()
+    };
+    for (told, bad, data_time, late) in [
+        (EpochId(0), 7, Some(42), facts.late_rows.clone()),
+        // Facts of another epoch are not this one's.
+        (EpochId(9), 0, None, BTreeMap::new()),
+    ] {
+        io.remember_record(&path, &record).await.unwrap();
+        io.epoch_facts(told, &facts);
+        let manifest = io
+            .writer()
+            .manifest(EpochId(0), &[], &BTreeSet::new())
+            .unwrap();
+        assert_eq!(manifest.bad_records, bad);
+        assert_eq!(manifest.data_time_us, data_time);
+        assert_eq!(manifest.late_rows, late);
+    }
 
     io.end_tasks();
     assert!(run.wait_for_close().await);
@@ -286,7 +341,7 @@ fn batch_sink(setup: &Setup, fail: bool, calls: &Arc<AtomicUsize>) -> Arc<dyn St
         Arc::new(move |_epoch, batches: &[RecordBatch]| {
             calls.fetch_add(1, Ordering::SeqCst);
             assert_eq!(values(batches), vec![1, 2]);
-            assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+            assert!(store.get(&manifest_path(0)).is_none());
             if fail {
                 Err("the function failed".to_owned())
             } else {
@@ -329,6 +384,47 @@ async fn foreach_batch_runs_once_and_before_the_manifest() {
     assert!(state.open.is_empty());
 }
 
+/// Notes the calls of a `foreach` writer.
+struct Calls(Arc<Mutex<Vec<String>>>);
+
+impl ForeachWriter for Calls {
+    fn open(&mut self, _partition: u32, epoch: u64) -> Result<bool, String> {
+        lock(&self.0).push(format!("open {epoch}"));
+        Ok(true)
+    }
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        let value = values(&[batch.slice(row, 1)]);
+        lock(&self.0).push(format!("process {value:?}"));
+        Ok(())
+    }
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        lock(&self.0).push(format!("close {error:?}"));
+        Ok(())
+    }
+}
+
+/// Spark opens a writer once per partition of the epoch's input: the second task has none.
+#[tokio::test]
+async fn foreach_opens_no_writer_in_a_task_without_input() {
+    let setup = Setup::new();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&calls);
+    let sink = ForeachSink::new(
+        sink_id(),
+        Arc::new(move || Box::new(Calls(Arc::clone(&seen)))),
+    );
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1, 2])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+    let expected = ["open 0", "process [1]", "process [2]", "close None"];
+    assert_eq!(*lock(&calls), expected);
+
+    setup.source.add(rows(&[3])).unwrap();
+    run.run_epoch(20, &[]).await.unwrap();
+    assert_eq!(lock(&calls)[4..], ["open 1", "process [3]", "close None"]);
+}
+
 /// Records the commits it gets.
 #[derive(Debug, Default)]
 struct CommitLog(Mutex<Vec<StreamCommit>>);
@@ -355,12 +451,9 @@ impl StreamSink for CommitLog {
         &'a self,
         _: QueryId,
         _: &'a SinkId,
-        _: u32,
-        _: Option<EpochId>,
-        _: Option<(u32, EpochId)>,
-        _: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async { Ok(()) })
+        _: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
+        Box::pin(async { Ok(LeftStaged::default()) })
     }
 
     fn abort<'a>(
@@ -434,7 +527,7 @@ async fn another_source_or_an_unknown_task_is_refused() {
     assert!(io.splits(SourceId(9)).await.is_err());
     assert!(!io.supports_available_now(SourceId(9)));
     assert!(io.send(task_id(5), SourceControl::End).await.is_err());
-    let bad = io.remember_record("epochs/0.json", b"{}");
+    let bad = io.remember_record("epochs/0.json", b"{}").await;
     assert!(bad.is_err());
 }
 
@@ -455,6 +548,10 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         rows_in: 0,
         rows_out: 0,
         late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     };
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {

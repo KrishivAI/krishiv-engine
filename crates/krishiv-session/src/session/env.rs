@@ -97,6 +97,8 @@ pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
     /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
     pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
+    /// Where a write into a table keeps the records `onBadRecord=dead_letter` skips: see [`crate::dead_letters`].
+    pub(crate) bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
     /// The query's I/O context: every read, scan and write of the query goes
     /// through it, so its counters are the query's own.
     pub(crate) io: krishiv_io::IoContext,
@@ -133,6 +135,9 @@ pub(crate) struct QueryEnv {
     /// when a step after its run fails. Statement-local, so another statement of the same
     /// session cannot set or clear it.
     pub(crate) row: Arc<std::sync::Mutex<Option<String>>>,
+    /// What the statement's checks asked (its reads and write targets), shared with its frame's later
+    /// analyses: the `finished` event's `reads` and `writes` (SN3).
+    pub(crate) used: Arc<crate::events::StatementUses>,
     /// The spans of the names substituted for `IDENTIFIER(..)` clauses (`lower_identified`).
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).
@@ -172,6 +177,8 @@ pub(crate) struct QueryEnv {
     /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
     /// find query): its rows never reach a caller, so no result cap applies to it.
     pub(crate) internal: bool,
+    /// The plan only reads the rows a command already made: it has no plan shape.
+    pub(crate) command_rows: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -188,6 +195,8 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
+    shape: std::sync::Mutex<Option<u128>>,
     /// The same counts per storage location.
     locations_counted: std::sync::Mutex<Vec<krishiv_io::LocationBytes>>,
 }
@@ -204,6 +213,22 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// Keeps the shape of a plan made to run, for its finished event.
+    pub(crate) fn set_shape(&self, shape: u128) {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
+    }
+
+    /// The shape of the last plan made to run; a later action on the same frame reads it again.
+    pub(crate) fn shape(&self) -> Option<u128> {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The bytes of the env's I/O context no run has counted yet start after this value.
@@ -360,7 +385,7 @@ impl Session {
     /// spill directory (created at instantiation). Writes build their sink
     /// from the plan with the query's I/O context, formats and configuration;
     /// batch splits resolve through the session's relation store.
-    pub(super) fn worker(&self, env: &QueryEnv) -> WorkerContext {
+    pub(crate) fn worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         )

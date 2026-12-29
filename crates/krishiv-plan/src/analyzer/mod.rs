@@ -199,7 +199,9 @@ pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
-pub use streaming::{OutputMode, StreamingRules, check_batch, check_streaming};
+pub use streaming::{
+    OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,
+};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
@@ -231,6 +233,13 @@ pub enum SessionZone {
 pub struct RegionZone {
     id: String,
     zone: ZoneRef,
+}
+
+impl RegionZone {
+    /// The zone's id, lower-cased.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl PartialEq for RegionZone {

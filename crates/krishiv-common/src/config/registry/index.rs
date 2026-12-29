@@ -29,6 +29,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.exec.batchSize", &EXEC_BATCH_SIZE),
     ("krishiv.mcp.issuer.url", &MCP_ISSUER_URL),
     ("krishiv.spill.maxBytes", &SPILL_MAX_BYTES),
+    ("krishiv.system.catalog", &SYSTEM_CATALOG),
     ("spark.sql.ansi.enabled", &ANSI_ENABLED),
     ("spark.sql.path.enabled", &SQL_PATH_ENABLED),
     ("krishiv.access.provider", &ACCESS_PROVIDER),
@@ -38,7 +39,9 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.egress.proxy", &IO_EGRESS_PROXY),
     ("krishiv.metrics.enabled", &METRICS_ENABLED),
     ("krishiv.network.timeout", &NETWORK_TIMEOUT),
+    ("krishiv.openlineage.url", &OPENLINEAGE_URL),
     ("krishiv.resultCache.ttl", &RESULT_CACHE_TTL),
+    ("krishiv.server.memberId", &SERVER_MEMBER_ID),
     ("krishiv.sql.defaultPath", &SQL_DEFAULT_PATH),
     ("krishiv.stream.delivery", &STREAM_DELIVERY),
     ("krishiv.stream.lateRows", &STREAM_LATE_ROWS),
@@ -53,6 +56,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.history.maxBytes", &HISTORY_MAX_BYTES),
     ("krishiv.io.cache.enabled", &IO_CACHE_ENABLED),
     ("krishiv.io.coalesceBytes", &IO_COALESCE_BYTES),
+    ("krishiv.io.json.sortKeys", &IO_JSON_SORT_KEYS),
     ("krishiv.io.prefetchBytes", &IO_PREFETCH_BYTES),
     ("krishiv.io.strictOptions", &IO_STRICT_OPTIONS),
     ("krishiv.mcp.http.enabled", &MCP_HTTP_ENABLED),
@@ -93,6 +97,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
     ("krishiv.sql.exchange.reuse", &EXCHANGE_REUSE),
+    ("krishiv.stream.writerToken", &STREAM_WRITER_TOKEN),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),
@@ -153,6 +158,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.multipartPartBytes", &IO_MULTIPART_PART_BYTES),
     ("krishiv.io.text.secondOffsets", &IO_TEXT_SECOND_OFFSETS),
     ("krishiv.mcp.limits.concurrent", &MCP_LIMITS_CONCURRENT),
+    ("krishiv.openlineage.file.path", &OPENLINEAGE_FILE_PATH),
+    ("krishiv.openlineage.namespace", &OPENLINEAGE_NAMESPACE),
     ("krishiv.optimizer.joinDpLimit", &JOIN_DP_LIMIT),
     ("krishiv.runtimeFilter.enabled", &RUNTIME_FILTER_ENABLED),
     ("krishiv.server.allowCoreDumps", &SERVER_ALLOW_CORE_DUMPS),
@@ -171,6 +178,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.flightSql.maxBatchRows", &FLIGHT_SQL_MAX_BATCH_ROWS),
     ("krishiv.io.egress.allowedCidrs", &IO_EGRESS_ALLOWED_CIDRS),
     ("krishiv.io.lateMaterialization", &IO_LATE_MATERIALIZATION),
+    ("krishiv.ivm.driftCheckInterval", &IVM_DRIFT_CHECK_INTERVAL),
     ("krishiv.optimizer.discoverKeys", &DISCOVER_KEYS),
     ("krishiv.optimizer.groupKeyCode", &GROUP_KEY_CODE),
     ("krishiv.python.worker.maxTotal", &PYTHON_WORKER_MAX_TOTAL),
@@ -189,6 +197,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
     ),
+    ("krishiv.lineage.columns.enabled", &LINEAGE_COLUMNS_ENABLED),
     (
         "krishiv.memory.spillWaitTimeout",
         &MEMORY_SPILL_WAIT_TIMEOUT,
@@ -211,6 +220,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_MAX_EPOCH_INTERVAL,
     ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
+    ("krishiv.telemetry.otlp.endpoint", &TELEMETRY_OTLP_ENDPOINT),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
     ("spark.sql.files.minPartitionNum", &FILES_MIN_PARTITION_NUM),
@@ -287,8 +297,16 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
+        "krishiv.stream.futureRows.action",
+        &STREAM_FUTURE_ROWS_ACTION,
+    ),
+    (
         "krishiv.stream.minEpochsToRetain",
         &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
+        "krishiv.telemetry.otlp.queryText",
+        &TELEMETRY_OTLP_QUERY_TEXT,
     ),
     (
         "krishiv.ui.embed.hideAttribution",
@@ -350,6 +368,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_METADATA_TIMEOUT,
     ),
     (
+        "krishiv.materializedViews.catalog",
+        &MATERIALIZED_VIEWS_CATALOG,
+    ),
+    (
         "krishiv.memory.reservationQuantum",
         &MEMORY_RESERVATION_QUANTUM,
     ),
@@ -391,6 +413,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,
+    ),
+    (
+        "krishiv.stream.join.stateBucketMs",
+        &STREAM_JOIN_STATE_BUCKET_MS,
+    ),
+    (
+        "krishiv.stream.stateFormatUpgrade",
+        &STREAM_STATE_FORMAT_UPGRADE,
     ),
     (
         "krishiv.system.queryText.literals",
@@ -461,6 +491,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.memory.spillScratchReserve",
         &MEMORY_SPILL_SCRATCH_RESERVE,
     ),
+    (
+        "krishiv.openlineage.authHeaderFile",
+        &OPENLINEAGE_AUTH_HEADER_FILE,
+    ),
     ("krishiv.optimizer.derivedKeysAbove", &DERIVED_KEYS_ABOVE),
     ("krishiv.optimizer.eagerAggregation", &EAGER_AGGREGATION),
     ("krishiv.optimizer.ndvSampling.rows", &NDV_SAMPLING_ROWS),
@@ -489,6 +523,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.shuffle.partitionsHint",
         &SHUFFLE_PARTITIONS_HINT,
+    ),
+    (
+        "krishiv.stream.futureRows.maxAhead",
+        &STREAM_FUTURE_ROWS_MAX_AHEAD,
+    ),
+    (
+        "krishiv.telemetry.otlp.headersFile",
+        &TELEMETRY_OTLP_HEADERS_FILE,
     ),
     ("spark.connect.grpc.binding.address", &CONNECT_ADDRESS),
     (
@@ -955,6 +997,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.viewSchemaCompensation",
         &LEGACY_VIEW_SCHEMA_COMPENSATION,
+    ),
+    (
+        "krishiv.stream.restore.onDefinitionChange",
+        &STREAM_RESTORE_ON_DEFINITION_CHANGE,
     ),
     (
         "spark.sql.files.supportSecondOffsetFormat",

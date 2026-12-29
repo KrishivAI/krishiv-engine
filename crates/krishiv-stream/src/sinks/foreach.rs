@@ -3,7 +3,7 @@
 //!
 //! `foreach` calls `open(partitionId, epochId)`, `process` for each row and `close(error)` once per
 //! partition and epoch; `close` runs also when `open` returned false and, with the error, when `process`
-//! raised (Spark 4.2.0 run, `tests/spark-golden/streaming/sinks`). `foreachBatch` calls the function once
+//! raised, and an error of `close` fails the epoch too (Spark 4.2.0 run, `tests/spark-golden/streaming/sinks`). `foreachBatch` calls the function once
 //! per epoch with the epoch's rows and the batch id, the same id and rows on a replay, so it is at
 //! least once per batch and is refused in the continuous profile.
 
@@ -22,8 +22,8 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::context::StreamTaskContext;
 use crate::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 
 /// The user's row writer (Spark's `ForeachWriter`).
@@ -39,7 +39,10 @@ pub trait ForeachWriter: Send {
     /// The user's error text.
     fn process(&mut self, batch: &RecordBatch, row: usize) -> std::result::Result<(), String>;
     /// Ends the partition, with the error `open` or `process` raised.
-    fn close(&mut self, error: Option<&str>);
+    ///
+    /// # Errors
+    /// The user's error text; it fails the epoch as an error of `process` does.
+    fn close(&mut self, error: Option<&str>) -> std::result::Result<(), String>;
 }
 
 /// Builds one writer per task.
@@ -100,12 +103,9 @@ impl StreamSink for ForeachSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        ready(Ok(())).boxed()
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        ready(Ok(LeftStaged::default())).boxed()
     }
 
     fn abort<'a>(
@@ -148,11 +148,23 @@ impl StreamSinkWriter for ForeachTask {
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
         let outcome = self.run(epoch.0);
         self.rows.clear();
-        self.user.close(outcome.as_ref().err().map(String::as_str));
+        let closed = self.user.close(outcome.as_ref().err().map(String::as_str));
+        let outcome = match (outcome, closed) {
+            (Err(run), Err(close)) => Err(format!("{run}\nclose then failed: {close}")),
+            (outcome, closed) => outcome.and(closed),
+        };
         let prepared = outcome
             .map_err(|reason| KrishivError::from(ForeachUserFunctionError { reason }))
             .map(|()| none(&self.sink_id, epoch));
         ready(prepared).boxed()
+    }
+
+    fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
+        if self.rows.is_empty() {
+            ready(Ok(none(&self.sink_id, epoch))).boxed()
+        } else {
+            self.prepare(epoch)
+        }
     }
 }
 
@@ -253,16 +265,13 @@ impl StreamSink for ForeachBatchSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
         self.staged
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        ready(Ok(())).boxed()
+        ready(Ok(LeftStaged::default())).boxed()
     }
 
     fn abort<'a>(

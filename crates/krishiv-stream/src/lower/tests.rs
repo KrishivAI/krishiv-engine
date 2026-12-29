@@ -140,6 +140,7 @@ fn task_run() -> TaskRun {
         released: Default::default(),
         query_id: QueryId(7),
         generation: 1,
+        writer: crate::checkpoint_file::WriterId([3; 16]),
         conf: Arc::new(BTreeMap::new()),
         query,
         executor,
@@ -165,7 +166,7 @@ fn selected(columns: Vec<usize>) -> Batch {
 }
 
 #[test]
-fn the_first_stage_keeps_the_leafs_columns_in_its_order() {
+fn the_first_stage_keeps_the_columns_of_the_leaf_in_order() {
     let out = selected(vec![2, 0]);
     assert_eq!(out.schema(), ints(&["c", "a"]));
     let value = |i: usize| out.data().column(i).as_primitive::<Int64Type>().value(0);

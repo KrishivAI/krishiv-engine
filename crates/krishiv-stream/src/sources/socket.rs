@@ -3,7 +3,8 @@
 //!
 //! One logical split. Its offset is a count of lines. The first cut connects, on a thread that buffers
 //! lines until a checkpoint commits them. A line lives only in that buffer, so the source is not
-//! replayable: a restarted query cannot read it again.
+//! replayable: a restarted query cannot read it again. A query restarted after a commit goes on with the
+//! lines of its new connection; one stopped between a batch's plan and its commit fails.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader};
@@ -62,6 +63,12 @@ struct Lines {
 }
 
 impl SocketSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!("TextSocketV2[host: {}, port: {}]", self.host, self.port)
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///
@@ -116,8 +123,9 @@ impl SocketSource {
         })
     }
 
-    /// Starts the reading thread once.
-    fn start(&self) -> Result<()> {
+    /// Starts the reading thread once. `from`: the checkpoint's offset, which the first new line gets. Counted
+    /// from 0 instead, the new lines up to that offset would be taken for committed ones and skipped.
+    fn start(&self, from: u64) -> Result<()> {
         let mut lines = lock(&self.lines);
         if lines.started {
             return Ok(());
@@ -136,6 +144,7 @@ impl SocketSource {
             })
             .map_err(|e| internal(&format!("the socket source's thread did not start: {e}")))?;
         lines.started = true;
+        lines.committed = from;
         Ok(())
     }
 
@@ -143,7 +152,8 @@ impl SocketSource {
         &self,
         start: &BTreeMap<SplitId, SourceOffset>,
     ) -> Result<BTreeMap<SplitId, SourceOffset>> {
-        self.start()?;
+        let from = start.get(&SplitId::new(SPLIT)).map_or(Ok(0), decode)?;
+        self.start(from)?;
         let lines = lock(&self.lines);
         if let Some(failure) = &lines.failure {
             return Err(internal(failure));
@@ -328,7 +338,7 @@ impl SocketReader {
                 next += self.step;
             }
         }
-        let mut columns: Vec<ArrayRef> = vec![Arc::new(StringViewArray::from(values))];
+        let mut columns: Vec<ArrayRef> = vec![Arc::new(StringViewArray::from_iter_values(values))];
         if self.timestamps {
             let arrived = TimestampMicrosecondArray::from(arrived);
             columns.push(Arc::new(

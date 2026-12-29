@@ -66,8 +66,11 @@ and the last batch was less than `maxTriggerDelay` ago, the run ends and the nex
 
 ## Limits
 
-- **Temporary checkpoint only.** `checkpointLocation` is refused, so a query that is started again begins at `startingOffsets`, not where
-  it stopped.
+- **A topic that was deleted and created again is not noticed.** With `checkpointLocation`, a query that is started again goes on from
+  the offsets in its checkpoint. It does not compare the topic's id, so give a query over a recreated topic a new checkpoint folder.
+- **Lost records are only logged.** With `failOnDataLoss=false` the source logs a warning when records are gone. They are not in the
+  query's count of lost data.
+- **No data time.** The query does not report up to which time its data is complete.
 - **Not under an egress policy.** The Kafka client connects to the brokers itself and cannot follow `krishiv.io.egress.*`. In a process
   that enforces that policy the source is refused with `KRISHIV_CONNECTOR_UNAVAILABLE`.
 - **One task per partition.** Spark hands the ranges of a divided partition to several tasks; Krishiv reads them one after the other

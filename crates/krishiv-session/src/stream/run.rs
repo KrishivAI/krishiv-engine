@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use krishiv_common::config::{
@@ -27,7 +28,7 @@ use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
-use krishiv_stream::recovery::StartConfig;
+use krishiv_stream::recovery::{StartConfig, WriterClaim};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
@@ -36,7 +37,7 @@ use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
 use super::StreamingQuery;
-use super::env::Env;
+use super::env::{Env, Reported};
 use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
 use crate::partitions::internal;
@@ -54,13 +55,6 @@ pub(super) type SinkFactory =
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
     /// The location the user gave, already authorized.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "`start()` refuses a checkpoint location until DS-2c"
-        )
-    )]
     At(CheckpointRoot),
     /// A folder of the session's scratch space, for sinks that need no location.
     Temporary,
@@ -80,6 +74,8 @@ pub(super) struct Starting {
     pub(super) checkpoint: Checkpoint,
     /// Its rights, checked between epochs.
     pub(super) rights: Rights,
+    /// What progress reports say about the source and the sink.
+    pub(super) reported: Reported,
 }
 
 /// A temporary checkpoint folder, removed when this is dropped. It holds the spill directory it
@@ -177,6 +173,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
         started_at_ms,
+        claim: WriterClaim::default(),
     }
 }
 
@@ -200,6 +197,7 @@ pub(super) async fn start(
         plan,
         checkpoint,
         rights,
+        reported,
     } = starting;
     let config = state.conf.snapshot();
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
@@ -255,10 +253,18 @@ pub(super) async fn start(
     };
     launch(state, new, move |launch: Launch| {
         launch.set_plan(plan);
-        // A stop that comes before the tasks run cancels the query itself.
+        // A stop that comes before the tasks run cancels the query itself. Afterwards only the
+        // coordinator is told: tasks that see a cancelled query first end as lost tasks, and the
+        // stop would be recorded as a failure. The query is cancelled once the run has ended.
+        let tasks_run = Arc::new(AtomicBool::new(false));
         launch.on_stop({
             let query = Arc::clone(&query);
-            move || query.cancel()
+            let tasks_run = Arc::clone(&tasks_run);
+            move || {
+                if !tasks_run.load(Ordering::Acquire) {
+                    query.cancel();
+                }
+            }
         });
         let run = QueryRun {
             lowered,
@@ -276,22 +282,29 @@ pub(super) async fn start(
             // Without state no key group has an owner to look up; the manifest still names them.
             key_group_ranges: parallelism.clamp(1, KEY_GROUPS),
             plan_features: BTreeSet::new(),
-            query,
+            query: Arc::clone(&query),
             executor: Arc::clone(&executor),
             clock: Arc::new(SystemClock::default()),
         };
         let env = Env {
             launch: launch.clone(),
             rights,
+            reported,
         };
         let started = Cell::new(false);
         let ended = executor
             .io_handle()
             .block_on(run_query(run, &Stateless, &env, |cancel| {
+                // Before the hook below: a stop between the two still reaches it, because a hook
+                // added after a stop runs at once.
+                tasks_run.store(true, Ordering::Release);
                 launch.on_stop(move || cancel.cancel());
                 started.set(true);
                 launch.started();
             }));
+        // The run aborted its tasks, which end at their next await; work between two awaits looks
+        // at the query.
+        query.cancel();
         if let Some(temp) = temp
             && ended.is_err()
             && started.get()
