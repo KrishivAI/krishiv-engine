@@ -226,9 +226,7 @@ class SparkSession:
     @property
     def sparkContext(self) -> SparkContext:
         """A view of the session for setup code (``appName``, ``getConf``, ``setLogLevel``, ...); no RDDs."""
-        if self._context is None:
-            self._context = SparkContext._of(self._config)
-        return self._context
+        return SparkContext._of(self)
 
     @property
     def conf(self) -> RuntimeConfig:
@@ -689,7 +687,9 @@ class SparkSession:
         this session was built with, not from later ``conf.set`` changes, and
         shares this session's engine: its catalog, warehouse and global
         temporary views."""
-        return SparkSession(self._native.new_session(), self._config)
+        session = SparkSession(self._native.new_session(), self._config)
+        session._context = self.sparkContext
+        return session
 
     def _create_from_rows(
         self, data: list[Any], schema: list[Any] | tuple[Any, ...] | None, verify: bool = True
@@ -805,13 +805,17 @@ class SparkSession:
         """Not available: artifacts belong to Spark Connect sessions (``NOT_IMPLEMENTED``)."""
         raise not_implemented("SparkSession.copyFromLocalToFs")
 
+    @staticmethod
+    def _drop_active(context: SparkContext) -> None:
+        """No active session any more when the active one is bound to ``context``, which has stopped."""
+        global _active
+        with _lock:
+            if _active is not None and _active._context is context:
+                _active = None
+
     def stop(self) -> None:
         """Ends this session and its ``SparkContext``; the next ``getOrCreate`` makes a new one."""
-        global _active
         self.sparkContext._mark_stopped()
-        with _lock:
-            if _active is self:
-                _active = None
         with self._console_lock:
             console, self._console = self._console, None
         if console is not None:
