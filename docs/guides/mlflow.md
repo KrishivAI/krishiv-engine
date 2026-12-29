@@ -22,6 +22,7 @@ krishiv server --conf krishiv.python.worker.executables=$PWD/ml/bin/python
 
 In the client, using the same environment:
 
+<!-- no-run: needs mlflow, scikit-learn and pandas; the nightly mlflow-connect job runs these examples -->
 ```python
 import os
 import time
@@ -41,6 +42,7 @@ spark.sql(
 
 ## Log a query run, its dataset and a model
 
+<!-- no-run: needs mlflow, scikit-learn and pandas; the nightly mlflow-connect job runs these examples -->
 ```python
 from sklearn.linear_model import LinearRegression
 
@@ -65,6 +67,7 @@ read: to do that, log the version you query, for example with `mlflow.log_param`
 
 Load the model in the client and use it in a pandas UDF. The model is sent to the server with the function.
 
+<!-- no-run: needs mlflow, scikit-learn and pandas; the nightly mlflow-connect job runs these examples -->
 ```python
 import pandas as pd
 from pyspark.sql.functions import pandas_udf
