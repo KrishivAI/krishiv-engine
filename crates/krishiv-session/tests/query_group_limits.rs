@@ -555,12 +555,15 @@ fn a_query_under_a_core_limit_that_fails_or_is_cancelled_gives_its_cores_back() 
             "{cores} cores"
         );
 
-        let e = ended_in_time(&limited, long, |s| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while s.interrupt_all().is_empty() {
-                assert!(std::time::Instant::now() < deadline, "never started");
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        // Interrupted once it has its row: before that, `interrupt_all` ends the statement
+        // without listing it.
+        let running = format!(
+            "SELECT count(*) FROM system.queries \
+             WHERE state = 'running' AND query_text = '{long}'"
+        );
+        let e = ended_in_time(&limited, long, |on| {
+            eventually("running query", || (ids(&s, &running) == [1]).then_some(()));
+            assert_eq!(on.interrupt_all().len(), 1, "{cores} cores");
         })
         .expect("cancelled");
         assert_eq!(class(&e), "OPERATION_CANCELED", "{cores} cores: {e}");
