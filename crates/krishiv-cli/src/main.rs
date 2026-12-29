@@ -35,6 +35,8 @@ mod sql;
 mod stderr_report;
 #[cfg(feature = "server")]
 mod suggest;
+#[cfg(feature = "server")]
+mod tls_watch;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -71,9 +73,20 @@ const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=mimal
 #[cfg(not(feature = "mimalloc"))]
 const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=system");
 
+/// [`LONG_VERSION`] plus `commit=`: `KRISHIV_GIT_SHA` at build time, as `build_info()` in Python.
+fn long_version() -> &'static str {
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let commit = option_env!("KRISHIV_GIT_SHA")
+            .filter(|sha| !sha.is_empty())
+            .unwrap_or("unknown");
+        format!("{LONG_VERSION}\ncommit={commit}")
+    });
+    &TEXT
+}
+
 /// Krishiv: a Spark-compatible batch and streaming engine.
 #[derive(Parser)]
-#[command(name = "krishiv", version, long_version = LONG_VERSION)]
+#[command(name = "krishiv", version, long_version = long_version())]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -175,11 +188,25 @@ fn main() -> std::process::ExitCode {
         return code;
     }
     krishiv::register_build_features(&bundle::feature_states());
+    #[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+    register_catalog_format();
     #[cfg(feature = "mimalloc")]
     install_allocator_policy();
     warn_invalid_kernel_target_cap();
     run();
     std::process::ExitCode::SUCCESS
+}
+
+/// The SQLite catalog file as a `format` row of `system.capabilities`: the session does not link the
+/// catalog crate, so the binary that does reports it. Older files are upgraded when opened.
+#[cfg(any(feature = "catalog-sql", feature = "python-function-catalog"))]
+fn register_catalog_format() {
+    let version = krishiv_catalogs::sqlite::FORMAT_VERSION;
+    krishiv_session::register_format(
+        "catalog_sqlite",
+        &version.to_string(),
+        &format!("reads=1-{version}"),
+    );
 }
 
 /// `KRISHIV_KERNEL_TARGET` naming no kernel target is ignored by the kernels: say so, so a typo

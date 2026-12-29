@@ -234,6 +234,11 @@ impl Session {
             }
             None => analyzed,
         };
+        if crate::conf::get(&env.config, "spark.sql.crossJoin.enabled")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
+        {
+            krishiv_optimizer::check_cartesian_products(&analyzed.plan)?;
+        }
         // A planning that fails or is cancelled clears the samples' reads it kept.
         let held = env.io.clear_held_unless_bound();
         // A planning that fails or is dropped leaves no footers with the tables.
@@ -266,6 +271,11 @@ impl Session {
                     krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
                 )
                 .await?;
+            // The tables are open: which version each read of the query gets, for its `finished` event.
+            if !inspected {
+                env.used
+                    .set_identities(env.catalog.read_identities(analyzed.plan.root()));
+            }
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

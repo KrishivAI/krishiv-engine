@@ -152,6 +152,11 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "peak memory).",
             "Raise krishiv.memory.limit, or reduce the rows it holds at once (filter or aggregate earlier).",
             700,
+            &[
+                ("peak_reserved_bytes", 100 * MB),
+                ("spill_write_bytes", 200 * MB),
+                ("spilled_bytes", 210 * MB),
+            ][..],
         ),
         (
             profile("Sort", None, vec![("Sort", waiting_for_memory())]),
@@ -159,6 +164,10 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "computed for 100 ms.",
             "Raise krishiv.memory.limit or run fewer queries at once.",
             900,
+            &[
+                ("blocked_on_memory_ns", 900_000_000),
+                ("compute_time_ns", 100_000_000),
+            ][..],
         ),
         (
             profile("Window", None, vec![("Window", skewed())]),
@@ -167,6 +176,13 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "Salting the key or filtering the hot values may help.",
             // 1,000 ms against a mean of 100 ms for the other three.
             900,
+            &[
+                ("compute_time_ns", 1_300_000_000),
+                ("drivers", 4),
+                ("max_driver_compute_time_ns", 1_000_000_000),
+                ("max_driver_rows_out", 0),
+                ("rows_out", 0),
+            ][..],
         ),
         (
             without_statistics("sales"),
@@ -174,6 +190,7 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "it had 1,000.",
             "Run ANALYZE TABLE sales COMPUTE STATISTICS, or store it as Parquet.",
             800,
+            &[("actual_rows", 1_000), ("estimated_rows", 1_000_000)][..],
         ),
         (
             without_statistics("csv files"),
@@ -181,6 +198,7 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "it had 1,000.",
             "Register it as a table and run ANALYZE TABLE ... COMPUTE STATISTICS, or store it as Parquet.",
             800,
+            &[("actual_rows", 1_000), ("estimated_rows", 1_000_000)][..],
         ),
         (
             without_filter(FilterGapReason::Disabled),
@@ -188,6 +206,11 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "could have skipped them at the scan.",
             "Set krishiv.runtimeFilter.enabled to true.",
             800,
+            &[
+                ("key", 0),
+                ("probe_rows_in", 5_000_000),
+                ("probe_rows_out", 1_000),
+            ][..],
         ),
         (
             without_filter(FilterGapReason::NoScanColumn),
@@ -195,6 +218,11 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "compare the column itself.",
             "Join on the column itself instead of an expression over it.",
             800,
+            &[
+                ("key", 0),
+                ("probe_rows_in", 5_000_000),
+                ("probe_rows_out", 1_000),
+            ][..],
         ),
         (
             without_filter(FilterGapReason::Blocked),
@@ -202,15 +230,21 @@ fn every_rule_gives_a_cause_evidence_and_a_fix() {
             "stops a filter on join key #1.",
             "Filter the probe side before the operator that stops the filter, if the result allows it.",
             800,
+            &[
+                ("key", 0),
+                ("probe_rows_in", 5_000_000),
+                ("probe_rows_out", 1_000),
+            ][..],
         ),
     ];
-    for (p, code, cause_ends, fix, time) in cases {
+    for (p, code, cause_ends, fix, time, evidence) in cases {
         let f = only_finding(&p);
         assert_eq!(f.code, code);
         assert_eq!(f.node, Some(0));
         assert!(f.cause.ends_with(cause_ends), "{}", f.cause);
         assert_eq!(f.fix, fix);
-        assert!(!f.evidence.is_empty(), "{code:?}");
+        let found: Vec<(&str, u64)> = f.evidence.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(found, evidence, "{code:?}");
         assert_eq!(f.time, millis(time), "{code:?}");
     }
 }

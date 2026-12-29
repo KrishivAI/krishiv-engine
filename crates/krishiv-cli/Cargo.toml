@@ -45,7 +45,7 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 serde_json = { workspace = true }
 krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
 getrandom = { workspace = true, optional = true }
 # `krishiv auth` asks the admin API over HTTPS (feature `mcp-http`).
@@ -61,7 +61,7 @@ arrow-flight = { workspace = true, features = ["flight-sql"] }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
 tonic = { workspace = true, features = ["channel"] }
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tempfile.workspace = true
 libmimalloc-sys = { workspace = true, features = ["extended"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
@@ -99,6 +99,8 @@ server = [
     "krishiv-session/tls",
     # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
     "krishiv-session/oidc",
+    # OpenLineage events over HTTP (`krishiv.openlineage.url`).
+    "krishiv-session/openlineage",
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",

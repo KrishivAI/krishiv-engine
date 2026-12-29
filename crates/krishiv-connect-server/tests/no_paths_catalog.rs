@@ -14,6 +14,8 @@ use std::net::TcpListener as StdListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
 use krishiv_catalogs::declared::IcebergRestFactory;
 use krishiv_common::config::Config;
 use krishiv_common::principal::{Principal, PrincipalKind};
@@ -175,6 +177,28 @@ fn sql_root(text: &str) -> pb::Plan {
     pb::Plan {
         op_type: Some(OpType::Root(Box::new(sql_relation(text)))),
     }
+}
+
+/// The `(id, name)` rows of the Arrow batches of a result, sorted.
+fn id_names(responses: &[pb::ExecutePlanResponse]) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    for response in responses {
+        let Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) = &response.response_type
+        else {
+            continue;
+        };
+        let reader = arrow_ipc::reader::StreamReader::try_new(&b.data[..], None);
+        for batch in reader.expect("an Arrow IPC stream") {
+            let batch = batch.expect("a batch");
+            let ids = batch.column(0).as_primitive::<Int64Type>();
+            let names = batch.column(1).as_string::<i32>();
+            for row in 0..batch.num_rows() {
+                out.push((ids.value(row), names.value(row).to_owned()));
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The rows of the Arrow batches of a result.
@@ -434,7 +458,10 @@ async fn an_admin_without_paths_inserts_into_a_declared_catalog_with_vended_cred
         "written only with the vended key: {writes:?}"
     );
     let read = execute(&run, "root", sql_root(SELECT)).await.expect("read");
-    assert_eq!(rows(&read), 4);
+    assert_eq!(
+        id_names(&read),
+        [(1, "a"), (2, "b"), (3, "c"), (4, "d")].map(|(i, n)| (i, n.to_owned()))
+    );
 
     let refused = execute(
         &run,
@@ -451,10 +478,13 @@ async fn an_admin_without_paths_inserts_into_a_declared_catalog_with_vended_cred
 async fn a_catalog_without_option_write_takes_no_insert() {
     let (s3, base, seen) = lake().await;
     let run = start(&base, &s3.endpoint, false).await;
+    let read = execute(&run, "root", sql_root(SELECT)).await.expect("read");
+    assert_eq!(rows(&read), 3);
     s3.clear_seen();
-    execute(&run, "root", sql_command(INSERT))
+    let refused = execute(&run, "root", sql_command(INSERT))
         .await
         .expect_err("the catalog is not writable");
+    assert_eq!(error_class(&refused), "UNSUPPORTED_FEATURE.TABLE_OPERATION");
     assert_eq!(commits(&seen), 0);
     assert!(s3.seen().iter().all(|r| r.method != "PUT"));
 }

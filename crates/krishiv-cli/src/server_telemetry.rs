@@ -150,8 +150,14 @@ fn subscribe(telemetry: &Telemetry) {
 
     let mut layers: Vec<Box<dyn Layer<tracing_subscriber::Registry> + Send + Sync>> = Vec::new();
     #[cfg(feature = "telemetry-logs")]
-    if let Some(rate) = crate::log_rate_from_env() {
+    let log_rate = crate::log_rate_from_env();
+    #[cfg(feature = "telemetry-logs")]
+    if let Some(rate) = log_rate {
         layers.push(Box::new(krishiv_session::logging::json_layer(
+            rate,
+            std::io::stderr,
+        )));
+        layers.push(Box::new(krishiv_session::logging::raised_json_layer(
             rate,
             std::io::stderr,
         )));
@@ -166,10 +172,16 @@ fn subscribe(telemetry: &Telemetry) {
     }
     #[cfg(not(feature = "telemetry-otlp"))]
     let _ = telemetry;
-    if !layers.is_empty()
-        && let Err(e) = tracing_subscriber::registry().with(layers).try_init()
-    {
+    if layers.is_empty() {
+        return;
+    }
+    if let Err(e) = tracing_subscriber::registry().with(layers).try_init() {
         eprintln!("krishiv: telemetry not enabled: {e}");
+        return;
+    }
+    #[cfg(feature = "telemetry-logs")]
+    if log_rate.is_some() {
+        krishiv_session::logging::mark_log_levels_read();
     }
 }
 

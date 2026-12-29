@@ -38,6 +38,60 @@ Failures are reported as follows:
 
 If you configure no tokens, the server prints a random start-up token, as before, and accepts only that token.
 
+## Which OIDC access tokens are accepted
+
+With `krishiv.auth.oidc.issuer` set, the server also accepts access tokens (JWTs) from that OIDC provider.
+[Deployment](deploy.md) shows how to configure the provider and map its groups to roles. A token is accepted only if
+all of these hold:
+
+- **Signature:** a key from the issuer's key set signed it, with an algorithm listed in
+  `krishiv.auth.oidc.algorithms`. The default is `RS256` only; the list may hold `RS256`, `RS384`, `RS512`, `ES256`
+  and `ES384`. The key's type, and its own `alg` if it has one, must fit that algorithm. Unsigned tokens and HMAC
+  algorithms are never accepted, and a key inside the token itself is ignored.
+- **Issuer:** `iss` equals `krishiv.auth.oidc.issuer` exactly.
+- **Audience:** `aud` holds `krishiv.auth.oidc.audience`, or `krishiv:cmp:<id>` where `<id>` is the server's
+  `krishiv.compute.id`.
+- **Time:** `exp` is present and has not passed. `nbf` and `iat`, if present, are not in the future.
+  `krishiv.auth.oidc.clockSkew` (default 1 minute, at most 5) allows for clocks that differ.
+- **Lifetime:** the time from `iat` to `exp` is at most `krishiv.auth.oidc.maxLifetime` (default and maximum 24 hours).
+  Without `iat`, the time left until `exp` counts.
+- **Form:** the token is at most 16 KiB. Its header type, if present, is `JWT` or `at+jwt` (in any letter case, with or
+  without `application/` in front), it has no `crit` header, and no JSON member appears twice.
+- **User name:** the claim `krishiv.auth.oidc.principalClaim` (default `sub`) is present, not empty, at most 256 bytes
+  long, and has no control characters or invisible format characters.
+- **Groups:** the claim `krishiv.auth.oidc.roleClaim` (default `groups`), if present, is a string or a list of at most
+  256 strings.
+
+## Revoke a credential
+
+An administrator can refuse a credential before it expires, through the [admin API](../reference/admin-api.md):
+
+```text
+POST /api/admin/v1/revocations
+{"principals": ["ana"], "endLiveWork": true}
+```
+
+- `principals` refuses every token issued to the principal up to now, and the principal's static token and client
+  certificate. It also refuses acting for that principal. A token issued later works again, where "later" allows for
+  clock differences: the token must be issued more than the allowed clock difference plus one second after the
+  revocation (about a minute with the defaults), so a new sign-in right after it is still refused. The allowed
+  difference is the larger of the ones set for OpenID Connect (`krishiv.auth.oidc.clockSkew`) and for assertions. A
+  static token and a certificate carry no issue time, so they stay refused until the entry ends (`until`) or is
+  lifted.
+- `tokenIds` refuses single tokens by their `jti`. The server does not check whether one is your own.
+- `endLiveWork` also ends the open sessions of the principals and cancels their queries. Without it, sessions that are
+  already open go on.
+
+The caller gets the usual answer for a wrong credential; the audit log has the reason `revoked`. `GET /revocations`
+lists the entries and `POST /revocations:lift` removes them. You cannot revoke your own principal.
+
+Set `krishiv.auth.revocation.file` to keep the list across restarts. Without it, a restart accepts the credentials
+again. Keep the file in a directory that only the server's account can write to: the server does not check the
+directory. If `krishiv.mcp.revocation.file` is also set, both must name the same file. **A leaked static token must be
+removed from the server's configuration before you lift its entry.**
+
+Each server has its own list. If you run several, send the call to each one.
+
 ## Path confinement
 
 A server without authentication lets clients read and write any path the server process can reach. Once you configure

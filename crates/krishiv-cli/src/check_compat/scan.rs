@@ -669,6 +669,9 @@ pub(crate) struct Imports {
     /// and variables assigned from them (`con = duckdb.connect()`). SQL called on one of
     /// these is not Spark SQL.
     foreign: BTreeSet<String>,
+    /// Names the file binds itself (a top-level `def` or `class`, or an import from
+    /// another module) after the last `import *`, so a bare call to one is not Spark's.
+    shadowed: BTreeSet<String>,
 }
 
 /// Splits an import list (`a, b as c, (d)`) into (name, local) pairs.
@@ -697,8 +700,7 @@ impl Imports {
         ];
         const SQL_MODS: [&str; 3] = ["pyspark.sql", "pyspark.sql.connect", "krishiv.sql"];
         // Krishiv's own names are Spark's: code that imports them is Spark code.
-        let spark_module =
-            |m: &str| m.starts_with("pyspark") || m.split('.').next() == Some("krishiv");
+        let spark_module = |m: &str| matches!(m.split('.').next(), Some("pyspark" | "krishiv"));
         let lines: Vec<&str> = code.lines().collect();
         let mut import_lines = BTreeSet::new();
         let mut n = 0;
@@ -717,14 +719,15 @@ impl Imports {
             if is_import {
                 import_lines.extend(first..=n);
             }
-            if is_import && (stmt.contains("pyspark") || stmt.contains("krishiv")) {
-                self.pyspark = true;
-            }
             if !is_import {
+                if let Some(name) = top_level_definition(lines[first]) {
+                    self.shadowed.insert(name);
+                }
                 self.note_foreign_assignment(t);
             }
             if let Some(rest) = stmt.strip_prefix("import ") {
                 for (name, local) in import_items(rest) {
+                    self.pyspark |= spark_module(&name);
                     if FN_MODS.contains(&name.as_str()) {
                         self.modules.insert(local);
                     } else if spark_module(&name) {
@@ -748,6 +751,11 @@ impl Imports {
                 && let Some((module, list)) = rest.split_once(" import ")
             {
                 let module = module.trim();
+                self.pyspark |= spark_module(module);
+                if !spark_module(module) {
+                    let locals = import_items(list).into_iter().map(|(_, local)| local);
+                    self.shadowed.extend(locals.filter(|l| l != "*"));
+                }
                 if !spark_module(module) && !module.starts_with('.') {
                     for (name, local) in import_items(list) {
                         if name != "*" {
@@ -765,7 +773,9 @@ impl Imports {
                     for (name, local) in import_items(list) {
                         if name == "*" {
                             self.star = true;
+                            self.shadowed.clear();
                         } else {
+                            self.shadowed.remove(&local);
                             self.direct.insert(local, name);
                         }
                     }
@@ -795,6 +805,20 @@ impl Imports {
             self.foreign.insert(lhs.to_string());
         }
     }
+}
+
+/// The name a `def` or `class` statement at the left margin binds.
+fn top_level_definition(line: &str) -> Option<String> {
+    let line = line.strip_prefix("async ").unwrap_or(line);
+    let rest = line
+        .strip_prefix("def ")
+        .or_else(|| line.strip_prefix("class "))?;
+    let name: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Source text position helpers for the call scan: an identifier chain `a.b.c`
@@ -839,7 +863,10 @@ fn scan_module_calls(
         let before: String = chars[..i].iter().collect();
         let defining = before.trim_end().ends_with("def") || before.trim_end().ends_with("class");
         // After `import *` any bare call may be a function, or may be the file's own.
-        let starred = imports.star && !chain.contains('.') && !imports.direct.contains_key(&chain);
+        let starred = imports.star
+            && !chain.contains('.')
+            && !imports.direct.contains_key(&chain)
+            && !imports.shadowed.contains(&chain);
         let name = match chain.rsplit_once('.') {
             Some((prefix, name)) if imports.modules.contains(prefix) => Some(name.to_string()),
             Some(_) => None,
@@ -1228,6 +1255,35 @@ mod tests {
         one("import pyspark as ps\nps.sql.functions.sentences('x')\n");
         one("from krishiv.sql import functions as F\nF.sentences('x')\n");
         one("import krishiv\nspark = krishiv.session()\nspark.sql('SELECT sentences(1)')\n");
+    }
+
+    #[test]
+    fn a_later_binding_hides_a_star_name_and_a_later_star_restores_it() {
+        let count = |src: &str| scan_python("a.py", src, 1).len();
+        let star = "from pyspark.sql.functions import *\n";
+        assert_eq!(
+            count(&format!(
+                "{star}from helpers import sentences\nsentences('x')\n"
+            )),
+            0
+        );
+        assert_eq!(
+            count(&format!(
+                "{star}def sentences(x):\n    return x\nsentences('x')\n"
+            )),
+            0
+        );
+        assert_eq!(
+            count(&format!(
+                "from helpers import sentences\n{star}sentences('x')\n"
+            )),
+            1
+        );
+        // A module that only has `krishiv` inside its name is not Krishiv.
+        assert_eq!(
+            count("import my_krishiv_utils\nq('SELECT sentences(1)')\n"),
+            0
+        );
     }
 
     #[test]

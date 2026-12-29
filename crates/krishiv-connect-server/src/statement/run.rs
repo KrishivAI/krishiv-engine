@@ -75,6 +75,8 @@ pub(super) struct StatementSession {
     id: String,
     session: Session,
     kept: Option<StatementUse>,
+    /// The kept session was made by opening this.
+    created: bool,
 }
 
 impl StatementSession {
@@ -94,10 +96,20 @@ impl StatementSession {
 
 impl Drop for StatementSession {
     fn drop(&mut self) {
-        if self.kept.is_none() {
-            self.inner
-                .manager
-                .release_owned(&self.owner, &self.id, true);
+        match &self.kept {
+            None => {
+                self.inner
+                    .manager
+                    .release_owned(&self.owner, &self.id, true);
+            }
+            // Refused after the session was made (429, replay, conflict, expired key): a kept
+            // session no answer named must not hold a session slot.
+            Some(kept) if self.created => {
+                self.inner
+                    .manager
+                    .release_unused(&self.owner, &self.id, kept.entry());
+            }
+            Some(_) => {}
         }
     }
 }
@@ -115,6 +127,7 @@ pub(super) async fn open_session(
     caller: &Authenticated,
     kept: Option<&KeptSession>,
 ) -> Result<StatementSession, KrishivError> {
+    let mut created = false;
     let (id, entry) = match kept {
         Some(KeptSession {
             id,
@@ -125,6 +138,7 @@ pub(super) async fn open_session(
                 Some(k) => k.id.clone(),
                 None => session_uuid()?,
             };
+            created = kept.is_some() && !inner.manager.is_live(&SessionOwner::of(caller), &id);
             let entry = inner
                 .manager
                 .open_with(caller, &id, None, "", Transport::Statement)
@@ -147,6 +161,7 @@ pub(super) async fn open_session(
         id,
         session,
         kept: kept.map(|_| StatementUse::new(Arc::clone(&inner.manager), entry)),
+        created,
     })
 }
 
@@ -242,8 +257,8 @@ async fn start(
         guarded(record, client, s.sql_boxed(&text)).await?;
     }
     // `system.queries.query_id` is the statement's id, so a caller finds its query's row, profile
-    // and events by the id it was given. The id is this statement's alone, so a cancel ends this
-    // statement's queries only, not a kept session's others.
+    // and events by the id it was given. The id is the statement's own, also in a kept session: a
+    // cancel ends this statement's queries only, not the session's others.
     let options = QueryOptions::new()
         .operation_id(query_id(&record.id))
         .tags(request.tags.iter().cloned());

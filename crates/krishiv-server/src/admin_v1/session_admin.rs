@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
-use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, Surface};
+use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, ServerAuth, Surface};
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
     QueryInfo, Securable, SessionInfo,
@@ -35,12 +35,15 @@ use super::{
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusResponse, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListStreamsRequest, ListStreamsResponse,
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
-    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest,
-    SetLogLevelResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
@@ -61,6 +64,9 @@ pub struct DrainOps {
     pub resume: Box<dyn Fn() -> Result<(), Exiting> + Send + Sync>,
     /// `(queries held, sessions open)`.
     pub load: Box<dyn Fn() -> (i64, i64) + Send + Sync>,
+    /// The work the drain waits for: running and queued queries, active operations, unfetched
+    /// Flight SQL tickets and running fetches. `GetLoad` reports the same number.
+    pub held: Box<dyn Fn() -> usize + Send + Sync>,
     /// The grace period a `Drain` without one gets (`krishiv.server.shutdownTimeout`).
     pub default_grace: std::time::Duration,
 }
@@ -81,6 +87,10 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// `krishiv.server.memberId`; empty when none was given.
+    member_id: Arc<str>,
+    /// The authentication whose revocation list the revocation RPCs change.
+    pub(super) auth: Option<Arc<ServerAuth>>,
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -107,6 +117,8 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            member_id: Arc::from(""),
+            auth: None,
         }
     }
 
@@ -118,10 +130,24 @@ impl SessionAdmin {
         self
     }
 
+    /// The same, answering `member_id` in `GetVersion`.
+    #[must_use]
+    pub fn with_member_id(mut self, member_id: &str) -> Self {
+        self.member_id = member_id.into();
+        self
+    }
+
     /// The same, serving the drain and readiness RPCs over `ops`.
     #[must_use]
     pub fn with_ops(mut self, ops: Arc<DrainOps>) -> Self {
         self.ops = Some(ops);
+        self
+    }
+
+    /// The same, serving the revocation RPCs over the list of `auth`.
+    #[must_use]
+    pub fn with_auth(mut self, auth: Arc<ServerAuth>) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -134,7 +160,7 @@ impl SessionAdmin {
 }
 
 /// Runs `work` on the blocking pool; a panicked or cancelled task is an internal error.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> AdminResult<T> + Send + 'static,
 ) -> AdminResult<T> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
@@ -319,6 +345,20 @@ impl SessionAdmin {
             error_class: class,
             replay: false,
         });
+        // The same action as an audit event on the runtime's bus (SN3). A request refused before it
+        // reached this API (it did not decode) and a replay of a stored answer make none: neither acted.
+        self.runtime
+            .events()
+            .audit(krishiv_session::events::AuditEventKind::AdminOperation {
+                principal: call.caller.principal.clone(),
+                operation: rpc.to_owned(),
+                target: (!target.is_empty()).then(|| target.to_owned()),
+                outcome: match result {
+                    "ok" => "allowed",
+                    other => other,
+                }
+                .to_owned(),
+            });
     }
 }
 
@@ -413,6 +453,57 @@ impl AdminApi for SessionAdmin {
         async move { self.do_set_log_level(&call, &request, log_levels::table()) }.boxed()
     }
 
+    fn revoke_credentials(
+        &self,
+        call: &Call,
+        request: RevokeCredentialsRequest,
+    ) -> BoxFuture<'_, AdminResult<RevokeCredentialsResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // It writes and syncs the file of the list: off the async workers.
+        async move { blocking(move || me.do_revoke_credentials(&call, &request)).await }.boxed()
+    }
+
+    fn lift_revocation(
+        &self,
+        call: &Call,
+        request: LiftRevocationRequest,
+    ) -> BoxFuture<'_, AdminResult<LiftRevocationResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // It writes and syncs the file of the list: off the async workers.
+        async move { blocking(move || me.do_lift_revocation(&call, &request)).await }.boxed()
+    }
+
+    fn list_revocations(
+        &self,
+        call: &Call,
+        request: ListRevocationsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListRevocationsResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // A copy of a list that can be large: off the async workers.
+        async move { blocking(move || me.do_list_revocations(&call, &request)).await }.boxed()
+    }
+
+    fn get_load(
+        &self,
+        call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        let call = call.clone();
+        async move { self.do_get_load(&call) }.boxed()
+    }
+
+    fn list_streams(
+        &self,
+        call: &Call,
+        request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_streams(&call, &request) }.boxed()
+    }
+
     fn idempotency_scope(&self, call: &Call) -> String {
         let p = Who::of(call).principal;
         format!(
@@ -427,6 +518,7 @@ impl AdminApi for SessionAdmin {
                 version: crate::VERSION.to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: self.member_id.to_string(),
             })
         }
         .boxed()
@@ -824,7 +916,7 @@ impl AdminApi for SessionAdmin {
 }
 
 impl SessionAdmin {
-    fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
+    pub(super) fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
         self.ops.as_deref().ok_or_else(|| {
             AdminError::new(
                 ErrorKind::FailedPrecondition,

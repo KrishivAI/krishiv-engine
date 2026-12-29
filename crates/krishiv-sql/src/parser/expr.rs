@@ -1153,7 +1153,21 @@ impl Parser<'_> {
                 span: self.span_from(start),
                 parts,
             };
-            return self.function_call(name, start);
+            if !(self.in_replace_on && self.any_kw_at(1, QUERY_START)) {
+                return self.function_call(name, start);
+            }
+            // `REPLACE ON t.a = s.a (SELECT ...) AS s`: Spark reads a call when one parses, and
+            // otherwise a column that ends the condition, with the rows in the parentheses.
+            let at = self.checkpoint();
+            match self.function_call(name.clone(), start) {
+                Ok(call) => {
+                    self.commit(at);
+                    return Ok(call);
+                }
+                Err(Fail::Syntax) => self.restore_keeping_far(at),
+                Err(fatal) => return Err(fatal),
+            }
+            parts = name.parts;
         }
         // Under `spark.sql.parser.quotedRegexColumnNames` a backquoted name in a select item is a
         // regular expression over the column names (the last part; the rest is its table).
@@ -1199,6 +1213,16 @@ impl Parser<'_> {
             || (self.opts.spark_4_3 && crate::keywords::is_kw(word, CURRENT_LIKE_4_3))
     }
 
+    /// Whether token `n` can start a data type: a word that does not go on
+    /// with an expression, as in `not AS = 1` or `not AS IS NULL`.
+    fn data_type_word_at(&self, n: usize) -> bool {
+        const GOES_ON: [&str; 13] = [
+            "AS", "AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "RLIKE", "REGEXP", "BETWEEN",
+            "DIV", "COLLATE",
+        ];
+        self.kind(n) == Some(TokenKind::Word) && !GOES_ON.iter().any(|k| self.kw_at(n, k))
+    }
+
     /// Primaries that start with a keyword; `None` if the word is not one
     /// of them here.
     #[inline(never)]
@@ -1231,11 +1255,14 @@ impl Parser<'_> {
             let expr = if !self.opts.enforce_reserved_keywords
                 && self.kw_at(0, "NOT")
                 && self.kw_at(1, "AS")
-                && !self.kw_at(2, "AS")
+                && self.data_type_word_at(2)
             {
-                let at = self.pos;
-                let column = ExprKind::Column(vec![self.keyword_ident()]);
-                boxed(self.mk(column, at))
+                let column = self.keyword_ident();
+                let span = column.span;
+                boxed(Expr {
+                    kind: ExprKind::Column(vec![column]),
+                    span,
+                })
             } else {
                 boxed(self.expr()?)
             };
@@ -1617,26 +1644,36 @@ impl Parser<'_> {
         start: usize,
     ) -> PR<Function> {
         let mut null_treatment = self.null_treatment();
-        // ANTLR's recovery at a missing `)` (Spark 4.2.0 run, SQL-38 and its review): when every
-        // argument is a bare one-part name or a literal and the last token is a word, it inserts
-        // the `)` (`f(a`, `f(TRUE`, `f(a, b`: `: missing ')'`). An argument that is anything
-        // more (`f(1 + a`, `f(a IS NULL`, `f(a.b`, `f(g(a)`) ends its prediction: alone it gives
-        // no hint, beside another argument the end of input is extra (`f(a, 1 + b`,
-        // `f(1 + a, b`: `: extra input end of input`), as after a comma list.
-        let simple = |a: &FunctionArg| match &a.expr.kind {
-            ExprKind::Column(parts) => parts.len() == 1,
-            ExprKind::Literal(_) => true,
-            _ => false,
+        // ANTLR's recovery at a missing `)` (Spark 4.2.0 runs, SQL-38 and its follow-up): when
+        // every argument is a bare one-part name or a literal and the last token is a word, it
+        // inserts the `)` (`f(a`, `f(TRUE`, `f(a, b`: `: missing ')'`), but beside another
+        // argument only at the end of the input (`f(x, a b`: no hint; `f(x, a b)`: extra 'b').
+        // An argument that is anything more (`f(1 + a`, `f(a IS NULL`, `f(a.b`, `f(g(a)`) ends
+        // its prediction: alone it gives no hint; beside another argument, and after DISTINCT or
+        // ALL beside another argument of any kind, the token in the way is extra whatever
+        // follows it (`f(x, 1 + a b c`, `f(x, 1 + a AS b`, `f(DISTINCT x, a b`: extra 'b'/'AS'),
+        // and so is the end of input (`f(a, 1 + b`, `f(DISTINCT x, a`). A named argument
+        // (`x => 1`) is never simple, whatever its value: `f(x => a b` gives no hint and
+        // `f(x => 1, a b`, `f(a, x => b` extra input (Spark 4.2.0 runs).
+        let simple = |a: &FunctionArg| {
+            a.name.is_none()
+                && match &a.expr.kind {
+                    ExprKind::Column(parts) => parts.len() == 1,
+                    ExprKind::Literal(_) => true,
+                    _ => false,
+                }
         };
         let all_simple = args.iter().all(simple);
+        let at_end = self.pos >= self.toks.len();
         let after_name = quantifier.is_none()
             && all_simple
+            && (args.len() < 2 || at_end)
             && self.pos > 0
             && self.toks.get(self.pos - 1).map(|t| t.kind) == Some(TokenKind::Word);
         let how = if after_name {
             Close::DropOrInsert
-        } else if quantifier.is_none() && !all_simple && args.len() >= 2 {
-            Close::List(args.len())
+        } else if args.len() >= 2 && (quantifier.is_some() || !all_simple) {
+            Close::Extra
         } else {
             Close::Drop
         };

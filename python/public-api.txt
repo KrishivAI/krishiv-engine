@@ -276,6 +276,10 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## spark_connect.py
+__all__
+__all__ = ['token_file_channel_builder']
+def token_file_channel_builder(url: str, token_file: str | os.PathLike[str] | None=None) -> Any
 ## sql/__init__.py
 __all__
 __all__ = ['Catalog', 'Column', 'DataFrame', 'DataFrameNaFunctions', 'DataFrameReader', 'DataFrameStatFunctions', 'DataFrameWriter', 'DataFrameWriterV2', 'GroupedData', 'Observation', 'Row', 'RuntimeConfig', 'SparkSession', 'UDFRegistration', 'Window', 'WindowSpec', 'functions', 'types']
@@ -417,10 +421,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
@@ -905,10 +909,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
@@ -1944,6 +1948,7 @@ VarcharType.def __init__(self, length: int) -> None
 VarcharType.def __repr__(self) -> str
 VarcharType.def jsonValue(self) -> str
 VarcharType.def simpleString(self) -> str
+VariantType.def toInternal(self, variant: VariantVal) -> dict[str, bytes]
 YearMonthIntervalType.MONTH
 YearMonthIntervalType.YEAR
 YearMonthIntervalType.def __init__(self, startField: int | None=None, endField: int | None=None) -> None

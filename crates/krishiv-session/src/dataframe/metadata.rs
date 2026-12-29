@@ -123,7 +123,7 @@ impl DataFrame {
             policy_version,
             // Never kept in the frame, so never run.
             unrun: std::sync::atomic::AtomicBool::new(false),
-            ran: std::sync::OnceLock::new(),
+            ran: Arc::default(),
         }))
     }
 }

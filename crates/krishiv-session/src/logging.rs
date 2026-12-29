@@ -111,9 +111,14 @@ impl<S: Subscriber> Filter<S> for EventRateLimit {
     }
 
     fn event_enabled(&self, event: &tracing::Event<'_>, _cx: &Context<'_, S>) -> bool {
-        let pass = self
-            .windows
-            .admit(event.metadata().callsite(), Instant::now());
+        self.admit(event.metadata())
+    }
+}
+
+impl EventRateLimit {
+    /// Takes one of the callsite's slots of this second, and counts the event when none is left.
+    fn admit(&self, meta: &tracing::Metadata<'_>) -> bool {
+        let pass = self.windows.admit(meta.callsite(), Instant::now());
         if !pass {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             DROPPED_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -234,6 +239,8 @@ impl tracing::field::Visit for Masked {
 struct Raised<W> {
     levels: &'static LogLevels,
     writer: W,
+    /// Applied after the scope check: events of sessions that are not raised take no slot.
+    limit: EventRateLimit,
 }
 
 impl<S, W> Layer<S> for Raised<W>
@@ -288,6 +295,9 @@ where
         ) {
             return;
         }
+        if !self.limit.admit(meta) {
+            return;
+        }
         let mut fields = Masked::default();
         event.record(&mut fields);
         let mut time = String::new();
@@ -318,13 +328,34 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
     W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + 'static,
 {
-    levels.mark_read();
     let ours = tracing_subscriber::filter::filter_fn(|m| {
         m.target().starts_with("krishiv")
             && m.target() != WARNING_TARGET
             && *m.level() <= tracing::Level::DEBUG
     });
-    Raised { levels, writer }.with_filter(ours.and(EventRateLimit::new(per_second)))
+    let limit = EventRateLimit::new(per_second);
+    Raised {
+        levels,
+        writer,
+        limit,
+    }
+    .with_filter(ours)
+}
+
+/// The layer that writes the `DEBUG` events `PUT /logLevels` raises, for a binary that builds
+/// its own subscriber next to [`json_layer`]. Call [`mark_log_levels_read`] once the
+/// subscriber is installed.
+pub fn raised_json_layer<S, W>(per_second: u32, writer: W) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + 'static,
+{
+    raised_layer(per_second, writer, log_levels::table())
+}
+
+/// Records that the installed subscriber holds [`raised_json_layer`]: a raise writes lines.
+pub fn mark_log_levels_read() {
+    log_levels::table().mark_read();
 }
 
 /// Why [`install_json_logs`] did not install the JSON layer.
@@ -349,7 +380,9 @@ pub fn install_json_logs(per_second: u32) -> Result<(), LogInstallError> {
             log_levels::table(),
         ))
         .try_init()
-        .map_err(|_| LogInstallError::SubscriberAlreadySet)
+        .map_err(|_| LogInstallError::SubscriberAlreadySet)?;
+    mark_log_levels_read();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -375,14 +408,16 @@ mod tests {
         let sink = Sink(std::sync::Arc::default());
         let levels: &'static LogLevels = Box::leak(Box::default());
         let subscriber = tracing_subscriber::registry().with(raised_layer(
-            100,
+            // One a second: an event of another session must not use it.
+            1,
             {
                 let sink = sink.clone();
                 move || sink.clone()
             },
             levels,
         ));
-        assert!(levels.is_read());
+        // Only the server that installs the layer says that levels are read.
+        assert!(!levels.is_read());
         tracing::subscriber::with_default(subscriber, || {
             let emit = |session: &str| {
                 let span = tracing::info_span!(

@@ -35,6 +35,10 @@ fn explain_sql(s: &Session, sql: &str) -> String {
     // A planning failure is one row per line, as in Spark; a plan is one row.
     if !rows[0].starts_with("Error occurred during query planning: ") {
         assert_eq!(rows.len(), 1);
+    } else {
+        assert_eq!(rows[0], "Error occurred during query planning: ");
+        assert!(rows.len() > 1, "{rows:?}");
+        assert!(rows.iter().all(|r| !r.contains('\n')), "{rows:?}");
     }
     rows.join("\n")
 }
@@ -177,12 +181,17 @@ fn a_query_that_does_not_analyze_is_text_not_an_error() {
     let s = tpch();
     // Simple and formatted: Spark's line, then the reason (Spark 4.2.0 run).
     for mode in ["", "FORMATTED"] {
-        for (query, class) in [
-            ("SELECT nope FROM nation", "UNRESOLVED_COLUMN"),
-            ("SELECT * FROM missing", "TABLE_OR_VIEW_NOT_FOUND"),
+        for (query, class, name) in [
+            ("SELECT nope FROM nation", "UNRESOLVED_COLUMN", "nope"),
+            (
+                "SELECT * FROM missing",
+                "TABLE_OR_VIEW_NOT_FOUND",
+                "missing",
+            ),
             (
                 "SELECT * FROM parquet.`/nonexistent/trips`",
                 "PATH_NOT_FOUND",
+                "nonexistent/trips",
             ),
         ] {
             let t = explain_sql(&s, &format!("EXPLAIN {mode} {query}"));
@@ -193,6 +202,7 @@ fn a_query_that_does_not_analyze_is_text_not_an_error() {
                 "{t}"
             );
             assert!(lines.next().is_some_and(|l| l.contains(class)), "{t}");
+            assert!(t.contains(name), "{t}");
         }
     }
     let t = explain_sql(&s, "EXPLAIN EXTENDED SELECT nope FROM nation");
@@ -217,6 +227,7 @@ fn spark_3_5_tells_the_reason_under_the_plan_header() {
         "{t}"
     );
     assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
+    assert!(t.contains("missing"), "{t}");
 }
 
 #[test]

@@ -146,6 +146,7 @@ fn capabilities_has_one_row_per_fact() {
         krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
     let sources = Sources {
         queries: Arc::new(QueryLog::default()),
+        records: Arc::default(),
         io: krishiv_io::IoScheduler::new(krishiv_io::IoConfig::default()),
         relations: crate::cache::RelationCache::new(&memory),
         metrics: Arc::new(krishiv_exec::MetricsRegistry::new()),
@@ -181,6 +182,7 @@ fn a_finished_query_can_be_turned_into_a_failed_one() {
             operators: Vec::new(),
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let error: KrishivError = krishiv_common::error::PathNotFound {
@@ -241,6 +243,8 @@ fn a_replayed_query_is_a_finished_row() {
         Some("READ"),
         None,
         None,
+        None,
+        crate::events::RowUses::default(),
     );
     let row = &log.snapshot(false)[0];
     assert_eq!(row.id, id);
@@ -251,15 +255,60 @@ fn a_replayed_query_is_a_finished_row() {
 }
 
 #[test]
+fn a_file_write_that_fails_after_its_query_is_no_longer_pending() {
+    use crate::events::{RowUses, StatementUses, Wrote};
+    let uses = StatementUses::default();
+    uses.note_write(
+        &krishiv_plan::analyzer::Securable::Path(krishiv_common::secret::OptionValue::Plain(
+            "file:/out".into(),
+        )),
+        krishiv_plan::analyzer::Privilege::Modify,
+    );
+    let pending = || {
+        let mut used: RowUses = uses.snapshot();
+        used.files = Some(Wrote::Path);
+        used.files_pending();
+        used
+    };
+    let log = QueryLog::default();
+    let ended = |used| {
+        log.record_replayed(
+            TextPolicy::default(),
+            None,
+            Some("WRITE"),
+            None,
+            None,
+            None,
+            used,
+        )
+    };
+    let (bad, good) = (ended(pending()), ended(pending()));
+    assert!(log.snapshot(false).iter().all(|r| r.used.is_pending()));
+    log.fail(
+        &bad,
+        &KrishivError::from(InternalError {
+            message: "the commit failed".to_owned(),
+        }),
+    );
+    log.settle_files(&good, &Wrote::Path, "committed");
+    let rows = log.snapshot(false);
+    assert_eq!((rows[0].state, rows[1].state), ("failed", "finished"));
+    assert_eq!(rows[0].used.writes[0].outcome, None);
+    assert_eq!(rows[1].used.writes[0].outcome.as_deref(), Some("committed"));
+}
+
+#[test]
 fn an_error_is_masked_by_the_policy_the_query_started_under() {
     let log = QueryLog::default();
     let mask = TextPolicy {
         mask: true,
         ..TextPolicy::default()
     };
-    let id = log.begin_as(mask, Some("SELECT 'a'"), None, None).unwrap();
+    let id = log
+        .begin_as(mask, Some("SELECT 'a'"), None, None, None)
+        .unwrap();
     // Another statement of the session runs under `keep` before this one fails.
-    let _ = log.begin_as(TextPolicy::default(), Some("SELECT 'b'"), None, None);
+    let _ = log.begin_as(TextPolicy::default(), Some("SELECT 'b'"), None, None, None);
     log.note_error(
         &id,
         &KrishivError::from(InternalError {
@@ -316,6 +365,7 @@ fn query_ids_are_uuid_v7_and_unique() {
             operators: Vec::new(),
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let rows = log.snapshot(false);
@@ -362,6 +412,7 @@ fn a_history_copy_shares_the_operator_rows() {
             operators: vec![op],
             totals: None,
             hints: None,
+            wrote: None,
         },
     );
     let (a, b) = (log.snapshot(false), log.snapshot(false));
@@ -385,6 +436,7 @@ fn history_is_bounded_and_long_text_is_cut_on_a_char() {
                 operators: Vec::new(),
                 totals: None,
                 hints: None,
+                wrote: None,
             },
         );
     }
@@ -447,4 +499,38 @@ fn names_are_matched_without_case() {
     ]));
     assert!(!is_system_table(&["system".to_owned(), "x".to_owned()]));
     assert!(!is_system_table(&["system".to_owned()]));
+}
+
+#[test]
+fn a_write_dropped_before_its_commit_is_cancelled_and_one_in_its_commit_is_not() {
+    let log = QueryLog::default();
+    let finished = || {
+        let id = log.begin(Some("INSERT"), Some("write"));
+        log.finish(
+            &id,
+            &Finished {
+                state: "finished",
+                wall_ns: 5,
+                peak_memory_bytes: 7,
+                error_class: None,
+                operators: Vec::new(),
+                totals: None,
+                hints: None,
+                wrote: None,
+            },
+        );
+        id
+    };
+    let state = |id: &str| {
+        let rows = log.snapshot(false);
+        rows.iter().find(|r| r.id == id).map(|r| r.state)
+    };
+    let before = finished();
+    drop(PendingFiles::new(&log, &before));
+    assert_eq!(state(&before), Some("cancelled"));
+    let during = finished();
+    let mut pending = PendingFiles::new(&log, &during);
+    pending.disarm();
+    drop(pending);
+    assert_eq!(state(&during), Some("finished"));
 }

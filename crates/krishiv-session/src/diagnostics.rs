@@ -27,13 +27,18 @@ impl EngineRuntime {
     /// # Errors
     /// The store cannot be read, or holds a document that cannot be parsed.
     pub fn masked_profile(&self, query: &QueryInfo) -> Result<Option<String>, KrishivError> {
-        if query.ended_ms.is_none() {
+        let Some(ended_ms) = query.ended_ms else {
             return Ok(None);
-        }
+        };
         let Some(stored) = self.stored_profile(&query.id)? else {
             return Ok(None);
         };
-        if stored.finished_at_ms < query.submitted_ms || stored.principal != query.principal {
+        // The profile is stamped before the run's row is ended, so a later stamp is a later run
+        // that reused the operation id.
+        if stored.finished_at_ms < query.submitted_ms
+            || stored.finished_at_ms > ended_ms
+            || stored.principal != query.principal
+        {
             return Ok(None);
         }
         masked(&stored.profile, &query.session_id)
@@ -87,8 +92,18 @@ mod tests {
         block_on(df.collect()).unwrap();
         runtime.profile_history.as_ref().unwrap().flush();
         let query = runtime.query_infos().pop().unwrap();
-        assert!(!query.masked_text().unwrap().contains("sup3r"));
+        assert_eq!(
+            query.masked_text().as_deref(),
+            Some("SELECT ? AS c WHERE ? = ?")
+        );
         let profile = runtime.masked_profile(&query).unwrap().unwrap();
         assert!(!profile.contains("sup3r"), "{profile}");
+        let profile = QueryProfile::from_json(&profile).unwrap();
+        assert!(profile.planning.is_none());
+        let mut nodes = vec![&profile.plan];
+        while let Some(node) = nodes.pop() {
+            assert_eq!(node.detail, "?", "{}", node.name);
+            nodes.extend(&node.children);
+        }
     }
 }

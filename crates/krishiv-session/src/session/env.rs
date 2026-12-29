@@ -4,7 +4,7 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 24] = [
+pub(super) const PARSER_KEYS: [&str; 26] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
@@ -27,6 +27,8 @@ pub(super) const PARSER_KEYS: [&str; 24] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "spark.sql.operatorPipeSyntaxEnabled",
+    "spark.sql.allowNamedFunctionArguments",
     "krishiv.experimental.streaming.temporalJoin.enabled",
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
@@ -75,18 +77,11 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
     }
 }
 
-/// The parser options `config` sets, with the grammar of `profile`: from Spark 4.3 on, its type grammar
-/// ([`ParserOptions::spark_4_3`]) and its query and command grammar ([`ParserOptions::spark_4_3_grammar`]).
+/// The parser options `config` sets, with the grammar of `profile`
+/// ([`ParserOptions::for_release`]).
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    let spark_4_3 = profile >= SparkProfile::V4_3;
-    ParserOptions {
-        spark_4_3,
-        spark_4_3_grammar: spark_4_3,
-        spark_3_5_grammar: profile < SparkProfile::V4_0,
-        qualified_temp_functions: profile >= SparkProfile::V4_2,
-        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
-    }
+    ParserOptions::from_conf(|k| values.get(k).map(String::as_str)).for_release(profile.code())
 }
 
 /// The values of `keys` that are set or have a default.
@@ -138,6 +133,9 @@ pub(crate) struct QueryEnv {
     /// when a step after its run fails. Statement-local, so another statement of the same
     /// session cannot set or clear it.
     pub(crate) row: Arc<std::sync::Mutex<Option<String>>>,
+    /// What the statement's checks asked (its reads and write targets), shared with its frame's later
+    /// analyses: the `finished` event's `reads` and `writes` (SN3).
+    pub(crate) used: Arc<crate::events::StatementUses>,
     /// The spans of the names substituted for `IDENTIFIER(..)` clauses (`lower_identified`).
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).
@@ -197,6 +195,8 @@ pub(crate) struct PlanningClock {
     bytes_counted: std::sync::atomic::AtomicU64,
     /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
     shape: std::sync::Mutex<Option<u128>>,
+    /// The same counts per storage location.
+    locations_counted: std::sync::Mutex<Vec<krishiv_io::LocationBytes>>,
 }
 
 impl PlanningClock {
@@ -233,6 +233,24 @@ impl PlanningClock {
     pub(crate) fn bytes_counted(&self) -> u64 {
         self.bytes_counted
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The per-location counts at [`Self::bytes_counted`].
+    pub(crate) fn locations_counted(&self) -> Vec<krishiv_io::LocationBytes> {
+        self.locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A run counted the env's reads per location up to `counted`.
+    pub(crate) fn count_locations(&self, counted: &[krishiv_io::LocationBytes]) {
+        let mut all = self
+            .locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // As `count_bytes`: two runs of one analysis may report out of order.
+        krishiv_io::LocationBytes::keep_larger(&mut all, counted);
     }
 
     /// A run counted the env's reads up to `read` bytes.

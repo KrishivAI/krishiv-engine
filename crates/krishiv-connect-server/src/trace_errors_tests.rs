@@ -6,6 +6,7 @@
     reason = "#[tokio::test] blocks on its runtime; the tests decode the server's own status details"
 )]
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use krishiv_common::error::{KrishivError, KrishivSessionLimit};
@@ -67,8 +68,10 @@ async fn answered(traceparent: Option<String>, status: Status, trailers: bool) -
     body.trailers().unwrap().clone()
 }
 
-fn error_info(map: &HeaderMap) -> String {
-    String::from_utf8_lossy(Status::from_header_map(map).unwrap().details()).into_owned()
+/// The decoded `google.rpc.ErrorInfo` metadata of the status in `map`.
+fn error_metadata(map: &HeaderMap) -> BTreeMap<String, String> {
+    let status = Status::from_header_map(map).unwrap();
+    crate::status::error_info_metadata(status.details()).unwrap()
 }
 
 #[tokio::test]
@@ -79,9 +82,10 @@ async fn a_traced_error_names_the_trace_in_headers_and_trailers() {
         let status = Status::from_header_map(&map).unwrap();
         assert_eq!(status.code(), Code::ResourceExhausted);
         assert_eq!(status.message(), refusal().message());
-        let info = error_info(&map);
-        assert!(info.contains("traceId") && info.contains(TRACE), "{info}");
-        assert!(info.contains("errorClass"), "{info}");
+        let mut expected = crate::status::error_info_metadata(refusal().details()).unwrap();
+        assert!(expected.contains_key("errorClass"), "{expected:?}");
+        expected.insert("traceId".to_owned(), TRACE.to_owned());
+        assert_eq!(error_metadata(&map), expected, "trailers: {trailers}");
     }
 }
 
@@ -99,6 +103,6 @@ async fn success_and_untraced_errors_are_unchanged() {
     for traceparent in [None, Some("not-a-traceparent".to_owned())] {
         let map = answered(traceparent, refusal(), false).await;
         assert!(!map.contains_key(TRACE_ID_KEY));
-        assert!(!error_info(&map).contains("traceId"));
+        assert!(!error_metadata(&map).contains_key("traceId"));
     }
 }

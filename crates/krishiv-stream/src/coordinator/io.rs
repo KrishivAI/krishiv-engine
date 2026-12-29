@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
 
 use crate::ack::BarrierAck;
+use crate::manifest::Manifest;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -89,6 +90,54 @@ pub trait CoordinatorIo: Send + Sync {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>>;
 
+    /// Whether `source` reads `AvailableNow` by its read limit up to targets (Spark's
+    /// `SupportsTriggerAvailableNow`, S4 §3.2). Default: no.
+    fn supports_available_now(&self, source: SourceId) -> bool {
+        let _ = source;
+        false
+    }
+
+    /// `source`'s targets for an `AvailableNow` run from `start` (Spark's
+    /// `prepareForTriggerAvailableNow`, S4 §3.2), read back only by
+    /// [`CoordinatorIo::latest_offset_until`]. Asked only of a source that
+    /// [`CoordinatorIo::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn prepare_available_now<'a>(
+        &'a self,
+        source: SourceId,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let _ = start;
+        Box::pin(std::future::ready(Err(KrishivError::from(
+            krishiv_common::error::InternalError {
+                message: format!("source {} does not support AvailableNow", source.0),
+            },
+        ))))
+    }
+
+    /// [`CoordinatorIo::latest_offset`] never past `until`, the targets of
+    /// [`CoordinatorIo::prepare_available_now`] (S4 §3.2). Asked only of a source that
+    /// [`CoordinatorIo::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR` (the source does not support it).
+    fn latest_offset_until<'a>(
+        &'a self,
+        source: SourceId,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let _ = (start, limit, until);
+        Box::pin(std::future::ready(Err(KrishivError::from(
+            krishiv_common::error::InternalError {
+                message: format!("source {} does not read up to a target", source.0),
+            },
+        ))))
+    }
+
     /// `source`'s current splits, re-listed for each record (R2).
     ///
     /// # Errors
@@ -117,6 +166,26 @@ pub trait CoordinatorIo: Send + Sync {
         split: &SourceSplit,
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset, KrishivError>;
+
+    /// Tells `source` that the positions `offsets` of its splits, held by the manifest of
+    /// `epoch`, are committed (S0 §6.1): called after a commit marker is durable, never before,
+    /// and again after a restart, so it must be idempotent. The positions may be
+    /// lower than an earlier call's ([`StreamSource::committed`](crate::StreamSource::committed)).
+    /// It is dropped when the query fails or is cancelled meanwhile; the restart's call makes up
+    /// for that.
+    ///
+    /// # Errors
+    /// The source's error; the query fails with it.
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Whether `source`'s committed call destroys what a replay would read (S0 §5.4 step 3a
+    /// (iv)): see [`super::run::LoopConfig::destructive_hold_back`].
+    fn committed_is_destructive(&self, source: SourceId) -> bool;
 
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;
@@ -147,9 +216,9 @@ pub trait BatchSinkHook: Send + Sync {
 }
 
 /// Turns an epoch's acks into its manifest and commits its sinks; S7 implements it over the
-/// object store, tests use a fake. The bytes go through the write lane (R12).
+/// object store, tests use a fake. The manifest goes through the write lane, in its log entry (R12).
 pub trait CheckpointWriter: Send + Sync {
-    /// The manifest bytes for epoch `epoch` from its acks (and the ended tasks' carried
+    /// The manifest for epoch `epoch` from its acks (and the ended tasks' carried
     /// acks, R15), with `ended_splits`: every split that ended through `epoch`, also in an
     /// `EpochOnly` epoch or before this run, since the manifest's `ended_splits` lives as long as
     /// the checkpoint (S0 §5.5).
@@ -161,7 +230,7 @@ pub trait CheckpointWriter: Send + Sync {
         epoch: EpochId,
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError>;
+    ) -> Result<Manifest, KrishivError>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.
