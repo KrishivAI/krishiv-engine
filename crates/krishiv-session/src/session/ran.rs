@@ -321,7 +321,7 @@ impl Session {
         if !command {
             let df = self.run_statement(statement, env, query, redacted).await?;
             let df = df.freeze_temp_reads()?;
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), false);
             return Ok(Ran::Frame(df, false));
         }
         let running = Arc::new(Command {
@@ -340,7 +340,7 @@ impl Session {
         // its (empty) result is not the statement again. A script's result holds the rows of its last query:
         // a read of them is listed under the script's text and class, never as a row with neither.
         if script || !running.listed.load(Ordering::Relaxed) {
-            df.with_statement(redacted, class.name());
+            df.with_statement(redacted, class.name(), true);
         }
         // A commit made outside any query (`rewrite_data_files`) is on no row yet: the read of the result
         // reports it.

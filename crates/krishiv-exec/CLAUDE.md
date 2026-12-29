@@ -63,6 +63,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/runner.rs` `QueryRunner` and the scheduler
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema; `src/files/left_out.rs` the unlisted and missing files of a commit log
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
+- `src/profile/diagnosis.rs` `diagnose(profile, settings)`: why a finished query was slow, from its saved profile alone
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
@@ -70,6 +71,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
+- `src/planner/subquery.rs` uncorrelated scalar and `EXISTS` subqueries: one sink per deterministic plan, one per occurrence otherwise
 - `src/operators/mod.rs` stateless operators
 - `src/aggregate/mod.rs` hash aggregate; `src/join/mod.rs` hash join
 - `src/rows/mod.rs` row-table layout and pages shared by aggregate and join
