@@ -20,6 +20,7 @@ use krishiv_memory::{
 use krishiv_types::bad_record::{BadRecordMemory, BadRecords};
 
 use crate::cancel::CancellationToken;
+use crate::cores::{CoreBudget, ExtraCore};
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
@@ -106,6 +107,10 @@ pub struct ExecConfig {
     /// A pipeline group starts once every pipeline it depends on has ended,
     /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
     pub dataflow_scheduling: bool,
+    /// The most cores the query uses at once in one process
+    /// (`krishiv.query.maxCores`; `None`: no limit). See
+    /// [`CoreBudget`](crate::CoreBudget).
+    pub max_cores: Option<usize>,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -136,6 +141,7 @@ impl Default for ExecConfig {
             union_output_partitioning: true,
             coalesce_input: true,
             dataflow_scheduling: true,
+            max_cores: None,
         }
     }
 }
@@ -204,6 +210,11 @@ impl ExecConfig {
             .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(false);
+        let max_cores = config
+            .get(&krishiv_common::config::QUERY_MAX_CORES)
+            .and_then(krishiv_common::config::ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -229,6 +240,7 @@ impl ExecConfig {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            max_cores,
             ..Self::default()
         }
     }
@@ -299,6 +311,9 @@ pub struct QueryContext {
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
     /// Which task attempt of a distributed query this context runs ([`Self::set_task`]).
     task: OnceLock<TaskIdentity>,
+    /// The query's budget of cores (`krishiv.query.maxCores`), when it has one: made from
+    /// [`ExecConfig::max_cores`] on first use, unless it was given one.
+    core_budget: OnceLock<Arc<CoreBudget>>,
     bad_records: OnceLock<Arc<BadRecords>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
@@ -647,6 +662,7 @@ impl QueryContext {
             scan_gate: OnceLock::new(),
             read_budget: OnceLock::new(),
             task: OnceLock::new(),
+            core_budget: OnceLock::new(),
             bad_records: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
@@ -691,6 +707,29 @@ impl QueryContext {
 
     fn task(&self) -> TaskIdentity {
         self.task.get().copied().unwrap_or(TaskIdentity::WHOLE)
+    }
+
+    /// Gives the context another one's core budget: a part of a query that runs in a context of
+    /// its own (a stage's task, a recursive round, a shared broadcast build) stays within the one
+    /// limit of the whole query. Before anything runs in it; `false` if it had a budget.
+    pub fn set_core_budget(&self, budget: Arc<CoreBudget>) -> bool {
+        self.core_budget.set(budget).is_ok()
+    }
+
+    /// The query's core budget, when it has a limit ([`ExecConfig::max_cores`]).
+    #[must_use]
+    pub fn core_budget(&self) -> Option<&Arc<CoreBudget>> {
+        match self.config.max_cores {
+            Some(limit) => Some(self.core_budget.get_or_init(|| CoreBudget::new(limit))),
+            None => self.core_budget.get(),
+        }
+    }
+
+    /// A core for one more thread that the query starts itself, outside the executor; hold it
+    /// while the thread runs. `None` when the query's limit leaves none free now: do the work on
+    /// the threads there are.
+    pub(crate) fn try_extra_core(&self) -> Option<ExtraCore> {
+        ExtraCore::try_take(self.core_budget())
     }
 
     /// Sets where the query's tasks keep the records `onBadRecord=dead_letter`

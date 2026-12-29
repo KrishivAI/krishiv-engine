@@ -25,6 +25,7 @@ use krishiv_exec::physical::{
 use krishiv_exec::planner::{
     DefaultPlanner, FileTable, MemoryTables, PhysicalPlanner, PlanningContext, ProviderStatistics,
 };
+use krishiv_exec::testing::{BlockingGate, Break, Buffer, RangeSource, Scan};
 use krishiv_exec::{
     ExecConfig, ExecutorConfig, QueryContext, QueryId, QueryRunner, Scheduler, TokioExecutor,
     WorkloadClass,
@@ -1016,6 +1017,19 @@ fn a_broadcast_that_does_not_fit_is_built_by_each_task() {
     );
     assert_eq!(split.task_counter("broadcast_fallback"), 0);
     assert_eq!(root.reserved(), 0);
+    // On one core (`krishiv.query.maxCores`) too: the tasks that wait for the
+    // build leave it that core.
+    let one_core = ExecConfig {
+        max_cores: Some(1),
+        ..ExecConfig::default()
+    };
+    assert_eq!(
+        sorted(run_with(&split, &plan, &worker, &root, 6, one_core).unwrap()),
+        want
+    );
+    assert_eq!(split.shared_builds(), 2);
+    assert_eq!(split.broadcast_fallbacks(), 0);
+    assert_eq!(root.reserved(), 0);
     // The query's `krishiv.exec.join.sharedBroadcastBytes` caps them the
     // same way when the runner sets no cap.
     let exec = ExecConfig {
@@ -1360,6 +1374,80 @@ fn a_staged_query_charges_its_map_tasks_reads_to_the_scan_limit() {
         charged > limit,
         "{charged} bytes against a limit of {limit}"
     );
+    assert_eq!(root.reserved(), 0);
+}
+
+/// A staged query's map tasks run on the query's cores (`krishiv.query.maxCores`), not on cores of
+/// their own: while another part of the query keeps its only one, no task ends.
+#[test]
+fn the_map_tasks_of_a_staged_query_run_within_its_core_limit() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    let plan = tpch.plan(1).unwrap();
+    let context = |id| {
+        let config = ExecConfig {
+            max_cores: Some(1),
+            ..ExecConfig::default()
+        };
+        let pool = root.child(&format!("q{id}"), None);
+        QueryContext::new(QueryId(id), WorkloadClass::Interactive, config, pool)
+    };
+    let query = context(21);
+    let cores = Arc::clone(query.core_budget().unwrap());
+    // The other part: its breaker keeps the core in a blocking call until the gate opens.
+    let part = context(22);
+    assert!(part.set_core_budget(Arc::clone(&cores)));
+    let gate = BlockingGate::new();
+    let holds = Break(
+        Arc::new(Scan(RangeSource::new(1))),
+        Buffer::with_finalize_gate(Arc::clone(&gate)),
+        false,
+    );
+    let runner = QueryRunner::new(executor);
+    let mut held = rt
+        .block_on(runner.execute(Arc::new(holds), Arc::clone(&part)))
+        .unwrap();
+    // Whether `ready` came true, within a minute.
+    let wait = |ready: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ready() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        ready()
+    };
+    assert!(wait(&|| gate.reached()), "{:?}", part.error());
+    assert_eq!(cores.waiting(), 0, "the part itself waits for its call");
+    std::thread::scope(|scope| {
+        let staged = scope.spawn(|| submit_and_drain(&stages, &plan, &worker, &query, || {}));
+        // The query's own context runs only the last stage, after every map task. So while no
+        // task has ended, what waits for the core is a task; on cores of their own none would.
+        let waited = wait(&|| cores.waiting() > 0 || staged.is_finished());
+        let ended = stages.task_counter("groups");
+        // Before any assertion, so a failure does not leave the call waiting.
+        gate.open();
+        let rows = staged.join().unwrap().unwrap();
+        assert!(waited, "no map task tried to run");
+        assert_eq!(ended, 0, "a map task ended without the query's core");
+        assert_eq!(rows, 4);
+    });
+    assert!(
+        stages.task_counter("groups") > 0,
+        "the map tasks count their groups"
+    );
+    while let Some(b) = rt.block_on(held.next()) {
+        b.unwrap();
+    }
+    rt.block_on(part.finished());
+    drop(held);
     assert_eq!(root.reserved(), 0);
 }
 

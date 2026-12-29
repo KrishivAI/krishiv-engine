@@ -393,6 +393,10 @@ impl StageRunner {
             task.set_read_budget(Arc::clone(budget));
         }
         task.set_task(&spec);
+        // And its drivers run on the query's cores (`krishiv.query.maxCores`), not on their own.
+        if let Some(budget) = query.core_budget() {
+            task.set_core_budget(Arc::clone(budget));
+        }
         // The task keeps its own bad records: the query gets those of the attempt that succeeds.
         if let Some(kept) = query.bad_records() {
             task.set_bad_records(Arc::new(if kept.keeps() {

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The writing half of the DDL interop run with Spark on a real Iceberg REST server. Runs only when
+//! The writing half of the DDL and `MERGE` interop run with Spark on a real Iceberg REST server. Runs only when
 //! `KRISHIV_ICEBERG_REST_INTEROP_URL` names one; `tests/scripts/iceberg_rest_ddl_interop.sh` starts
 //! it, runs this, and has Spark check what is left in the catalog.
 
 use futures::executor::block_on;
 use krishiv_session::catalog_decl::DeclMode;
 
-use super::read_tests::session_with;
+use super::read_tests::{pairs, rows, session_with};
 
 #[test]
 fn krishiv_ddl_on_a_real_server_for_spark_to_check() {
@@ -36,8 +36,20 @@ fn krishiv_ddl_on_a_real_server_for_spark_to_check() {
         "DROP TABLE lake.interop.gone",
         "CREATE SCHEMA lake.dropped",
         "DROP SCHEMA lake.dropped",
+        // All three clauses: id 1 updated, id 2 deleted, id 4 inserted, id 3 kept.
+        "CREATE TABLE lake.interop.merged (id BIGINT, name STRING)",
+        "INSERT INTO lake.interop.merged VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+        "MERGE INTO lake.interop.merged AS d \
+         USING (SELECT * FROM VALUES (1, 'm'), (2, 'd'), (4, 'n') AS v(id, name)) AS s ON d.id = s.id \
+         WHEN MATCHED AND s.name = 'd' THEN DELETE \
+         WHEN MATCHED THEN UPDATE SET name = s.name \
+         WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)",
     ] {
         block_on(async { s.sql(sql).await?.collect().await })
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.interop.merged ORDER BY id"),
+        pairs(&[(1, "m"), (3, "c"), (4, "n")])
+    );
 }
