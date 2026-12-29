@@ -245,6 +245,7 @@ fn class_of(
         | Statement::AlterTable(_)
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
+        | Statement::AlterPipeline(_)
         | Statement::Repair(_)
         | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
@@ -464,7 +465,8 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::InstallExtension(_)
         | Statement::LoadExtension(_)
         | Statement::ShowExtensions(_)
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
         Statement::CreateMetricView(_) => return None,
@@ -580,7 +582,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::ListResource(_)
         | Statement::ShowExtensions(_)
         // Checked by the grants themselves when they run (P3-T062).
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        // The session asks for the pipeline's owner or an admin when it runs.
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
         // state: creating it needs `CREATE` on its namespace (replacing it
         // also `DROP` on it), dropping it `DROP` on it.

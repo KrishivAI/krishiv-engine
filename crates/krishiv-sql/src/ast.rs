@@ -169,6 +169,8 @@ pub enum Statement {
     AlterView(Box<AlterView>),
     /// `ALTER DATABASE|SCHEMA|NAMESPACE name ...`.
     AlterNamespace(AlterNamespace),
+    /// `ALTER PIPELINE ... OWNER TO`.
+    AlterPipeline(AlterPipeline),
     /// `INSERT INTO|OVERWRITE ...`, or `FROM ... INSERT INTO ... INSERT
     /// INTO ...` (a multi-table insert).
     Insert(Box<Insert>),
@@ -257,6 +259,7 @@ impl Statement {
             Self::AlterTable(a) => a.span,
             Self::AlterView(a) => a.span,
             Self::AlterNamespace(a) => a.span,
+            Self::AlterPipeline(a) => a.span,
             Self::Insert(i) => i.span,
             Self::Delete(d) => d.span,
             Self::Update(u) => u.span,

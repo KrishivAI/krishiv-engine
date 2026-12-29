@@ -42,6 +42,7 @@ pub mod io;
 pub mod json;
 mod libsvm;
 mod local_path;
+pub mod mcap;
 mod name_mapping;
 mod options;
 #[expect(
@@ -114,6 +115,7 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
 pub use libsvm::LibSvmFormat;
 pub use local_path::local_object_path;
+pub use mcap::McapFormat;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
