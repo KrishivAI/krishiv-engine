@@ -446,3 +446,21 @@ fn an_insert_select_default_reads_as_null() {
         ExprKind::Literal(Literal::Null)
     ));
 }
+
+/// `MERGE WITH SCHEMA EVOLUTION INTO` parses, and only it sets the flag.
+#[test]
+fn merge_with_schema_evolution_sets_the_flag() {
+    for (head, expected) in [
+        ("MERGE INTO", false),
+        ("MERGE WITH SCHEMA EVOLUTION INTO", true),
+    ] {
+        let sql = format!("{head} t USING s ON t.k = s.k WHEN MATCHED THEN UPDATE SET *");
+        let parsed = krishiv_sql::parse_statement(&sql, &krishiv_sql::ParserOptions::default());
+        match parsed {
+            Ok(krishiv_sql::ast::Statement::Merge(m)) => {
+                assert_eq!(m.with_schema_evolution, expected, "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+}

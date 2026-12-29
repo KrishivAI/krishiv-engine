@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError, TableOrViewAlreadyExists};
@@ -23,7 +23,7 @@ use krishiv_exec::mv_table::{
 };
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::Privilege;
-use krishiv_plan::plan_fingerprint;
+use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
@@ -91,6 +91,23 @@ fn unsupported(feature: impl Into<String>) -> KrishivError {
         feature: feature.into(),
     }
     .into()
+}
+
+/// The class and text of `e` for the view's history, which users read: the client form, with the
+/// parameters of an operator-only class redacted. The full error goes to the log.
+fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
+    let client = e.for_client();
+    tracing::warn!(
+        target: "krishiv::mv",
+        view = %quoted(name),
+        error_id = %client.error_id(),
+        error = %e,
+        "the {what} of a materialized view failed"
+    );
+    (
+        client.error().error_class().name().to_owned(),
+        client.error().message().to_string(),
+    )
 }
 
 impl Session {
@@ -238,13 +255,10 @@ impl Session {
             Ok(Refreshed::Skipped {
                 source_versions, ..
             }) => (RefreshOutcome::Skipped, source_versions.clone()),
-            Err(e) => (
-                RefreshOutcome::Failed {
-                    class: e.error_class().name().to_owned(),
-                    message: e.message().to_string(),
-                },
-                BTreeMap::new(),
-            ),
+            Err(e) => {
+                let (class, message) = recorded_error(name, "refresh", e);
+                (RefreshOutcome::Failed { class, message }, BTreeMap::new())
+            }
         };
         let reason = match &result {
             Ok(Refreshed::Skipped { .. }) => Some("no_source_change"),
@@ -275,8 +289,20 @@ impl Session {
         };
         let recorded = store.record(name, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.
-        result?;
-        recorded
+        let refreshed = result?;
+        recorded?;
+        if matches!(refreshed, Refreshed::Skipped { .. }) {
+            // The refresh succeeded and is recorded: a store that fails the check does not undo it.
+            if let Err(e) = self.check_drift_when_due(name, now_us()).await {
+                tracing::warn!(
+                    target: "krishiv::mv",
+                    view = %quoted(name),
+                    error = %e,
+                    "the drift check of a materialized view was not recorded"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Recomputes the view and overwrites its table, creating the table the first time.
@@ -295,12 +321,12 @@ impl Session {
         }
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let df = self.mv_frame(&entry.definition.query).await?;
+        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
         let inputs = inputs_of(&analysis).await?;
-        let sink = sink_state(&entry, &analysis, &location).await?;
+        let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
         if !full
             && sink == SinkState::AsRecorded
             && let Some(source_versions) = unchanged(&entry, &inputs)
@@ -315,10 +341,10 @@ impl Session {
                 data_time_us,
             });
         }
-        // The rows are recorded as the sources' versions, so no cached relation may stand in. They go to
+        // The rows are recorded as the sources' versions, so no cached relation may stand in:
+        // `refreshing` above keeps the frame off the relation cache and the result cache. They go to
         // the view and not to the client, so no result cap applies.
-        let (schema, rows, reservation) =
-            mv_rows(df.uncached().internal(), &self.state.memory).await?;
+        let (schema, rows, reservation) = mv_rows(df.internal(), &self.state.memory).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         let source = crate::table_commands::delta_source(&location);
@@ -468,7 +494,7 @@ impl SinkState {
 /// nothing to compare with, and its first refresh overwrites whatever is there.
 async fn sink_state(
     entry: &MvEntry,
-    analysis: &Analysis,
+    tables: &crate::delta::DeltaReads,
     location: &str,
 ) -> Result<SinkState, KrishivError> {
     let (Some(since), Some(table_id)) = (entry.state.table_version, entry.table_id.as_deref())
@@ -477,7 +503,7 @@ async fn sink_state(
     };
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
     let source = crate::table_commands::delta_source(location);
-    let table = analysis.env.catalog.delta.mv_table(&source)?;
+    let table = tables.mv_table(&source)?;
     let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
     let check = table
         .check(TableVersion::Delta { version: since }, &mark, table_id)
@@ -518,8 +544,10 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
         env.catalog.delta_versions(plan.root()).await?
     };
     Ok(Inputs {
+        // The version is part of the value: a fingerprint of another version never compares
+        // equal, so a release that changes the walk reads as a changed definition.
         plan_fp: format!(
-            "{:032x}",
+            "{FINGERPRINT_VERSION}:{:032x}",
             plan_fingerprint(plan, env.analysis.profile, &env.analysis.conf).as_u128()
         ),
         source_versions,
@@ -533,26 +561,39 @@ async fn mv_rows(
     memory: &Arc<dyn MemoryPool>,
 ) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
     let schema = df.schema().await?;
-    let fields: Fields = schema.fields().iter().map(nullable).collect();
-    let schema = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+    let schema = nullable_schema(&schema);
     let mut reservation = RowsReservation::new(memory);
     let mut rows = Vec::new();
     let mut stream = df.execute_stream().await?;
     while let Some(batch) = stream.next().await {
-        let batch = batch?;
-        let columns = batch
-            .columns()
-            .iter()
-            .zip(schema.fields())
-            .map(|(column, field)| arrow_cast::cast(column, field.data_type()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| internal(format!("cannot make a column nullable: {e}")))?;
-        let batch = RecordBatch::try_new(Arc::clone(&schema), columns)
-            .map_err(|e| internal(format!("cannot build the view's rows: {e}")))?;
+        let batch = as_view_rows(&batch?, &schema)?;
         reservation.reserve(batch.get_array_memory_size())?;
         rows.push(batch);
     }
     Ok((schema, rows, reservation))
+}
+
+/// `schema` as the view's table holds it: every field nullable.
+fn nullable_schema(schema: &Schema) -> SchemaRef {
+    let fields: Fields = schema.fields().iter().map(nullable).collect();
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
+}
+
+/// `batch` with its columns, by position, as those of `schema`.
+fn as_view_rows(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch, KrishivError> {
+    if batch.num_columns() != schema.fields().len() {
+        return Err(internal("the view's rows and its table differ in width"));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .map(|(column, field)| arrow_cast::cast(column, field.data_type()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| internal(format!("cannot make a column nullable: {e}")))?;
+    let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
+        .map_err(|e| internal(format!("cannot build the view's rows: {e}")))
 }
 
 fn quoted(name: &[String]) -> String {
@@ -593,5 +634,6 @@ fn map_entries(entries: &FieldRef) -> FieldRef {
     )
 }
 
+mod drift;
 #[cfg(test)]
 mod tests;

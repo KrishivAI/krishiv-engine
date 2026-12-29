@@ -28,6 +28,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.checkpoint.dir", &CHECKPOINT_DIR),
     ("krishiv.exec.batchSize", &EXEC_BATCH_SIZE),
     ("krishiv.mcp.issuer.url", &MCP_ISSUER_URL),
+    ("krishiv.query.maxCores", &QUERY_MAX_CORES),
     ("krishiv.spill.maxBytes", &SPILL_MAX_BYTES),
     ("krishiv.system.catalog", &SYSTEM_CATALOG),
     ("spark.sql.ansi.enabled", &ANSI_ENABLED),
@@ -178,6 +179,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.flightSql.maxBatchRows", &FLIGHT_SQL_MAX_BATCH_ROWS),
     ("krishiv.io.egress.allowedCidrs", &IO_EGRESS_ALLOWED_CIDRS),
     ("krishiv.io.lateMaterialization", &IO_LATE_MATERIALIZATION),
+    ("krishiv.ivm.driftCheckInterval", &IVM_DRIFT_CHECK_INTERVAL),
     ("krishiv.optimizer.discoverKeys", &DISCOVER_KEYS),
     ("krishiv.optimizer.groupKeyCode", &GROUP_KEY_CODE),
     ("krishiv.python.worker.maxTotal", &PYTHON_WORKER_MAX_TOTAL),
@@ -363,6 +365,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_METADATA_TIMEOUT,
     ),
     (
+        "krishiv.materializedViews.catalog",
+        &MATERIALIZED_VIEWS_CATALOG,
+    ),
+    (
         "krishiv.memory.reservationQuantum",
         &MEMORY_RESERVATION_QUANTUM,
     ),
@@ -408,6 +414,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,
+    ),
+    (
+        "krishiv.stream.join.stateBucketMs",
+        &STREAM_JOIN_STATE_BUCKET_MS,
     ),
     (
         "krishiv.stream.stateFormatUpgrade",

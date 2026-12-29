@@ -1,0 +1,32 @@
+literals: 41e3b42c6fc8b43dea379a7ecb58c862
+casts: 9dffb24c817371161b75cde64d574929
+frames: 8e1edc81e612ccda9c59c6554592ef9f
+left outer join: d40be94b32333695089207599763024c
+left semi join: 93c0f1af098e2848476c061ba4a75ae5
+python: 1c6b18ac5709283acb8ce7cf314a4f43
+boolean: ab2f09fe79896baca60332e7d8773ffa
+tinyint: 400b7168fd7252f90b770693ed81075c
+smallint: fa9562a0d603b4d3f9055927b5df9153
+int: 0ff06fe4336fe557e74514ac2f1ba48b
+bigint: a0ccdba3f032e5b888fb5255cdc33f72
+float: cfa299a00616a7f5a134d9638dea75c4
+double: b7fb2d0a8582cd503f16351fb77bfe38
+string: 32b409ac4d3cc97032e3776eef6c2049
+string collate UTF8_LCASE: 903a27f2613c1a825c79bd64bf55db39
+string collate UNICODE_CI: c6f8abbc9c808ab6bb32b4f85b7249c4
+binary: 023f2d1b4cc21747519ba53b8aabc267
+decimal(10,2): 2abdbadb1bbfeb2a4ad03869e3a099c0
+decimal(10,3): 72216db2d83ca6fe3ee31964b7d8f998
+date: 07bf3be342a4d64a10335ccb1724de84
+timestamp: 965362ff1507d6c25c65c3350de9fb0c
+timestamp_ntz: 3dcbcbf36e7096008fc48c11cddbda1f
+interval year: 3554c15074e324c79723dfed1ef6f344
+interval year to month: df8f5ed72cc6ae3b333aa609f9e6d370
+interval day to second: b9da1cd56438989d645f0898bb0b8593
+interval hour to minute: 5934f42d24c52e9d06c75c78beec585a
+array<int>: 8be7b6f98ecb5f4784ff7de5ab2587a0
+array<bigint>: 4b7b24a26d0d7f8932786464901065c7
+map<string,int>: 1e3ce46345aea58cf5065c1b115c3403
+struct<x:int,y:string>: a94798204f1a9d88f35ebb99ee27bafb
+struct<x:int,z:string>: b9ab93cd1057db5cd947f1cdd7c025ce
+variant: 5902de666992512322585808013e49db

@@ -367,6 +367,7 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
             "scanQuotaPeriod",
             "perQueryExecutionTimeLimit",
             "perQueryScanLimit",
+            "perQueryCoreLimit",
             "perQueryResultRowsLimit",
             "perQueryResultBytesLimit",
             "subGroups",
@@ -475,6 +476,7 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
             )?)),
         },
         max_scan_bytes: positive(obj, "perQueryScanLimit", at)?,
+        max_cores: positive(obj, "perQueryCoreLimit", at)?,
         max_result_rows: positive(obj, "perQueryResultRowsLimit", at)?,
         max_result_bytes: positive(obj, "perQueryResultBytesLimit", at)?,
     };

@@ -422,6 +422,10 @@ mod commit_events_tests;
 mod compute_table_stats_tests;
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod convert_equality_deletes_tests;
+#[cfg(test)]
+mod ddl_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -430,6 +434,8 @@ mod dml_tests;
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(all(test, unix))]

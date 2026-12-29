@@ -18,6 +18,7 @@ use super::{
     build_projection::EXEC_JOIN_BUILD_PROJECTION,
     direct_keys::EXEC_AGG_DIRECT_KEYS,
     distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
+    ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL,
     ivm_late_retraction::IVM_LATE_RETRACTION,
     join_cost::JOIN_COST,
     partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
@@ -288,6 +289,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
     &QUERY_MAX_SCAN_BYTES,
+    &QUERY_MAX_CORES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -333,6 +335,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_DIR,
     &WORKLOAD_RESOURCE_GROUPS_FILE,
     &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &MATERIALIZED_VIEWS_CATALOG,
     &STATEMENT_ALLOWED_ORIGINS_FILE,
     &SPILL_MAX_BYTES,
     &SPILL_COMPRESSION,
@@ -361,6 +364,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
     &STREAM_MAX_EPOCH_INTERVAL,
+    &STREAM_JOIN_STATE_BUCKET_MS,
     &STREAM_EPOCH_INTERVAL,
     &STREAM_CHECKPOINT_INTERVAL,
     &STREAM_COMMIT_EVERY_CHECKPOINTS,
@@ -409,6 +413,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_MAX_REQUEST_BYTES,
     &IO_PREFETCH_BYTES,
     &IO_LATE_MATERIALIZATION,
+    &IVM_DRIFT_CHECK_INTERVAL,
     &IVM_LATE_RETRACTION,
     &PIPELINE_ON_DEFINITION_CHANGE,
     &PIPELINE_DEPLOYMENT_RETENTION,
@@ -1241,6 +1246,25 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
           each, and each statement of a SQL script has its own (unlike \
           `krishiv.query.maxExecutionTime`, which times the whole script). Reads on this process \
           count as they happen; a remote task's reads count when the task ends. `0` is no limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+};
+
+/// The most cores a query may use at once.
+pub static QUERY_MAX_CORES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxCores",
+    value_type: ValueType::Int32 { min: 0 },
+    default: Some(ConfigValue::Int(0)),
+    doc: "The most cores a query may use at once. The query runs as on a machine with that many \
+          cores: it starts fewer parallel tasks and leaves the other cores to the queries beside \
+          it, so a heavy query cannot take every core from a light one. Not counted: reads from \
+          storage, planning, a connector's own blocking calls and Python worker processes. The \
+          limit is read when the query starts and holds for that one execution; each statement of \
+          a SQL script has its own, and a task on another worker has the limit for itself. `0` is \
+          no limit.",
     scope: Scope::Session,
     version_added: "0.4.0",
     spark_alias: None,

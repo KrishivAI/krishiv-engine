@@ -1,0 +1,7 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d
+---
+DeltaAsOf #1: AsOfJoin Inner, a#0 >= a#3, (b#1 == d#4)
+:- DeltaScan #2 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]
++- DeltaScan #3 (-, -]: Scan spark_catalog.default.u [a#3, d#4]
