@@ -8,8 +8,9 @@ use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{Field, Schema, SchemaRef};
 use krishiv_types::batch::Batch;
 
+use super::bad_rows::BadRows;
 use super::expr::ScalarExpr;
-use super::{PartitionState, local_mut};
+use super::{RowState, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
@@ -63,6 +64,8 @@ impl ProjectItem {
 pub struct Project {
     items: Vec<ProjectItem>,
     schema: SchemaRef,
+    /// Set for `onBadRecord=skip`.
+    bad_rows: Option<BadRows>,
 }
 
 impl Project {
@@ -90,7 +93,11 @@ impl Project {
             })
             .collect::<Result<Vec<_>>>()?;
         let schema = Arc::new(Schema::new_with_metadata(fields, input.metadata().clone()));
-        Ok(Arc::new(Self { items, schema }))
+        Ok(Arc::new(Self {
+            items,
+            schema,
+            bad_rows: None,
+        }))
     }
 
     /// As [`try_new`](Self::try_new), with output column `i` nullable if
@@ -125,7 +132,18 @@ impl Project {
         Ok(Arc::new(Self {
             items: p.items.clone(),
             schema,
+            bad_rows: None,
         }))
+    }
+
+    /// This operator leaving out the rows its expression fails on
+    /// (`onBadRecord=skip`), counted in `bad`.
+    pub(crate) fn skipping(&self, bad: BadRows) -> Arc<Self> {
+        Arc::new(Self {
+            items: self.items.clone(),
+            schema: Arc::clone(&self.schema),
+            bad_rows: Some(bad),
+        })
     }
 }
 
@@ -146,18 +164,29 @@ impl Operator for Project {
         Arc::clone(&self.schema)
     }
 
+    fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
+        self.bad_rows
+            .as_ref()
+            .map(BadRows::metrics)
+            .unwrap_or_default()
+    }
+
     fn local_state(&self, ctx: &TaskContext) -> Result<LocalState> {
-        Ok(Box::new(PartitionState::of(ctx)))
+        Ok(Box::new(RowState::of(ctx, self.bad_rows.as_ref())?))
     }
 
     fn execute(&self, input: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         if input.num_rows() == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        let partition = local_mut::<PartitionState>(local, "Project")?.index(input.split());
-        Ok(OperatorOutput::NeedMoreInput(Some(
-            self.project(input, partition)?,
-        )))
+        let state = local_mut::<RowState>(local, "Project")?;
+        let partition = state.partition.index(input.split());
+        Ok(OperatorOutput::NeedMoreInput(match &self.bad_rows {
+            None => Some(self.project(input, partition)?),
+            Some(bad) => {
+                bad.run_batch(input, state.kept.as_deref(), |b| self.project(b, partition))?
+            }
+        }))
     }
 }
 

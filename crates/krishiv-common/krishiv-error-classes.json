@@ -46,6 +46,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_BAD_RECORDS_LIMIT" : {
+    "message" : [
+      "The bad records that one task held for the dead-letter table grew past <limit> bytes, so the query stopped before one of them was lost. Check the input: this many bad records often mean a wrong schema or format. To leave the bad records out without a copy, set the option `onBadRecord` to `skip`."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_CATALOG_DELEGATION_UNAVAILABLE" : {
     "message" : [
       "The catalog <catalog> needs a delegated user token: <reason>. The server never uses its own identity for a catalog with \"auth\" = delegated."
@@ -993,6 +999,12 @@
     ],
     "sqlState" : "22000"
   },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
@@ -1121,6 +1133,12 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WRITE_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>."
+    ],
+    "sqlState" : "40003"
   },
   "KRISHIV_XPATH_FAILED" : {
     "message" : [
