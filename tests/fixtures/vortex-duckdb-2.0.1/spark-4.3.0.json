@@ -1,0 +1,1847 @@
+{
+ "spark": "4.3.0",
+ "vortex": "0.97.0",
+ "rows": 40,
+ "cases": {
+  "boolean": {
+   "type": "BOOLEAN",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "boolean"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "true",
+    "false",
+    "true",
+    "false",
+    null,
+    "false",
+    "true",
+    "false",
+    "true",
+    null,
+    "true",
+    "false",
+    "true",
+    "false",
+    null,
+    "false",
+    "true",
+    "false",
+    "true",
+    null,
+    "true",
+    "false",
+    "true",
+    "false",
+    null,
+    "false",
+    "true",
+    "false",
+    "true",
+    null,
+    "true",
+    "false",
+    "true",
+    "false",
+    null,
+    "false",
+    "true",
+    "false",
+    "true",
+    null
+   ]
+  },
+  "tinyint": {
+   "type": "TINYINT",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "byte"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-20",
+    "-19",
+    "-18",
+    "-17",
+    null,
+    "-15",
+    "-14",
+    "-13",
+    "-12",
+    null,
+    "-10",
+    "-9",
+    "-8",
+    "-7",
+    null,
+    "-5",
+    "-4",
+    "-3",
+    "-2",
+    null,
+    "0",
+    "1",
+    "2",
+    "3",
+    null,
+    "5",
+    "6",
+    "7",
+    "8",
+    null,
+    "10",
+    "11",
+    "12",
+    "13",
+    null,
+    "15",
+    "16",
+    "17",
+    "18",
+    null
+   ]
+  },
+  "smallint": {
+   "type": "SMALLINT",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "short"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-16000",
+    "-15200",
+    "-14400",
+    "-13600",
+    null,
+    "-12000",
+    "-11200",
+    "-10400",
+    "-9600",
+    null,
+    "-8000",
+    "-7200",
+    "-6400",
+    "-5600",
+    null,
+    "-4000",
+    "-3200",
+    "-2400",
+    "-1600",
+    null,
+    "0",
+    "800",
+    "1600",
+    "2400",
+    null,
+    "4000",
+    "4800",
+    "5600",
+    "6400",
+    null,
+    "8000",
+    "8800",
+    "9600",
+    "10400",
+    null,
+    "12000",
+    "12800",
+    "13600",
+    "14400",
+    null
+   ]
+  },
+  "int": {
+   "type": "INTEGER",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "integer"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-2000000000",
+    "-1900000000",
+    "-1800000000",
+    "-1700000000",
+    null,
+    "-1500000000",
+    "-1400000000",
+    "-1300000000",
+    "-1200000000",
+    null,
+    "-1000000000",
+    "-900000000",
+    "-800000000",
+    "-700000000",
+    null,
+    "-500000000",
+    "-400000000",
+    "-300000000",
+    "-200000000",
+    null,
+    "0",
+    "100000000",
+    "200000000",
+    "300000000",
+    null,
+    "500000000",
+    "600000000",
+    "700000000",
+    "800000000",
+    null,
+    "1000000000",
+    "1100000000",
+    "1200000000",
+    "1300000000",
+    null,
+    "1500000000",
+    "1600000000",
+    "1700000000",
+    "1800000000",
+    null
+   ]
+  },
+  "bigint": {
+   "type": "BIGINT",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "long"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-9000000000000000000",
+    "-8550000000000000000",
+    "-8100000000000000000",
+    "-7650000000000000000",
+    null,
+    "-6750000000000000000",
+    "-6300000000000000000",
+    "-5850000000000000000",
+    "-5400000000000000000",
+    null,
+    "-4500000000000000000",
+    "-4050000000000000000",
+    "-3600000000000000000",
+    "-3150000000000000000",
+    null,
+    "-2250000000000000000",
+    "-1800000000000000000",
+    "-1350000000000000000",
+    "-900000000000000000",
+    null,
+    "0",
+    "450000000000000000",
+    "900000000000000000",
+    "1350000000000000000",
+    null,
+    "2250000000000000000",
+    "2700000000000000000",
+    "3150000000000000000",
+    "3600000000000000000",
+    null,
+    "4500000000000000000",
+    "4950000000000000000",
+    "5400000000000000000",
+    "5850000000000000000",
+    null,
+    "6750000000000000000",
+    "7200000000000000000",
+    "7650000000000000000",
+    "8100000000000000000",
+    null
+   ]
+  },
+  "utinyint": {
+   "type": "UTINYINT",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow unsigned integer type: Int(8, false)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    },
+    "id BIGINT, v SMALLINT": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/utinyint.vortex.  SQLSTATE: KD001"
+    },
+    "id BIGINT, v TINYINT": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/utinyint.vortex.  SQLSTATE: KD001"
+    }
+   }
+  },
+  "usmallint": {
+   "type": "USMALLINT",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow unsigned integer type: Int(16, false)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    }
+   }
+  },
+  "uinteger": {
+   "type": "UINTEGER",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow unsigned integer type: Int(32, false)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    },
+    "id BIGINT, v BIGINT": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/uinteger.vortex.  SQLSTATE: KD001"
+    },
+    "id BIGINT, v INT": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/uinteger.vortex.  SQLSTATE: KD001"
+    }
+   }
+  },
+  "ubigint": {
+   "type": "UBIGINT",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow unsigned integer type: Int(64, false)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    },
+    "id BIGINT, v DECIMAL(20,0)": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/ubigint.vortex.  SQLSTATE: KD001"
+    },
+    "id BIGINT, v BIGINT": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/ubigint.vortex.  SQLSTATE: KD001"
+    }
+   }
+  },
+  "float": {
+   "type": "FLOAT",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "float"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "0.0",
+    "NaN",
+    "-Infinity",
+    "3.75",
+    null,
+    "6.25",
+    "7.5",
+    "8.75",
+    "10.0",
+    null,
+    "12.5",
+    "13.75",
+    "15.0",
+    "16.25",
+    null,
+    "18.75",
+    "20.0",
+    "21.25",
+    "22.5",
+    null,
+    "25.0",
+    "26.25",
+    "27.5",
+    "28.75",
+    null,
+    "31.25",
+    "32.5",
+    "33.75",
+    "35.0",
+    null,
+    "37.5",
+    "38.75",
+    "40.0",
+    "41.25",
+    null,
+    "43.75",
+    "45.0",
+    "46.25",
+    "47.5",
+    null
+   ]
+  },
+  "double": {
+   "type": "DOUBLE",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "double"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "0.0",
+    "NaN",
+    "-Infinity",
+    "3.3",
+    null,
+    "5.5",
+    "6.6",
+    "7.7",
+    "8.8",
+    null,
+    "11.0",
+    "12.1",
+    "13.2",
+    "14.3",
+    null,
+    "16.5",
+    "17.6",
+    "18.7",
+    "19.8",
+    null,
+    "22.0",
+    "23.1",
+    "24.2",
+    "25.3",
+    null,
+    "27.5",
+    "28.6",
+    "29.7",
+    "30.8",
+    null,
+    "33.0",
+    "34.1",
+    "35.2",
+    "36.3",
+    null,
+    "38.5",
+    "39.6",
+    "40.7",
+    "41.8",
+    null
+   ]
+  },
+  "decimal_4_1": {
+   "type": "DECIMAL(4,1)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "decimal(4,1)"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-200.0",
+    "-187.5",
+    "-175.0",
+    "-162.5",
+    null,
+    "-137.5",
+    "-125.0",
+    "-112.5",
+    "-100.0",
+    null,
+    "-75.0",
+    "-62.5",
+    "-50.0",
+    "-37.5",
+    null,
+    "-12.5",
+    "0.0",
+    "12.5",
+    "25.0",
+    null,
+    "50.0",
+    "62.5",
+    "75.0",
+    "87.5",
+    null,
+    "112.5",
+    "125.0",
+    "137.5",
+    "150.0",
+    null,
+    "175.0",
+    "187.5",
+    "200.0",
+    "212.5",
+    null,
+    "237.5",
+    "250.0",
+    "262.5",
+    "275.0",
+    null
+   ]
+  },
+  "decimal_9_2": {
+   "type": "DECIMAL(9,2)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "decimal(9,2)"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-200000.00",
+    "-187654.33",
+    "-175308.66",
+    "-162962.99",
+    null,
+    "-138271.65",
+    "-125925.98",
+    "-113580.31",
+    "-101234.64",
+    null,
+    "-76543.30",
+    "-64197.63",
+    "-51851.96",
+    "-39506.29",
+    null,
+    "-14814.95",
+    "-2469.28",
+    "9876.39",
+    "22222.06",
+    null,
+    "46913.40",
+    "59259.07",
+    "71604.74",
+    "83950.41",
+    null,
+    "108641.75",
+    "120987.42",
+    "133333.09",
+    "145678.76",
+    null,
+    "170370.10",
+    "182715.77",
+    "195061.44",
+    "207407.11",
+    null,
+    "232098.45",
+    "244444.12",
+    "256789.79",
+    "269135.46",
+    null
+   ]
+  },
+  "decimal_18_3": {
+   "type": "DECIMAL(18,3)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "decimal(18,3)"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-1.000",
+    "12345678900.234",
+    "24691357801.468",
+    "37037036702.702",
+    null,
+    "61728394505.170",
+    "74074073406.404",
+    "86419752307.638",
+    "98765431208.872",
+    null,
+    "123456789011.340",
+    "135802467912.574",
+    "148148146813.808",
+    "160493825715.042",
+    null,
+    "185185183517.510",
+    "197530862418.744",
+    "209876541319.978",
+    "222222220221.212",
+    null,
+    "246913578023.680",
+    "259259256924.914",
+    "271604935826.148",
+    "283950614727.382",
+    null,
+    "308641972529.850",
+    "320987651431.084",
+    "333333330332.318",
+    "345679009233.552",
+    null,
+    "370370367036.020",
+    "382716045937.254",
+    "395061724838.488",
+    "407407403739.722",
+    null,
+    "432098761542.190",
+    "444444440443.424",
+    "456790119344.658",
+    "469135798245.892",
+    null
+   ]
+  },
+  "decimal_38_10": {
+   "type": "DECIMAL(38,10)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "decimal(38,10)"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "-1.0000000000",
+    "1234567890123456788.0123456789",
+    "2469135780246913577.0246913578",
+    "3703703670370370366.0370370367",
+    null,
+    "6172839450617283944.0617283945",
+    "7407407340740740733.0740740734",
+    "8641975230864197522.0864197523",
+    "9876543120987654311.0987654312",
+    null,
+    "12345678901234567889.1234567890",
+    "13580246791358024678.1358024679",
+    "14814814681481481467.1481481468",
+    "16049382571604938256.1604938257",
+    null,
+    "18518518351851851834.1851851835",
+    "19753086241975308623.1975308624",
+    "20987654132098765412.2098765413",
+    "22222222022222222201.2222222202",
+    null,
+    "24691357802469135779.2469135780",
+    "25925925692592592568.2592592569",
+    "27160493582716049357.2716049358",
+    "28395061472839506146.2839506147",
+    null,
+    "30864197253086419724.3086419725",
+    "32098765143209876513.3209876514",
+    "33333333033333333302.3333333303",
+    "34567900923456790091.3456790092",
+    null,
+    "37037036703703703669.3703703670",
+    "38271604593827160458.3827160459",
+    "39506172483950617247.3950617248",
+    "40740740374074074036.4074074037",
+    null,
+    "43209876154320987614.4320987615",
+    "44444444044444444403.4444444404",
+    "45679011934567901192.4567901193",
+    "46913579824691357981.4691357982",
+    null
+   ]
+  },
+  "varchar": {
+   "type": "VARCHAR",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "value 0",
+    "",
+    "é😀",
+    "value 3",
+    null,
+    "value 5",
+    "value 6",
+    "value 7",
+    "value 8",
+    null,
+    "value 10",
+    "value 11",
+    "value 12",
+    "value 13",
+    null,
+    "value 15",
+    "value 16",
+    "value 17",
+    "value 18",
+    null,
+    "value 20",
+    "value 21",
+    "value 22",
+    "value 23",
+    null,
+    "value 25",
+    "value 26",
+    "value 27",
+    "value 28",
+    null,
+    "value 30",
+    "value 31",
+    "value 32",
+    "value 33",
+    null,
+    "value 35",
+    "value 36",
+    "value 37",
+    "value 38",
+    null
+   ]
+  },
+  "varchar_long": {
+   "type": "VARCHAR",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 long 0 ",
+    "long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 long 1 ",
+    "long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 long 2 ",
+    "long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 long 3 ",
+    null,
+    "long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 long 5 ",
+    "long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 long 6 ",
+    "long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 long 7 ",
+    "long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 long 8 ",
+    null,
+    "long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 long 10 ",
+    "long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 long 11 ",
+    "long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 long 12 ",
+    "long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 long 13 ",
+    null,
+    "long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 long 15 ",
+    "long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 long 16 ",
+    "long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 long 17 ",
+    "long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 long 18 ",
+    null,
+    "long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 long 20 ",
+    "long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 long 21 ",
+    "long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 long 22 ",
+    "long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 long 23 ",
+    null,
+    "long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 long 25 ",
+    "long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 long 26 ",
+    "long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 long 27 ",
+    "long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 long 28 ",
+    null,
+    "long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 long 30 ",
+    "long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 long 31 ",
+    "long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 long 32 ",
+    "long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 long 33 ",
+    null,
+    "long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 long 35 ",
+    "long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 long 36 ",
+    "long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 long 37 ",
+    "long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 long 38 ",
+    null
+   ]
+  },
+  "uuid": {
+   "type": "UUID",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow type: FixedSizeBinary(16) (type id: FixedSizeBinary)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    },
+    "id BIGINT, v BINARY": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/uuid.vortex.  SQLSTATE: KD001"
+    },
+    "id BIGINT, v STRING": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/uuid.vortex.  SQLSTATE: KD001"
+    }
+   }
+  },
+  "blob": {
+   "type": "BLOB",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "00FF00",
+    "00FF01",
+    "00FF02",
+    "00FF03",
+    null,
+    "00FF05",
+    "00FF06",
+    "00FF07",
+    "00FF08",
+    null,
+    "00FF0A",
+    "00FF0B",
+    "00FF0C",
+    "00FF0D",
+    null,
+    "00FF0F",
+    "00FF10",
+    "00FF11",
+    "00FF12",
+    null,
+    "00FF14",
+    "00FF15",
+    "00FF16",
+    "00FF17",
+    null,
+    "00FF19",
+    "00FF1A",
+    "00FF1B",
+    "00FF1C",
+    null,
+    "00FF1E",
+    "00FF1F",
+    "00FF20",
+    "00FF21",
+    null,
+    "00FF23",
+    "00FF24",
+    "00FF25",
+    "00FF26",
+    null
+   ]
+  },
+  "date": {
+   "type": "DATE",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "date"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "1969-12-20",
+    "1969-12-21",
+    "1969-12-22",
+    "1969-12-23",
+    null,
+    "1969-12-25",
+    "1969-12-26",
+    "1969-12-27",
+    "1969-12-28",
+    null,
+    "1969-12-30",
+    "1969-12-31",
+    "1970-01-01",
+    "1970-01-02",
+    null,
+    "1970-01-04",
+    "1970-01-05",
+    "1970-01-06",
+    "1970-01-07",
+    null,
+    "1970-01-09",
+    "1970-01-10",
+    "1970-01-11",
+    "1970-01-12",
+    null,
+    "1970-01-14",
+    "1970-01-15",
+    "1970-01-16",
+    "1970-01-17",
+    null,
+    "1970-01-19",
+    "1970-01-20",
+    "1970-01-21",
+    "1970-01-22",
+    null,
+    "1970-01-24",
+    "1970-01-25",
+    "1970-01-26",
+    "1970-01-27",
+    null
+   ]
+  },
+  "time": {
+   "type": "TIME",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Arrow Time type has no Spark 3.5 representation: Time(MICROSECOND, 64)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    }
+   }
+  },
+  "timestamp_s": {
+   "type": "TIMESTAMP_S",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "2024-03-10 01:30:00",
+    "2024-03-10 02:30:00",
+    "2024-03-10 03:30:00",
+    "2024-03-10 04:30:00",
+    null,
+    "2024-03-10 06:30:00",
+    "2024-03-10 07:30:00",
+    "2024-03-10 08:30:00",
+    "2024-03-10 09:30:00",
+    null,
+    "2024-03-10 11:30:00",
+    "2024-03-10 12:30:00",
+    "2024-03-10 13:30:00",
+    "2024-03-10 14:30:00",
+    null,
+    "2024-03-10 16:30:00",
+    "2024-03-10 17:30:00",
+    "2024-03-10 18:30:00",
+    "2024-03-10 19:30:00",
+    null,
+    "2024-03-10 21:30:00",
+    "2024-03-10 22:30:00",
+    "2024-03-10 23:30:00",
+    "2024-03-11 00:30:00",
+    null,
+    "2024-03-11 02:30:00",
+    "2024-03-11 03:30:00",
+    "2024-03-11 04:30:00",
+    "2024-03-11 05:30:00",
+    null,
+    "2024-03-11 07:30:00",
+    "2024-03-11 08:30:00",
+    "2024-03-11 09:30:00",
+    "2024-03-11 10:30:00",
+    null,
+    "2024-03-11 12:30:00",
+    "2024-03-11 13:30:00",
+    "2024-03-11 14:30:00",
+    "2024-03-11 15:30:00",
+    null
+   ]
+  },
+  "timestamp_ms": {
+   "type": "TIMESTAMP_MS",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "2024-03-10 01:30:00.123",
+    "2024-03-10 02:30:00.123",
+    "2024-03-10 03:30:00.123",
+    "2024-03-10 04:30:00.123",
+    null,
+    "2024-03-10 06:30:00.123",
+    "2024-03-10 07:30:00.123",
+    "2024-03-10 08:30:00.123",
+    "2024-03-10 09:30:00.123",
+    null,
+    "2024-03-10 11:30:00.123",
+    "2024-03-10 12:30:00.123",
+    "2024-03-10 13:30:00.123",
+    "2024-03-10 14:30:00.123",
+    null,
+    "2024-03-10 16:30:00.123",
+    "2024-03-10 17:30:00.123",
+    "2024-03-10 18:30:00.123",
+    "2024-03-10 19:30:00.123",
+    null,
+    "2024-03-10 21:30:00.123",
+    "2024-03-10 22:30:00.123",
+    "2024-03-10 23:30:00.123",
+    "2024-03-11 00:30:00.123",
+    null,
+    "2024-03-11 02:30:00.123",
+    "2024-03-11 03:30:00.123",
+    "2024-03-11 04:30:00.123",
+    "2024-03-11 05:30:00.123",
+    null,
+    "2024-03-11 07:30:00.123",
+    "2024-03-11 08:30:00.123",
+    "2024-03-11 09:30:00.123",
+    "2024-03-11 10:30:00.123",
+    null,
+    "2024-03-11 12:30:00.123",
+    "2024-03-11 13:30:00.123",
+    "2024-03-11 14:30:00.123",
+    "2024-03-11 15:30:00.123",
+    null
+   ]
+  },
+  "timestamp": {
+   "type": "TIMESTAMP",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456",
+    null,
+    "2024-03-10 06:30:00.123456",
+    "2024-03-10 07:30:00.123456",
+    "2024-03-10 08:30:00.123456",
+    "2024-03-10 09:30:00.123456",
+    null,
+    "2024-03-10 11:30:00.123456",
+    "2024-03-10 12:30:00.123456",
+    "2024-03-10 13:30:00.123456",
+    "2024-03-10 14:30:00.123456",
+    null,
+    "2024-03-10 16:30:00.123456",
+    "2024-03-10 17:30:00.123456",
+    "2024-03-10 18:30:00.123456",
+    "2024-03-10 19:30:00.123456",
+    null,
+    "2024-03-10 21:30:00.123456",
+    "2024-03-10 22:30:00.123456",
+    "2024-03-10 23:30:00.123456",
+    "2024-03-11 00:30:00.123456",
+    null,
+    "2024-03-11 02:30:00.123456",
+    "2024-03-11 03:30:00.123456",
+    "2024-03-11 04:30:00.123456",
+    "2024-03-11 05:30:00.123456",
+    null,
+    "2024-03-11 07:30:00.123456",
+    "2024-03-11 08:30:00.123456",
+    "2024-03-11 09:30:00.123456",
+    "2024-03-11 10:30:00.123456",
+    null,
+    "2024-03-11 12:30:00.123456",
+    "2024-03-11 13:30:00.123456",
+    "2024-03-11 14:30:00.123456",
+    "2024-03-11 15:30:00.123456",
+    null
+   ]
+  },
+  "timestamp_ns": {
+   "type": "TIMESTAMP_NS",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456",
+    null,
+    "2024-03-10 06:30:00.123456",
+    "2024-03-10 07:30:00.123456",
+    "2024-03-10 08:30:00.123456",
+    "2024-03-10 09:30:00.123456",
+    null,
+    "2024-03-10 11:30:00.123456",
+    "2024-03-10 12:30:00.123456",
+    "2024-03-10 13:30:00.123456",
+    "2024-03-10 14:30:00.123456",
+    null,
+    "2024-03-10 16:30:00.123456",
+    "2024-03-10 17:30:00.123456",
+    "2024-03-10 18:30:00.123456",
+    "2024-03-10 19:30:00.123456",
+    null,
+    "2024-03-10 21:30:00.123456",
+    "2024-03-10 22:30:00.123456",
+    "2024-03-10 23:30:00.123456",
+    "2024-03-11 00:30:00.123456",
+    null,
+    "2024-03-11 02:30:00.123456",
+    "2024-03-11 03:30:00.123456",
+    "2024-03-11 04:30:00.123456",
+    "2024-03-11 05:30:00.123456",
+    null,
+    "2024-03-11 07:30:00.123456",
+    "2024-03-11 08:30:00.123456",
+    "2024-03-11 09:30:00.123456",
+    "2024-03-11 10:30:00.123456",
+    null,
+    "2024-03-11 12:30:00.123456",
+    "2024-03-11 13:30:00.123456",
+    "2024-03-11 14:30:00.123456",
+    "2024-03-11 15:30:00.123456",
+    null
+   ]
+  },
+  "timestamp_ns_digits": {
+   "type": "TIMESTAMP_NS",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "1969-12-12 00:00:00",
+    "1969-12-13 00:00:00",
+    "1969-12-14 00:00:00",
+    "1969-12-15 00:00:00",
+    null,
+    "1969-12-17 00:00:00",
+    "1969-12-18 00:00:00",
+    "1969-12-19 00:00:00",
+    "1969-12-20 00:00:00",
+    null,
+    "1969-12-22 00:00:00.000001",
+    "1969-12-23 00:00:00.000001",
+    "1969-12-24 00:00:00.000001",
+    "1969-12-25 00:00:00.000001",
+    null,
+    "1969-12-27 00:00:00.000001",
+    "1969-12-28 00:00:00.000001",
+    "1969-12-29 00:00:00.000001",
+    "1969-12-30 00:00:00.000001",
+    null,
+    "1970-01-01 00:00:00.000002",
+    "1970-01-02 00:00:00.000002",
+    "1970-01-03 00:00:00.000002",
+    "1970-01-04 00:00:00.000002",
+    null,
+    "1970-01-06 00:00:00.000002",
+    "1970-01-07 00:00:00.000002",
+    "1970-01-08 00:00:00.000002",
+    "1970-01-09 00:00:00.000003",
+    null,
+    "1970-01-11 00:00:00.000003",
+    "1970-01-12 00:00:00.000003",
+    "1970-01-13 00:00:00.000003",
+    "1970-01-14 00:00:00.000003",
+    null,
+    "1970-01-16 00:00:00.000003",
+    "1970-01-17 00:00:00.000003",
+    "1970-01-18 00:00:00.000004",
+    "1970-01-19 00:00:00.000004",
+    null
+   ]
+  },
+  "timestamptz": {
+   "type": "TIMESTAMPTZ",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "timestamp"
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456",
+    null,
+    "2024-03-10 06:30:00.123456",
+    "2024-03-10 07:30:00.123456",
+    "2024-03-10 08:30:00.123456",
+    "2024-03-10 09:30:00.123456",
+    null,
+    "2024-03-10 11:30:00.123456",
+    "2024-03-10 12:30:00.123456",
+    "2024-03-10 13:30:00.123456",
+    "2024-03-10 14:30:00.123456",
+    null,
+    "2024-03-10 16:30:00.123456",
+    "2024-03-10 17:30:00.123456",
+    "2024-03-10 18:30:00.123456",
+    "2024-03-10 19:30:00.123456",
+    null,
+    "2024-03-10 21:30:00.123456",
+    "2024-03-10 22:30:00.123456",
+    "2024-03-10 23:30:00.123456",
+    "2024-03-11 00:30:00.123456",
+    null,
+    "2024-03-11 02:30:00.123456",
+    "2024-03-11 03:30:00.123456",
+    "2024-03-11 04:30:00.123456",
+    "2024-03-11 05:30:00.123456",
+    null,
+    "2024-03-11 07:30:00.123456",
+    "2024-03-11 08:30:00.123456",
+    "2024-03-11 09:30:00.123456",
+    "2024-03-11 10:30:00.123456",
+    null,
+    "2024-03-11 12:30:00.123456",
+    "2024-03-11 13:30:00.123456",
+    "2024-03-11 14:30:00.123456",
+    "2024-03-11 15:30:00.123456",
+    null
+   ]
+  },
+  "list": {
+   "type": "BIGINT[]",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": {
+       "containsNull": true,
+       "elementType": "long",
+       "type": "array"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "{\"v\":[0,null,1]}",
+    "{\"v\":[]}",
+    "{\"v\":[2,null,3]}",
+    "{\"v\":[3,null,4]}",
+    "{}",
+    "{\"v\":[5,null,6]}",
+    "{\"v\":[6,null,7]}",
+    "{\"v\":[7,null,8]}",
+    "{\"v\":[8,null,9]}",
+    "{}",
+    "{\"v\":[10,null,11]}",
+    "{\"v\":[11,null,12]}",
+    "{\"v\":[12,null,13]}",
+    "{\"v\":[13,null,14]}",
+    "{}",
+    "{\"v\":[15,null,16]}",
+    "{\"v\":[16,null,17]}",
+    "{\"v\":[17,null,18]}",
+    "{\"v\":[18,null,19]}",
+    "{}",
+    "{\"v\":[20,null,21]}",
+    "{\"v\":[21,null,22]}",
+    "{\"v\":[22,null,23]}",
+    "{\"v\":[23,null,24]}",
+    "{}",
+    "{\"v\":[25,null,26]}",
+    "{\"v\":[26,null,27]}",
+    "{\"v\":[27,null,28]}",
+    "{\"v\":[28,null,29]}",
+    "{}",
+    "{\"v\":[30,null,31]}",
+    "{\"v\":[31,null,32]}",
+    "{\"v\":[32,null,33]}",
+    "{\"v\":[33,null,34]}",
+    "{}",
+    "{\"v\":[35,null,36]}",
+    "{\"v\":[36,null,37]}",
+    "{\"v\":[37,null,38]}",
+    "{\"v\":[38,null,39]}",
+    "{}"
+   ]
+  },
+  "list_nested": {
+   "type": "VARCHAR[][]",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": {
+       "containsNull": true,
+       "elementType": {
+        "containsNull": true,
+        "elementType": "string",
+        "type": "array"
+       },
+       "type": "array"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "{\"v\":[[\"a0\"],null,[]]}",
+    "{\"v\":[[\"a1\"],null,[]]}",
+    "{\"v\":[[\"a2\"],null,[]]}",
+    "{\"v\":[[\"a3\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a5\"],null,[]]}",
+    "{\"v\":[[\"a6\"],null,[]]}",
+    "{\"v\":[[\"a7\"],null,[]]}",
+    "{\"v\":[[\"a8\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a10\"],null,[]]}",
+    "{\"v\":[[\"a11\"],null,[]]}",
+    "{\"v\":[[\"a12\"],null,[]]}",
+    "{\"v\":[[\"a13\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a15\"],null,[]]}",
+    "{\"v\":[[\"a16\"],null,[]]}",
+    "{\"v\":[[\"a17\"],null,[]]}",
+    "{\"v\":[[\"a18\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a20\"],null,[]]}",
+    "{\"v\":[[\"a21\"],null,[]]}",
+    "{\"v\":[[\"a22\"],null,[]]}",
+    "{\"v\":[[\"a23\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a25\"],null,[]]}",
+    "{\"v\":[[\"a26\"],null,[]]}",
+    "{\"v\":[[\"a27\"],null,[]]}",
+    "{\"v\":[[\"a28\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a30\"],null,[]]}",
+    "{\"v\":[[\"a31\"],null,[]]}",
+    "{\"v\":[[\"a32\"],null,[]]}",
+    "{\"v\":[[\"a33\"],null,[]]}",
+    "{}",
+    "{\"v\":[[\"a35\"],null,[]]}",
+    "{\"v\":[[\"a36\"],null,[]]}",
+    "{\"v\":[[\"a37\"],null,[]]}",
+    "{\"v\":[[\"a38\"],null,[]]}",
+    "{}"
+   ]
+  },
+  "array": {
+   "type": "BIGINT[2]",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow type: FixedSizeList(2) (type id: FixedSizeList)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    },
+    "id BIGINT, v ARRAY<BIGINT>": {
+     "failed": "read",
+     "exception": "Py4JJavaError",
+     "condition": null,
+     "message": "org.apache.spark.SparkException: [FAILED_READ_FILE.NO_HINT] Encountered error while reading file file:///out/array.vortex.  SQLSTATE: KD001"
+    }
+   }
+  },
+  "struct": {
+   "type": "STRUCT(a BIGINT, b VARCHAR)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "a",
+         "nullable": true,
+         "type": "long"
+        },
+        {
+         "metadata": {},
+         "name": "b",
+         "nullable": true,
+         "type": "string"
+        }
+       ],
+       "type": "struct"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "{\"v\":{\"a\":0}}",
+    "{\"v\":{\"a\":1,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":2}}",
+    "{\"v\":{\"a\":3,\"b\":\"x\"}}",
+    "{}",
+    "{\"v\":{\"a\":5,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":6}}",
+    "{\"v\":{\"a\":7,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":8}}",
+    "{}",
+    "{\"v\":{\"a\":10}}",
+    "{\"v\":{\"a\":11,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":12}}",
+    "{\"v\":{\"a\":13,\"b\":\"x\"}}",
+    "{}",
+    "{\"v\":{\"a\":15,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":16}}",
+    "{\"v\":{\"a\":17,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":18}}",
+    "{}",
+    "{\"v\":{\"a\":20}}",
+    "{\"v\":{\"a\":21,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":22}}",
+    "{\"v\":{\"a\":23,\"b\":\"x\"}}",
+    "{}",
+    "{\"v\":{\"a\":25,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":26}}",
+    "{\"v\":{\"a\":27,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":28}}",
+    "{}",
+    "{\"v\":{\"a\":30}}",
+    "{\"v\":{\"a\":31,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":32}}",
+    "{\"v\":{\"a\":33,\"b\":\"x\"}}",
+    "{}",
+    "{\"v\":{\"a\":35,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":36}}",
+    "{\"v\":{\"a\":37,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":38}}",
+    "{}"
+   ]
+  },
+  "list_unsigned": {
+   "type": "UINTEGER[]",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Unsupported Arrow unsigned integer type: Int(32, false)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    }
+   }
+  },
+  "struct_time": {
+   "type": "STRUCT(t TIME)",
+   "failed": "schema",
+   "exception": "UnsupportedOperationException",
+   "condition": null,
+   "message": "Arrow Time type has no Spark 3.5 representation: Time(MICROSECOND, 64)",
+   "declared": {
+    "id BIGINT": {
+     "values": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "2"
+      ]
+     ]
+    }
+   }
+  },
+  "struct_timestamp_ns": {
+   "type": "STRUCT(t TIMESTAMP_NS)",
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "t",
+         "nullable": true,
+         "type": "timestamp_ntz"
+        }
+       ],
+       "type": "struct"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "values": [
+    "{\"v\":{\"t\":\"1969-12-12T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-13T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-14T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-15T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1969-12-17T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-18T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-19T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-20T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1969-12-22T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-23T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-24T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-25T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1969-12-27T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-28T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-29T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1969-12-30T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1970-01-01T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-02T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-03T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-04T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1970-01-06T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-07T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-08T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-09T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1970-01-11T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-12T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-13T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-14T00:00:00.000\"}}",
+    "{}",
+    "{\"v\":{\"t\":\"1970-01-16T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-17T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-18T00:00:00.000\"}}",
+    "{\"v\":{\"t\":\"1970-01-19T00:00:00.000\"}}",
+    "{}"
+   ]
+  }
+ }
+}
