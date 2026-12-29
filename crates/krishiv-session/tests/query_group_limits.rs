@@ -12,7 +12,10 @@ use arrow_array::cast::AsArray;
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_session::events::{EngineEvent, EventSink, QueryEventKind};
 use krishiv_session::{EngineRuntime, Session};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The group file of test `name`.
 fn group_file(name: &str) -> std::path::PathBuf {
@@ -206,6 +209,91 @@ fn a_read_returning_more_rows_than_its_group_allows_is_cancelled() {
             .sum::<usize>(),
         10
     );
+}
+
+/// The outcome of every ended query, as its event reports it: `cancelled|<reason>` or the state.
+#[derive(Default)]
+struct Ends(Mutex<Vec<String>>);
+
+impl EventSink for Ends {
+    fn name(&self) -> &str {
+        "ends"
+    }
+
+    fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+        for e in batch {
+            let EngineEvent::Query(q) = &**e else {
+                continue;
+            };
+            let end = match &q.kind {
+                QueryEventKind::Finished(f) => f.state.clone(),
+                QueryEventKind::Cancelled { reason, .. } => {
+                    format!("cancelled|{}", reason.as_deref().unwrap_or("-"))
+                }
+                _ => continue,
+            };
+            self.0.lock().unwrap().push(end);
+        }
+    }
+}
+
+/// `get`'s first answer, asked until the deadline.
+fn eventually<T>(what: &str, mut get: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(t) = get() {
+            return t;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A result small enough to be complete before the caller reads its first batch is still cut short
+/// by the cap: its row, its event and its stored profile say so, as for a query stopped mid-run.
+#[test]
+fn a_result_read_after_its_query_finished_is_cancelled_by_the_cap_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = group_file("late");
+    std::fs::write(&path, groups(r#""perQueryResultRowsLimit": 10"#)).unwrap();
+    let ends = Arc::new(Ends::default());
+    let rt = EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_string_lossy().into_owned(),
+        )
+        .config("krishiv.history.path", dir.path().to_str().unwrap())
+        .event_sink(Arc::clone(&ends) as Arc<dyn EventSink>)
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+    let small = "SELECT id FROM range(0, 1000)";
+    let df = block_on(s.sql(small)).unwrap();
+    let mut stream = block_on(df.execute_stream()).unwrap();
+    // Time for the engine to produce every row before the first read.
+    std::thread::sleep(Duration::from_secs(2));
+    let e = block_on(stream.next())
+        .expect("the cap ends the read with an error")
+        .expect_err("past the row cap");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+    assert!(block_on(stream.next()).is_none());
+    drop(stream);
+
+    let end = eventually("event", || ends.0.lock().unwrap().first().cloned());
+    assert_eq!(end, "cancelled|result_limit");
+    assert_eq!(settled(&s, small), ["cancelled|result_limit"]);
+    let rows = block_on(
+        block_on(s.sql(&format!(
+            "SELECT query_id FROM system.queries WHERE query_text = '{small}'"
+        )))
+        .unwrap()
+        .collect(),
+    )
+    .unwrap();
+    let id = arrow_cast::cast(rows[0].column(0), &arrow_schema::DataType::Utf8).unwrap();
+    let id = id.as_string::<i32>().value(0).to_owned();
+    let stored = eventually("stored profile", || rt.stored_profile(&id).unwrap());
+    assert_eq!(stored.state, "cancelled");
 }
 
 #[test]

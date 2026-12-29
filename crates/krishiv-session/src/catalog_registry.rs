@@ -1529,6 +1529,8 @@ pub(crate) struct DeclaredView {
     inbound: Option<Inbound>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
+    /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
+    records: Option<String>,
 }
 
 impl Default for DeclaredView {
@@ -1539,6 +1541,7 @@ impl Default for DeclaredView {
             principal: None,
             inbound: None,
             loads: Arc::default(),
+            records: None,
         }
     }
 }
@@ -1566,7 +1569,20 @@ impl DeclaredView {
             principal: Some(principal),
             inbound,
             loads: Arc::default(),
+            records: None,
         }
+    }
+
+    /// This view with `name` as the catalog behind the `system.jobs` names (E10).
+    pub(crate) fn with_records(mut self, name: Option<String>) -> Self {
+        self.records = name;
+        self
+    }
+
+    /// That catalog as this view's principal sees it: `None` when the setting is unset, or names
+    /// a catalog that is not declared or is hidden.
+    pub(crate) fn records(&self) -> Option<Arc<dyn Catalog>> {
+        self.catalog(self.records.as_deref()?)
     }
 
     /// Whether what a declared catalog's tables read is confined to the server's roots and
@@ -1663,6 +1679,13 @@ impl crate::Session {
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),
             inbound,
+        )
+        .with_records(
+            self.state
+                .runtime
+                .config
+                .get(&krishiv_common::config::SYSTEM_CATALOG)
+                .and_then(|v| v.as_str().map(str::to_owned)),
         )
     }
 
