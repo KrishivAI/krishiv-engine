@@ -27,12 +27,13 @@ pub(super) struct SinkLog {
 }
 
 impl SinkLog {
-    pub(super) fn new(input_path: &str) -> Self {
+    /// `never` for a `cloudFiles` source, which lists the files itself.
+    pub(super) fn new(input_path: &str, never: bool) -> Self {
         let glob = input_path.contains(['{', '}', '[', ']', '*', '?', '\\']);
         Self {
             input_path: input_path.to_owned(),
             compact_interval: spark_sink_log::DEFAULT_COMPACT_INTERVAL,
-            used: Mutex::new(glob.then_some(false)),
+            used: Mutex::new((glob || never).then_some(false)),
         }
     }
 
