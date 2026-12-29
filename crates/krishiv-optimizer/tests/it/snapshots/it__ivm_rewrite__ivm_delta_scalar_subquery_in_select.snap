@@ -1,0 +1,9 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, (SELECT count(*) FROM u) AS n FROM t"
+---
+Linear #1: Project [a#0, count(1)#5 AS n#6]
++- DeltaThetaJoin #2: Join Cross
+   :- DeltaScan #3 (-, -]: Scan spark_catalog.default.t [a#0]
+   +- IncAggregate #4: Aggregate [], [count(1) AS count(1)#5]
+      +- DeltaScan #5 (-, -]: Scan spark_catalog.default.u [a#3]

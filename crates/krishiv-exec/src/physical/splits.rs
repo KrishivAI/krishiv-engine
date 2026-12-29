@@ -18,6 +18,7 @@
 //! - [`deal_ranges`]: the deterministic dealing of partitions (or batches)
 //!   to tasks in contiguous index ranges: the same inputs give the same
 //!   assignment, so a retried task reads the same splits.
+//! - [`ScanDeal`]: how one scan is shared out, decided once by the driver.
 //!
 //! Splits need no plan-codec representation: they travel with the task that
 //! runs a fragment, not in the fragment's bytes.
@@ -180,6 +181,38 @@ pub fn assign_batch_splits(
         .into_iter()
         .map(|range| ScanSplits::Batches { relation, range })
         .collect()
+}
+
+/// How the rows of one scan are shared out over the tasks of its stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanDeal {
+    /// Every task reads a contiguous range of the scan's planned partitions.
+    Files {
+        /// The listed files, with their pinned versions.
+        files: Vec<SplitFileRef>,
+        /// The partitions a local run of the scan reads, in its order.
+        partitions: Vec<FilePartition>,
+    },
+    /// Every task reads a contiguous range of a relation's batches.
+    Batches {
+        /// The relation.
+        relation: krishiv_memory::RelationRef,
+        /// The number of its batches.
+        batches: usize,
+    },
+}
+
+impl ScanDeal {
+    /// One entry per task, in contiguous ranges, so reading the tasks in order
+    /// gives the rows of a one-task scan. A task without rows gets an empty
+    /// entry, never none: a scan without an entry is read whole.
+    #[must_use]
+    pub fn deal(&self, tasks: usize) -> Vec<ScanSplits> {
+        match self {
+            Self::Files { files, partitions } => assign_file_splits(files, partitions, tasks),
+            Self::Batches { relation, batches } => assign_batch_splits(*relation, *batches, tasks),
+        }
+    }
 }
 
 /// The files of a [`ScanSplits::Files`] as listed files, in listing order.

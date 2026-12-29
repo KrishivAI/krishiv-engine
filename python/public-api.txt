@@ -111,6 +111,24 @@ LocalConnectServer.@property def token(self) -> str
 LocalConnectServer.def __new__(cls, config: list[tuple[str, str]] | None=...) -> LocalConnectServer
 LocalConnectServer.def is_running(self) -> bool
 LocalConnectServer.def stop(self) -> None
+MlLoader.@property def steps(self) -> int
+MlLoader.@staticmethod def open(plan: MlLoaderPlan, session: Session, *, rank: int, ranks: int, prefetch_batches: int, decode_threads: int | None, local_world_size: int | None) -> tuple[MlLoader, list[str]]
+MlLoader.def begin(self) -> int
+MlLoader.def load_state_dict(self, text: str) -> None
+MlLoader.def next_batch(self, generation: int) -> dict[str, object] | None
+MlLoader.def set_epoch(self, epoch: int) -> list[str]
+MlLoader.def state_dict(self) -> str
+MlLoaderPlan.@property def global_batch_size(self) -> int
+MlLoaderPlan.@property def keep_arrow(self) -> list[str]
+MlLoaderPlan.@property def lanes(self) -> int
+MlLoaderPlan.@property def plan_hash(self) -> str
+MlLoaderPlan.@property def seed(self) -> int
+MlLoaderPlan.@property def shuffle(self) -> bool
+MlLoaderPlan.@property def window_units(self) -> int
+MlLoaderPlan.@staticmethod def create(session: Session, df: DataFrame, *, global_batch_size: int | None, lanes: int | None, window_units: int | None, seed: int | None, shuffle: bool | None, epoch_end: str | None, ranks: int, keep_arrow: list[str], like: MlLoaderPlan | None, local_world_size: int | None) -> tuple[MlLoaderPlan, list[str]]
+MlLoaderPlan.@staticmethod def from_bytes(bytes: bytes) -> MlLoaderPlan
+MlLoaderPlan.def describe(self) -> str
+MlLoaderPlan.def to_bytes(self) -> bytes
 Observation.@property def name(self) -> str
 Observation.def __new__(cls, name: str | None=...) -> Observation
 Observation.def get(self) -> ArrowStream
@@ -175,6 +193,8 @@ class Console()
 class DataFrame()
 class GroupedData()
 class LocalConnectServer()
+class MlLoader()
+class MlLoaderPlan()
 class Observation()
 class Session()
 class WindowSpec()
@@ -276,6 +296,28 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## ml/__init__.py
+LoaderPlan.@classmethod def load(cls, spark: SparkSession, path: str | os.PathLike[str]) -> LoaderPlan
+LoaderPlan.@property def global_batch_size(self) -> int
+LoaderPlan.@property def lanes(self) -> int
+LoaderPlan.@property def plan_hash(self) -> str
+LoaderPlan.@property def seed(self) -> int
+LoaderPlan.@property def shuffle(self) -> bool
+LoaderPlan.@property def window_units(self) -> int
+LoaderPlan.def __init__(self, native: _native.MlLoaderPlan, session: SparkSession) -> None
+LoaderPlan.def __repr__(self) -> str
+LoaderPlan.def describe(self) -> str
+LoaderPlan.def save(self, path: str | os.PathLike[str]) -> None
+__all__
+__all__ = ['LoaderPlan', 'loader_plan', 'torch_dataset']
+class LoaderPlan()
+def __getattr__(name: str) -> Any
+def loader_plan(df: DataFrame, *, global_batch_size: int | None=None, lanes: int | None=None, window_units: int | None=None, seed: int | None=None, shuffle: bool | None=None, epoch_end: str | None=None, ranks: int | None=None, keep_arrow: Sequence[str]=(), like: LoaderPlan | None=None) -> LoaderPlan
+def torch_dataset(plan: LoaderPlan, *, rank: int | None=None, ranks: int | None=None, prefetch_batches: int=2, decode_threads: int | None=None) -> Any
+## spark_connect.py
+__all__
+__all__ = ['token_file_channel_builder']
+def token_file_channel_builder(url: str, token_file: str | os.PathLike[str] | None=None) -> Any
 ## sql/__init__.py
 __all__
 __all__ = ['Catalog', 'Column', 'DataFrame', 'DataFrameNaFunctions', 'DataFrameReader', 'DataFrameStatFunctions', 'DataFrameWriter', 'DataFrameWriterV2', 'GroupedData', 'Observation', 'Row', 'RuntimeConfig', 'SparkSession', 'UDFRegistration', 'Window', 'WindowSpec', 'functions', 'types']

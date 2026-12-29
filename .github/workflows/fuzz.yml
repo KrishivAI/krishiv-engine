@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 345
     strategy:
       fail-fast: false
+      # The nightly run can start as the morning merges do: leave runners for the merge queues.
+      max-parallel: 6
       matrix:
         include:
           - target: sql_parse
@@ -60,6 +62,8 @@ jobs:
           - target: delta_commit_json
             args: -max_len=262144
           - target: pgoutput_decode
+            args: -max_len=65536
+          - target: mysql_binlog
             args: -max_len=65536
           - target: remap_alloc
             args: -max_len=4096
@@ -126,6 +130,9 @@ jobs:
                 { printf 'w'; head -c 24 /dev/zero; cat "fuzz/corpus/$TARGET/seed-$n"; } > "fuzz/corpus/$TARGET/frame-$n"
               done < <(cat crates/krishiv-connectors-cdc/tests/data/pgoutput-*.txt)
               { printf 'k'; head -c 17 /dev/zero; } > "fuzz/corpus/$TARGET/keepalive" ;;
+            mysql_binlog)
+              mkdir -p "fuzz/corpus/$TARGET"
+              cp fuzz/seeds/mysql_binlog/* "fuzz/corpus/$TARGET/" ;;
             iceberg_rest_response)
               mkdir -p "fuzz/corpus/$TARGET"
               cp fuzz/seeds/iceberg_rest_response/* "fuzz/corpus/$TARGET/" ;;

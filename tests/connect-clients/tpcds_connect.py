@@ -7,10 +7,11 @@ parquet`` (a SQL command, so it does not need the ``CreateDataFrameView`` Connec
 message carries one). With ``--reference`` (a second Connect server, e.g. Spark 4.2 on the same files) the row counts
 are compared too.
 
-With ``--answers SF`` every query's rows are checked against DuckDB's stored TPC-DS answers for that scale factor
-(``tpcds_answers()``; the data must be DuckDB's own ``dsdgen`` output, ``krishiv-datasets tpcds``), and the run fails
-on a query that errors or returns other rows, unless ``--known`` names it. Rows are compared as a multiset. A file of
-two statements matches when either returns the stored rows.
+With ``--check`` every query also runs in an in-process DuckDB on the same files, with Spark's NULL order, and the run
+fails on a query that errors or returns other rows, unless ``--known`` names it. Rows are compared as the bench harness
+compares them (in order when the query has a top-level ORDER BY, up to ties). A file of two statements matches when
+both return DuckDB's rows. DuckDB's ``tpcds_answers()`` is not used: it raises for every scale factor, since it has no
+answers for SF10.
 
     cd bench && uv run python ../tests/connect-clients/tpcds_connect.py --remote sc://127.0.0.1:15002 \
         --data ~/krishiv-data/tpcds --queries q03,q07 --out /tmp/tpcds-connect
@@ -49,20 +50,46 @@ def register(spark, data: Path) -> list[str]:
     return tables
 
 
-def load_answers(sf: float) -> dict[str, list[list[str]]]:
-    """{qNN: rows as strings} from DuckDB's stored TPC-DS answer sets (header dropped)."""
+# DuckDB divides these decimals in double: 23/40 rounds to 0.57, where Spark's decimal quotient gives 0.58.
+_Q78 = "(ss_qty*1.00)/(coalesce(ws_qty,0)+coalesce(cs_qty,0))"
+DUCKDB_EXACT = {"q78": (f"round({_Q78},2)", f"round(CAST({_Q78} AS DECIMAL(38,12)),2)")}
+
+
+def duckdb_statements(name: str) -> list[str]:
+    """The statements of one query as DuckDB must run them to give Spark's answer."""
+    text = (QUERIES / f"{name}.sql").read_text()
+    if name in DUCKDB_EXACT:
+        old, new = DUCKDB_EXACT[name]
+        assert old in text, f"{name}: the text to replace is gone"
+        text = text.replace(old, new)
+    return statements(text)
+
+
+def duckdb_rows(data: Path, names: list[str]) -> dict[str, list[list[tuple]]]:
+    """{qNN: one row list per statement} from DuckDB on the same Parquet files."""
     import duckdb
+    from krishiv_bench.adapters.duckdb_engine import SPARK_NULL_ORDER
 
     con = duckdb.connect()
-    con.execute("INSTALL tpcds; LOAD tpcds")
-    stored = con.execute(
-        "SELECT query_nr, answer FROM tpcds_answers() WHERE scale_factor=?", [float(sf)]
-    ).fetchall()
-    out = {}
-    for nr, text in stored:
-        lines = [line for line in text.split("\n") if line.strip()]
-        out[f"q{nr:02d}"] = [line.split("|") for line in lines[1:]]
-    return out
+    con.execute(f"SET default_null_order='{SPARK_NULL_ORDER}'")
+    for p in sorted(data.glob("*.parquet")):
+        path = str(p).replace("'", "''")
+        con.execute(f"CREATE VIEW {p.stem} AS SELECT * FROM read_parquet('{path}')")
+    return {
+        q: [con.execute(stmt).fetchall() for stmt in duckdb_statements(q)]
+        for q in names
+    }
+
+
+def check_rows(sql: list[str], rows: list[list], reference: list[list]) -> str:
+    """``ok``, or the first statement's difference from the reference."""
+    from krishiv_bench.compare import has_top_level_order_by, rows_match
+
+    for stmt, ours, theirs in zip(sql, rows, reference, strict=True):
+        ok, message = rows_match(ours, theirs, has_top_level_order_by(stmt), sql=stmt)
+        if not ok:
+            return message[:300]
+    return "ok"
 
 
 def answer_failures(
@@ -73,27 +100,20 @@ def answer_failures(
     return sorted(bad - known), sorted((known & set(results)) - bad)
 
 
-def run_one(spark, name: str, answer: list[list[str]] | None = None) -> dict:
+def run_one(spark, name: str, reference: list[list] | None = None) -> dict:
     from pyspark.errors import PySparkException
 
     t0 = time.perf_counter()
     try:
-        sets = [
-            spark.sql(stmt).collect()
-            for stmt in statements((QUERIES / f"{name}.sql").read_text())
-        ]
+        sql = statements((QUERIES / f"{name}.sql").read_text())
+        sets = [spark.sql(stmt).collect() for stmt in sql]
         result = {
             "status": "ok",
             "rows": len(sets[-1]),
             "seconds": round(time.perf_counter() - t0, 3),
         }
-        if answer is not None:
-            from krishiv_bench.compare import answer_check
-
-            checks = [answer_check(rows, answer, ordered=False) for rows in sets]
-            result["answer"] = (
-                "ok" if any(ok for ok, _ in checks) else checks[-1][1][:300]
-            )
+        if reference is not None:
+            result["answer"] = check_rows(sql, sets, reference)
         return result
     except PySparkException as e:
         msg = str(e)
@@ -141,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--queries", help="comma list, e.g. q03,q07 (default: all)")
     ap.add_argument("--out", default="target/tpcds-connect")
     ap.add_argument(
-        "--answers", type=float, help="scale factor of the data; check stored answers"
+        "--check", action="store_true", help="check the rows against DuckDB's"
     )
     ap.add_argument(
         "--known", default="", help="comma list of queries whose mismatch is explained"
@@ -158,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     runs: dict[str, dict[str, dict]] = {}
-    answers = load_answers(a.answers) if a.answers else None
+    expected = duckdb_rows(Path(a.data), names) if a.check else {}
     for label, remote in [("krishiv", a.remote), ("reference", a.reference)]:
         if not remote:
             continue
@@ -166,13 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         # Eight queries name their output columns in double quotes; the bench's Spark adapter sets this too.
         spark.conf.set("spark.sql.ansi.doubleQuotedIdentifiers", "true")
         register(spark, Path(a.data))
-        # A query with no stored answer is checked against no rows, so it fails instead of passing unchecked.
         runs[label] = {
-            q: run_one(
-                spark,
-                q,
-                answers.get(q, []) if answers and label == "krishiv" else None,
-            )
+            q: run_one(spark, q, expected.get(q) if label == "krishiv" else None)
             for q in names
         }
         spark.stop()
@@ -180,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     text = summary(runs["krishiv"], runs.get("reference"))
     (out / "tpcds-summary.md").write_text(text)
     sys.stdout.write(text)
-    if answers is None:
+    if not a.check:
         return 0
     known = set(filter(None, a.known.split(",")))
     failed, fixed = answer_failures(runs["krishiv"], known)
@@ -189,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{q}: {r.get('answer') or r.get('message')}")
     for q in fixed:
         print(f"{q}: matches now; remove it from --known")
-    print(f"Stored answers: {len(failed)} unexpected failures.")
+    print(f"DuckDB check: {len(failed)} unexpected failures.")
     return 1 if failed or fixed else 0
 
 
