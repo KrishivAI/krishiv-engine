@@ -90,7 +90,7 @@ Set these in the shell or in a `.env` file next to `compose.yaml`.
   network is one: `krishiv.io.egress.privateAddresses=allow`.
 
 This is a quickstart for one machine: default secrets, a self-signed certificate, every port on `127.0.0.1`. For a
-server other machines reach, see the [deployment guide](../../docs/guides/deploy.md) and
-[single-node server security](../../docs/guides/single-node-server-security.md).
+server other machines reach, see the [deployment guide](../../docs/deploy/index.md) and
+[single-node server security](../../docs/deploy/single-node-server-security.md).
 
 `smoke.sh` is the CI check: it brings the stack up, runs the notebook headless and checks the table in MinIO.

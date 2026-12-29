@@ -281,6 +281,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
     &QUERY_MAX_SCAN_BYTES,
+    &QUERY_MAX_CORES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -715,7 +716,7 @@ pub static NETWORK_TIMEOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.network.timeout",
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(120))),
-    doc: "Default timeout for network interactions between cluster processes.",
+    doc: "No effect yet. Default timeout for network interactions between cluster processes.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -1197,6 +1198,24 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
 };
 
+/// The most cores a query may use at once.
+pub static QUERY_MAX_CORES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxCores",
+    value_type: ValueType::Int32 { min: 0 },
+    default: Some(ConfigValue::Int(0)),
+    doc: "The most cores a query may use at once. The query runs as on a machine with that many \
+          cores: it starts fewer parallel tasks and leaves the other cores to the queries beside \
+          it, so a heavy query cannot take every core from a light one. Not counted: reads from \
+          storage, planning, a connector's own blocking calls and Python worker processes. The \
+          limit is read when the query starts and holds for that one execution; each statement of \
+          a SQL script has its own, and a task on another worker has the limit for itself. `0` is \
+          no limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+};
+
 /// Reserved for admission (design P2-E1 §4, contract E5).
 pub static QUERY_MAX_QUEUED_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.query.maxQueuedTime",
@@ -1319,7 +1338,7 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.ivm",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: incremental maintenance of materialized views.",
+    doc: "Experimental, no effect yet: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",

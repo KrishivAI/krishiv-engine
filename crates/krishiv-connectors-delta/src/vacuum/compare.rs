@@ -135,6 +135,9 @@ impl Sorter {
             self.query.config().clone(),
             Arc::clone(self.query.pool()),
         );
+        if let Some(budget) = self.query.core_budget() {
+            child.set_core_budget(Arc::clone(budget));
+        }
         let stream = self.runner.execute(node, Arc::clone(&child)).await?;
         let parent = Arc::clone(&self.query);
         let stream = stream
