@@ -24,6 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/opened.rs` the file or directory that is open goes through the location policy (`check_opened`, `anchored`)
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns, `mvs.rs` (feature `mv-store`) the materialized view store
 - `src/unity/` the Unity Catalog client for the OSS UC REST API; a drop renames to a private name first, never deletes by the table's own
+- `src/sigv4.rs` AWS SigV4 signing for Glue and Iceberg REST
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/store_options.rs` the store options `allowConfigKeys` lets an Iceberg REST catalog set

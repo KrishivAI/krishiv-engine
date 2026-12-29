@@ -182,6 +182,8 @@ impl RestCatalog {
             loaded,
             spec: VersionSpec::Current,
             committer: Some(Arc::new(committer)),
+            // A staged table is written, and a signing table is refused for a write.
+            signer: None,
             registrations: Mutex::new(Vec::new()),
         };
         Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))

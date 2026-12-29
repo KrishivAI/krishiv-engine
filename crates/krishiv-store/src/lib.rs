@@ -78,3 +78,5 @@ pub use stores::{
 };
 #[cfg(feature = "cloud")]
 pub use stores::{AwsCredentialChain, AwsKeys};
+#[cfg(feature = "remote-signing")]
+pub use stores::{RemoteSigner, SignRequest, SignedRequest};

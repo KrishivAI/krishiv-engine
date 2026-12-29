@@ -46,7 +46,7 @@ Two more runs use the pinned pyspark client of `bench/` (run with `uv`, no Docke
 - `tpcds` (`tpcds_connect.py`, `--clients tpcds --tpcds-data DIR`): registers the TPC-DS tables with
   `CREATE TEMPORARY VIEW .. USING parquet` and runs the 99 queries of `bench/queries/tpcds`; the report lists each
   failing query's error class. `--reference sc://..` adds a second server (Spark) on the same files and compares row
-  counts. With `--tpcds-answers SF` the rows are checked against DuckDB's stored answers and a mismatch fails the run;
+  counts. With `--tpcds-check` the rows are checked against DuckDB's on the same files and a mismatch fails the run;
   the nightly job `tpcds-sf1` does so at SF1. Output: `tpcds.json`, `tpcds-summary.md`.
   For timings use `krishiv-bench run --engine krishiv-connect --suite tpcds` (`bench/README.md`).
 

@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod server_identity;
 mod views;
 
 use std::collections::BTreeMap;
@@ -50,6 +51,7 @@ use krishiv_plan::analyzer::{
     TableChange, TableIdent, TableInfo, TableMeta,
 };
 
+pub use server_identity::ServerIdentity;
 pub use views::CallerViews;
 pub(crate) use views::RecordedView;
 
@@ -242,11 +244,26 @@ impl ScopedStores {
             Arc<dyn krishiv_io::CredentialSource>,
         )>,
     ) -> Arc<dyn PathLocator> {
-        let mut registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-            .with_cache_scope(cache_scope);
-        for (scope, source) in sources {
-            registry = registry.with_source(scope, source);
-        }
+        self.scoped_paths(cache_scope, |mut registry| {
+            for (scope, source) in sources {
+                registry = registry.with_source(scope, source);
+            }
+            registry
+        })
+    }
+
+    /// [`paths`](Self::paths) with the scopes `configure` registers, for one that does not sign
+    /// with a credential source.
+    #[must_use]
+    pub fn scoped_paths(
+        &self,
+        cache_scope: krishiv_io::CacheScope,
+        configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
+    ) -> Arc<dyn PathLocator> {
+        let registry = configure(
+            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+                .with_cache_scope(cache_scope),
+        );
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -605,83 +622,6 @@ fn unlisted() -> KrishivError {
         feature: "listing the namespaces and tables of this catalog".to_owned(),
     }
     .into()
-}
-
-/// A catalog that answers every caller as the server: any analyzer `Catalog` as a
-/// [`CallerCatalog`] (a factory of a mode without delegation, a test).
-pub struct ServerIdentity(pub Arc<dyn Catalog>);
-
-impl fmt::Debug for ServerIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ServerIdentity")
-            .field(&self.0.name())
-            .finish()
-    }
-}
-
-impl ServerIdentity {
-    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
-    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
-    fn unsupported(&self, statement: &str) -> KrishivError {
-        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
-            statement: statement.to_owned(),
-            catalog: self.0.name().to_owned(),
-        }
-        .into()
-    }
-}
-
-impl CallerSoftDelete for ServerIdentity {
-    fn list_dropped<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        scope: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.list_dropped(kind, scope),
-            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
-        }
-    }
-
-    fn undrop<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        name: &'a [String],
-        id: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.undrop(kind, name, id),
-            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
-        }
-    }
-}
-
-impl CallerCatalog for ServerIdentity {
-    fn epoch(&self) -> u64 {
-        self.0.epoch()
-    }
-
-    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
-        self.0
-            .as_soft_delete()
-            .map(|_| self as &dyn CallerSoftDelete)
-    }
-
-    fn as_views(&self) -> Option<&dyn CallerViews> {
-        self.0.as_views().map(|_| self as &dyn CallerViews)
-    }
-
-    fn load_table<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        version: Option<TableVersion>,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
-    }
 }
 
 /// How a session's latest RPC authenticated, and the user token it carried.
