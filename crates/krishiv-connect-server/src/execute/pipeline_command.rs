@@ -404,9 +404,9 @@ fn define_output(
         format: details.format,
         partition_cols: details.partition_cols,
         clustering_columns: details.clustering_columns,
+        primary_key: Vec::new(),
         properties: details.properties.into_iter().collect(),
         comment,
-        primary_key: None,
         location,
     });
     Ok(name)

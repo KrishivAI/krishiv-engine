@@ -664,10 +664,18 @@ fn statement_api(
     if !flag(config, &STATEMENT_ENABLED, true) {
         return Ok(None);
     }
-    let default_dir = krishiv_memory::SpillConfig::from_config(config)
-        .dir
-        .join(format!("statement-results-{}", bound.port()));
-    let mut statement = StatementConfig::from_config(config, default_dir);
+    let spill_dir = krishiv_memory::SpillConfig::from_config(config).dir;
+    let default_dir = spill_dir.join(format!("statement-results-{}", bound.port()));
+    let mut statement = StatementConfig::from_config(config, default_dir.clone());
+    // The default sits inside the spill directory, whose owner could swap it for another.
+    if statement.result_dir == default_dir {
+        krishiv_memory::check_spill_root(&spill_dir).map_err(|e| {
+            format!(
+                "cannot open the statement API's result directory: the spill directory {} {e}",
+                spill_dir.display()
+            )
+        })?;
+    }
     statement.loopback = bound.ip().is_loopback();
     statement.result_object_store = ResultObjectStore::from_config(config)
         .map_err(|e| format!("krishiv.statement.resultUrl: {e}"))?;
@@ -1228,7 +1236,6 @@ fn admin_router(
     );
     // `krishiv.admin.v1`: gRPC and REST on the admin listener, behind the same guard.
     let alias_guard = Arc::clone(&guard);
-    let mut templates = vec![template];
     let mut admin_api = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
         .with_denials(admin_denials)
         .with_startup_auth(startup_auth)

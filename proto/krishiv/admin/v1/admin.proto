@@ -79,6 +79,10 @@ service AdminService {
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
 
+  // Runs every member of a pipeline and answers when the run has ended; `RunPipeline` answers at once.
+  // Its owner, or `Manage`.
+  rpc RefreshPipeline(RefreshPipelineRequest) returns (RefreshPipelineResponse);
+
   // Refuses token ids and principals from now on, on every surface of this server. It does not reach
   // other servers: call each. Needs `Manage` on the cluster; the caller's own principal is refused.
   rpc RevokeCredentials(RevokeCredentialsRequest) returns (RevokeCredentialsResponse);
@@ -242,6 +246,16 @@ message CancelQueryRequest {
 }
 
 message CancelQueryResponse {}
+
+message RefreshPipelineRequest {
+  string pipeline_id = 1;
+  bool full_refresh = 2;
+  string request_id = 3;
+}
+
+message RefreshPipelineResponse {
+  string run_id = 1;
+}
 
 message CancelQueriesByTagRequest {
   // `k` or `k=v`.

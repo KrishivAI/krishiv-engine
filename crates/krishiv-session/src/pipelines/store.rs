@@ -46,6 +46,8 @@ pub(crate) struct CarriedDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineRow {
     pub(crate) current_version: u64,
+    /// When the first version was deployed, in milliseconds since the Unix epoch.
+    pub(crate) created_at: i64,
     pub(crate) owner: OwnerIdentity,
     pub(crate) state: PipelineState,
     /// Set by a transfer until the new owner starts or resumes the pipeline.
@@ -171,15 +173,6 @@ impl PipelineCatalog {
         self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
     }
 
-    /// What an owner transfer writes.
-    #[cfg(test)]
-    pub(crate) fn transfer_for_test(&mut self, pipeline_id: &str, to: &str) {
-        let row = self.rows.get_mut(pipeline_id).unwrap();
-        row.owner.name = to.into();
-        row.awaiting_owner = Some(row.owner.clone());
-        row.state = PipelineState::Stopped;
-    }
-
     /// Drops one version, as the cap on kept versions does.
     #[cfg(test)]
     pub(crate) fn forget_version_for_test(&mut self, pipeline_id: &str, version: u64) {
@@ -303,6 +296,7 @@ impl PipelineCatalog {
         let unnamed = name.is_none() && self.name_of(&id).is_none();
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
+            created_at: deployment.deployed_at,
             owner: deployment.owner.clone(),
             state: PipelineState::default(),
             awaiting_owner: None,

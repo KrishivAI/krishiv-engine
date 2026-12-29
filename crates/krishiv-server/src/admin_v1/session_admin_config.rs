@@ -24,6 +24,14 @@ pub(super) fn admin_error(e: &KrishivError) -> AdminError {
     let class = e.error_class();
     let name = class.name();
     let kind = match name {
+        "KRISHIV_PIPELINE_NOT_FOUND" => ErrorKind::NotFound,
+        // A read-only server, or a caller the pipeline's owner rules refuse.
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" | "KRISHIV_INSUFFICIENT_PERMISSIONS" => {
+            ErrorKind::PermissionDenied
+        }
+        "KRISHIV_PIPELINE_PAUSED"
+        | "KRISHIV_PIPELINE_AWAITING_OWNER"
+        | "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER" => ErrorKind::FailedPrecondition,
         "KRISHIV_ADMIN_PRECONDITION_FAILED" | "KRISHIV_RESOURCE_GROUP_CONFIG_READ_ONLY" => {
             ErrorKind::FailedPrecondition
         }
@@ -34,13 +42,10 @@ pub(super) fn admin_error(e: &KrishivError) -> AdminError {
         n if n.starts_with("INVALID_CONF_VALUE") || n.starts_with("INVALID_") => {
             ErrorKind::InvalidArgument
         }
-        "KRISHIV_PIPELINE_NOT_FOUND" => ErrorKind::NotFound,
         "KRISHIV_PIPELINE_SELECTION_INVALID" => ErrorKind::InvalidArgument,
         "KRISHIV_PIPELINE_RECORD_UNREADABLE" => ErrorKind::Internal,
         "KRISHIV_UNSUPPORTED_FEATURE" => ErrorKind::FailedPrecondition,
-        "INSUFFICIENT_PERMISSIONS"
-        | "KRISHIV_INSUFFICIENT_PERMISSIONS"
-        | "KRISHIV_COMPUTE_RUN_REQUIRED" => ErrorKind::PermissionDenied,
+        "INSUFFICIENT_PERMISSIONS" | "KRISHIV_COMPUTE_RUN_REQUIRED" => ErrorKind::PermissionDenied,
         "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" => ErrorKind::Unavailable,
         n if n.starts_with("PARSE_") => ErrorKind::InvalidArgument,
         n if n.starts_with("KRISHIV_PIPELINE_") => ErrorKind::FailedPrecondition,

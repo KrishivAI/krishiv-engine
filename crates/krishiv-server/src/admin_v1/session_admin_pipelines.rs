@@ -21,9 +21,9 @@ use super::{
     AdminError, AdminResult, Call, ErrorKind, GetPipelineRequest, GetPipelineResponse,
     GetPipelineRunRequest, GetPipelineRunResponse, ListPipelineRunsRequest,
     ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
-    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, ResumePipelineRequest,
-    ResumePipelineResponse, RunPipelineRequest, RunPipelineResponse, StopPipelineRequest,
-    StopPipelineResponse,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, RefreshPipelineRequest,
+    RefreshPipelineResponse, ResumePipelineRequest, ResumePipelineResponse, RunPipelineRequest,
+    RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
 };
 
 fn signed(n: u64) -> i64 {
@@ -304,6 +304,37 @@ impl SessionAdmin {
             .map_err(|e| self.change_error(call, &who, RPC, id, own, &e))?;
         self.log(call, RPC, id, own, "ok", "");
         Ok(RunPipelineResponse { run_id })
+    }
+
+    /// `RefreshPipeline`: a run of every member, to its end.
+    pub(super) async fn do_refresh_pipeline(
+        &self,
+        call: &Call,
+        request: &RefreshPipelineRequest,
+    ) -> AdminResult<RefreshPipelineResponse> {
+        const RPC: &str = "RefreshPipeline";
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let pipelines = session.pipelines();
+        let key = PipelineKey::Id(id.clone());
+        let status = pipelines
+            .status(&key)
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, id, false, &e))?;
+        let own = status.owner == who.principal.name;
+        let trigger = if own {
+            RunTrigger::Manual
+        } else {
+            RunTrigger::Admin
+        };
+        let mut run = RunRequest::new(key, trigger);
+        run.full_refresh_all = request.full_refresh;
+        let run = pipelines
+            .run(run, &mut |_| {})
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, id, own, &e))?;
+        self.log(call, RPC, id, own, "ok", "");
+        Ok(RefreshPipelineResponse { run_id: run.run_id })
     }
 
     async fn change_pipeline(

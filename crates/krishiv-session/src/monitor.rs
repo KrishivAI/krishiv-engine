@@ -14,6 +14,7 @@ pub(crate) struct Monitor {
     principal: Arc<Principal>,
     policy: Arc<dyn AccessPolicy>,
     decided: OnceLock<bool>,
+    manages: OnceLock<bool>,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -30,6 +31,7 @@ impl Monitor {
             principal,
             policy,
             decided: OnceLock::new(),
+            manages: OnceLock::new(),
         }
     }
 
@@ -46,6 +48,27 @@ impl Monitor {
             Ok(AccessDecision::Allow)
         );
         let _ = self.decided.set(allowed);
+    }
+
+    /// Asks the policy whether the principal holds `MANAGE` on the cluster, once. It shows every
+    /// pipeline in `system.pipelines` and `system.pipeline_runs`, as it does in `Pipelines::list`.
+    pub(crate) async fn decide_manage(&self) {
+        if self.manages.get().is_some() {
+            return;
+        }
+        let securable = Securable::System("cluster".to_owned());
+        let allowed = matches!(
+            self.policy
+                .check(&self.principal, &securable, Privilege::Manage)
+                .await,
+            Ok(AccessDecision::Allow)
+        );
+        let _ = self.manages.set(allowed);
+    }
+
+    /// Whether every pipeline shows.
+    pub(crate) fn manages(&self) -> bool {
+        self.manages.get().copied().unwrap_or(false)
     }
 
     /// The asking principal's ownership key ([`crate::sessions::owner_key`]).

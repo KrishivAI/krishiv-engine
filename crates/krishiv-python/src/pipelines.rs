@@ -188,9 +188,9 @@ impl PyPipelineGraph {
                     format,
                     partition_cols,
                     clustering_columns: cluster_by,
+                    primary_key: Vec::new(),
                     properties,
                     comment: comment.filter(|c| !c.is_empty()),
-                    primary_key: None,
                     location: source(location),
                 });
                 Ok(())

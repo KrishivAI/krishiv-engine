@@ -14,11 +14,11 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::{check_column_name_duplication, quote_parts};
 use krishiv_sql::ast::{
-    AutoCdc, ColumnConstraintKind, ColumnDef, ColumnName, ColumnSelection, CreateFlow,
-    CreatePermanentView, CreatePipelineDataset, CreateTable, DdlName, Expr, ExprKind, FlowBody,
-    Ident, Insert, Literal, PartitionField, PartitionFieldKind, PermanentViewColumn,
-    PipelineDatasetKind, Query, Set, SetKind, Span, Statement, TableConstraintKind, TableElement,
-    TableOption, TimeZone, Use,
+    AutoCdc, ColumnDef, ColumnName, ColumnSelection, CreateFlow, CreatePermanentView,
+    CreatePipelineDataset, CreateTable, DdlName, Expr, ExprKind, FlowBody, Ident, IncrementalMode,
+    Insert, Literal, PartitionField, PartitionFieldKind, PermanentViewColumn, PipelineDatasetKind,
+    Query, RefreshSchedule, Set, SetKind, Span, Statement, TableElement, TableOption, TimeZone,
+    Use,
 };
 use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
 use krishiv_sql::{ParserOptions, parse_multipart_identifier, parse_statement, redact_sql};
@@ -100,6 +100,38 @@ fn split_statements(text: &str) -> Vec<(usize, &str)> {
 /// Spark's answer to a flow that is neither an insert nor an Auto CDC.
 const UNKNOWN_FLOW: &str =
     "Unknown flow type. Only INSERT INTO and AUTO CDC INTO flows are supported.";
+
+/// The `PRIMARY KEY` of a materialized view's maintenance clauses. A deployment keeps no other one, so a
+/// clause that asks for more than the default is refused rather than dropped.
+fn maintenance(
+    origin: &Origin<'_>,
+    dataset: &CreatePipelineDataset,
+) -> Result<Vec<String>, KrishivError> {
+    let Some(view) = &dataset.maintenance else {
+        return Ok(Vec::new());
+    };
+    let refused = if let Some(clause) = view.duplicate_clause {
+        Some(format!("A second {clause} clause"))
+    } else if !matches!(view.refresh, None | Some(RefreshSchedule::Manual)) {
+        Some("A REFRESH schedule".to_owned())
+    } else if !matches!(view.incremental, None | Some(IncrementalMode::Auto)) {
+        Some("INCREMENTAL ALWAYS or NEVER".to_owned())
+    } else if view.on_definition_change_error {
+        Some("ON DEFINITION CHANGE ERROR".to_owned())
+    } else {
+        None
+    };
+    match refused {
+        Some(clause) => Err(origin.refuse(format!(
+            "{clause} is not supported in a pipeline definition"
+        ))),
+        None => Ok(view
+            .primary_key
+            .iter()
+            .map(|key| key.value.clone())
+            .collect()),
+    }
+}
 
 /// Where a statement was written.
 struct Origin<'a> {
@@ -235,6 +267,7 @@ impl SqlFile<'_> {
             ));
         }
         let (partition_cols, clustering_columns) = organization(origin, table)?;
+        let primary_key = maintenance(origin, dataset)?;
         let graph_table = GraphTable {
             name: name.clone(),
             kind: match dataset.kind {
@@ -253,9 +286,9 @@ impl SqlFile<'_> {
             }),
             partition_cols,
             clustering_columns,
+            primary_key,
             properties: options_of(&table.tblproperties, origin.sql),
             comment: table.comment.clone(),
-            primary_key: primary_key(table),
             location: origin.location(),
         };
         self.builder.add_table(graph_table);
@@ -495,28 +528,6 @@ impl SqlFile<'_> {
         )?;
         Ok(Some(StructType::new(fields)))
     }
-}
-
-/// The columns of the `PRIMARY KEY` that `table` declares, on a column or as a constraint of the table.
-fn primary_key(table: &CreateTable) -> Option<Vec<String>> {
-    table.elements.iter().find_map(|element| match element {
-        TableElement::Constraint(constraint) => match &constraint.kind {
-            TableConstraintKind::PrimaryKey(columns) => Some(names(columns)),
-            _ => None,
-        },
-        TableElement::Column(column) => match &column.name {
-            ColumnName::Ident(name)
-                if column
-                    .constraints
-                    .iter()
-                    .any(|c| matches!(c.kind, ColumnConstraintKind::PrimaryKey)) =>
-            {
-                Some(vec![name.value.clone()])
-            }
-            _ => None,
-        },
-        _ => None,
-    })
 }
 
 fn selection(columns: &ColumnSelection) -> CdcColumns {

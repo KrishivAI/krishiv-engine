@@ -55,7 +55,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 ## Key files
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
-- `src/mv_table.rs` the MV table contract the lake connectors implement
+- `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits
@@ -78,6 +78,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight
+- `src/ivm/serve_index.rs` `ServeIndexOp`'s state: `norm(pk)` → the full output row
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`

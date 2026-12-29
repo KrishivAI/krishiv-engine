@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Where materialized view entries and their refresh history are kept (F-50).
+//!
+//! [`MvStore`] is separate from the session's table catalog because every method can fail: a disk
+//! error must be reported, never read as "no such view". The in-memory implementation here serves
+//! tests and sessions without a file; a durable one is built over the same records, whose bytes
+//! are [`MvEntry::encode`] and [`RefreshRecord::encode`] (versioned, ADR 0026).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use krishiv_common::PrincipalKind;
+use krishiv_common::error::KrishivError;
+use serde::{Deserialize, Serialize};
+
+/// The format [`MvEntry::encode`] writes. A reader takes this one and the one before it.
+pub const ENTRY_FORMAT_VERSION: u32 = 1;
+
+/// The parts of a view's name, catalog first, as the store keys it.
+pub type MvName = Vec<String>;
+
+/// The lake format of a view's table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MvFormat {
+    /// Delta Lake.
+    Delta,
+    /// Apache Iceberg.
+    Iceberg,
+}
+
+/// Where a view's rows are (ADR 0018 update 2026-12-07 item 2). A later kind is a new variant and
+/// a new [`ENTRY_FORMAT_VERSION`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MvStorage {
+    /// The lake table is the table of record.
+    Lake {
+        /// Its format.
+        format: MvFormat,
+        /// Its location.
+        location: String,
+        /// Its catalog name; `None` for a path-based Delta view.
+        table_ident: Option<String>,
+    },
+}
+
+/// Who the view's refreshes run as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MvOwner {
+    /// The principal's name.
+    pub name: String,
+    /// The principal's tenant.
+    pub tenant: Option<String>,
+    /// Whether it is a service principal.
+    pub service: bool,
+}
+
+impl MvOwner {
+    /// The owner of a view `name` creates.
+    #[must_use]
+    pub fn new(name: impl Into<String>, tenant: Option<String>, kind: PrincipalKind) -> Self {
+        Self {
+            name: name.into(),
+            tenant,
+            service: kind == PrincipalKind::Service,
+        }
+    }
+}
+
+/// The definition a view was created with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MvDefinition {
+    /// The query's text, as written.
+    pub query: String,
+    /// The catalog that was current at `CREATE`: names in `query` resolve against it.
+    pub current_catalog: String,
+    /// The namespace that was current at `CREATE`.
+    pub current_namespace: Vec<String>,
+    /// `PRIMARY KEY` columns; empty when none was written.
+    pub primary_key: Vec<String>,
+    /// `REFRESH EVERY`'s interval text; `None` is `REFRESH MANUAL`.
+    pub every: Option<String>,
+    /// `INCREMENTAL AUTO | ALWAYS | NEVER`, by its keyword.
+    pub incremental: String,
+}
+
+/// What the last refresh that wrote the table recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MvState {
+    /// The version each source was read at, by source name.
+    pub source_versions: BTreeMap<String, String>,
+    /// The view table's version that refresh committed; `None` before the first one.
+    pub table_version: Option<i64>,
+    /// The fingerprint of the definition that refresh ran (design M4 §3.1).
+    pub refreshed_def: Option<String>,
+    /// The number of the last sink commit: the next one is larger.
+    pub epoch: u64,
+    /// The fingerprint of the analyzed definition the last refresh ran.
+    #[serde(default)]
+    pub plan_fp: Option<String>,
+    /// The view's data time, in microseconds since the Unix epoch: its rows hold every commit
+    /// of its sources up to then. `None` when unknown. A refresh that finds nothing new moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_us: Option<i64>,
+    /// When the newest source commit it read was made, in microseconds since the Unix epoch;
+    /// `None` when no source tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_time_us: Option<i64>,
+}
+
+/// One materialized view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MvEntry {
+    /// [`ENTRY_FORMAT_VERSION`] when written by this build.
+    pub entry_format_version: u32,
+    /// The view's id: unique for one `CREATE`, and the sink mark of its commits.
+    pub id: String,
+    /// The view's name.
+    pub name: MvName,
+    /// Who its refreshes run as.
+    pub owner: MvOwner,
+    /// What it computes.
+    pub definition: MvDefinition,
+    /// Where its rows are.
+    pub storage: MvStorage,
+    /// The view table's own id, once the table exists.
+    pub table_id: Option<String>,
+    /// What the last refresh recorded.
+    pub state: MvState,
+}
+
+/// The version alone, read before the rest so that a newer entry is refused by its version and
+/// not by whatever its fields look like.
+#[derive(Deserialize)]
+struct Version {
+    entry_format_version: u32,
+}
+
+impl MvEntry {
+    /// The entry's stored form.
+    ///
+    /// # Errors
+    /// An internal error when it cannot be serialized.
+    pub fn encode(&self) -> Result<Vec<u8>, KrishivError> {
+        serde_json::to_vec(self)
+            .map_err(|e| crate::session::internal(format!("materialized view entry: {e}")))
+    }
+
+    /// Reads [`Self::encode`]'s form.
+    ///
+    /// # Errors
+    /// `KRISHIV_MV_CATALOG_UNREADABLE` when the bytes are damaged, of a newer format, or name a
+    /// storage kind this build does not know.
+    pub fn decode(bytes: &[u8]) -> Result<Self, KrishivError> {
+        let Version {
+            entry_format_version,
+        } = serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))?;
+        if entry_format_version > ENTRY_FORMAT_VERSION {
+            return Err(unreadable(format!(
+                "entry format {entry_format_version} is newer than {ENTRY_FORMAT_VERSION}"
+            )));
+        }
+        serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))
+    }
+}
+
+fn unreadable(reason: String) -> KrishivError {
+    krishiv_common::error::KrishivMvCatalogUnreadable { reason }.into()
+}
+
+/// What made a refresh run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RefreshTrigger {
+    /// `CREATE MATERIALIZED VIEW`'s first refresh.
+    Create,
+    /// `REFRESH MATERIALIZED VIEW`.
+    Manual,
+    /// The `EVERY` schedule.
+    Schedule,
+    /// A pipeline run.
+    Pipeline,
+}
+
+/// How a refresh ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RefreshOutcome {
+    /// The table was written.
+    Committed {
+        /// The version written.
+        table_version: i64,
+        /// The rows written.
+        rows: u64,
+    },
+    /// No source had changed: nothing ran and nothing was written.
+    Skipped,
+    /// The refresh failed; the view is as the last successful one left it.
+    Failed {
+        /// The error class.
+        class: String,
+        /// The error text.
+        message: String,
+    },
+}
+
+/// One refresh in a view's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshRecord {
+    /// When it started, in microseconds since the Unix epoch.
+    pub started_us: i64,
+    /// How long it ran, in microseconds.
+    pub duration_us: u64,
+    /// What made it run.
+    pub trigger: RefreshTrigger,
+    /// Its refresh reasons by name, the primary one first (M1 §5).
+    pub reasons: Vec<String>,
+    /// The source versions it read.
+    pub source_versions: BTreeMap<String, String>,
+    /// How it ended.
+    pub outcome: RefreshOutcome,
+    /// The view's data time before it, in microseconds since the Unix epoch; `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_before_us: Option<i64>,
+    /// The view's data time after it; as before when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time_after_us: Option<i64>,
+}
+
+impl RefreshRecord {
+    /// The record's stored form.
+    ///
+    /// # Errors
+    /// An internal error when it cannot be serialized.
+    pub fn encode(&self) -> Result<Vec<u8>, KrishivError> {
+        serde_json::to_vec(self)
+            .map_err(|e| crate::session::internal(format!("materialized view history: {e}")))
+    }
+
+    /// Reads [`Self::encode`]'s form.
+    ///
+    /// # Errors
+    /// `KRISHIV_MV_CATALOG_UNREADABLE` when the bytes are damaged.
+    pub fn decode(bytes: &[u8]) -> Result<Self, KrishivError> {
+        serde_json::from_slice(bytes).map_err(|e| unreadable(e.to_string()))
+    }
+}
+
+/// An entry as the store holds it. `revision` changes on every write of the entry and is what
+/// [`MvStore::replace`] checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMv {
+    /// The entry.
+    pub entry: MvEntry,
+    /// Its revision.
+    pub revision: u64,
+}
+
+/// The store of materialized views. Every method is atomic.
+pub trait MvStore: Send + Sync {
+    /// The view named `name`, if there is one.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError>;
+
+    /// Every view, ordered by name.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    fn list(&self) -> Result<Vec<StoredMv>, KrishivError>;
+
+    /// Adds `entry` and returns its revision; `None`, writing nothing, when its name is taken.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError>;
+
+    /// Replaces the entry of `entry.name` when it is still at `revision`, and returns the new
+    /// revision; `None`, writing nothing, when it has changed or is gone.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError>;
+
+    /// Removes the view and its history; `false` when there was none.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn remove(&self, name: &[String]) -> Result<bool, KrishivError>;
+
+    /// Appends `record` to the history of the view with id `id` and keeps its newest `keep`
+    /// records. A record of a view that was removed, or re-created under another id, is
+    /// discarded.
+    ///
+    /// # Errors
+    /// The store cannot be written.
+    fn record(
+        &self,
+        name: &[String],
+        id: &str,
+        record: RefreshRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError>;
+
+    /// The history of `name`, oldest first.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError>;
+}
+
+#[derive(Debug)]
+struct Held {
+    stored: StoredMv,
+    history: VecDeque<RefreshRecord>,
+}
+
+#[derive(Default, Debug)]
+struct Views {
+    by_name: BTreeMap<MvName, Held>,
+    /// The last revision given out. One counter for all views, so that a view re-created under a
+    /// name never repeats a revision of the one before.
+    revision: u64,
+}
+
+/// An [`MvStore`] that lives as long as the process.
+#[derive(Default, Debug)]
+pub struct MemoryMvStore {
+    views: Mutex<Views>,
+}
+
+impl MemoryMvStore {
+    /// An empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn views(&self) -> MutexGuard<'_, Views> {
+        // No method can panic with the map half changed.
+        self.views.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl MvStore for MemoryMvStore {
+    fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> {
+        Ok(self.views().by_name.get(name).map(|h| h.stored.clone()))
+    }
+
+    fn list(&self) -> Result<Vec<StoredMv>, KrishivError> {
+        Ok(self
+            .views()
+            .by_name
+            .values()
+            .map(|h| h.stored.clone())
+            .collect())
+    }
+
+    fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError> {
+        let mut views = self.views();
+        if views.by_name.contains_key(&entry.name) {
+            return Ok(None);
+        }
+        views.revision += 1;
+        let revision = views.revision;
+        views.by_name.insert(
+            entry.name.clone(),
+            Held {
+                stored: StoredMv { entry, revision },
+                history: VecDeque::new(),
+            },
+        );
+        Ok(Some(revision))
+    }
+
+    fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
+        let mut views = self.views();
+        let next = views.revision + 1;
+        let Some(held) = views
+            .by_name
+            .get_mut(&entry.name)
+            .filter(|h| h.stored.revision == revision)
+        else {
+            return Ok(None);
+        };
+        held.stored = StoredMv {
+            entry,
+            revision: next,
+        };
+        views.revision = next;
+        Ok(Some(next))
+    }
+
+    fn remove(&self, name: &[String]) -> Result<bool, KrishivError> {
+        Ok(self.views().by_name.remove(name).is_some())
+    }
+
+    fn record(
+        &self,
+        name: &[String],
+        id: &str,
+        record: RefreshRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        let mut views = self.views();
+        if let Some(held) = views
+            .by_name
+            .get_mut(name)
+            .filter(|h| h.stored.entry.id == id)
+        {
+            held.history.push_back(record);
+            while held.history.len() > keep {
+                held.history.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> {
+        Ok(self
+            .views()
+            .by_name
+            .get(name)
+            .map(|h| h.history.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests;

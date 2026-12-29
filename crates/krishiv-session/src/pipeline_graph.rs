@@ -172,12 +172,12 @@ pub struct GraphTable {
     pub partition_cols: Vec<String>,
     /// The clustering columns.
     pub clustering_columns: Vec<String>,
+    /// The columns of the `PRIMARY KEY` maintenance clause of a materialized view; empty without one.
+    pub primary_key: Vec<String>,
     /// The table properties.
     pub properties: BTreeMap<String, String>,
     /// The comment.
     pub comment: Option<String>,
-    /// The columns of the declared `PRIMARY KEY`; only SQL can declare one.
-    pub primary_key: Option<Vec<String>>,
     /// Where it was defined.
     pub location: SourceLocation,
 }

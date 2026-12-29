@@ -1422,3 +1422,18 @@ mod tests {
         assert!(!named.exists());
     }
 }
+
+#[cfg(all(test, unix))]
+mod warehouse_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::Warehouse;
+
+    #[test]
+    fn the_runtimes_own_warehouse_is_private() {
+        let warehouse = Warehouse::default();
+        let dir = warehouse.root(None).unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}

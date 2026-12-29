@@ -88,6 +88,7 @@ pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -135,6 +136,8 @@ mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;
@@ -188,6 +191,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};

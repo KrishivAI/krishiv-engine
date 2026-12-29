@@ -175,6 +175,20 @@ pub struct CancelQueryRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CancelQueryResponse {}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RefreshPipelineRequest {
+    #[prost(string, tag = "1")]
+    pub pipeline_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub full_refresh: bool,
+    #[prost(string, tag = "3")]
+    pub request_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RefreshPipelineResponse {
+    #[prost(string, tag = "1")]
+    pub run_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CancelQueriesByTagRequest {
     /// `k` or `k=v`.
     #[prost(string, tag = "1")]
@@ -1035,6 +1049,15 @@ pub mod admin_service_server {
             request: tonic::Request<super::SetConfigDefaultsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetConfigDefaultsResponse>,
+            tonic::Status,
+        >;
+        /// Runs every member of a pipeline and answers when the run has ended; `RunPipeline` answers at once.
+        /// Its owner, or `Manage`.
+        async fn refresh_pipeline(
+            &self,
+            request: tonic::Request<super::RefreshPipelineRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RefreshPipelineResponse>,
             tonic::Status,
         >;
         /// Refuses token ids and principals from now on, on every surface of this server. It does not reach
@@ -2044,6 +2067,51 @@ pub mod admin_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetConfigDefaultsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/krishiv.admin.v1.AdminService/RefreshPipeline" => {
+                    #[allow(non_camel_case_types)]
+                    struct RefreshPipelineSvc<T: AdminService>(pub Arc<T>);
+                    impl<
+                        T: AdminService,
+                    > tonic::server::UnaryService<super::RefreshPipelineRequest>
+                    for RefreshPipelineSvc<T> {
+                        type Response = super::RefreshPipelineResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RefreshPipelineRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AdminService>::refresh_pipeline(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RefreshPipelineSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

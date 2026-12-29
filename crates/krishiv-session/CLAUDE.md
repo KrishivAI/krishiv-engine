@@ -18,6 +18,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
+- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `tests/it.rs` the one integration-test binary
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
@@ -71,14 +72,17 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/analysis_stage.rs` `AnalysisStage`
 - `src/access/intersection.rs` `IntersectionPolicy`
+- `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
-- `src/metric_view.rs` `parse_metric_view_yaml`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
+- `src/table_commands/declared_views.rs` metric view create, drop and refusals on a declared catalog; `src/catalog_registry/views.rs` `CallerViews`
+- `src/catalog/expand/declared_views.rs`, `src/session/declared_views.rs` reads of a declared catalog's metric view: found in one analysis, inlined in the next
 - `src/partition_keys.rs` the partition columns of `key=value` directories, for a `CREATE TABLE... LOCATION` without columns
 - `src/partitions.rs` partitioned and bucketed tables; `partitions/paths.rs` partition directory names
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
+- `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
@@ -94,6 +98,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`
 - `src/system_groups.rs` the `system.resource_groups` table
+- `src/system_pipelines.rs` the `system.pipelines` and `system.pipeline_runs` tables
 - `src/python_udfs.rs` the session's Python UDF registrations and the encoded name of an unregistered UDF's call
 - `src/python_sources.rs` the table of a Python data source's load
 - `src/telemetry.rs` the `krishiv.query` span each action of a `Session::sql` frame runs
@@ -152,6 +157,11 @@ the kind; every other `.view` read treats it as a view. Branches (4.2.1/4.3.0 go
 | `table_commands.rs` `altered_table` | Partition actions `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`; others `USE_ALTER_VIEW` with a bare `ALTER TABLE`. |
 | `table_commands/writes.rs` `stored_table_for` | INSERT `UNSUPPORTED_INSERT.RDD_BASED`, ANALYZE `UNSUPPORTED_FEATURE.ANALYZE_VIEW`, TRUNCATE etc. `NO_ALTERNATIVE`. |
 | `spark_catalog.rs` `table_of` | Table type `METRIC_VIEW`. |
+
+A metric view of a declared catalog is not a `ViewDef`: the catalog keeps it (`CallerViews`), and
+`table_commands/declared_views.rs` writes Spark's v2 answers (`tests/declared_metric_views.rs`).
+A read is analyzed again once the catalog said a name is a metric view (`session/declared_views.rs`); not inside a
+`SQL SECURITY DEFINER` view or a stored function body, where it reads as missing.
 
 Unchanged, as a view: `access.rs`/`grants/` (`Securable::View`), `result_cache.rs`, `session/definer.rs`,
 `store_catalog.rs` (v2 `TableKind::View`), `view_schema.rs` (never reached: the read is refused first),

@@ -875,6 +875,28 @@
         },
         "type": "object"
       },
+      "RefreshPipelineRequest": {
+        "properties": {
+          "fullRefresh": {
+            "type": "boolean"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RefreshPipelineResponse": {
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ReloadResourceGroupConfigRequest": {
         "properties": {
           "requestId": {
@@ -1329,7 +1351,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "6"
+    "version": "9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1794,6 +1816,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PausePipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:refresh": {
+      "post": {
+        "operationId": "RefreshPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshPipelineResponse"
                 }
               }
             },

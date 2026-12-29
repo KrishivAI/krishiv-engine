@@ -37,6 +37,7 @@ krishiv-io = { path = "../crates/krishiv-io" }
 krishiv-jose = { path = "../crates/krishiv-jose" }
 krishiv-memory = { path = "../crates/krishiv-memory" }
 krishiv-plan = { path = "../crates/krishiv-plan", features = ["testing"] }
+krishiv-plan-codec = { path = "../crates/krishiv-plan-codec" }
 krishiv-sql = { path = "../crates/krishiv-sql" }
 krishiv-types = { path = "../crates/krishiv-types" }
 krishiv-udf-pool = { path = "../crates/krishiv-udf-pool" }
@@ -61,6 +62,13 @@ bench = false
 [[bin]]
 name = "connect_artifact_name"
 path = "fuzz_targets/connect_artifact_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plan_decode"
+path = "fuzz_targets/plan_decode.rs"
 test = false
 doc = false
 bench = false

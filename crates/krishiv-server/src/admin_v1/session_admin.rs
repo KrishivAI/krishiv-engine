@@ -30,7 +30,7 @@ use super::{
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
     GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
     ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    Query, Session,
+    Query, RefreshPipelineRequest, RefreshPipelineResponse, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
@@ -726,6 +726,15 @@ impl AdminApi for SessionAdmin {
             })
         }
         .boxed()
+    }
+
+    fn refresh_pipeline(
+        &self,
+        call: &Call,
+        request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_refresh_pipeline(&call, &request).await }.boxed()
     }
 
     fn cancel_query(

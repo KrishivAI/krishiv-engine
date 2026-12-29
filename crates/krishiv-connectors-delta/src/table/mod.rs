@@ -463,6 +463,26 @@ impl DeltaTable {
         self.inner.snapshot.version()
     }
 
+    /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
+    /// timestamp when the table keeps those, else the modification time of its commit file.
+    ///
+    /// # Errors
+    /// When the commit cannot be read, for one because log cleanup removed its file.
+    pub async fn commit_time_us(&self) -> Result<i64, KrishivError> {
+        let snapshot = Arc::clone(&self.inner.snapshot);
+        let root = self.inner.engine.table_root().as_str().to_owned();
+        let millis = self
+            .inner
+            .engine
+            .delta_blocking(move |e| {
+                snapshot
+                    .get_timestamp(e)
+                    .map_err(|err| from_kernel(&err, &root))
+            })
+            .await??;
+        Ok(millis.saturating_mul(1000))
+    }
+
     /// The table's columns in the engine's Arrow forms.
     #[must_use]
     pub fn schema(&self) -> SchemaRef {
@@ -550,31 +570,48 @@ impl DeltaTable {
         &self,
         paths: Option<&std::collections::HashSet<String>>,
     ) -> Result<DeltaScan, KrishivError> {
-        let Some(paths) = paths else {
-            return Ok(DeltaScan::with_row_ids(Arc::clone(&self.inner)));
-        };
-        let units: Arc<[ScanUnit]> = self
-            .inner
-            .units
-            .iter()
-            .filter(|u| paths.contains(u.path.as_str()))
-            .cloned()
-            .collect();
+        Ok(DeltaScan::with_row_ids(self.rewrite_inner(paths)))
+    }
+
+    /// A plain scan (no row ids) of the files at `paths`, as the log names them.
+    pub(crate) fn files_scan(&self, paths: &std::collections::HashSet<String>) -> DeltaScan {
+        DeltaScan::new(self.rewrite_inner(Some(paths)))
+    }
+
+    /// This table as a rewrite reads it: with `paths`, only those files, in the listing's order.
+    ///
+    /// `ignoreCorruptFiles` and `ignoreMissingFiles` are off: the commit removes every file the
+    /// rewrite was planned over, so a skipped file would lose its rows.
+    fn rewrite_inner(&self, paths: Option<&std::collections::HashSet<String>>) -> Arc<Inner> {
         let i = &self.inner;
-        Ok(DeltaScan::with_row_ids(Arc::new(Inner {
+        Arc::new(Inner {
             engine: i.engine.clone(),
             name: i.name.clone(),
             snapshot: Arc::clone(&i.snapshot),
             schema: Arc::clone(&i.schema),
             partitions: i.partitions.clone(),
             mapping: i.mapping.clone(),
-            units,
-            // It covers every file, not these.
+            units: i
+                .units
+                .iter()
+                .filter(|u| paths.is_none_or(|p| p.contains(u.path.as_str())))
+                .cloned()
+                .collect(),
+            // A rewrite reads rows, never the summary (which covers every file).
             summary: None,
-            scan_options: i.scan_options,
+            scan_options: ScanOptions {
+                ignore_corrupt_files: false,
+                ignore_missing_files: false,
+                ..i.scan_options
+            },
             limits: i.limits,
             persistent_dvs: i.persistent_dvs,
-        })))
+        })
+    }
+
+    /// What the table and its scans share.
+    pub(crate) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
     }
 
     /// The commit loop's bounds from the table's configuration.

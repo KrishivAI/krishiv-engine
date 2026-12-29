@@ -15,7 +15,7 @@ use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
+    OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -218,7 +218,7 @@ async fn a_selected_member_brings_what_reads_it_and_nothing_else() {
     request.refresh_selection = vec![dataset("missing")];
     fails_with(
         start(&f.session, request, &recorder).await,
-        "KRISHIV_PIPELINE_GRAPH_INVALID",
+        "KRISHIV_PIPELINE_SELECTION_INVALID",
     );
     assert!(recorder.take().is_empty());
 }
@@ -790,7 +790,9 @@ async fn persisted_function_body_change_is_definition_change() {
 async fn a_full_refresh_of_an_unchanged_streaming_table_needs_force() {
     let f = Fixture::new().await;
     let members = vec![table("base", "SELECT k, v FROM STREAM src")];
+    // A Spark declarative pipeline has its own flag for a full refresh and takes no `force`.
     let (key, mut request) = deployed_strict(&f, members).await;
+    request.surface = Surface::Api;
     let recorder = Arc::new(Recorder::default());
     start(&f.session, everything(&key), &recorder)
         .await
@@ -876,7 +878,14 @@ async fn aged_out_refreshed_def_is_history_expired() {
 async fn transfer(f: &Fixture, key: &PipelineKey, to: &str) {
     let id = f.session.pipelines().status(key).await.unwrap().pipeline_id;
     let store = &f.session.state.runtime.catalog_store;
-    store.change_pipelines(|catalog| catalog.transfer_for_test(&id, to));
+    let admin = OwnerIdentity::of(&f.session.state.principal).unwrap();
+    let heir = OwnerIdentity {
+        name: to.to_owned(),
+        ..admin.clone()
+    };
+    store
+        .change_pipelines(|catalog| catalog.transfer(&id, heir, &admin, 0))
+        .unwrap();
 }
 
 #[tokio::test]
@@ -898,6 +907,41 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+#[tokio::test]
+async fn owner_transfer_admin_only() {
+    let f = Fixture::new().await;
+    // `ALTER PIPELINE` names a pipeline by its name, so this one is keyed by it.
+    let mut request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
+    request.key = PipelineKey::Name("daily".to_owned());
+    request.surface = Surface::Api;
+    deploy(&f.session, request.clone()).await;
+    let key = request.key;
+    let text = "ALTER PIPELINE daily OWNER TO heir";
+    // A stranger is not told the pipeline exists; its owner is told what it lacks.
+    let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
+    fails_with(plain.sql(text).await, "KRISHIV_PIPELINE_NOT_FOUND");
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    fails_with(owner.sql(text).await, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert!(
+        !f.session
+            .pipelines()
+            .status(&key)
+            .await
+            .unwrap()
+            .awaiting_owner
+    );
+
+    f.sql(text).await;
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
+    let heir = f.as_user("heir", &[]);
+    assert_eq!(
+        heir.pipelines().resume(&key).await.unwrap().state,
+        LifecycleState::Active
+    );
 }
 
 #[tokio::test]
@@ -938,4 +982,32 @@ async fn runs_past_the_history_retention_are_dropped() {
     deploy(&f.session, request).await;
     let last = run().await;
     assert_eq!(history().await, [last]);
+}
+
+#[tokio::test]
+async fn a_queued_selection_of_a_dataset_a_deploy_dropped_fails_the_run() {
+    let f = Fixture::new().await;
+    let base = mv("base", "SELECT k, v FROM src");
+    let other = mv("other", "SELECT v FROM src");
+    let (key, _) = deployed(&f, vec![base.clone(), other]).await;
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&f.session, everything(&key), &recorder);
+    recorder.began().await;
+
+    let mut request = everything(&key);
+    request.refresh_selection = vec![vec!["other".to_owned()]];
+    let queued = spawn(&f.session, request, &recorder);
+    let locks = &f.session.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while locks.waiters().values().sum::<usize>() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second run is queued");
+    deploy(&f.session, f.request("p", vec![base])).await;
+    recorder.release(8);
+    running.await.unwrap().unwrap();
+    let error = fails_with(queued.await.unwrap(), "has no dataset");
+    assert!(error.contains("other"), "{error}");
 }

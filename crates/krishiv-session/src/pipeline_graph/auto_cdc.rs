@@ -149,7 +149,8 @@ pub(super) fn check(graph: &PipelineGraphBuilder) -> Result<(), KrishivError> {
             .tables
             .iter()
             .find(|table| table.name == flow.target)
-            .and_then(|table| table.primary_key.as_deref());
+            .map(|table| table.primary_key.as_slice())
+            .filter(|key| !key.is_empty());
         if let Some(declared) = declared
             && spec.key_set(declared) != spec.key_set(&spec.keys)
         {

@@ -19,10 +19,15 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::Session;
 use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
+use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
+
+pub(crate) use diff::quoted;
+pub(crate) use lifecycle::{VisiblePipeline, visible_pipelines};
+pub(crate) use record::OwnerIdentity;
+pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 
@@ -41,20 +46,48 @@ pub(crate) mod run;
 mod run_record;
 mod storage;
 pub(crate) mod store;
+mod system_tests;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
 
 /// What identifies a pipeline, by the surface that deploys it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It has no equality: two spellings of one `storage` URI name one pipeline,
+/// so keys are compared only in their parsed form.
+///
+/// `Debug` writes the scheme and length of a `storage` URI, which can hold a
+/// password or a signature.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum PipelineKey {
-    /// The `storage` URI of a Spark Declarative Pipelines run.
+    /// The `storage` URI of a Spark Declarative Pipelines run, as sent.
     Storage(String),
     /// An explicit name, unique in its catalog namespace.
     Name(String),
     /// The id of a pipeline that exists, as its status shows it. A deploy takes one of the others.
     Id(String),
+}
+
+impl fmt::Debug for PipelineKey {
+    // A storage URI may hold a credential, so only its scheme and length are printed.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(uri) => {
+                let scheme = uri
+                    .split_once("://")
+                    .map(|(scheme, _)| scheme)
+                    .filter(|s| {
+                        s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+                    })
+                    .unwrap_or("?");
+                write!(f, "Storage({scheme}, {} bytes)", uri.len())
+            }
+            Self::Name(name) => f.debug_tuple("Name").field(name).finish(),
+            Self::Id(id) => f.debug_tuple("Id").field(id).finish(),
+        }
+    }
 }
 
 /// The surface a deploy came from. It selects the default for a changed member.
@@ -526,6 +559,23 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `ALTER PIPELINE name OWNER TO owner`.
+    pub(crate) async fn exec_alter_pipeline(
+        &self,
+        a: &krishiv_sql::ast::AlterPipeline,
+    ) -> Result<DataFrame, KrishivError> {
+        let kind = if a.service {
+            PrincipalKind::Service
+        } else {
+            PrincipalKind::User
+        };
+        let key = PipelineKey::Name(a.name.clone());
+        self.pipelines().transfer(&key, kind, &a.owner).await?;
+        self.empty_frame().await
+    }
+}
+
 impl Pipelines<'_> {
     /// The request with the datasets a client named as text. A name may leave out its catalog and schema when
     /// one member has it; the run refuses a name that is no member or fits more than one.
@@ -634,6 +684,20 @@ impl Pipelines<'_> {
         lifecycle::change(self.session, key, StateChange::Resume).await
     }
 
+    /// Gives the pipeline to another owner: it stops, and no run starts until the new owner
+    /// resumes it. The new owner keeps the tenant of the old one.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `INSUFFICIENT_PERMISSIONS` without `MANAGE` on the cluster.
+    pub async fn transfer(
+        &self,
+        key: &PipelineKey,
+        kind: PrincipalKind,
+        owner: &str,
+    ) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::transfer(self.session, key, kind, owner).await
+    }
+
     /// The state of one pipeline.
     ///
     /// # Errors
@@ -710,5 +774,23 @@ mod tests {
         // The bytes of the relation, as a derived `Debug` would list them.
         assert!(!text.contains("104, 117"), "{text}");
         assert!(text.contains("token"), "{text}");
+    }
+
+    #[test]
+    fn debug_of_a_storage_key_writes_only_the_scheme() {
+        for (uri, scheme) in [
+            ("s3://user:hunter2@bucket/p", "s3"),
+            ("abfss://c@a.dfs.core.windows.net/p?sig=hunter2", "abfss"),
+            ("user:hunter2@bucket/p", "?"),
+            ("hunter2@x://bucket", "?"),
+        ] {
+            let request = RunRequest::new(PipelineKey::Storage(uri.to_owned()), RunTrigger::Manual);
+            let text = format!("{request:?}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains(&format!("Storage({scheme}, {} bytes)", uri.len())),
+                "{text}"
+            );
+        }
     }
 }

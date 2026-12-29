@@ -17,9 +17,14 @@ fn graph() -> PipelineGraphBuilder {
     PipelineGraphBuilder::new(scope(), BTreeMap::new())
 }
 
+/// Registers `text` with the Spark 4.3 grammar, the first with `AUTO CDC`.
 fn register(text: &str) -> (PipelineGraphBuilder, Result<(), KrishivError>) {
     let mut builder = graph();
-    let result = register_sql(&mut builder, "f.sql", text, &ParserOptions::default());
+    let options = ParserOptions {
+        spark_4_3_grammar: true,
+        ..ParserOptions::default()
+    };
+    let result = register_sql(&mut builder, "f.sql", text, &options);
     (builder, result)
 }
 
@@ -560,8 +565,6 @@ fn auto_cdc_is_refused_until_something_applies_the_changes() {
     for text in [
         "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS (id) SEQUENCE BY n",
         "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n STORED AS SCD TYPE 2 TRACK HISTORY ON (a)",
-        // The same key: another order, another case.
-        "CREATE STREAMING TABLE t (a INT, b INT, PRIMARY KEY (a, b)); CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (B, a) SEQUENCE BY n",
     ] {
         let error = finish_refusal(text);
         assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -573,31 +576,35 @@ fn auto_cdc_is_refused_until_something_applies_the_changes() {
     }
 }
 
+/// The refusal of an Auto CDC flow with `keys` into a table whose primary key is `declared`. Spark refuses a
+/// key in the column list of a pipeline table, so the key is set on the graph.
+fn key_refusal(keys: &str, declared: &[&str]) -> String {
+    let (mut builder, result) = register(&format!(
+        "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS ({keys}) SEQUENCE BY n"
+    ));
+    result.unwrap();
+    builder.tables[0].primary_key = declared.iter().map(|c| (*c).to_owned()).collect();
+    let error = builder.finish().unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    error.message().to_string()
+}
+
 #[test]
 fn auto_cdc_keys_must_be_the_primary_key_of_the_target() {
-    let flow = "CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n";
-    for (table, declared) in [
-        (
-            "CREATE STREAMING TABLE t (id INT, day DATE, PRIMARY KEY (id, day))",
-            "`id`, `day`",
-        ),
-        (
-            "CREATE STREAMING TABLE t (id INT, day DATE PRIMARY KEY)",
-            "`day`",
-        ),
-    ] {
-        // The target may be declared after the flow.
-        for text in [format!("{table}; {flow}"), format!("{flow}; {table}")] {
-            let error = finish_refusal(&text);
-            assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-            let message = error.message();
-            assert!(
-                message.contains("AUTO CDC with KEYS (`id`) into")
-                    && message.contains(&format!("PRIMARY KEY ({declared})")),
-                "{text}: {message}"
-            );
-        }
+    for (declared, shown) in [(&["id", "day"][..], "`id`, `day`"), (&["day"][..], "`day`")] {
+        let message = key_refusal("id", declared);
+        assert!(
+            message.contains("AUTO CDC with KEYS (`id`) into")
+                && message.contains(&format!("PRIMARY KEY ({shown})")),
+            "{message}"
+        );
     }
+    // The same key, in another order and another case, passes on to the next refusal.
+    let message = key_refusal("B, a", &["a", "b"]);
+    assert!(
+        message.contains("The feature AUTO CDC flows is"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -671,4 +678,35 @@ fn a_views_declared_column_names_are_applied_to_its_query() {
     );
     let text = sql(&graph.flows[0]);
     assert!(text.contains("__krishiv_view(`renamed`)"), "{text}");
+}
+
+#[test]
+fn a_primary_key_is_kept_and_other_maintenance_clauses_are_refused() {
+    let graph =
+        registered("CREATE MATERIALIZED VIEW mv PRIMARY KEY (a) REFRESH MANUAL AS SELECT 1 AS a;");
+    assert_eq!(graph.tables[0].primary_key, ["a"]);
+    for clause in [
+        "REFRESH CONTINUOUS",
+        "INCREMENTAL ALWAYS",
+        "ON DEFINITION CHANGE ERROR",
+    ] {
+        let text = format!("CREATE OR REPLACE MATERIALIZED VIEW mv {clause} AS SELECT 1 AS a;");
+        let error = refusal(&text).to_string();
+        assert!(error.contains("not supported"), "{clause}: {error}");
+    }
+}
+
+#[test]
+fn a_primary_key_in_the_column_list_is_refused_as_in_spark() {
+    for text in [
+        "CREATE STREAMING TABLE t (id INT, day DATE, PRIMARY KEY (id, day))",
+        "CREATE STREAMING TABLE t (id INT, day DATE PRIMARY KEY)",
+        "CREATE MATERIALIZED VIEW mv (a INT, PRIMARY KEY (a)) PRIMARY KEY (a) AS SELECT 1 AS a",
+    ] {
+        let error = refusal(text).to_string();
+        assert!(
+            error.contains("Pipeline datasets do not currently support column constraints"),
+            "{text}: {error}"
+        );
+    }
 }

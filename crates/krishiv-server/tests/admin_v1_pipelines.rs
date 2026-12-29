@@ -201,13 +201,17 @@ async fn a_hidden_pipeline_is_not_found() {
         ("POST", ":stop"),
         ("POST", ":pause"),
         ("POST", ":resume"),
+        ("POST", ":refresh"),
     ] {
         let body = if method == "GET" { "" } else { "{}" };
         let mut answers = Vec::new();
         for id in [server.id.as_str(), missing] {
             let path = format!("/pipelines/{id}{suffix}");
-            let (status, answer) = server.call(OTHER, method, &path, body).await;
+            let (status, mut answer) = server.call(OTHER, method, &path, body).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {suffix}: {answer}");
+            // Every call has its own request id; everything else must be the same.
+            let request_id = answer["error"]["requestId"].take();
+            assert!(request_id.is_string(), "{method} {suffix}: {answer}");
             let answer = answer.to_string();
             assert!(answer.contains("KRISHIV_PIPELINE_NOT_FOUND"), "{answer}");
             answers.push(answer.replace(id, "<id>"));

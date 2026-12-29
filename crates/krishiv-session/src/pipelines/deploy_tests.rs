@@ -13,6 +13,7 @@ use krishiv_plan::analyzer::{
 
 use crate::Session;
 use crate::catalog::CATALOG;
+use crate::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use crate::pipelines::{
     DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
     MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
@@ -719,7 +720,7 @@ async fn a_reader_of_an_adopted_table_sees_the_definition() {
     refused(
         &f.session,
         f.request("p", members("v")),
-        "UNRESOLVED_COLUMN",
+        "UNRESOLVED_COLUMN.WITH_SUGGESTION",
     )
     .await;
 }
@@ -1005,4 +1006,36 @@ async fn versions_past_the_deployment_retention_are_dropped() {
     );
     let plan = deploy(&f.session, own).await;
     assert_eq!(versions(&plan), [5]);
+}
+
+#[tokio::test]
+async fn an_admin_who_is_not_the_owner_is_refused_where_the_owner_has_no_grant() {
+    let f = Fixture::new().await;
+    deploy(
+        &f.session,
+        f.request("p", vec![mv("m", "SELECT k FROM src")]),
+    )
+    .await;
+    // Nothing is granted to anybody: only the admin role reads anything.
+    let admin = f.session.new_session_as(
+        Principal::new("root", PrincipalKind::User),
+        Arc::new(GrantsPolicy::new(
+            Grants::new(Arc::new(MemoryGrantStore::new())),
+            Arc::new(AllowAll),
+            true,
+        )),
+    );
+    admin
+        .sql("SELECT v FROM src")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let request = f.request("p", vec![mv("m", "SELECT v FROM src")]);
+    let error = refused(&admin, request, "KRISHIV_PIPELINE_GRAPH_INVALID").await;
+    assert!(
+        error.contains("the owner of the pipeline cannot read"),
+        "{error}"
+    );
 }

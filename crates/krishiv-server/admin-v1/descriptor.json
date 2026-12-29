@@ -1519,6 +1519,46 @@
         }
       }
     },
+    "RefreshPipelineRequest": {
+      "fields": {
+        "full_refresh": {
+          "jsonName": "fullRefresh",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "RefreshPipelineResponse": {
+      "fields": {
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "ReloadResourceGroupConfigRequest": {
       "fields": {
         "request_id": {
@@ -2653,6 +2693,17 @@
       "response": "PausePipelineResponse",
       "serverStreaming": false
     },
+    "RefreshPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline_id}:refresh"
+      },
+      "privilege": "authenticated",
+      "request": "RefreshPipelineRequest",
+      "response": "RefreshPipelineResponse",
+      "serverStreaming": false
+    },
     "ReloadResourceGroupConfig": {
       "clientStreaming": false,
       "http": {
@@ -2754,5 +2805,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 6
+  "revision": 9
 }

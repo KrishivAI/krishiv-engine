@@ -62,9 +62,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range
-  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (nested ones are
-  refused; the fragmenter checks it per exchange). It is a format: `tests/routing.rs` pins golden vectors, and a
-  change is a new version and a new plan-codec feature, never an edit.
+  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (the
+  fragmenter checks them per exchange). Version 2 (`hash/routing/nested.rs`) adds `time`, array, map and struct keys and
+  is version 1, bit for bit, on every other key; `key_group_version` says which version a key needs, and a plan names
+  version 2 only for such a key. It is a format: `tests/routing.rs` and `tests/routing_nested.rs` pin golden vectors, and
+  a change is a new version and a new plan-codec feature, never an edit.
 - `map` (P2-T029): the map functions over `MapArray`/`ListArray`/`StructArray` (offsets and child values, never
   boxed): `map`, `map_concat`, `map_contains_key`, `map_keys`, `map_values`, `map_entries`, `map_from_arrays`,
   `map_from_entries` and `str_to_map`. Keys compare with Spark's equality and hash with the observable Murmur3
@@ -107,4 +109,5 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
   describe the column is `INTERNAL_ERROR`. Oracle `reference::collation_key_lists`, property `collation_key_matches_reference`, bench `collation_key`.
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms (4.1/4.2 `Rules::Fold`, 4.3 `Rules::Tree`); goldens from real Spark in `tests/fixtures/parquet/variant-shredding-inference/`, checked by krishiv-io `parquet/variant_shred_tests.rs`.
+- `space_filling.rs`: Z-order (interleaved bits) and Hilbert keys of fixed-width byte columns, byte for byte what Iceberg 1.12 computes; used by the Iceberg connector's `maintenance/curve.rs`.
 - `reference`: row-at-a-time oracle for property tests (`tests/props.rs`), the fuzz target (`fuzz/`) and benches.

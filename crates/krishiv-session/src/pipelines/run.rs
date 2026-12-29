@@ -23,8 +23,8 @@ use futures::future::{BoxFuture, Either, select};
 use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
 use krishiv_common::error::KrishivError;
 use krishiv_common::error::{
-    KrishivPipelineDefinitionChanged, KrishivPipelineStorageAccessDenied,
-    KrishivPipelineStorageNotEmpty,
+    KrishivPipelineDefinitionChanged, KrishivPipelineSelectionInvalid,
+    KrishivPipelineStorageAccessDenied, KrishivPipelineStorageNotEmpty,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::WorkloadClass;
@@ -364,7 +364,7 @@ async fn execute(
             }
         })
         .map_err(refused)?;
-    let Some(snapshot) = begun else {
+    let Some(mut snapshot) = begun else {
         // Another caller of the same run drove it, or a stop cancelled it while it waited.
         let run = outcome(session, &target.id, run_id)
             .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
@@ -372,7 +372,11 @@ async fn execute(
     };
     waiter.driving = true;
 
-    let driven = drive(session, &snapshot, events, refresher).await;
+    // A deploy since the run was queued may have dropped a dataset it selected.
+    let driven = match snapshot.reselect(session) {
+        Ok(()) => drive(session, &snapshot, events, refresher).await,
+        Err(err) => Err(err),
+    };
     store.change_pipelines(|catalog| {
         let mut end = match &driven {
             Ok(Driven::Finished) => ended(RunStatus::Succeeded),
@@ -444,11 +448,13 @@ fn fold_name(name: &DatasetName, case_sensitive: bool) -> DatasetName {
 }
 
 /// The one of `members` that `name` means: a name matches a member by its full name, or by its last
-/// parts when only one member has them.
+/// parts when only one member has them. `refuse` makes the error for a name that is no member or more
+/// than one.
 pub(super) fn named_member<'a>(
     members: impl IntoIterator<Item = &'a DatasetName>,
     name: &DatasetName,
     case_sensitive: bool,
+    refuse: impl FnOnce(String) -> KrishivError,
 ) -> Result<&'a DatasetName, KrishivError> {
     let wanted = fold_name(name, case_sensitive);
     let mut found = members.into_iter().filter(|member| {
@@ -456,11 +462,11 @@ pub(super) fn named_member<'a>(
     });
     match (found.next(), found.next()) {
         (Some(member), None) => Ok(member),
-        (None, _) => Err(analysis::graph_invalid(format!(
+        (None, _) => Err(refuse(format!(
             "the pipeline has no dataset {}",
             quoted(name)
         ))),
-        (Some(_), Some(_)) => Err(analysis::graph_invalid(format!(
+        (Some(_), Some(_)) => Err(refuse(format!(
             "more than one dataset of the pipeline is called {}",
             quoted(name)
         ))),
@@ -474,20 +480,31 @@ fn selections(
     deployment: &PipelineDeployment,
 ) -> Result<Selections, KrishivError> {
     let sensitive = case_sensitive(session, deployment);
-    let all = |names: &[DatasetName]| {
-        names
-            .iter()
-            .map(|name| {
-                let members = deployment.members.iter().map(|member| &member.ident);
-                named_member(members, name, sensitive).cloned()
-            })
-            .collect::<Result<BTreeSet<_>, _>>()
-    };
     Ok(Selections {
-        refresh: all(&request.refresh_selection)?,
-        full_refresh: all(&request.full_refresh_selection)?,
+        refresh: resolved(&request.refresh_selection, deployment, sensitive)?,
+        full_refresh: resolved(&request.full_refresh_selection, deployment, sensitive)?,
         full_refresh_all: request.full_refresh_all,
     })
+}
+
+fn selection_invalid(message: String) -> KrishivError {
+    KrishivPipelineSelectionInvalid { message }.into()
+}
+
+/// The members of `deployment` the names stand for; `KRISHIV_PIPELINE_SELECTION_INVALID` for a name
+/// that is none.
+fn resolved<'a>(
+    names: impl IntoIterator<Item = &'a DatasetName>,
+    deployment: &PipelineDeployment,
+    case_sensitive: bool,
+) -> Result<BTreeSet<DatasetName>, KrishivError> {
+    names
+        .into_iter()
+        .map(|name| {
+            let members = deployment.members.iter().map(|member| &member.ident);
+            named_member(members, name, case_sensitive, selection_invalid).cloned()
+        })
+        .collect()
 }
 
 /// What a run reads of the catalog, taken in the write that starts it.
@@ -507,6 +524,15 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    /// Names the run's selections as the members of the version it starts at.
+    fn reselect(&mut self, session: &Session) -> Result<(), KrishivError> {
+        let sensitive = case_sensitive(session, &self.deployment);
+        let selections = &mut self.run.selections;
+        selections.refresh = resolved(&selections.refresh, &self.deployment, sensitive)?;
+        selections.full_refresh = resolved(&selections.full_refresh, &self.deployment, sensitive)?;
+        Ok(())
+    }
+
     fn take(catalog: &PipelineCatalog, run: RunRecord) -> Option<Self> {
         let id = run.pipeline_id.as_str();
         let row = catalog.row(id)?;

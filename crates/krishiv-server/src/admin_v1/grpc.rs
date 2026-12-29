@@ -26,8 +26,8 @@ use super::{
     ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
     ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
     ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse, RefreshPipelineRequest,
+    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
     ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
@@ -111,6 +111,13 @@ impl AdminService for Service {
         request: tonic::Request<ListQueriesRequest>,
     ) -> Result<tonic::Response<ListQueriesResponse>, Status> {
         self.run("ListQueries", request).await
+    }
+
+    async fn refresh_pipeline(
+        &self,
+        request: tonic::Request<RefreshPipelineRequest>,
+    ) -> Result<tonic::Response<RefreshPipelineResponse>, Status> {
+        self.run("RefreshPipeline", request).await
     }
 
     async fn cancel_query(

@@ -875,7 +875,10 @@ fn python_wheel_tests(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool) -> Ste
     }
     // A fresh virtual environment per run (`mktemp -d` beside the base path), so two prechecks at
     // once never remove each other's environment; only this run's directory is removed on exit.
-    const SCRIPT: &str = r#"set -e; B=$(realpath -m "$1"); mkdir -p "$(dirname "$B")"; V=$(mktemp -d "$B.XXXXXX"); trap 'rm -rf "$V"' EXIT; uv venv -q "$V"; uv pip install -q --python "$V/bin/python" maturin pytest; cd python; VIRTUAL_ENV="$V" PATH="$V/bin:$PATH" maturin develop -q; "$V/bin/pytest" tests -q"#;
+    // The Python version is named: without one, uv may pick an installed free-threaded build, for
+    // which some test dependencies have no wheel and fail to compile. `UV_PYTHON` overrides it.
+    // pandas and numpy are not in the dev group; the pandas UDF tests need them, as in CI.
+    const SCRIPT: &str = r#"set -e; B=$(realpath -m "$1"); mkdir -p "$(dirname "$B")"; V=$(mktemp -d "$B.XXXXXX"); trap 'rm -rf "$V"' EXIT; uv venv -q --python "${UV_PYTHON:-3.12}" "$V"; uv pip install -q --python "$V/bin/python" maturin pytest; uv pip install -q --python "$V/bin/python" --only-binary :all: --constraint python/ci-interop-constraints.txt pandas numpy; cd python; VIRTUAL_ENV="$V" PATH="$V/bin:$PATH" maturin develop -q; "$V/bin/pytest" tests -q"#;
     needs(
         "python-wheel-tests",
         "uv",
@@ -1153,7 +1156,8 @@ pub fn on_path_in(bin: &str, dirs: &[PathBuf]) -> bool {
         .any(|d| d.join(bin).is_file() || (cfg!(windows) && d.join(format!("{bin}.exe")).is_file()))
 }
 
-fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+/// The paths a `git ... -z` command prints. NUL-separated, so git does not quote non-ASCII paths.
+fn git_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -1167,22 +1171,33 @@ fn git_lines(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
+        .split('\0')
+        .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .collect())
 }
 
-/// Committed changes against the merge base, plus uncommitted and untracked files.
-fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>, String> {
+/// Committed changes against the merge base, plus uncommitted and untracked files. A rename lists
+/// both its paths, so the crate a file left is in scope too.
+pub(crate) fn changed_paths(root: &Path, base: &str) -> Result<Vec<String>, String> {
     let mut all: BTreeSet<String> = BTreeSet::new();
-    all.extend(git_lines(
+    all.extend(git_paths(
         root,
-        &["diff", "--name-only", &format!("{base}...HEAD")],
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &format!("{base}...HEAD"),
+        ],
     )?);
-    all.extend(git_lines(root, &["diff", "--name-only", "HEAD"])?);
-    all.extend(git_lines(
+    all.extend(git_paths(
         root,
-        &["ls-files", "--others", "--exclude-standard"],
+        &["diff", "--name-only", "-z", "--no-renames", "HEAD"],
+    )?);
+    all.extend(git_paths(
+        root,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
     )?);
     Ok(all.into_iter().collect())
 }

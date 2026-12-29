@@ -169,7 +169,7 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     let members = || request.graph.members.iter().map(|member| &member.name);
     request.selection = selection
         .iter()
-        .map(|name| named_member(members(), name, case_sensitive).cloned())
+        .map(|name| named_member(members(), name, case_sensitive, graph_invalid).cloned())
         .collect::<Result<_, _>>()?;
     let prepared = Prepared {
         request,

@@ -70,13 +70,13 @@ pub use pb::{
     ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
     ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
     ListStreamsResponse, LoadHistogram, PausePipelineRequest, PausePipelineResponse, Pipeline,
-    PipelineMemberRun, PipelineRun, Query, ReadinessCheck, ReloadResourceGroupConfigRequest,
-    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumePipelineRequest,
-    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, Revocation,
-    RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse,
-    Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse, StopPipelineRequest,
-    StopPipelineResponse, Stream, ValidateResourceGroupConfigRequest,
+    PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
+    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
+    ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
+    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
+    RunPipelineResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    StopPipelineRequest, StopPipelineResponse, Stream, ValidateResourceGroupConfigRequest,
     ValidateResourceGroupConfigResponse,
 };
 
@@ -86,7 +86,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 6;
+pub const ADMIN_V1_REVISION: i64 = 9;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -425,6 +425,15 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: SetConfigDefaultsRequest,
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         unsupported("SetConfigDefaults")
+    }
+
+    /// Runs every member of a pipeline, to the end of the run. Its owner, or `Manage`.
+    fn refresh_pipeline(
+        &self,
+        _call: &Call,
+        _request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        unsupported("RefreshPipeline")
     }
 
     /// `RevokeCredentials` (HTTP-E24).
