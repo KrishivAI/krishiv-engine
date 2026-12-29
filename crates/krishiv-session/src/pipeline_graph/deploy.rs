@@ -142,6 +142,8 @@ impl PipelineStart {
             events(RunEvent {
                 member: None,
                 message: format!("Run FAILED: {error}"),
+                refresh_kind: None,
+                refresh_reasons: Vec::new(),
             });
         }
         Ok((plan, run))
@@ -182,11 +184,15 @@ impl PipelineStart {
                 events(RunEvent {
                     member: Some(member.name.clone()),
                     message: plan_message(member),
+                    refresh_kind: None,
+                    refresh_reasons: Vec::new(),
                 });
             }
             events(RunEvent {
                 member: None,
                 message: "Run is COMPLETED.".to_owned(),
+                refresh_kind: None,
+                refresh_reasons: Vec::new(),
             });
             return Ok(());
         };

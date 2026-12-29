@@ -20,7 +20,7 @@ use super::run_record::RunRecord as StoredRun;
 use super::storage::canonical_storage;
 use super::store::runs::{LifecycleRefused, StateChange};
 use super::store::{PipelineCatalog, PipelineState};
-use super::{DatasetName, PipelineKey, RunStatus, RunTrigger};
+use super::{DatasetName, PipelineKey, RefreshKind, RunStatus, RunTrigger};
 use crate::Session;
 
 /// A member is stale when its last refresh is more than this many versions old.
@@ -133,6 +133,11 @@ pub struct MemberRun {
     pub status: RunStatus,
     /// The id of the refresh, when one committed.
     pub refresh_id: Option<String>,
+    /// How the member was brought up to its definition.
+    pub refresh_kind: RefreshKind,
+    /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
+    /// `decision_full_refresh` or `definition_changed`.
+    pub refresh_reasons: Vec<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
     /// Whether the run was asked for other datasets only, and refreshed this one because it reads
@@ -164,6 +169,8 @@ impl From<&StoredRun> for RunRecord {
                     refresh_id: member.refresh_id.clone(),
                     error_class: member.error.as_ref().map(|e| e.class.clone()),
                     downstream: run.selections.adds(&member.member),
+                    refresh_kind: member.kind,
+                    refresh_reasons: member.reasons.clone(),
                 })
                 .collect(),
         }

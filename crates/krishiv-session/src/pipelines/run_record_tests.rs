@@ -34,6 +34,8 @@ pub(crate) fn finished() -> RunRecord {
                 status: RunStatus::Succeeded,
                 refresh_id: Some("h-7".to_owned()),
                 error: None,
+                kind: RefreshKind::Incremental,
+                reasons: Vec::new(),
             },
             MemberOutcome {
                 member: name("db.daily"),
@@ -43,6 +45,8 @@ pub(crate) fn finished() -> RunRecord {
                     class: "DIVIDE_BY_ZERO".to_owned(),
                     sqlstate: Some("22012".to_owned()),
                 }),
+                kind: RefreshKind::Full,
+                reasons: vec!["definition_changed".to_owned()],
             },
         ],
         instance: "i-1".to_owned(),
