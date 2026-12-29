@@ -455,5 +455,10 @@ pub fn decode<T: DeserializeOwned>(
     Ok((file.format_version(), parse(kind, file.body(kind)?)?))
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::WriterId;
+}
+
 #[cfg(test)]
 mod tests;
