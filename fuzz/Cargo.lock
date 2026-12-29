@@ -2018,6 +2018,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
+ "arrow-ipc",
  "arrow-row",
  "arrow-schema",
  "arrow-select",
