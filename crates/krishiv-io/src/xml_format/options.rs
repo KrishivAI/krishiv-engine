@@ -7,7 +7,10 @@ use std::sync::LazyLock;
 use krishiv_common::error::XmlRowTagMissing;
 
 use crate::error::{FormatError, FormatResult};
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema, OptionSpec,
+    on_bad_record_spec,
+};
 
 fn string(name: &'static str, doc: &'static str) -> OptionSpec {
     OptionSpec {
@@ -47,6 +50,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("rowTag", "The element that is one row (required to read and write).");
         string("rootTag", "The element that holds the rows of a written file (default ROWS).");
         string("mode", "PERMISSIVE (default), DROPMALFORMED or FAILFAST.");
+        on_bad_record_spec();
         string("inferSchema", "Infer column types (default true), else every column is a string.");
         string("samplingRatio", "Fraction of the records schema inference reads: only 1 (the default) is implemented.");
         conf("ignoreCorruptFiles", OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.files.ignoreCorruptFiles", "Inference: skip a file that cannot be decompressed, as the scan does.");
@@ -114,7 +118,7 @@ pub(crate) enum Mode {
 
 /// The names the format reads itself (or takes from the session): they never
 /// go to the XML reader and writer.
-const FORMAT_ONLY: [&str; 9] = [
+const FORMAT_ONLY: [&str; 10] = [
     "charset",
     "encoding",
     "compression",
@@ -124,6 +128,7 @@ const FORMAT_ONLY: [&str; 9] = [
     "binaryOutputStyle",
     "singleVariantColumn",
     "rootTag",
+    ON_BAD_RECORD,
 ];
 
 /// The parsed options a read or write uses.

@@ -19,7 +19,7 @@
 //! store is shared by sessions and outlives their pools. A fill guarded by the store's generation
 //! (taken before the query is analyzed) is dropped if an invalidation ran meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -397,18 +397,18 @@ impl ResultCache {
 
 /// What a plan reads and calls, for eligibility.
 #[derive(Default)]
-struct Found {
+pub(crate) struct Found {
     tables: Vec<Vec<String>>,
     files: bool,
     /// A call whose value is not a function of the data: a non-deterministic function, a clock or
     /// session function (the registry marks `current_timestamp` deterministic because Spark folds
     /// it per query), or a session-registered UDF (its identity is a name and a version the
     /// implementer chooses, not the code).
-    nondeterministic: bool,
-    session_udf: bool,
+    pub(crate) nondeterministic: bool,
+    pub(crate) session_udf: bool,
     /// The plan observes metrics (`Dataset.observe`): every action must run it, so its
     /// observation completes.
-    observed: bool,
+    pub(crate) observed: bool,
 }
 
 /// The functions that return a clock, the session or the environment: constant within a query,
@@ -438,18 +438,35 @@ const RUN_DEPENDENT: &[&str] = &[
     "input_file_block_length",
 ];
 
-fn survey(plan: &Arc<LogicalPlan>) -> Found {
+pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
     }
     let mut found = Found::default();
+    // A plan or an expression several parents share is looked at once: a plan that shares its
+    // inputs level by level has exponentially many paths.
+    let mut plans = HashSet::new();
+    let mut exprs = HashSet::new();
     let mut stack = vec![Step::Plan(plan)];
     while let Some(step) = stack.pop() {
         match step {
             Step::Plan(p) => {
+                if !plans.insert(Arc::as_ptr(p)) {
+                    continue;
+                }
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
+                }
+                // Python UDFs that are relations, not calls.
+                if matches!(
+                    &p.node,
+                    PlanNode::MapPartitions { .. }
+                        | PlanNode::GroupMap { .. }
+                        | PlanNode::CoGroupMap { .. }
+                        | PlanNode::PythonTableFunction { .. }
+                ) {
+                    found.session_udf = true;
                 }
                 // An unseeded sample draws its seed per physical plan.
                 if let PlanNode::Sample { seed: None, .. } = &p.node {
@@ -469,6 +486,9 @@ fn survey(plan: &Arc<LogicalPlan>) -> Found {
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
             }
             Step::Expr(e) => {
+                if !exprs.insert(Arc::as_ptr(e)) {
+                    continue;
+                }
                 match &e.node {
                     ExprNode::Subquery { plan, .. } => stack.push(Step::Plan(plan)),
                     ExprNode::Resolved(ResolvedExpr::Function(f)) => {
@@ -758,6 +778,63 @@ mod tests {
     }
 
     #[test]
+    fn a_survey_visits_a_shared_input_once() {
+        // 64 levels that read their input twice have 2^64 paths.
+        let mut plan = Arc::new(LogicalPlan::new(PlanNode::OneRowRelation));
+        for _ in 0..64 {
+            plan = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&plan), plan],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        let found = survey(&plan);
+        assert!(!found.files && !found.nondeterministic && found.tables.is_empty());
+    }
+
+    /// Stores an empty result under `key`.
+    #[cfg(feature = "delta")]
+    fn plant_empty(key: &ResultKey) {
+        // The store is shared with the tests that run beside this one: an invalidation of theirs between the two
+        // calls refuses the insert, so try again; the cap must not evict their entries.
+        let plant = || {
+            let generation = global().generation();
+            global().insert(
+                key.clone(),
+                Vec::new(),
+                0,
+                generation,
+                usize::MAX,
+                Duration::ZERO,
+                Arc::default(),
+            )
+        };
+        assert!((0..1_000).any(|_| plant()), "the entry was never stored");
+    }
+
+    /// A frame that refreshes a view reads its sources: it neither stores its rows nor is served stored ones.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn a_refreshing_frame_neither_fills_nor_reads_the_cache() {
+        let s = session_as("ana");
+        table(&s, "rc_uncached", "(1), (2), (3)");
+        let sql = "SELECT a FROM rc_uncached";
+        let key = key_of(&s, sql).unwrap();
+        let refreshing = || {
+            block_on(async {
+                let df = s.sql(sql).await.unwrap().refreshing();
+                df.collect().await.unwrap()
+            })
+        };
+        assert_eq!(rows(&refreshing()), 3);
+        assert!(!cached(&key), "a refreshing run stored its rows");
+        // A planted empty result shows who is served from the cache.
+        plant_empty(&key);
+        assert_eq!(rows(&run(&s, sql)), 0, "a plain run is served the entry");
+        assert_eq!(rows(&refreshing()), 3);
+    }
+
+    #[test]
     fn writes_refresh_and_clear_drop_the_entries_that_read_the_table() {
         let s = session_as("ana");
         table(&s, "rc_inv", "(1), (2)");
@@ -787,6 +864,49 @@ mod tests {
         let mut writer = parquet::arrow::ArrowWriter::try_new(file, schema, None).unwrap();
         writer.write(&batch).unwrap();
         writer.close().unwrap();
+    }
+
+    /// A refresh of a view over files that changed reads them, whatever the cache holds.
+    #[cfg(feature = "delta")]
+    #[test]
+    fn a_view_refresh_reads_its_changed_files_and_not_the_cache() {
+        // A Delta write uses Tokio's blocking pool.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let s = session_as("ana");
+        let run =
+            |sql: &str| rt.block_on(async { s.sql(sql).await.unwrap().collect().await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (files, view) = (dir.path().join("files"), dir.path().join("mv"));
+        std::fs::create_dir(&files).unwrap();
+        write_ids(&files.join("a.parquet"), 2);
+        run(&format!(
+            "CREATE TABLE rc_view_source (id INT) USING parquet LOCATION '{}'",
+            files.display()
+        ));
+        let query = "SELECT id FROM rc_view_source";
+        let (current_catalog, current_namespace) = s.state.catalog.position_parts();
+        let definition = crate::mv::store::MvDefinition {
+            query: query.to_owned(),
+            current_catalog,
+            current_namespace,
+            primary_key: Vec::new(),
+            every: None,
+            incremental: "auto".to_owned(),
+        };
+        rt.block_on(s.create_materialized_view(&["rc_view".to_owned()], definition, &view))
+            .unwrap();
+        let stored = format!("SELECT id FROM delta.`{}`", view.display());
+        assert_eq!(rows(&run(&stored)), 2);
+
+        write_ids(&files.join("b.parquet"), 3);
+        let key = key_of(&s, query).unwrap();
+        plant_empty(&key);
+        assert_eq!(rows(&run(query)), 0, "a plain run is served the entry");
+        run("REFRESH MATERIALIZED VIEW rc_view");
+        assert_eq!(rows(&run(&stored)), 5);
     }
 
     /// Audit finding F-22: a file replaced, added or removed by another program is seen by the

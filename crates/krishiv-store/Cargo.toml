@@ -61,6 +61,8 @@ cloud = [
     "dep:sha2",
     "tokio/net",
 ]
+# S3 requests signed by a remote service (ADR 0044).
+remote-signing = ["cloud"]
 
 [dev-dependencies]
 async-trait.workspace = true

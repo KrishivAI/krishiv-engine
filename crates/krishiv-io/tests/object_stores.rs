@@ -537,13 +537,10 @@ async fn azure_csv_reads_with_a_bearer_token() {
     // Azurite answers 403 (object_store's `PermissionDenied`), not a transport failure.
     assert_eq!(
         refused_error.error_class(),
-        ErrorClass::KrishivObjectStoreRequestFailed
+        ErrorClass::KrishivObjectStoreAccessDenied
     );
     let shown = refused_error.to_string();
-    assert!(
-        shown.contains("lacked the necessary privileges") && shown.contains("403 Forbidden"),
-        "{shown}"
-    );
+    assert!(shown.contains("denied access"), "{shown}");
     sched.context().delete(&store, &path).await.unwrap();
 }
 

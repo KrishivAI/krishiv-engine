@@ -545,6 +545,7 @@ impl Session {
             skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
+            bad_records,
             table,
         } = target;
         let mode = SaveMode::parse(&mode)?;
@@ -673,6 +674,9 @@ impl Session {
         let held_env = QueryEnv {
             history_hold: Some(Arc::clone(&hold)),
             used,
+            bad_records: bad_records
+                .as_ref()
+                .map(crate::dead_letters::DeadLetters::kept),
             ..env.clone()
         };
         // The admission permit before anything is replaced: `DirectoryWrite::begin` deletes what
@@ -827,6 +831,16 @@ impl Session {
                         drop(io.delete(&store, &f.path).await);
                     }
                     return Err(denied);
+                }
+                // Stored before the target's commit: a failure between the two leaves records in the
+                // dead-letter table that a retry stores again, never a record that is in neither.
+                if let Some(dead) = &bad_records
+                    && let Err(error) = self.store_dead_letters(dead).await
+                {
+                    for f in &files {
+                        drop(io.delete(&store, &f.path).await);
+                    }
+                    return Err(error);
                 }
                 if let Some(pending) = pending.as_mut() {
                     pending.disarm();
@@ -1259,5 +1273,22 @@ impl Session {
             .with_run(krishiv_exec::query_run(&self.state.runtime.executor))
             .with_work(work);
         Ok(Admitted::new(Arc::clone(&self.state), log_id, permit))
+    }
+
+    /// The engine's metrics snapshot: the folded series of ended queries
+    /// plus the gauges read now. Query series appear only when
+    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
+    /// that reached execution are counted: statements that fail in parsing,
+    /// analysis or an access check are not.
+    ///
+    /// ```
+    /// let session = krishiv_session::Session::new()?;
+    /// let snapshot = session.metrics();
+    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn metrics(&self) -> MetricsSnapshot {
+        self.state.runtime.metrics.snapshot()
     }
 }

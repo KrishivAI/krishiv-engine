@@ -46,6 +46,8 @@ unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Apache Hudi tables. Builds in this repository only (our fork of hudi-core is not on crates.io).
 hudi = ["krishiv-session/hudi"]
+# `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
+jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

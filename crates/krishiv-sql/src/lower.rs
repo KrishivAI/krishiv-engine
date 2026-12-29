@@ -52,7 +52,7 @@ mod pipe;
 mod unit_call;
 mod variant;
 
-pub use identified::lower_identified;
+pub use identified::{lower_definition, lower_identified};
 type R<T> = Result<T, ParseError>;
 
 /// The most grouping sets one `GROUP BY` expands to.
@@ -239,6 +239,8 @@ struct Lowerer {
     /// The names the session substituted for `IDENTIFIER(..)` clauses: a column at one of these
     /// spans is [`ColumnRef::by_identifier`].
     identifier_spans: Vec<Span>,
+    /// `STREAM t` lowers as a read of `t` ([`lower_definition`]).
+    streams: bool,
 }
 
 /// A `WINDOW` clause: each name's specification, references to other

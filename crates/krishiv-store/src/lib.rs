@@ -86,3 +86,5 @@ pub use stores::{
     S3_SESSION_TOKEN, StorePlace, StoreRegistry, is_server_scoped_option, is_store_option,
     parse_object_url,
 };
+#[cfg(feature = "remote-signing")]
+pub use stores::{RemoteSigner, SignRequest, SignedRequest};
