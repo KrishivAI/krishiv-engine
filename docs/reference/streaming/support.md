@@ -125,6 +125,9 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 - File source `maxCachedFiles` and `discardCachedInputRatio`: the values are checked as Spark 4 checks them
   (also under Spark 3.5, which does not know the options). They change nothing: Krishiv lists the input for every
   batch and keeps no cache of unread files.
+- The `rate`, `rate-micro-batch` and `socket` sources are each read by one task. `numPartitions` divides the rows of the
+  rate sources into units as in Spark, but these are read one after the other: a larger number does not make the source
+  faster, and a `foreach` writer gets every row in partition 0. Spark reads each partition in a task of its own.
 - The `noop` sink runs.
 - `TwsTester` (`pyspark.sql.streaming.tws_tester`) is not provided: Krishiv does not run `transformWithState`.
 

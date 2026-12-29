@@ -102,7 +102,7 @@ struct Inner {
 
 thread_local! {
     /// The runs this thread is working for: a query's own thread, or an executor thread inside
-    /// one of its `foreach_batch` calls. Waiting for such a query here would never end.
+    /// one of its `foreach` or `foreach_batch` calls. Waiting for such a query here would never end.
     static WORKING_FOR: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -443,7 +443,7 @@ impl StreamingQuery {
 
     /// Stops the query and waits until it has ended, for at most
     /// `spark.sql.streaming.stopTimeout` (zero: no limit). A query that ended already is no error,
-    /// whatever ended it. Called from the query's own `foreach_batch`, it only asks for the stop:
+    /// whatever ended it. Called from the query's own `foreach` or `foreach_batch`, it only asks for the stop:
     /// the query ends once that call returns.
     ///
     /// # Errors
@@ -457,7 +457,7 @@ impl StreamingQuery {
     ///
     /// # Errors
     /// `STREAM_FAILED` when an error ended it; `KRISHIV_STREAM_WAIT_ON_OWN_THREAD` from the
-    /// query's own `foreach_batch`.
+    /// query's own `foreach` or `foreach_batch`.
     pub async fn await_termination(&self) -> Result<(), KrishivError> {
         self.0.refuse_own_thread()?;
         self.0.wait_ended().await;
@@ -485,7 +485,7 @@ impl StreamingQuery {
     ///
     /// # Errors
     /// `STREAM_FAILED` when an error ends the query; `KRISHIV_STREAM_WAIT_ON_OWN_THREAD` from the
-    /// query's own `foreach_batch`.
+    /// query's own `foreach` or `foreach_batch`.
     pub async fn process_all_available(&self) -> Result<(), KrishivError> {
         self.0.refuse_own_thread()?;
         let seen = self.0.ticks.load(Ordering::Acquire);
