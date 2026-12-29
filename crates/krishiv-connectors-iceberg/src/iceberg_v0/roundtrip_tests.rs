@@ -27,7 +27,9 @@ use std::sync::Arc;
 use iceberg::spec::{
     DataContentType, DataFileFormat, Manifest, ManifestContentType, ManifestStatus, TableMetadata,
 };
-use krishiv_exec::planner::{RowLevelOperation, TableProvider as _, WriteMode, WriteRequest};
+use krishiv_exec::planner::{
+    RewriteOrder, RowLevelOperation, TableProvider as _, WriteMode, WriteRequest,
+};
 use krishiv_exec::testing::Batches;
 use krishiv_exec::{Sink, Source};
 use krishiv_types::batch::Batch;
@@ -36,7 +38,9 @@ use serde_json::{Value, json};
 use super::append_tests::MAX;
 use super::cow_tests::Dml;
 use super::maintenance::rewrite_manifests::{RewriteManifestsArgs, rewrite_manifests};
+use super::mor_sink_tests::{matched, merge_row};
 use super::provider_tests::{Env, env_in, provider_session};
+use super::rewrite_group_tests::{options, run_group};
 use super::rewrite_manifests_tests::clock;
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, input_schema, local_path, provider, range, request, rows, run};
@@ -291,8 +295,69 @@ fn append_variants(env: &Env, spark: &Value, record: &mut serde_json::Map<String
     }
 }
 
-/// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, copy-on-write, partitioned by `x`.
-const RACE_TABLES: [&str; 2] = ["race_k", "race_s"];
+/// The concurrent-writer tables (PR-53b, added 2026-11-20): v2, partitioned by `x`. `race_k` and
+/// `race_s` are copy-on-write; `race_ms` and `race_mn` are merge-on-read, for `MERGE` under
+/// `serializable` and `snapshot` isolation.
+const RACE_TABLES: [&str; 4] = ["race_k", "race_s", "race_ms", "race_mn"];
+
+/// A rewrite of every data file, one landed commit per partition.
+const COMPACTION: &str = "compaction";
+
+/// The rows of a merge-on-read `MERGE` that updates `update` and inserts `insert` (with the other
+/// columns of that row of the table: its `x` and `name`).
+fn merge_rows(update: i64, insert: (i64, i64)) -> String {
+    let (from, id) = insert;
+    let updated = matched("id, x, 'm' AS name", "true");
+    let inserted = merge_row(
+        &format!("CAST({id} AS BIGINT) AS id, x, name"),
+        "CAST(NULL AS BINARY)",
+        "CAST(NULL AS BIGINT)",
+        "true",
+    );
+    format!("{updated} WHERE id = {update} UNION ALL {inserted} WHERE id = {from}")
+}
+
+/// `MERGE` against each other writer, both pinned at one snapshot, the other one landing first:
+/// an append of the key the `MERGE` inserts, a `DELETE` of another row of the file the `MERGE`
+/// updates, a compaction. Then a `MERGE` nothing races.
+fn merge_races(env: &Env, catalog: &Arc<Catalog>, name: &str) -> Vec<Value> {
+    let mut events = Vec::new();
+    let open = |op| Dml::open(env, catalog, op);
+
+    let merge = open(RowLevelOperation::Merge);
+    let (sink, input) = append_at(env, &catalog.location(), catalog, (203, 205));
+    let r = run(env, sink, input, None).0;
+    events.push(race_event(env, catalog, name, "append", r));
+    let r = merge.merge_on_read(&merge_rows(3, (0, 204)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let merge = open(RowLevelOperation::Merge);
+    let r = open(RowLevelOperation::Delete).mor_delete("id = 6");
+    events.push(race_event(env, catalog, name, "delete", r));
+    let r = merge.merge_on_read(&merge_rows(9, (0, 210)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let merge = open(RowLevelOperation::Merge);
+    let compaction = open(RowLevelOperation::Delete);
+    let groups = compaction
+        .table
+        .plan_rewrite(
+            &options(&[("rewrite-all", "true")]),
+            &RewriteOrder::default(),
+            None,
+        )
+        .unwrap();
+    for group in &groups {
+        run_group(&compaction, group);
+        events.push(race_event(env, catalog, name, COMPACTION, Ok(())));
+    }
+    let r = merge.merge_on_read(&merge_rows(9, (0, 213)));
+    events.push(race_event(env, catalog, name, "merge", r));
+
+    let r = open(RowLevelOperation::Merge).merge_on_read(&merge_rows(9, (0, 216)));
+    events.push(race_event(env, catalog, name, "merge", r));
+    events
+}
 
 /// An append of `ids` through a provider pinned at the metadata file `location`.
 fn append_at(
@@ -335,7 +400,7 @@ fn race_event(
 /// whose current metadata is Spark's: a `DELETE` of `x = 1` (lands), of `x = 0` (conflicts), an
 /// append (lands). The `DELETE`s come before the append: Krishiv's conflict filter is every row
 /// (the session passes no read filter yet), so a `DELETE` after a concurrent append conflicts
-/// under `serializable`, where Spark's filter would not.
+/// under `serializable`, where Spark's filter would not. `race_ms` and `race_mn`: [`merge_races`].
 fn race_tables(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Value>) {
     for name in RACE_TABLES {
         let created = &spark[name]["spark"];
@@ -359,6 +424,8 @@ fn race_tables(env: &Env, spark: &Value, record: &mut serde_json::Map<String, Va
             events.push(race_event(env, &catalog, name, "delete", c.delete("x = 1")));
             let r = d.delete("x = 2 AND id < 100");
             events.push(race_event(env, &catalog, name, "delete", r));
+        } else if name != "race_s" {
+            events = merge_races(env, &catalog, name);
         } else {
             let base = spark[name]["base"]["metadata"].as_str().unwrap().to_owned();
             let a = Dml::open_at(env, &base, &catalog, RowLevelOperation::Delete);
@@ -406,10 +473,26 @@ fn check_races(env: &Env, created: &Value, krishiv: &Value, spark: &Value) {
                 }
             })
             .collect();
-        let expected: &[&str] = if name == "race_k" {
-            &["lands", "lands", "lands", "conflicts", "lands", "lands"]
-        } else {
-            &["lands", "conflicts", "lands"]
+        let expected: &[&str] = match name {
+            "race_k" => &["lands", "lands", "lands", "conflicts", "lands", "lands"],
+            "race_s" => &["lands", "conflicts", "lands"],
+            // The append, the `DELETE` and the compaction of three partitions land. The `MERGE`
+            // that raced the append lands under `snapshot` only; the last one races nothing.
+            _ => &[
+                "lands",
+                if name == "race_mn" {
+                    "lands"
+                } else {
+                    "conflicts"
+                },
+                "lands",
+                "conflicts",
+                "lands",
+                "lands",
+                "lands",
+                "conflicts",
+                "lands",
+            ],
         };
         assert_eq!(outcomes, expected, "{name}: outcomes {events:#?}");
         let mut rows = spark_rows(&created[name]["spark"]["rows"]);
@@ -423,10 +506,11 @@ fn check_races(env: &Env, created: &Value, krishiv: &Value, spark: &Value) {
                     "{name}: Spark at Krishiv's {} snapshot {id}",
                     e["what"]
                 );
-                assert_ne!(
-                    sorted(now.clone()),
-                    sorted(rows.clone()),
-                    "{name}: {id} changed rows"
+                assert_eq!(
+                    sorted(now.clone()) == sorted(rows.clone()),
+                    e["what"] == COMPACTION,
+                    "{name}: {} {id} changes rows unless it is a compaction",
+                    e["what"]
                 );
             } else {
                 assert_eq!(

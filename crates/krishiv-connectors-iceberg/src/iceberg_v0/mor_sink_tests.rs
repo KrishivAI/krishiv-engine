@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::{Int64Array, RecordBatch};
 use krishiv_common::error::ErrorClass;
-use krishiv_exec::planner::RowLevelOperation;
+use krishiv_exec::planner::{ROW_WRITE_COLUMN, RowLevelOperation};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_memory::MemoryConfig;
 
@@ -20,6 +20,7 @@ use super::sink_tests::{
 const MOR: &[(&str, &str)] = &[
     ("write.delete.mode", "merge-on-read"),
     ("write.update.mode", "merge-on-read"),
+    ("write.merge.mode", "merge-on-read"),
 ];
 
 #[test]
@@ -95,6 +96,7 @@ fn an_unknown_row_level_mode_fails_the_statement() {
     for (op, key) in [
         (RowLevelOperation::Delete, "write.delete.mode"),
         (RowLevelOperation::Update, "write.update.mode"),
+        (RowLevelOperation::Merge, "write.merge.mode"),
     ] {
         let env = env();
         let t = create(&env, 2, false, &[(key, "mor")]);
@@ -320,4 +322,268 @@ fn a_merge_on_read_update_to_null_in_a_required_column_fails() {
     assert_eq!(settled(&pool), 0);
     assert_eq!(catalog.metadata().current_snapshot_id(), snapshot);
     assert_eq!(table_files(&env), before);
+}
+
+/// The columns a `MERGE`'s row starts with, then `file`, `position` and `write` as its row id
+/// and write column.
+pub(super) fn merge_row(columns: &str, file: &str, position: &str, write: &str) -> String {
+    format!(
+        "SELECT {columns}, {file} AS {ROW_FILE_COLUMN}, {position} AS {ROW_POSITION_COLUMN}, \
+         {write} AS {ROW_WRITE_COLUMN} FROM t"
+    )
+}
+
+/// A `MERGE`'s row over a row of the table: an update when `write` holds, a delete otherwise.
+pub(super) fn matched(columns: &str, write: &str) -> String {
+    merge_row(columns, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, write)
+}
+
+/// The rows of a `MERGE` whose insert has the `id`s of the table plus 100.
+const INSERTED: &str = "id + 100 AS id, x, name";
+
+/// Waits for the background deletes of a failed statement, then checks that the table is as
+/// it was.
+fn unchanged(env: &Env, catalog: &Catalog, snapshot: Option<i64>, files: &[String]) {
+    for _ in 0..500 {
+        if table_files(env) == files {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(catalog.metadata().current_snapshot_id(), snapshot);
+    assert_eq!(table_files(env), files);
+}
+
+/// One `MERGE` that updates row 1, deletes row 2 and inserts row 103: the old rows are deleted
+/// by position, only the written rows are added, and the committed files stay.
+#[test]
+fn a_merge_on_read_merge_updates_deletes_and_inserts() {
+    let env = env();
+    let t = create(&env, 2, false, MOR);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 10));
+    let before = live(&env, &catalog.metadata()).0;
+    let update = matched("id, x, 'u' AS name", "true");
+    let delete = matched("id, x, name", "false");
+    let insert = merge_row(
+        INSERTED,
+        "CAST(NULL AS BINARY)",
+        "CAST(NULL AS BIGINT)",
+        "true",
+    );
+    Dml::open(&env, &catalog, RowLevelOperation::Merge)
+        .merge_on_read(&format!(
+            "{update} WHERE id = 1 UNION ALL {delete} WHERE id = 2 UNION ALL {insert} WHERE id = 3"
+        ))
+        .unwrap();
+    let mut want = expected(0..10);
+    want.retain(|r| !r.starts_with("1|") && !r.starts_with("2|"));
+    want.extend(["1|1|u".to_owned(), "103|0|n3".to_owned()]);
+    want.sort();
+    let mut got = read_back(&env, &catalog);
+    got.sort();
+    assert_eq!(got, want);
+    let m = catalog.metadata();
+    let (data, _) = live(&env, &m);
+    assert!(
+        before.iter().all(|f| data.contains(f)),
+        "a file was rewritten"
+    );
+    let (_, s) = summary(&m);
+    assert_eq!(get(&s, "added-position-deletes"), Some("2"), "{s:?}");
+    assert_eq!(get(&s, "added-records"), Some("2"), "{s:?}");
+}
+
+/// Matched and inserted rows in one batch: a null row id is read per row, not per batch.
+#[test]
+fn a_merge_batch_may_mix_rows_with_and_without_a_row_id() {
+    let env = env();
+    let t = create(&env, 2, false, MOR);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 4));
+    let select = merge_row(
+        "CASE WHEN id < 2 THEN id ELSE id + 100 END AS id, x, name",
+        &format!("CASE WHEN id < 2 THEN {ROW_FILE_COLUMN} END"),
+        &format!("CASE WHEN id < 2 THEN {ROW_POSITION_COLUMN} END"),
+        "id <> 0",
+    );
+    Dml::open(&env, &catalog, RowLevelOperation::Merge)
+        .merge_on_read(&select)
+        .unwrap();
+    // Row 0 is deleted, row 1 rewritten as it was, rows 2 and 3 inserted again under new ids.
+    let mut want = expected(1..4);
+    want.extend(["102|2|n2".to_owned(), "103|0|n3".to_owned()]);
+    want.sort();
+    let mut got = read_back(&env, &catalog);
+    got.sort();
+    assert_eq!(got, want);
+}
+
+/// A `MERGE` that only deletes adds a delete file and no data file.
+#[test]
+fn a_merge_that_only_deletes_writes_no_data_file() {
+    let env = env();
+    let t = create(&env, 2, false, MOR);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 10));
+    let before = live(&env, &catalog.metadata()).0;
+    let delete = matched("id, x, name", "false");
+    Dml::open(&env, &catalog, RowLevelOperation::Merge)
+        .merge_on_read(&format!("{delete} WHERE id < 3"))
+        .unwrap();
+    assert_eq!(read_back(&env, &catalog), expected(3..10));
+    let (data, deletes) = live(&env, &catalog.metadata());
+    assert_eq!(data, before);
+    assert_eq!(deletes.len(), 1);
+}
+
+/// A row that is neither an update, a delete nor an insert is a planner fault: the statement
+/// fails and nothing is committed or left.
+#[test]
+fn a_merge_row_with_half_a_row_id_or_nothing_to_do_fails() {
+    let no_file = "CAST(NULL AS BINARY)";
+    let no_position = "CAST(NULL AS BIGINT)";
+    for (file, position, write) in [
+        (no_file, ROW_POSITION_COLUMN, "true"),
+        (ROW_FILE_COLUMN, no_position, "true"),
+        (no_file, ROW_POSITION_COLUMN, "false"),
+        (ROW_FILE_COLUMN, no_position, "false"),
+        (no_file, no_position, "false"),
+        (no_file, no_position, "CAST(NULL AS BOOLEAN)"),
+    ] {
+        let env = env();
+        let t = create(&env, 2, false, MOR);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 5));
+        let before = table_files(&env);
+        let snapshot = catalog.metadata().current_snapshot_id();
+        let e = Dml::open(&env, &catalog, RowLevelOperation::Merge)
+            .merge_on_read(&merge_row("id, x, name", file, position, write))
+            .unwrap_err();
+        let case = format!("{file}, {position}, {write}: {e}");
+        assert_eq!(e.error_class(), ErrorClass::InternalError, "{case}");
+        unchanged(&env, &catalog, snapshot, &before);
+    }
+}
+
+/// The request's mark and the rows must agree: rows with a write column are never taken for a
+/// copy-on-write rewrite, nor rows without one for a `MERGE`'s.
+#[test]
+fn a_merge_whose_mark_does_not_match_its_rows_is_refused() {
+    let env = env();
+    let t = create(&env, 2, false, MOR);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 5));
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+    let (sink, marked, _) = dml.mor_parts(&matched("id, x, name", "true"));
+    assert!(sink.is_ok());
+    let e = dml.mor_rewriter(&marked, false).err().unwrap();
+    assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+    let n = marked.fields().len();
+    let plain = Arc::new(marked.project(&(0..n - 1).collect::<Vec<_>>()).unwrap());
+    let e = dml.mor_rewriter(&plain, true).err().unwrap();
+    assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+    // The same rows in another statement.
+    let update = Dml::open(&env, &catalog, RowLevelOperation::Update);
+    let e = update.mor_rewriter(&marked, true).err().unwrap();
+    assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+}
+
+/// A required column is checked on the written rows only: a deleted row's columns hold nothing.
+#[test]
+fn a_merge_checks_required_columns_on_written_rows_only() {
+    for (write, fails) in [("false", false), ("true", true)] {
+        let env = env();
+        let t = create_with(&env, required_id_schema(), false, MOR);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 5));
+        let before = table_files(&env);
+        let snapshot = catalog.metadata().current_snapshot_id();
+        let rows = matched("CAST(NULL AS BIGINT) AS id, x, name", write);
+        let out = Dml::open(&env, &catalog, RowLevelOperation::Merge)
+            .merge_on_read(&format!("{rows} WHERE id = 2"));
+        if fails {
+            let e = out.unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::NotNullAssertViolation, "{e}");
+            unchanged(&env, &catalog, snapshot, &before);
+        } else {
+            out.unwrap();
+            assert_eq!(read_back(&env, &catalog).len(), 4);
+        }
+    }
+}
+
+/// The positions of a `MERGE` are charged to the query's pool as a `DELETE`'s are.
+#[test]
+fn the_positions_of_a_merge_are_charged_to_the_pool() {
+    let env = env();
+    let t = create(&env, 2, false, MOR);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 200));
+    let before = table_files(&env);
+    let snapshot = catalog.metadata().current_snapshot_id();
+    let dml = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+    let (sink, schema, batches) = dml.mor_parts(&matched("id, x, name", "false"));
+    let config = MemoryConfig {
+        limit: Some(64),
+        quantum: 8,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    };
+    let rows = input(schema, batches, false);
+    let (out, pool, _runner) = run_in(&env, sink.unwrap(), rows, None, &config);
+    let e = out.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    assert_eq!(settled(&pool), 0);
+    unchanged(&env, &catalog, snapshot, &before);
+}
+
+/// A `MERGE` with a failing driver, or cancelled before its finalize, leaves neither its data
+/// files nor its delete files.
+#[test]
+fn a_failed_or_cancelled_merge_leaves_nothing() {
+    for cancelled in [false, true] {
+        let env = env();
+        let t = create(&env, 2, false, MOR);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 10));
+        let before = table_files(&env);
+        let snapshot = catalog.metadata().current_snapshot_id();
+        let dml = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+        let (sink, schema, mut batches) = dml.mor_parts(&matched("id, x, 'u' AS name", "true"));
+        if !cancelled {
+            // A second driver whose rows have a file and no position.
+            let good = batches.first().unwrap();
+            let mut columns = good.columns().to_vec();
+            let at = columns.len() - 2;
+            columns[at] = Arc::new(Int64Array::from(vec![None; good.num_rows()]));
+            batches.push(RecordBatch::try_new(good.schema(), columns).unwrap());
+        }
+        let stop: Option<Box<dyn Fn() -> bool + Send>> = cancelled.then(|| Box::new(|| true) as _);
+        let rows = input(schema, batches, cancelled);
+        let (out, pool, _runner) = run(&env, sink.unwrap(), rows, stop);
+        assert!(out.is_err(), "cancelled: {cancelled}");
+        assert_eq!(settled(&pool), 0);
+        unchanged(&env, &catalog, snapshot, &before);
+    }
+}
+
+/// A v3 merge-on-read `MERGE` is refused before it runs, whether or not it has a row: its
+/// updated rows would lose their row ids.
+#[test]
+fn a_v3_merge_on_read_merge_is_refused_up_front() {
+    for cond in ["id = 4", "false"] {
+        let env = env();
+        let t = create(&env, 3, false, MOR);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 9));
+        let snapshot = catalog.metadata().current_snapshot_id();
+        let rows = matched("id, x, name", "true");
+        let e = Dml::open(&env, &catalog, RowLevelOperation::Merge)
+            .merge_on_read(&format!("{rows} WHERE {cond}"))
+            .unwrap_err();
+        let class = e.error_class();
+        assert_eq!(class, ErrorClass::KrishivUnsupportedFeature, "{cond}: {e}");
+        assert_eq!(catalog.metadata().current_snapshot_id(), snapshot, "{cond}");
+    }
 }

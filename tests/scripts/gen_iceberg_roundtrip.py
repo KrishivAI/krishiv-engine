@@ -15,11 +15,13 @@ Spark starts each table and has the last word; Krishiv works in between:
    and an append (``SPARK-READBACK.json``).
 4. Krishiv (``roundtrip_tests::krishiv_reads_spark_on_top``) reads Spark's last metadata and compares.
 
-``race_k`` and ``race_s`` are the concurrent-writer cases (copy-on-write, v2, partitioned by ``x``): on ``race_k``
+The ``race_*`` tables (v2, partitioned by ``x``) are the concurrent-writer cases. The copy-on-write ones: on ``race_k``
 two Krishiv writers from one base (appends both land; ``DELETE`` of the same partition: one lands, the other gets
 ``KRISHIV_ICEBERG_COMMIT_CONFLICT``; ``DELETE`` of different partitions: both land); on ``race_s`` Krishiv commits
 from the metadata before Spark's ``DELETE`` of ``x = 0`` (a ``DELETE`` of ``x = 1`` and an append land, a ``DELETE``
-of ``x = 0`` conflicts). Step 3 reads them as the others.
+of ``x = 0`` conflicts). ``race_ms`` and ``race_mn`` are merge-on-read, ``write.merge.isolation-level``
+``serializable`` and ``snapshot``: Krishiv's ``MERGE`` against an append, a ``DELETE`` of the same file and a
+compaction. Step 3 reads them all as the others.
 
 No expected value is written by hand: every comparison is between the two engines' records. Run through
 ``tests/scripts/iceberg_roundtrip.sh`` (it mounts ``<out>`` at the same path, since Iceberg metadata holds absolute
@@ -35,11 +37,25 @@ import sys
 from pyspark.sql import SparkSession
 
 # name -> (format version, evolved)
-TABLES = {"mor2": (2, False), "mor3": (3, False), "evolved": (2, True), "race_k": (2, False), "race_s": (2, False)}
-# Concurrent writers (``roundtrip_tests::race_tables``), copy-on-write: two Krishiv commits from one base on
+TABLES = {
+    "mor2": (2, False),
+    "mor3": (3, False),
+    "evolved": (2, True),
+    "race_k": (2, False),
+    "race_s": (2, False),
+    "race_ms": (2, False),
+    "race_mn": (2, False),
+}
+# Concurrent writers (``roundtrip_tests::race_tables``). Copy-on-write: two Krishiv commits from one base on
 # ``race_k``; on ``race_s`` Krishiv commits from the metadata before Spark's ``DELETE`` of partition ``x = 0``.
-RACES = ("race_k", "race_s")
+# Merge-on-read: ``MERGE`` under each isolation level. Each race table's properties:
 MOR = "'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read', 'write.merge.mode'='merge-on-read'"
+RACES = {
+    "race_k": "",
+    "race_s": "",
+    "race_ms": f", {MOR}, 'write.merge.isolation-level'='serializable'",
+    "race_mn": f", {MOR}, 'write.merge.isolation-level'='snapshot'",
+}
 
 
 def typed(value):
@@ -117,7 +133,7 @@ def create(spark, wh):
         elif name in RACES:
             spark.sql(
                 f"CREATE TABLE {t} (id BIGINT, x INT, name STRING) USING iceberg PARTITIONED BY (x) "
-                f"TBLPROPERTIES ('format-version'='{version}')"
+                f"TBLPROPERTIES ('format-version'='{version}'{RACES[name]})"
             )
             spark.sql(f"INSERT INTO {t} VALUES {values(range(0, 12))}")
         else:

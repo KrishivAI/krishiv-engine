@@ -34,7 +34,7 @@ use super::sink_tests::{Catalog, PerDriver, expected, range, read_back, rows, ru
 /// The golden case whose answer Krishiv does not copy: Iceberg brings a deleted row back.
 const DIVERGES: &str = "true_equality_delete_then_append";
 
-fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(super) fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -42,7 +42,7 @@ fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 /// One group's commit: its files' rows, unchanged, into the group sink.
-fn run_group(dml: &Dml<'_>, group: &RewriteGroup) {
+pub(super) fn run_group(dml: &Dml<'_>, group: &RewriteGroup) {
     run_group_with(dml, group, None).unwrap();
 }
 

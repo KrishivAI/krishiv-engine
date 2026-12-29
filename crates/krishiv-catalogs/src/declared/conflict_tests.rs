@@ -15,13 +15,15 @@ use serde_json::{Value, json};
 use super::write_tests::{Lake, catalog, fork};
 use crate::iceberg_rest::test_server::Server;
 
-/// The write modes of `DELETE` and `UPDATE`.
+/// The write modes of `DELETE`, `UPDATE` and `MERGE`.
 const MODES: [&str; 2] = ["copy-on-write", "merge-on-read"];
 
 /// Statements that match part of a file of partition `p = 1` and nothing elsewhere.
-const STATEMENTS: [&str; 2] = [
+const STATEMENTS: [&str; 3] = [
     "DELETE FROM lake.db.t WHERE p = 1 AND id = 1",
     "UPDATE lake.db.t SET q = 7 WHERE p = 1 AND id = 1",
+    "MERGE INTO lake.db.t t USING (SELECT 1 AS id) s ON t.p = 1 AND t.id = s.id \
+     WHEN MATCHED THEN UPDATE SET q = 7 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 1, 7)",
 ];
 
 /// A row the statements' condition matches, and one in another partition.
@@ -32,8 +34,8 @@ fn int(id: i32, name: &str) -> Value {
     json!({"id": id, "name": name, "required": false, "type": "int"})
 }
 
-/// A v2 table `(id int, p int, q int)` partitioned by `p`, without a snapshot, its `DELETE` and
-/// `UPDATE` in `mode` at `isolation`. The partition field has a name of its own: the fake catalog
+/// A v2 table `(id int, p int, q int)` partitioned by `p`, without a snapshot, its `DELETE`,
+/// `UPDATE` and `MERGE` in `mode` at `isolation`. The partition field has a name of its own: the fake catalog
 /// (iceberg-rust's metadata builder) refuses one named as another column, which `swap_names` makes.
 fn metadata(location: &str, mode: &str, isolation: &str) -> Value {
     json!({
@@ -59,8 +61,10 @@ fn metadata(location: &str, mode: &str, isolation: &str) -> Value {
         "properties": {
             "write.delete.mode": mode,
             "write.update.mode": mode,
+            "write.merge.mode": mode,
             "write.delete.isolation-level": isolation,
-            "write.update.isolation-level": isolation
+            "write.update.isolation-level": isolation,
+            "write.merge.isolation-level": isolation
         },
         "snapshots": []
     })
@@ -302,5 +306,27 @@ fn a_subquery_over_the_target_checks_every_row() {
             OUTSIDE,
         );
         assert_conflict(result, mode);
+    }
+}
+
+/// `NOT MATCHED BY SOURCE` acts on rows the `ON` condition does not match, and a source that reads
+/// the target depends on all of it: neither has a condition that bounds what a new row can change.
+#[test]
+fn a_merge_that_depends_on_every_row_conflicts_with_any_append() {
+    let statements = [
+        "MERGE INTO lake.db.t t USING (SELECT 1 AS id) s ON t.p = 1 AND t.id = s.id \
+         WHEN NOT MATCHED BY SOURCE AND t.id = 2 THEN DELETE",
+        "MERGE INTO lake.db.t t USING (SELECT id FROM lake.db.t WHERE id = 1) s \
+         ON t.p = 1 AND t.id = s.id WHEN MATCHED THEN UPDATE SET q = 7",
+    ];
+    for mode in MODES {
+        for statement in statements {
+            let context = format!("{mode} {statement}");
+            let race = Race::new(mode, "serializable");
+            assert_conflict(race.against(statement, |_| (), OUTSIDE), &context);
+            let race = Race::new(mode, "snapshot");
+            race.against(statement, |_| (), OUTSIDE)
+                .unwrap_or_else(|e| panic!("{context}: {e}"));
+        }
     }
 }
