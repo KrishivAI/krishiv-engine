@@ -203,14 +203,17 @@ pub fn format_labels(response_format: &str) -> Option<Vec<String>> {
 
 /// The label of `labels` an answer gives, in the spelling of the call.
 ///
-/// Spaces, a pair of quotes, a final period and letter case do not matter; `None` when the answer is no label.
+/// Spaces, a pair of quotes, a final period and letter case do not matter; an answer that is a JSON string is read
+/// with its escapes. `None` when the answer is no label.
 #[must_use]
 pub fn read_label<'a>(answer: &str, labels: &'a [String]) -> Option<&'a str> {
     let exact = |text: &str| labels.iter().find(|label| label.trim() == text);
     let answer = answer.trim();
-    let bare = answer
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
+    // A model held to the schema answers with a JSON string. Quotes around other text are only dropped.
+    let decoded = serde_json::from_str::<String>(answer).ok();
+    let bare = decoded
+        .as_deref()
+        .or_else(|| answer.strip_prefix('"')?.strip_suffix('"'))
         .unwrap_or(answer)
         .trim();
     if let Some(label) = exact(answer).or_else(|| exact(bare)) {
@@ -298,6 +301,17 @@ mod tests {
         assert_eq!(read_label("\"", &labels), None);
         // `x` and `X` differ only in case, and neither is spelled `x.`.
         assert_eq!(read_label("x.", &labels), None);
+    }
+
+    #[test]
+    fn a_label_in_a_json_string_is_read_with_its_escapes() {
+        let labels = words(&["not \"spam\"", "a\\b", "Zürich"]);
+        assert_eq!(
+            read_label(r#""not \"spam\"""#, &labels),
+            Some("not \"spam\"")
+        );
+        assert_eq!(read_label(r#""a\\b""#, &labels), Some("a\\b"));
+        assert_eq!(read_label(r#""z\u00fcrich""#, &labels), Some("Zürich"));
     }
 
     #[test]

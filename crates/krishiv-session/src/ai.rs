@@ -94,7 +94,11 @@ impl SessionAi {
         let mut settings: Vec<(String, String)> = config
             .explicit_unregistered()
             .into_iter()
-            .filter(|(key, _)| key.starts_with(PROVIDER_PREFIX))
+            .filter(|(key, _)| {
+                // The declarations are read without regard to case, so this is too.
+                key.get(..PROVIDER_PREFIX.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(PROVIDER_PREFIX))
+            })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
         settings.sort_unstable();

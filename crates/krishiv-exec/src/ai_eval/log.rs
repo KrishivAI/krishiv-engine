@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::runtime::{Answer, CallKey, CallLog};
 
-/// How much a log keeps by default, counted in bytes of input and answer.
+/// How much a log keeps by default, counted in bytes of identity, input and answer.
 const LOG_MAX_BYTES: usize = 64 << 20;
 
 /// A panic while the lock was held leaves whole entries behind, so the content is still good.
@@ -36,7 +36,8 @@ impl Default for MemoryCallLog {
 }
 
 impl MemoryCallLog {
-    /// An empty log that keeps up to `max_bytes` of input and answer. An answer larger than that is not kept.
+    /// An empty log that keeps up to `max_bytes` of identity, input and answer. An entry larger than that is not
+    /// kept.
     pub fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             max_bytes,
@@ -56,8 +57,10 @@ impl fmt::Debug for MemoryCallLog {
     }
 }
 
+/// The identity counts for every entry that holds it, shared or not: the log may keep less, never more.
 fn entry_bytes(key: &CallKey, answer: &Answer) -> usize {
-    key.input.len().saturating_add(answer.bytes())
+    let key = key.identity.len().saturating_add(key.input.len());
+    key.saturating_add(answer.bytes())
 }
 
 impl CallLog for MemoryCallLog {
@@ -160,6 +163,22 @@ mod tests {
         log.put(&key("b"), &text("a longer answer"));
         assert!(logged(&log, "a").is_some());
         assert_eq!(logged(&log, "b"), None);
+    }
+
+    #[test]
+    fn the_identity_in_a_key_counts_against_the_limit() {
+        let long = |input: &str| CallKey {
+            identity: "p".repeat(100).into(),
+            ..key(input)
+        };
+        let answer = text("1").bytes();
+        // Room for one entry with its identity, not for two.
+        let log = MemoryCallLog::with_max_bytes(answer + 150);
+        log.put(&long("a"), &text("1"));
+        log.put(&long("b"), &text("1"));
+        assert!(log.get(&long("a")).is_none());
+        assert!(log.get(&long("b")).is_some());
+        assert_eq!(lock(&log.entries).bytes, answer + 101);
     }
 
     #[test]
