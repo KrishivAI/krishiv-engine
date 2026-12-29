@@ -34,13 +34,13 @@ Actions are `async` and run on the session's own executor, so any runtime (or no
 <!-- whats-new:begin -->
 ## What's new in 0.3
 
-- **A Spark Connect server.** `krishiv server` answers Spark Connect from a stock PySpark client (`pip install pyspark-client`): queries, DataFrame writes, `spark.catalog`, caching, artifacts, reattachable results and interrupts.
-- **Arrow Flight SQL.** In the Docker image the same port serves Flight SQL, so ADBC and Arrow JDBC drivers run statements and prepared statements.
-- **Lakehouse tables** (Delta is in the Docker image, the release binary and the Python wheels; Iceberg, with its REST catalogs, is in the Docker image and the release binary, see What each artifact includes).
-- **Security and access control.** TLS and client certificates; OIDC token settings exist but no released build enables the `oidc` feature; server access by token role or an external policy service (`GRANT` and `REVOKE` work in Rust library sessions only, not in `krishiv server`; row filters and column masks are planned); confined file paths; trusted impersonation for a front end acting for a user.
-- **Python UDFs in worker processes.** Scalar, pandas, Arrow, grouped, cogrouped and window UDFs, and table-function UDFs (registered from an embedded Rust session only; Python and Spark Connect clients cannot register one yet), run in sandboxed worker processes, kept apart per tenant.
-- **Operate it.** Workload management with resource groups, draining on SIGTERM, an admin API, `krishiv doctor`, query history with partition advice, and a console with catalog, SQL editor, sessions and plan pages.
-- **More Spark.** Many Spark 4.3 functions and syntax (`ASOF JOIN`, `TIME`, metric views, `JSON_TABLE`), the Python Data Source API (embedded sessions, not over Spark Connect), Avro and Protobuf functions, and a golden-test pass rate of about 90% against Spark 4.3.0.
+- **Read-only sessions.** A Spark Connect or Flight SQL request with the header `x-krishiv-read-only: true` gets a session that only reads; every statement that changes state is refused, and each response says the header was applied.
+- **Flight SQL bulk ingestion.** ADBC `adbc_ingest` (`CommandStatementIngest`) creates, appends to and replaces permanent or temporary tables, in bounded memory.
+- **Krishiv Platform catalogs.** A declared Iceberg REST catalog can name `file://` locations under `krishiv.io.local.allowedRoots`, re-reads a token file for every request and can pass the statement's user with `option.actAsUser = true`.
+- **Sorted-run aggregation on by default.** An aggregation grouped on the columns a Parquet file is sorted by runs without a hash table (`krishiv.exec.agg.sortedRuns`).
+- **More Spark 4.3.** Spark 4.3.0's error wording under the default profile, and more of Spark 4.3's own test files pass.
+- **Steadier under memory pressure.** Faster spilling of many small batches; a hash join under a tight budget spills in smaller slices instead of failing; a window read back from disk stays within its memory share.
+- **Packaging.** The Python wheel carries the `LICENSE` and `NOTICE` files, and the npm package is `@krishivai/krishiv`.
 <!-- whats-new:end -->
 
 ## Cargo features
@@ -56,8 +56,8 @@ method and numbers at <https://krishiv.ai/benchmarks>.
 
 ## Status
 
-Alpha. The embedded batch core works; streaming, incremental views, Spark Connect and distributed execution are
-still being built. There is no stable API yet. Python users: `pip install krishiv`.
+Alpha. The embedded batch core and the single-node server (Spark Connect) work; streaming, incremental views and
+distributed execution are still being built. There is no stable API yet. Python users: `pip install krishiv`.
 
 ## Links
 

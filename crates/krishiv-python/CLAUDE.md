@@ -11,6 +11,7 @@ Paths are relative to this crate.
 - `src/lib.rs` module wiring of the extension module
 - `src/session.rs` `Session` handle; `src/dataframe.rs` `DataFrame` and `GroupedData`; `src/column.rs` `Column`
 - `src/local.rs` `LocalConnectServer`, the handle behind `krishiv.start_local()` (`../../python/krishiv/_local.py`) over `krishiv_connect_server::LocalServer`
+- `src/pipelines.rs` `PipelineGraph` (definitions, then `start`) and `PipelineStore` (status, runs, stop, pause, resume), the handles behind `krishiv.pipelines` and `spark.pipelines` (`../../python/krishiv/pipelines.py`) over `krishiv_session::{pipeline_graph, pipelines}`
 - `src/console.rs` `Console`, the handle behind `krishiv.ui()` (`../../python/krishiv/_console.py`) over `krishiv_server::session_source::EmbeddedUi::for_session`; needs the `ui` feature (in every wheel; `__ui__` tells), and the class exists without it so the module surface is the same
 - `src/errors.rs` `block_on` (GIL released) and the `KrishivError` to `krishiv.errors` mapping
 - `src/streaming.rs` (feature `streaming`, in every wheel) the natives of `krishiv.sql.streaming`: the reader and writer entry points take one tuple of arguments per call (no builder handle), `StreamingQuery` / `StreamingQueryManager`, the progress tuple, and the foreach writer, whose Python object is made in `open` on the query's thread; every wait releases the GIL and polls for Ctrl-C (`errors.rs` `wait_on`)

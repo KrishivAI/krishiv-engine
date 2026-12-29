@@ -68,22 +68,26 @@ class StreamingQueryProgress(dict[str, Any]):
     @property
     def name(self) -> str | None:
         """The query's name, or ``None``."""
-        return self["name"]
+        value: str | None = self["name"]
+        return value
 
     @property
     def timestamp(self) -> str:
         """When the epoch started, in UTC."""
-        return self["timestamp"]
+        value: str = self["timestamp"]
+        return value
 
     @property
     def batchId(self) -> int:
         """The epoch's number."""
-        return self["batchId"]
+        value: int = self["batchId"]
+        return value
 
     @property
     def batchDuration(self) -> int:
         """How long the epoch took, in milliseconds."""
-        return self["batchDuration"]
+        value: int = self["batchDuration"]
+        return value
 
     @property
     def json(self) -> str:
