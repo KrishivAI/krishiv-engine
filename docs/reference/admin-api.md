@@ -10,11 +10,11 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 
 `krishiv server` serves the admin API on its admin listener (port `8080` by default), over gRPC and over REST under
 `/api/admin/v1`. With authentication configured, every call needs a token, and the caller's role decides what it may do
-(viewer, operator or admin). See [Securing a single-node server](../guides/single-node-server-security.md).
+(viewer, operator or admin). See [Securing a single-node server](../deploy/single-node-server-security.md).
 
 | Method | REST | What it does |
 |---|---|---|
-| `GetVersion` | `GET /version` | the server version and the API revision |
+| `GetVersion` | `GET /version` | the server version, the API revision and `member_id` (`krishiv.server.memberId`, empty when not set) |
 | `GetCapabilities` | `GET /capabilities` | the same rows as `system.capabilities` ([System tables](system-tables.md)) |
 | `ListSessions` | `GET /sessions` | the open client sessions |
 | `KillSession` | `POST /sessions/{session_id}:kill` | end a session and cancel its queries |
@@ -24,9 +24,16 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `GetReadiness` | `GET /readiness` | whether the server accepts new queries |
 | `GetDrainStatus`, `Drain`, `ResumeServing` | `GET`, `POST`, `DELETE /drain` | stop taking new queries, wait for running ones, resume |
 | `ListResourceGroups` | `GET /resourceGroups` | the resource groups and their current load |
-| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../guides/resource-groups.md)) |
+| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../deploy/resource-groups.md)) |
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
+| `RevokeCredentials`, `LiftRevocation`, `ListRevocations` | `POST /revocations`, `POST /revocations:lift`, `GET /revocations` | refuse credentials before they expire, take that back, and list what is refused ([Revoke a credential](../deploy/single-node-server-security.md#revoke-a-credential)) |
+| `GetLoad` | `GET /load` | how busy the server is, for an autoscaler: queries running and queued, queue waits, spill, cache hits, what a drain would wait for, and since when there has been no work; the numbers are this server's own, not a sum over several servers; CPU time, spill and cache hits count only queries that ran with `krishiv.metrics.enabled` set (off by default) |
+| `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
 `system.capabilities` rows.
+
+Before an upgrade or a rollback, read `GetCapabilities` from both builds. The `build` row `version` is the exact version
+to match on, and the `format` rows say which versions of each stored file a build writes and reads
+([Stored formats](system-tables.md#stored-formats)).

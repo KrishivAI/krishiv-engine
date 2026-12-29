@@ -59,8 +59,8 @@ note = ""
 [[surface]]
 group = "File formats"
 name = "ORC"
-status = "not yet"
-note = ""
+status = "partial"
+note = "Reads on main (`read.orc`, `format(\"orc\")`, ``orc.`path` ``); 0.3.2 refuses them."
 
 [[surface]]
 group = "Object stores"
@@ -84,7 +84,7 @@ note = ""
 group = "Spark Connect"
 name = "Spark Connect server (subset)"
 status = "partial"
-note = "`krishiv server` serves it on port 15002. Python table functions (UDTFs) and Python data sources are not available over Connect yet; see the [coverage page](../reference/connect/coverage.md)."
+note = "`krishiv server` serves it on port 15002. Python data sources are not available over Connect, and these PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `lateralJoin`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md)."
 
 [[surface]]
 group = "File formats"
@@ -93,16 +93,22 @@ status = "not yet"
 note = "Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist."
 
 [[surface]]
+group = "File formats"
+name = "XML file source (`format('xml')`)"
+status = "supported"
+note = "Main reads and writes XML files; 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml."
+
+[[surface]]
 group = "SQL"
 name = "`bucketBy` on writes"
-status = "not yet"
-note = "Fails with a clear unsupported-feature error."
+status = "partial"
+note = "`saveAsTable` creates and writes a bucketed table on main (buckets, sort columns, `CLUSTERED BY` in `SHOW CREATE TABLE`). `save` and `insertInto` of a bucketed writer are refused, as in Spark."
 
 [[surface]]
 group = "SQL"
 name = "DataFrameWriterV2 (`writeTo`)"
 status = "partial"
-note = "`create` and `append` work in a Python session. `createOrReplace` and `replace` fail as REPLACE TABLE AS SELECT does; `overwrite(condition)` and `overwritePartitions` always fail with KRISHIV_UNSUPPORTED_FEATURE; `partitionedBy` and `clusterBy` fail when the write runs. Spark Connect clients cannot use `writeTo` yet."
+note = "`create`, `append` and `partitionedBy` on columns work, from a Python session and from Spark Connect clients. `replace` and `createOrReplace` replace a Delta table in place and are refused for a table of another format; `overwritePartitions` replaces partitions of a Delta table and is refused for another format; `overwrite(condition)` always fails with KRISHIV_UNSUPPORTED_FEATURE; `clusterBy` fails when the write runs."
 
 [[surface]]
 group = "SQL"
@@ -160,13 +166,13 @@ note = "Not provided."
 
 [[surface]]
 group = "Not covered"
-name = "XML file source (`format('xml')`)"
+name = "JDBC data source"
 status = "not yet"
-note = "Fails with DATA_SOURCE_NOT_FOUND: xml."
+note = "In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust."
 
 [[surface]]
 group = "Not covered"
-name = "JDBC data source and Hive support"
+name = "Hive support"
 status = "not yet"
 note = "Not provided."
 
@@ -174,13 +180,13 @@ note = "Not provided."
 group = "Lakehouse tables"
 name = "Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO`"
 status = "supported"
-note = "Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md)."
+note = "Copy-on-write, or deletion vectors on a table with `delta.enableDeletionVectors = true`; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md)."
 
 [[surface]]
 group = "Lakehouse tables"
-name = "Delta Lake: time travel, deletion vectors on write"
+name = "Delta Lake: time travel"
 status = "not yet"
-note = "A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file."
+note = "A `versionAsOf` or `timestampAsOf` read is refused."
 
 [[surface]]
 group = "Lakehouse tables"
@@ -198,16 +204,16 @@ note = "Reads and REST catalogs work in a build with the `catalog-iceberg-rest` 
 group = "Language APIs"
 name = "Python (PySpark names: 552 functions, 287 session, DataFrame, column, reader, writer and catalog methods)"
 status = "partial"
-note = "Has 505 of 552 functions and 238 of 287 methods by name, checked against PySpark 4.3.0 in CI."
+note = "Has 514 of 552 functions and 241 of 287 methods by name, checked against PySpark 4.3.0 in CI."
 
 [[surface]]
 group = "Language APIs"
 name = "Rust (typed builders; every SQL function is also reachable through SQL text)"
 status = "partial"
-note = "Has 151 of 287 PySpark method names and 19 typed function builders."
+note = "Has 212 of 287 PySpark method names and 513 of 552 typed function builders."
 
 [[surface]]
 group = "Language APIs"
 name = "JavaScript and TypeScript"
 status = "partial"
-note = "Has 30 of 287 PySpark method names and 11 typed function builders; SQL text reaches every SQL function."
+note = "Has 30 of 287 PySpark method names and 501 of 552 typed function builders; SQL text reaches every SQL function."

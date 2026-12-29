@@ -10,6 +10,7 @@ mod console;
 mod dataframe;
 mod errors;
 mod local;
+mod pipelines;
 mod session;
 mod stream;
 mod udf;
@@ -123,6 +124,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "mcp")]
     m.add_function(wrap_pyfunction!(_mcp_main, m)?)?;
     m.add_class::<console::PyConsole>()?;
+    m.add_class::<pipelines::PyPipelineGraph>()?;
+    m.add_class::<pipelines::PyPipelineStore>()?;
     m.add_class::<stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(udf::_udf_pool_shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(_pressure_epoch, m)?)?;
@@ -145,6 +148,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(column::typed_literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::lambda_function, m)?)?;
     m.add_function(wrap_pyfunction!(column::call, m)?)?;
+    m.add_function(wrap_pyfunction!(column::call_distinct, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_all, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_distinct_of, m)?)?;
     m.add_function(wrap_pyfunction!(column::expression, m)?)?;

@@ -17,8 +17,12 @@
 //! Plans equal up to a consistent renaming of attribute ids hash equal;
 //! different literals, names, types or shapes hash differently. Secrets
 //! never enter in plaintext: inline secrets hash by their per-process
-//! fingerprint, as in the canonical encoding. The hash is an in-process
-//! key only (it is never stored in a plan or sent anywhere).
+//! fingerprint, as in the canonical encoding. The hashes are in-process
+//! keys, but for the fingerprint mode ([`crate::plan_fingerprint`]): catalogs
+//! store that one and later releases compare it, so the walk writes the
+//! spelled tags of `stable` and never a `Debug` text.
+
+pub(crate) mod stable;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -28,8 +32,8 @@ use twox_hash::XxHash3_128;
 
 use crate::analyzer::{PolicyVersion, TableIdent};
 use crate::{
-    AttrId, BoundColumn, Expr, ExprNode, FieldOp, Grouping, JoinCondition, JoinKind, LogicalPlan,
-    Plan, PlanNode, ReadSource, ResolvedExpr, SqlArgs, TableVersion,
+    AttrId, BoundColumn, Expr, ExprNode, FieldOp, Grouping, JoinCondition, LogicalPlan, Plan,
+    PlanNode, ReadSource, ResolvedExpr, SqlArgs, TableVersion,
 };
 
 /// A cache key: the normalized hash, the pinned table versions, who runs
@@ -90,6 +94,21 @@ pub fn semantic_plan_hash(plan: &Plan) -> u128 {
     XxHash3_128::oneshot(&enc.out)
 }
 
+/// The fingerprint of a resolved plan's shape: [`semantic_plan_hash`] with every literal reduced to
+/// its type and the scans' table versions left out, so runs of one statement with other constants,
+/// or over newer data, hash equal. It says nothing about a literal's value.
+#[must_use]
+pub fn plan_shape_hash(plan: &Plan) -> u128 {
+    let mut enc = Encoder {
+        semantic: true,
+        unversioned: true,
+        shape: true,
+        ..Encoder::default()
+    };
+    enc.plan(plan.root(), 0);
+    XxHash3_128::oneshot(&enc.out)
+}
+
 /// The normalized hash of a resolved subtree, for subplan substitution: a
 /// plan and a subplan of another query with the same result hash equal.
 #[must_use]
@@ -114,7 +133,7 @@ pub fn unversioned_subtree_hash(plan: &LogicalPlan) -> u128 {
 }
 
 /// The normalized digest of `plan` for the definition fingerprint: versions out, subquery
-/// aliases out, and only the scan columns in `keep` (all when `None`). Used by
+/// aliases out, and only the scan and CTE reference columns in `keep` (all when `None`). Used by
 /// `crate::fingerprint`, which owns what the digest means.
 pub(crate) fn fingerprint_digest(plan: &LogicalPlan, keep: Option<HashSet<u64>>) -> u128 {
     let mut enc = Encoder {
@@ -166,11 +185,13 @@ struct Encoder {
     semantic: bool,
     /// Leaves the scans' table versions out ([`unversioned_subtree_hash`]).
     unversioned: bool,
+    /// [`plan_shape_hash`]: literals are their type only.
+    shape: bool,
     /// The definition fingerprint's mode (`crate::fingerprint`): table versions out, subquery
-    /// alias spelling out (a column list stays), and, when `keep` is set, only the scan columns
-    /// in it.
+    /// alias spelling out (a column list stays), and, when `keep` is set, only the scan and CTE
+    /// reference columns in it.
     fingerprint: bool,
-    /// The raw ids of the scan columns a fingerprint keeps; `None` keeps them all.
+    /// The raw ids of the scan and CTE reference columns a fingerprint keeps; `None` keeps all.
     keep: Option<HashSet<u64>>,
 }
 
@@ -233,18 +254,13 @@ impl Encoder {
         }
     }
 
-    fn debug<T: std::fmt::Debug>(&mut self, v: &T) {
-        let s = format!("{v:?}");
-        self.text(&s);
-    }
-
     fn bound(&mut self, c: &BoundColumn, bias: u64) {
         let id = self.remap(c.id, bias);
         self.num(id);
         if !self.semantic {
             self.text(&c.name);
         }
-        self.debug(&c.data_type);
+        self.data_type(&c.data_type);
         self.flag(c.nullable);
     }
 
@@ -293,9 +309,9 @@ impl Encoder {
     }
 
     /// A secret's keyed hash. The key is per process, so the definition fingerprint, which a
-    /// catalog stores, leaves it out: a literal secret is not part of a definition.
+    /// catalog stores, and the plan shape, which events compare across processes, leave it out.
     fn secret(&mut self, keyed: impl AsRef<[u8]>) {
-        if !self.fingerprint {
+        if !self.fingerprint && !self.shape {
             self.out.extend_from_slice(keyed.as_ref());
         }
     }
@@ -353,9 +369,26 @@ impl Encoder {
                 // Only when declared, so a read that infers keeps its key.
                 if let Some(schema) = schema {
                     self.tag("schema");
-                    self.debug(schema);
+                    self.struct_type(schema);
                 }
                 self.time_travel(time_travel.as_ref(), bias);
+            }
+            ReadSource::Connector {
+                name,
+                options,
+                user_schema,
+            } => {
+                self.tag("connector");
+                self.text(name);
+                self.num(options.len() as u64);
+                for (key, value) in options {
+                    self.text(key);
+                    self.option_value(value);
+                }
+                if let Some(schema) = user_schema {
+                    self.tag("schema");
+                    self.struct_type(schema);
+                }
             }
         }
     }
@@ -367,7 +400,7 @@ impl Encoder {
             None => {}
             Some(crate::TimeTravel::Spec(spec)) => {
                 self.tag("time_travel");
-                self.debug(spec);
+                self.version_spec(spec);
             }
             Some(crate::TimeTravel::Timestamp(e)) => {
                 self.tag("time_travel_expr");
@@ -425,12 +458,22 @@ impl Encoder {
             }
             ExprNode::Literal(l) => {
                 self.tag("literal");
-                self.debug(l);
+                if self.shape {
+                    let data_type = l.data_type();
+                    self.flag(data_type.is_some());
+                    if let Some(t) = &data_type {
+                        self.data_type(t);
+                    }
+                } else {
+                    self.literal(l);
+                }
             }
             ExprNode::TypedLiteral { kind, value } => {
                 self.tag("typed-literal");
-                self.debug(kind);
-                self.text(value);
+                self.tag(stable::typed_literal(*kind));
+                if !self.shape {
+                    self.text(value);
+                }
             }
             ExprNode::Star(s) => {
                 self.tag("star");
@@ -509,13 +552,13 @@ impl Encoder {
             ExprNode::Cast { expr, to, mode } => {
                 self.tag("cast");
                 self.expr(expr, bias);
-                self.debug(to);
-                self.debug(mode);
+                self.data_type(to);
+                self.tag(stable::cast_mode(*mode));
             }
             ExprNode::StoredField { expr, comment } => {
                 self.tag("stored_field");
                 self.expr(expr, bias);
-                self.debug(comment);
+                self.opt_text(comment.as_deref());
             }
             ExprNode::Collate {
                 expr,
@@ -524,7 +567,7 @@ impl Encoder {
             } => {
                 self.tag("collate");
                 self.expr(expr, bias);
-                self.debug(collation);
+                self.num(u64::from(collation.id()));
                 self.text(name);
             }
             ExprNode::Alias { expr, name } => {
@@ -535,7 +578,7 @@ impl Encoder {
             ExprNode::Pipe { expr, clause } => {
                 self.tag("pipe");
                 self.expr(expr, bias);
-                self.debug(clause);
+                self.tag(stable::pipe_clause(*clause));
             }
             ExprNode::MultiAlias { expr, names } => {
                 self.tag("multi-alias");
@@ -576,9 +619,9 @@ impl Encoder {
                         }
                         self.flag(s.frame.is_some());
                         if let Some(f) = &s.frame {
-                            self.debug(&f.units);
-                            self.debug(&f.lower);
-                            self.debug(&f.upper);
+                            self.tag(stable::frame_units(f.units));
+                            self.frame_bound(&f.lower, bias);
+                            self.frame_bound(&f.upper, bias);
                         }
                     }
                     crate::WindowSpecRef::Named(n) => {
@@ -606,8 +649,8 @@ impl Encoder {
 
     fn order(&mut self, o: &crate::SortOrder, bias: u64) {
         self.expr(&o.expr, bias);
-        self.debug(&o.direction);
-        self.debug(&o.nulls);
+        self.tag(stable::direction(o.direction));
+        self.tag(stable::nulls(o.nulls));
     }
 
     /// A resolved call: its identity, arguments, modifiers and result.
@@ -624,22 +667,33 @@ impl Encoder {
                 version,
                 eval_type,
                 thread_safe,
+                arg_names,
                 ..
             } => {
                 self.num(u64::from(self.python_version(*version)));
                 // The fingerprint has no version to tell registrations apart, so it records
                 // how this one is called and planned.
                 if self.fingerprint {
-                    self.debug(eval_type);
+                    self.inum(i64::from(eval_type.code()));
                     self.flag(*thread_safe);
                     self.flag(f.deterministic);
+                }
+                // `f(a => k, b => v)` and `f(b => k, a => v)` are different calls.
+                // A positional call keeps the key it had.
+                if !arg_names.is_empty() {
+                    self.num(u64::MAX);
+                    self.num(arg_names.len() as u64);
+                    for name in arg_names {
+                        self.flag(name.is_some());
+                        self.text(name.as_deref().unwrap_or_default());
+                    }
                 }
             }
             // A native UDF's version is the implementation's own: part of its definition.
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
             _ => self.num(0),
         }
-        self.debug(&f.kind);
+        self.num(u64::from(f.kind.code()));
         self.exprs(&f.args, bias);
         self.flag(f.distinct);
         self.flag(f.filter.is_some());
@@ -647,7 +701,7 @@ impl Encoder {
             self.expr(filter, bias);
         }
         self.within_group(&f.within_group, bias);
-        self.debug(&f.data_type);
+        self.data_type(&f.data_type);
         self.flag(f.nullable);
     }
 
@@ -677,7 +731,7 @@ impl Encoder {
                 self.tag("rfinalize");
                 self.function(function, bias);
                 self.exprs(columns, bias);
-                self.debug(raw_type);
+                self.data_type(raw_type);
             }
             ResolvedExpr::Field {
                 base,
@@ -690,13 +744,13 @@ impl Encoder {
                 self.expr(base, bias);
                 self.num(*ordinal as u64);
                 self.text(name);
-                self.debug(data_type);
+                self.data_type(data_type);
                 self.flag(*nullable);
             }
             ResolvedExpr::StateInput { columns, raw_type } => {
                 self.tag("rstate");
                 self.exprs(columns, bias);
-                self.debug(raw_type);
+                self.data_type(raw_type);
             }
             ResolvedExpr::Alias { expr, output } => {
                 self.tag("ralias");
@@ -710,9 +764,9 @@ impl Encoder {
                 nullable,
             } => {
                 self.tag("revalmode");
-                self.debug(ansi);
-                self.debug(data_type);
-                self.debug(nullable);
+                self.flag(*ansi);
+                self.data_type(data_type);
+                self.flag(*nullable);
                 self.expr(expr, bias);
             }
         }
@@ -745,10 +799,18 @@ impl Encoder {
 
     /// A relation node's Python UDF (by identity) and declared columns.
     fn python_udf(&mut self, udf: &crate::PythonUdfRef, output: &[BoundColumn], bias: u64) {
-        self.debug(&crate::PythonUdfRef {
-            version: self.python_version(udf.version),
-            ..udf.clone()
-        });
+        let crate::PythonUdfRef {
+            name,
+            version,
+            eval_type,
+            thread_safe,
+            deterministic,
+        } = udf;
+        self.text(name);
+        self.num(u64::from(self.python_version(*version)));
+        self.inum(i64::from(eval_type.code()));
+        self.flag(*thread_safe);
+        self.flag(*deterministic);
         self.num(output.len() as u64);
         for c in output {
             self.bound(c, bias);
@@ -836,9 +898,11 @@ impl Encoder {
                 output,
             } => {
                 self.tag("Range");
-                self.inum(*start);
-                self.inum(*end);
-                self.inum(*step);
+                if !self.shape {
+                    self.inum(*start);
+                    self.inum(*end);
+                    self.inum(*step);
+                }
                 self.flag(num_slices.is_some());
                 if let Some(n) = num_slices {
                     self.num(u64::from(*n));
@@ -892,7 +956,7 @@ impl Encoder {
                 self.tag("Aggregate");
                 self.grouping(grouping, bias);
                 self.exprs(aggregates, bias);
-                self.debug(unsorted_map_keys_from);
+                self.opt_index(*unsorted_map_keys_from);
                 self.plan(input, bias);
             }
             PlanNode::Join {
@@ -902,12 +966,7 @@ impl Encoder {
                 condition,
             } => {
                 self.tag("Join");
-                if let JoinKind::Existence(id) = kind {
-                    self.tag("existence");
-                    self.attr(*id, bias);
-                } else {
-                    self.debug(kind);
-                }
+                self.join_kind(kind, bias);
                 match condition {
                     JoinCondition::None => self.tag("no-cond"),
                     JoinCondition::On(e) => {
@@ -934,7 +993,7 @@ impl Encoder {
                 as_of,
             } => {
                 self.tag("AsOfJoin");
-                self.debug(kind);
+                self.join_kind(kind, bias);
                 match condition {
                     JoinCondition::None => self.tag("no-cond"),
                     JoinCondition::On(e) => {
@@ -952,7 +1011,7 @@ impl Encoder {
                 }
                 self.expr(&as_of.left, bias);
                 self.expr(&as_of.right, bias);
-                self.debug(&as_of.direction);
+                self.tag(stable::as_of_direction(as_of.direction));
                 self.flag(as_of.allow_exact);
                 self.flag(as_of.as_written);
                 self.flag(as_of.distance_on_every_pair);
@@ -1034,12 +1093,22 @@ impl Encoder {
             PlanNode::CteRef(r) => {
                 self.tag("CteRef");
                 self.text(&r.name);
-                self.num(r.source.len() as u64);
-                for id in &r.source {
-                    self.attr(*id, bias);
+                // A fingerprint keeps the referenced columns of a reference, as of a scan.
+                let keep = self.keep.take();
+                let kept: Vec<(AttrId, &BoundColumn)> = r
+                    .source
+                    .iter()
+                    .copied()
+                    .zip(&r.output)
+                    .filter(|(_, c)| keep.as_ref().is_none_or(|k| k.contains(&c.id.0)))
+                    .collect();
+                self.keep = keep;
+                self.num(kept.len() as u64);
+                for (source, _) in &kept {
+                    self.attr(*source, bias);
                 }
-                self.num(r.output.len() as u64);
-                for c in &r.output {
+                self.num(kept.len() as u64);
+                for (_, c) in kept {
                     self.bound(c, bias);
                 }
             }
@@ -1164,7 +1233,7 @@ impl Encoder {
                     for c in cols {
                         self.text(&c.name);
                         self.expr(&c.expr, bias);
-                        self.debug(&c.data_type);
+                        self.data_type(&c.data_type);
                         self.flag(c.nullable);
                     }
                 }
@@ -1176,7 +1245,7 @@ impl Encoder {
             }
             PlanNode::JoinHint { input, strategy } => {
                 self.tag("JoinHint");
-                self.debug(strategy);
+                self.tag(stable::join_strategy(*strategy));
                 self.plan(input, bias);
             }
             PlanNode::SecurityBarrier { input, policy } => {
@@ -1231,7 +1300,7 @@ impl Encoder {
                 all,
             } => {
                 self.tag("SetOp");
-                self.debug(op);
+                self.tag(stable::set_operation(*op));
                 self.flag(*all);
                 self.plan(left, bias);
                 self.plan(right, bias);
@@ -1340,7 +1409,7 @@ impl Encoder {
                 self.tag("Sample");
                 self.num(bounds.lower.to_bits());
                 self.num(bounds.upper.to_bits());
-                match seed {
+                match seed.filter(|_| !self.shape) {
                     Some(s) => {
                         self.tag("seed");
                         self.num(s.cast_unsigned());

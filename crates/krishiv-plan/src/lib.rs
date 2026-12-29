@@ -199,7 +199,9 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 }
 
 pub use barrier::PolicyRef;
-pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
+pub use cache::{
+    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+};
 pub use display::Annotated;
 #[doc(hidden)]
 pub use display::identity_string;
@@ -267,7 +269,7 @@ pub use plan::{
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,
-    plan_is_deterministic, python_relation_is_deterministic,
+    plan_is_deterministic, python_relation_is_deterministic, user_function,
 };
 pub use raises::{
     conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,

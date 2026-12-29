@@ -7,7 +7,9 @@
 //!
 //! **At least once per batch**, as in Spark: a commit that failed, or whose epoch did not become durable, comes again
 //! with the same batch id and rows, and only the user's writer can tell by that id that it is done. The commit messages
-//! stay in this sink, so the epoch is committed by the process that wrote it, before the epoch's manifest is made.
+//! stay in this sink, so the epoch is committed by the process that wrote it, before the epoch's manifest is made: the
+//! runtime calls `commit` at the barrier step for this delivery, and a stop before it leaves no manifest, so the epoch
+//! is replayed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,8 +20,8 @@ use krishiv_common::error::{KrishivError, LegacyErrorTemp2070};
 use krishiv_exec::Result;
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
@@ -221,13 +223,10 @@ impl StreamSink for PythonStreamSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
         self.0.state(|s| *s = State::default());
-        Box::pin(ready(Ok(())))
+        Box::pin(ready(Ok(LeftStaged::default())))
     }
 
     fn abort<'a>(
@@ -245,7 +244,13 @@ impl StreamSink for PythonStreamSink {
                 else {
                     continue;
                 };
-                self.0.abort(epoch, &writer.await?).await?;
+                let aborted = match writer.await {
+                    Ok(writer) => self.0.abort(epoch, &writer).await,
+                    Err(e) => Err(e),
+                };
+                // The query goes on after a declined checkpoint: an epoch left here would fail every later commit.
+                self.0.state(|s| s.epochs.remove(&epoch));
+                aborted?;
             }
             Ok(())
         })

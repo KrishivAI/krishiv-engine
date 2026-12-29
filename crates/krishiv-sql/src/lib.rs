@@ -29,9 +29,11 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod check;
 mod classify;
 mod error;
 pub mod explain_incremental;
+#[cfg(feature = "lower")]
 mod frontend;
 mod generated {
     pub(crate) mod letters;
@@ -39,6 +41,7 @@ mod generated {
 mod keywords;
 pub use keywords::{SQL_KEYWORDS, sql_keywords};
 pub mod lexer;
+#[cfg(feature = "lower")]
 mod lower;
 mod params;
 mod parser;
@@ -48,16 +51,19 @@ mod summary;
 mod types;
 mod validate;
 
+pub use check::{TextError, check_text, deepest_nesting, statement_ranges};
 pub use classify::{
     ExplainKind, StatementClass, Target, TargetObject, classify, classify_with, explain_kind,
     immediate_statement, immediate_text, needs_cluster_manage, statement_queries,
     statement_targets,
 };
 pub use error::{ParseError, parse_exception_suffix};
+#[cfg(feature = "lower")]
 pub use frontend::Frontend;
+#[cfg(feature = "lower")]
 pub use lower::{
-    lower, lower_expression, lower_identified, lower_select_item, lower_with, parse_and_lower,
-    parse_and_lower_named_expression,
+    lower, lower_definition, lower_expression, lower_identified, lower_select_item, lower_with,
+    parse_and_lower, parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
@@ -84,6 +90,10 @@ pub struct ParserOptions {
     /// `spark.sql.ansi.enabled` and `spark.sql.ansi.doubleQuotedIdentifiers`:
     /// `"x"` is an identifier, not a string.
     pub double_quoted_identifiers: bool,
+    /// `spark.sql.ansi.enabled` and `spark.sql.ansi.relationPrecedence`: a join binds tighter than
+    /// a comma in `FROM`, so `a, b JOIN c` is `a, (b JOIN c)`. Off (Spark's default), it is
+    /// `(a, b) JOIN c`.
+    pub ansi_relation_precedence: bool,
     /// `spark.sql.legacy.setopsPrecedence.enabled`: all set operators have
     /// one precedence.
     pub legacy_setops_precedence: bool,
@@ -144,8 +154,13 @@ pub struct ParserOptions {
     /// ordering there is `PARSE_SYNTAX_ERROR`. There is also no `collateClause`, so `COLLATE`
     /// after an expression or a `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier
     /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
-    /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
+    /// `PARSE_SYNTAX_ERROR` at `COLLATE`). Nor is there a pipe operator: `|>` is a `|` and a `>`,
+    /// so a pipe query is `PARSE_SYNTAX_ERROR` at the `|`.
     pub spark_3_5_grammar: bool,
+    /// Whether the grammar has table constraints (`CHECK`, `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`,
+    /// `ALTER TABLE .. ADD | DROP CONSTRAINT`), as Spark 4.1 and later. Off, their words are names. Not a Spark
+    /// config: the session sets it from its profile.
+    pub table_constraints: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
     /// a nanosecond type is `KRISHIV_UNSUPPORTED_FEATURE` instead of `FEATURE_NOT_ENABLED`.
@@ -168,6 +183,13 @@ pub struct ParserOptions {
     /// `spark.sql.crossJoin.enabled` (on by default): off, a `NEAREST BY` join (a bounded cross product
     /// inside) is `NEAREST_BY_JOIN.CROSS_JOIN_NOT_ENABLED`.
     pub cross_join: bool,
+    /// `spark.sql.operatorPipeSyntaxEnabled` (on by default): off, a query with a pipe operator is
+    /// `_LEGACY_ERROR_TEMP_0035`. Spark 3.5 has neither the setting nor the operator, so it
+    /// has no effect under [`spark_3_5_grammar`](Self::spark_3_5_grammar).
+    pub operator_pipe_syntax: bool,
+    /// `spark.sql.allowNamedFunctionArguments` (on by default): off, a named argument (`f(a => 1)`)
+    /// of a function or table function is `NAMED_PARAMETER_SUPPORT_DISABLED`.
+    pub named_function_arguments: bool,
     /// Spark 4.3 grammar: `UNNEST(..)` in `FROM` (off, it is an ordinary table function),
     /// `SHOW TABLES | TABLE EXTENDED | PARTITIONS ... AS JSON` (off, `PARSE_SYNTAX_ERROR`) and
     /// `INSERT INTO t (columns) REPLACE ...` takes a column list before `REPLACE`; the as-of branch of
@@ -177,6 +199,10 @@ pub struct ParserOptions {
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
+    /// The `INSERT` grammar of Spark 4.1 and before: no alias on the target or after the rows, no
+    /// `REPLACE ON` or `REPLACE USING`, no `BY NAME` before `REPLACE`, no `WITH SCHEMA EVOLUTION`; each is
+    /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
+    pub spark_4_1_grammar: bool,
     /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
     /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
     /// temporary function's name has one part. `CREATE TEMPORARY VIEW` takes the same two
@@ -184,6 +210,9 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// Spark 4.1 grammar: `STREAM t` and `STREAM(t)` read a relation as a stream. Before, `STREAM` is a name like any
+    /// other.
+    pub stream_relations: bool,
 }
 
 impl Default for ParserOptions {
@@ -194,6 +223,25 @@ impl Default for ParserOptions {
 }
 
 impl ParserOptions {
+    /// These options with the grammar of a Spark release, given as its code (`42` for Spark 4.2; a
+    /// session profile's `code()`). The seven fields that follow the release and no Spark config:
+    /// [`Self::spark_4_3`], [`Self::spark_4_3_grammar`], [`Self::spark_4_1_grammar`],
+    /// [`Self::spark_3_5_grammar`], [`Self::table_constraints`],
+    /// [`Self::qualified_temp_functions`] and [`Self::stream_relations`].
+    #[must_use]
+    pub const fn for_release(self, code: u8) -> Self {
+        Self {
+            spark_4_3: code >= 43,
+            spark_4_3_grammar: code >= 43,
+            spark_4_1_grammar: code < 42,
+            spark_3_5_grammar: code < 40,
+            table_constraints: code >= 41,
+            qualified_temp_functions: code >= 42,
+            stream_relations: code >= 41,
+            ..self
+        }
+    }
+
     /// Options from Spark session configs; `conf` returns a config's value
     /// if it is set. Unset configs take Spark's defaults; the grammar is the default profile's
     /// (Spark 4.3: [`Self::spark_4_3`] is on; a session of an older profile turns it off).
@@ -205,6 +253,7 @@ impl ParserOptions {
         Self {
             enforce_reserved_keywords: ansi && on("spark.sql.ansi.enforceReservedKeywords", false),
             double_quoted_identifiers: ansi && on("spark.sql.ansi.doubleQuotedIdentifiers", false),
+            ansi_relation_precedence: ansi && on("spark.sql.ansi.relationPrecedence", false),
             legacy_setops_precedence: on("spark.sql.legacy.setopsPrecedence.enabled", false),
             escaped_string_literals: on("spark.sql.parser.escapedStringLiterals", false),
             legacy_bang_equals_not: on("spark.sql.legacy.bangEqualsNot", false),
@@ -234,14 +283,19 @@ impl ParserOptions {
             schema_level_collations: on("spark.sql.collation.schemaLevel.enabled", false),
             spark_4_3: true,
             spark_3_5_grammar: false,
+            table_constraints: true,
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
             temporal_join: on("krishiv.experimental.streaming.temporalJoin.enabled", false),
             lookup_join: on("krishiv.experimental.streaming.lookupJoin.enabled", false),
             cross_join: on("spark.sql.crossJoin.enabled", true),
+            operator_pipe_syntax: on("spark.sql.operatorPipeSyntaxEnabled", true),
+            named_function_arguments: on("spark.sql.allowNamedFunctionArguments", true),
             spark_4_3_grammar: false,
+            spark_4_1_grammar: false,
             qualified_temp_functions: true,
+            stream_relations: true,
         }
     }
 }
@@ -427,4 +481,5 @@ pub fn parse_ddl_type(sql: &str, options: &ParserOptions) -> Result<ast::DataTyp
 }
 
 #[cfg(test)]
+#[cfg(feature = "lower")]
 mod tests;

@@ -472,6 +472,7 @@ impl Session {
                 planner,
                 planned: PlanSlot::default(),
             }),
+            user_code: true,
         })
     }
 }

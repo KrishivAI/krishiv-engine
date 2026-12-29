@@ -36,9 +36,9 @@
 //! (`crate::auth::check_command`): a caller without the privilege a command
 //! needs is refused with 42501. The exception is `ml_command.clean_cache`:
 //! PySpark sends it when its process exits, and with no ML cache there is
-//! nothing to clean, so it is an operation with no response but
-//! `result_complete` (when reattachable). Spark sends an `ml_command_result`
-//! whose shape is unverified; Krishiv sends none.
+//! nothing to clean, so it answers as Spark does when it removed nothing: an
+//! `ml_command_result` with the integer 0, then `result_complete` (when
+//! reattachable).
 //!
 //! The core is protocol-neutral where it is cheap: the plan is decoded into
 //! a `krishiv_plan::Plan`, run as a `DataFrame` and encoded as Arrow IPC;
@@ -50,6 +50,7 @@ pub(crate) mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
+mod pipeline_command;
 mod pivot_values;
 pub mod schema;
 mod show_string;
@@ -239,12 +240,7 @@ fn request_digest(
     if !request.is_deep() {
         return Ok(digest());
     }
-    krishiv_common::stack::on_big_stack(digest).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
-    })
+    deep(digest)
 }
 
 /// `prepare`, unless the operation is cancelled first: then
@@ -368,7 +364,7 @@ pub async fn execute_plan(
     let plan = request.plan.as_ref().unwrap_or(&empty);
     let conf = session.conf();
     let (work, registered) = if is_ml_clean_cache(plan) {
-        (Work::NoResult, registered)
+        (Work::CleanCache, registered)
     } else {
         let prepared = until_cancelled(&op, async {
             #[cfg(test)]
@@ -381,6 +377,14 @@ pub async fn execute_plan(
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
                 let command = sql_command::statement(&wrapped)?;
+                // Inside a pipeline's query function the text is answered unanalyzed: its tables
+                // may be datasets of a graph that is still being defined.
+                if pipeline_command::in_query_function(request) {
+                    return Ok(Prepared::Command(sql_command::Answer {
+                        relation: krishiv_connect::translate::sql_command_relation(command)?,
+                        is_command: false,
+                    }));
+                }
                 // `spark.sql(.., t=df)`: a command runs with its DataFrames bound as views; a
                 // query is analyzed through the whole pre-pass, as its DataFrames may hold
                 // local relations or UDFs, and answered as it is.
@@ -456,13 +460,6 @@ pub async fn execute_plan(
                 _ => None,
             };
             if let Some(shown) = show_string::of(unpacked.as_ref().unwrap_or(plan)) {
-                if shown.html {
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: "html_string (no Spark golden for its HTML escaping yet)"
-                            .to_owned(),
-                    }
-                    .into());
-                }
                 if let Some(style) = session.conf().get("spark.sql.binaryOutputStyle")
                     && !style.is_empty()
                 {
@@ -548,6 +545,7 @@ pub async fn execute_plan(
                     ))
                 }
                 Executed::Checkpointed(id) => Ok(Prepared::Checkpoint(id)),
+                Executed::Pipeline(answer) => Ok(Prepared::Pipeline(answer)),
                 // A command that ran (`register_function`): no response but the end.
                 Executed::Command => Ok(Prepared::Done),
             }
@@ -568,6 +566,7 @@ pub async fn execute_plan(
                 (Work::Command(Box::new(answer)), registered)
             }
             (Prepared::Checkpoint(id), registered) => (Work::Checkpoint(id), registered),
+            (Prepared::Pipeline(answer), registered) => (Work::Pipeline(answer), registered),
             (Prepared::Text(html, text), registered) => {
                 let schema = show_string::answer_schema(html);
                 let work = Work::Text(Box::new(Shown {
@@ -666,6 +665,8 @@ enum Prepared {
     Rows(DataFrame, SchemaRef, pb::DataType, BTreeMap<String, i64>),
     /// A `sql_command`: the relation it answers.
     Command(sql_command::Answer),
+    /// A `pipeline_command` that ran: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`): no response but the end.
     Done,
     /// A `checkpoint_command`: the id the result frame is held under.
@@ -723,6 +724,19 @@ fn is_ml_clean_cache(plan: &pb::Plan) -> bool {
     )
 }
 
+/// Spark's answer to `ml_command.clean_cache`: a literal integer, the number of objects it removed.
+/// A PySpark process that gets no result can hang when it exits.
+fn cleaned_cache() -> pb::MlCommandResult {
+    pb::MlCommandResult {
+        result_type: Some(pb::ml_command_result::ResultType::Param(
+            pb::expression::Literal {
+                literal_type: Some(pb::expression::literal::LiteralType::Integer(0)),
+                ..Default::default()
+            },
+        )),
+    }
+}
+
 /// What [`translate_plan`] made of a plan.
 enum Translated {
     /// A ROOT relation as the engine's IR.
@@ -744,6 +758,8 @@ struct TranslatedCommand {
     refusal: KrishivError,
     /// The relation a `checkpoint_command` checkpoints, translated with the plan's host.
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
+    /// The parts of a `pipeline_command` its decoded form does not hold.
+    pipeline: Option<pipeline_command::Wire>,
 }
 
 impl Translated {
@@ -757,7 +773,7 @@ impl Translated {
             Some(pb::command::CommandType::CreateDataframeView(v)) => Some(v.input.as_ref()),
             Some(pb::command::CommandType::WriteOperation(w)) => Some(w.input.as_ref()),
             Some(pb::command::CommandType::WriteOperationV2(w)) => Some(w.input.as_ref()),
-            _ => None,
+            _ => pipeline_command::relation(command),
         };
         let empty = pb::Relation::default();
         // The error waits for the command's class check: a viewer is refused first.
@@ -768,6 +784,7 @@ impl Translated {
             run: translate_command(command, &conf.parser),
             refusal: command_not_supported(command),
             input,
+            pipeline: pipeline_command::Wire::of(command)?,
         })))
     }
 }
@@ -778,6 +795,8 @@ enum Executed {
     Relation(Requested),
     /// A `checkpoint_command` that ran: the id its result is held under.
     Checkpointed(String),
+    /// A `pipeline_command` that ran: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`, `remove_cached_remote_relation_command`).
     Command,
 }
@@ -849,9 +868,18 @@ async fn execution_plan(
         }
         Translated::Command(command) => {
             let TranslatedCommand {
-                check, run, input, ..
+                check,
+                run,
+                refusal,
+                input,
+                pipeline,
             } = *command;
             crate::auth::enforce(&check, session).await?;
+            if let Some(wire) = pipeline {
+                let seen = udfs.seen();
+                let answer = pipeline_command::run(entry, run, wire, input, seen, refusal).await?;
+                return Ok(Executed::Pipeline(answer));
+            }
             match run? {
                 RunCommand::RegisterPythonUdf(udf) => {
                     entry.python().register(session, udf)?;
@@ -890,6 +918,8 @@ async fn execution_plan(
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
                     Box::pin(write_command::create_view(&source, spec)).await?;
                 }
+                // Answered above: every command that decodes has its wire parts.
+                RunCommand::Pipeline(_) => return Err(refusal),
                 RunCommand::WriteV2(spec) => {
                     let source =
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
@@ -1124,14 +1154,19 @@ async fn decompressed(
 /// Runs `f` on a big-stack thread (a deeply nested proto is built, encoded or dropped there).
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the thread cannot be started.
+/// `KRISHIV_THREAD_START_FAILED` when the thread cannot be started.
 fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
-    krishiv_common::stack::on_big_stack(f).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
+    krishiv_common::stack::try_on_big_stack(f).map_err(|e| thread_refused(&e))
+}
+
+fn thread_refused(e: &std::io::Error) -> KrishivError {
+    let cause = krishiv_common::error::InternalError {
+        message: e.to_string(),
+    };
+    KrishivError::from(krishiv_common::error::KrishivThreadStartFailed {
+        purpose: "a deeply nested plan".to_owned(),
     })
+    .with_cause(cause.into())
 }
 
 /// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
@@ -1514,6 +1549,9 @@ fn encode_settings(
         ),
         chunk_size,
         time_zone: conf.get("spark.sql.session.timeZone").map(Arc::from),
+        time_type: conf
+            .get(krishiv_common::config::TIME_TYPE_ENABLED)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
     }
 }
 
@@ -1619,6 +1657,8 @@ enum Work {
     Query(Box<Query>),
     /// A `sql_command`: the `sql_command_result` relation it answers.
     Command(Box<sql_command::Answer>),
+    /// A `pipeline_command`: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A `checkpoint_command`: the id its result is held under.
     Checkpoint(String),
     /// A `show_string` / `html_string`: one batch of one string row.
@@ -1627,6 +1667,8 @@ enum Work {
     /// `register_function` that ran): only `result_complete`, when
     /// reattachable.
     NoResult,
+    /// `ml_command.clean_cache`: there is no ML cache to clean.
+    CleanCache,
 }
 
 /// The answer of a `show_string` / `html_string`.
@@ -1662,6 +1704,7 @@ impl Work {
             }
             Self::Command(answer) => sql_command::produce(sender, *answer).await,
             Self::Checkpoint(id) => cache_command::produce(sender, id).await,
+            Self::Pipeline(answer) => pipeline_command::produce(sender, answer).await,
             Self::Text(shown) => {
                 // A show action sends no observed metrics (Spark's show_string answers one text row and an
                 // empty `Metrics`): the show frame is built without an `ObservedSink`, unlike `produce`.
@@ -1674,6 +1717,13 @@ impl Work {
                 let mut metrics = sender.response(None);
                 metrics.metrics = Some(Metrics::default());
                 sender.send(metrics).await?;
+                complete(sender).await
+            }
+            Self::CleanCache => {
+                sender.admit().await?;
+                let mut cleaned = sender.response(None);
+                cleaned.response_type = Some(ResponseType::MlCommandResult(cleaned_cache()));
+                sender.send(cleaned).await?;
                 complete(sender).await
             }
             Self::NoResult => {
@@ -1783,6 +1833,7 @@ async fn produce(
     let mut first = sender.response(None);
     first.schema = Some(schema_response);
     sender.send(first).await?;
+    arrow::check_time_gate(schema, settings)?;
     #[cfg(test)]
     hooks::encoding(sender.op.id().as_str());
     let mut stream: RecordBatchStream = df.execute_stream_boxed().await?;

@@ -1061,14 +1061,20 @@ fn merge_sources_are_never_read_unchecked() {
         DENIED
     );
     // A query source is read only through analysis, which asks the policy;
-    // the session does not run MERGE, so nothing is read at all: `t` is a
-    // temporary table, which MERGE refuses as Spark does.
+    // `t` is a temporary view, which MERGE refuses as Spark does, from the
+    // target alone: no data of the source is read, and the error names
+    // neither the source nor its denial.
+    let e = block_on(
+        s.sql("MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE"),
+    )
+    .unwrap_err();
     assert_eq!(
-        class(block_on(s.sql(
-            "MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE"
-        ))),
-        "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE"
+        e.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION"
     );
+    let message = e.to_string();
+    assert!(message.contains("`unknown`"), "{message}");
+    assert!(!message.contains("`s`"), "{message}");
     // Its reads, as analysis finds them, are denied.
     let e = block_on(s.statement_info(
         "MERGE INTO t USING (SELECT * FROM s) x ON t.a = x.a WHEN MATCHED THEN DELETE",
@@ -2237,16 +2243,15 @@ fn browse_on_a_view_shows_its_schema_not_its_text_or_rows() {
     }
 }
 
-/// E14 (design `P3-E14-security-barrier.md` §7.5): `AllowWith` stays refused (ADR 0036:
-/// `KRISHIV_UNSUPPORTED_FEATURE`), and no barrier
-/// reaches a production plan; the planner's barrier exists only for P5-T045 to place.
+/// E14 (design `0.3.3-E14-row-filters-masks.md`): an `AllowWith` read is applied under a
+/// `SecurityBarrier` (tests `row_policies.rs`); with no policy, no plan holds a barrier.
 #[test]
-fn a_row_column_policy_is_still_refused_and_no_plan_holds_a_barrier() {
+fn a_row_column_policy_is_applied_and_only_then_a_plan_holds_a_barrier() {
     let s = session(Policy::new(filtered_reads));
-    assert_eq!(
-        class(block_on(s.sql("SELECT * FROM t")).and_then(|df| block_on(df.collect()))),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    let rows = block_on(s.sql("SELECT * FROM t"))
+        .and_then(|df| block_on(df.collect()))
+        .unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
     let s = session(Policy::new(allow));
     let explained = block_on(async {
         let df = s
@@ -2258,4 +2263,33 @@ fn a_row_column_policy_is_still_refused_and_no_plan_holds_a_barrier() {
     let text = format!("{explained:?}");
     assert!(text.contains("Filter"), "{text}");
     assert!(!text.contains("SecurityBarrier"), "{text}");
+}
+
+/// The checks of the views in function bodies ask no right on a function that the query does not call.
+#[test]
+fn checking_a_function_body_asks_no_right_on_an_uncalled_function() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session_in(
+        Policy::new(|securable, privilege| match securable {
+            Securable::Function(name)
+                if privilege == Privilege::Select && name.last().is_some_and(|n| n == "pf") =>
+            {
+                deny()
+            }
+            _ => AccessDecision::Allow,
+        }),
+        dir.path().to_str().unwrap(),
+    );
+    let run = |sql: &str| rows(&s, sql);
+    for sql in [
+        "CREATE TABLE base(a INT) USING PARQUET",
+        "CREATE VIEW v AS SELECT * FROM base",
+        "CREATE FUNCTION pf() RETURNS INT RETURN SELECT max(a) FROM v",
+        // A column named like the function: the text may call it, the plan does not.
+        "SELECT pf FROM (SELECT a AS pf FROM v)",
+        "SELECT a FROM v",
+    ] {
+        run(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(class(run("SELECT pf()")), DENIED);
 }

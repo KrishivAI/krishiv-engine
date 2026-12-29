@@ -12,9 +12,9 @@
 //! - `df.write.format("delta").save(path)`: Delta's save modes; `replaceWhere`,
 //!   `partitionOverwriteMode` and `overwriteSchema` as Delta reads them.
 //!
-//! What stays refused, with the class the design names: replacing a table (`REPLACE TABLE`,
-//! RTAS, `createOrReplace`, `overwriteSchema`) as `UNSUPPORTED_FEATURE.TABLE_OPERATION`; MERGE,
-//! UPDATE and DELETE keep their refusals (PR-37b on).
+//! What stays refused, with the class the design names: `saveAsTable` with `overwriteSchema` as
+//! `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the catalog's columns would have to follow), and
+//! `overwriteSchema` with `replaceWhere` or a dynamic overwrite.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,9 +28,10 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::write::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
-use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::analyzer::{Privilege, Securable, TableColumn};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
+use super::column_mapping::{Assigned, write_lineage};
 use crate::dataframe::DataFrame;
 use crate::delta::DELTA;
 use crate::functions::col;
@@ -52,6 +53,8 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
     },
     /// A table that replaces the Delta table `source` reads (`CREATE OR REPLACE TABLE`,
     /// `REPLACE TABLE`, `createOrReplace`): one commit at the read version + 1, as delta-spark
@@ -63,18 +66,28 @@ pub(crate) enum DeltaTarget {
         properties: BTreeMap<String, String>,
         /// The table's comment, the log's `description`.
         description: Option<String>,
+        /// The `CLUSTER BY` columns, each as its name parts.
+        cluster_by: Vec<Vec<String>>,
         /// `CREATE OR REPLACE` (the commit's operation name).
         or_create: bool,
         /// A managed catalog table (`operationParameters.isManaged`).
         managed: bool,
     },
+    /// The Delta table `source` reads with the rows' schema and `partition_by`: a `save` in mode
+    /// `overwrite` with `overwriteSchema`. Its properties and comment are kept.
+    OverwriteSchema {
+        source: ReadSource,
+        partition_by: Vec<String>,
+        /// `mergeSchema` is on too.
+        merge_schema: bool,
+    },
 }
 
 /// How a new table replaces the one at its location.
 #[derive(Debug, Clone, Copy)]
-struct Replacing {
-    or_create: bool,
-    managed: bool,
+enum Replacing {
+    Statement { or_create: bool, managed: bool },
+    OverwriteSchema { merge_schema: bool },
 }
 
 /// The read of the Delta table at `path` (already qualified).
@@ -87,7 +100,7 @@ pub(crate) fn delta_source(path: &str) -> ReadSource {
 }
 
 /// `name` as SQL text: a backquoted identifier.
-fn ident(name: &str) -> String {
+pub(super) fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -153,6 +166,7 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
             } => {
                 create_local_root(&source).await?;
                 Box::pin(self.write_new_delta(
@@ -162,6 +176,7 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     None,
                 ))
                 .await?
@@ -172,10 +187,11 @@ impl Session {
                 partition_by,
                 properties,
                 description,
+                cluster_by,
                 or_create,
                 managed,
             } => {
-                let replacing = Replacing { or_create, managed };
+                let replacing = Replacing::Statement { or_create, managed };
                 Box::pin(self.write_new_delta(
                     df,
                     source,
@@ -183,7 +199,25 @@ impl Session {
                     partition_by,
                     properties,
                     description,
+                    &cluster_by,
                     Some(replacing),
+                ))
+                .await?
+            }
+            DeltaTarget::OverwriteSchema {
+                source,
+                partition_by,
+                merge_schema,
+            } => {
+                Box::pin(self.write_new_delta(
+                    df,
+                    source,
+                    None,
+                    partition_by,
+                    BTreeMap::new(),
+                    None,
+                    &[],
+                    Some(Replacing::OverwriteSchema { merge_schema }),
                 ))
                 .await?
             }
@@ -192,13 +226,29 @@ impl Session {
             Some(a) => a,
             None => df.action_analysis().await?,
         };
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
+        request.options = super::row_level::with_conf_write_options(options, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
-        let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
+        // A frame's write by path is in no statement, so no check of one listed it.
+        let listed = analysis.env.used.writes_a_path()
+            || crate::session::command_uses().is_some_and(|u| u.writes_a_path());
+        let path = quoted
+            .strip_prefix("delta.`")
+            .and_then(|q| q.strip_suffix('`'))
+            .filter(|_| !listed)
+            .map(|q| Securable::Path(OptionValue::from_user("path", q.replace("``", "`"))));
+        let env = match path {
+            Some(path) => Arc::new(crate::session::QueryEnv {
+                used: Arc::new(analysis.env.used.with_write(&path, Privilege::Modify)),
+                ..(*analysis.env).clone()
+            }),
+            None => Arc::clone(&analysis.env),
+        };
+        let mut stream = Box::pin(self.run(&plan, &env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
@@ -220,11 +270,13 @@ impl Session {
         source: ReadSource,
         name: Option<String>,
         partition_by: Vec<String>,
-        properties: BTreeMap<String, String>,
-        description: Option<String>,
+        mut properties: BTreeMap<String, String>,
+        mut description: Option<String>,
+        cluster_by: &[Vec<String>],
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         let columns: Vec<TableColumn> = a
             .analyzed
             .output
@@ -234,23 +286,41 @@ impl Session {
                 // (`WRITES.json`: an append of NULL after the CTAS).
                 TableColumn::new(
                     c.name.clone(),
-                    krishiv_plan::without_generated_marker(&c.data_type),
+                    krishiv_plan::without_generated_marker(&c.data_type).as_nullable(),
                     true,
                 )
             })
             .collect();
         let schema = arrow_schema(&columns)?;
+        // The table replaced is read in the query's own analysis, so a query that reads it
+        // (`AS SELECT .. FROM t`) and the replace see one snapshot.
+        let old = match replacing {
+            Some(r) => Some((a.env.catalog.delta.open(&source, name.clone()).await?, r)),
+            None => None,
+        };
+        if let Some((old, Replacing::OverwriteSchema { .. })) = &old {
+            properties = old.properties();
+            description = old.description();
+        }
         let env = self.query_env();
         let mut new = env
             .catalog
             .delta
-            .new_table(&source, &schema, partition_by, properties, name.clone())?
+            .new_table(&source, &schema, partition_by, properties, name)?
             .with_description(description);
-        if let Some(r) = replacing {
-            // The table replaced is read in the query's own analysis, so a query that
-            // reads it (`AS SELECT .. FROM t`) and the replace see one snapshot.
-            let old = a.env.catalog.delta.open(&source, name).await?;
-            new = new.replacing((*old).clone(), r.or_create, r.managed);
+        if !cluster_by.is_empty() {
+            new = new.with_clustering(cluster_by)?;
+        }
+        if let Some((old, r)) = old {
+            let old = (*old).clone();
+            new = match r {
+                Replacing::Statement { or_create, managed } => {
+                    new.replacing(old, or_create, managed)
+                }
+                Replacing::OverwriteSchema { merge_schema } => {
+                    new.overwriting_schema(old, merge_schema)
+                }
+            };
         }
         let (hidden, entry) = self
             .state
@@ -275,7 +345,9 @@ impl Session {
             )),
         );
         hidden.keep.push(entry);
-        let fresh = DataFrame::new(self.clone(), Arc::clone(&df.plan)).union(&hidden.limit(0));
+        let fresh = DataFrame::new(self.clone(), Arc::clone(&df.plan))
+            .union(&hidden.limit(0))
+            .with_write_row_of(df);
         Ok((scan, fresh, None))
     }
 
@@ -318,7 +390,7 @@ impl Session {
     /// `path` (created when there is none).
     ///
     /// # Errors
-    /// `INVALID_SAVE_MODE`; the replace refusal for `overwriteSchema`; the oracle's errors for
+    /// `INVALID_SAVE_MODE`; the refusals of an `overwriteSchema`; the oracle's errors for
     /// `errorifexists` on an existing table; the write's errors.
     pub(crate) async fn save_delta(
         &self,
@@ -333,6 +405,19 @@ impl Session {
         let qualified = self.qualify_path(path)?;
         let source = delta_source(&qualified);
         let env = self.query_env();
+        // A save needs both privileges, as a directory write does (`authorize_write_path`): they are
+        // checked before the store is opened.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
+        self.authorize_qualified_root(
+            &qualified,
+            &[
+                krishiv_plan::analyzer::Privilege::Modify,
+                krishiv_plan::analyzer::Privilege::Create,
+            ],
+            krishiv_sql::StatementClass::Write,
+        )
+        .await?;
         let plain = plain_options(options)?;
         let exists = env.catalog.delta.exists(&source).await?;
         let opened = if exists {
@@ -351,21 +436,10 @@ impl Session {
                 .find(|(key, _)| key.eq_ignore_ascii_case(k))
                 .map(|(_, v)| v.clone())
         };
-        // On a new path delta-spark simply creates the table; only replacing an existing
-        // table's schema is refused.
-        if exists
-            && option("overwriteSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            && mode == SaveMode::Overwrite
-        {
-            return Err(replace_refused(quoted, "overwriteSchema"));
-        }
-        let privileges: &[krishiv_plan::analyzer::Privilege] = if exists {
-            &[krishiv_plan::analyzer::Privilege::Modify]
-        } else {
-            &[krishiv_plan::analyzer::Privilege::Create]
-        };
-        self.authorize_qualified_root(&qualified, privileges, krishiv_sql::StatementClass::Write)
-            .await?;
+        // On a new path delta-spark simply creates the table, and it reads the option only in
+        // mode `overwrite`.
+        let overwrite_schema = mode == SaveMode::Overwrite
+            && option("overwriteSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // Every save mode creates a table where there is none.
         if !exists {
             return self
@@ -377,6 +451,7 @@ impl Session {
                         partition_by: partition_by.to_vec(),
                         properties: BTreeMap::new(),
                         description: None,
+                        cluster_by: Vec::new(),
                     },
                     WriteMode::Append,
                     passed,
@@ -428,6 +503,31 @@ impl Session {
                 }
             },
         };
+        // delta-spark merges the schemas on every `save` into an existing table.
+        let merge =
+            super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
+        if overwrite_schema {
+            let with = match write_mode {
+                WriteMode::OverwriteByFilter(_) => Some("replaceWhere"),
+                WriteMode::OverwriteDynamic => Some("dynamic partition overwrite"),
+                _ => None,
+            };
+            if let Some(with) = with {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("overwriteSchema with {with} in a Delta write to {quoted}"),
+                }
+                .into());
+            }
+            drop(env);
+            let target = DeltaTarget::OverwriteSchema {
+                source,
+                partition_by: partition_by.to_vec(),
+                merge_schema: merge,
+            };
+            self.write_delta(df, target, WriteMode::Append, passed, &quoted)
+                .await?;
+            return self.follow_path_write(&qualified).await;
+        }
         let mut request_options = passed;
         if let Some(text) = option("replaceWhere") {
             request_options.insert(PREDICATE_TEXT_OPTION.to_owned(), text);
@@ -451,13 +551,21 @@ impl Session {
                 .into());
             }
         }
-        drop(env);
-        // delta-spark merges the schemas on every `save` into an existing table.
         let widening = opened.as_ref().is_some_and(|t| t.type_widening_enabled());
-        let merge = option("mergeSchema").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        if merge {
+            // The conf alone turns evolution on too: the sink reads only the option.
+            request_options.insert("mergeSchema".to_owned(), "true".to_owned());
+        }
+        let logged = self.logged_columns(&source, None, &env).await?;
+        drop(env);
         let schema = df.schema().await?;
         super::delta_options::merge_schema_check(&columns, &schema, widening, merge, &quoted)?;
-        let aligned = self.delta_by_name(df, &columns, &quoted).await?;
+        let partitions = opened
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.partition_columns());
+        let aligned =
+            super::delta_evolution::aligned(df, &columns, &logged, &partitions, merge, &quoted)
+                .await?;
         if write_reads_target(&aligned, &qualified).await {
             request_options.insert(READS_TARGET_OPTION.to_owned(), "true".to_owned());
         }
@@ -468,7 +576,11 @@ impl Session {
             request_options,
             &quoted,
         )
-        .await
+        .await?;
+        if merge {
+            self.follow_path_write(&qualified).await?;
+        }
+        Ok(())
     }
 
     /// v1 `saveAsTable(mode = overwrite)` on the existing Delta table `name` (design section
@@ -496,7 +608,6 @@ impl Session {
         let name = Some(format!("{}.{}", table.namespace, table.name));
         let env = self.query_env();
         let columns = env.catalog.delta.columns(&source, name.clone()).await?;
-        drop(env);
         let schema = df.schema().await?;
         let same = schema.fields().len() == columns.len()
             && schema.fields().iter().zip(&columns).all(|(f, c)| {
@@ -508,7 +619,19 @@ impl Session {
             // (`tests/fixtures/delta-4.4.1/WRITES.json` `save_as_table_overwrite_other_schema`).
             return Err(DeltaMetadataMismatch {}.into());
         }
-        let aligned = self.delta_by_name(df, &columns, &quoted).await?;
+        let (aligned, row) = self.delta_by_name(df, &columns, &quoted).await?.for_write();
+        // The frame's columns are the table's, one for one and of the same types (checked above).
+        let lineage = write_lineage(&env, &df.analysis().await?.analyzed, || {
+            let columns = columns.iter().enumerate().map(|(ordinal, c)| {
+                let gets = Assigned::Output {
+                    ordinal,
+                    cast: false,
+                };
+                (c.name.clone(), gets)
+            });
+            columns.collect()
+        });
+        drop(env);
         self.write_delta(
             &aligned,
             DeltaTarget::Existing { source, name },
@@ -518,6 +641,7 @@ impl Session {
         )
         .await?;
         self.state.catalog.store.bump();
+        self.record_lineage(row.id(), lineage);
         Ok(())
     }
 }
@@ -540,6 +664,7 @@ impl Session {
         df: &DataFrame,
         target: &super::InsertTarget<'_>,
         reads_target: bool,
+        merges: bool,
     ) -> Result<(), KrishivError> {
         let (overwrite, statics) = (target.overwrite, target.statics);
         let user_options = target.sql_options;
@@ -567,6 +692,10 @@ impl Session {
             options.extend(writer_options(
                 plain_options(&read)?.iter().map(|(k, v)| (k, v)),
             ));
+        }
+        if merges {
+            options.retain(|k, _| !k.eq_ignore_ascii_case("mergeSchema"));
+            options.insert("mergeSchema".to_owned(), "true".to_owned());
         }
         let mode = if !overwrite {
             WriteMode::Append
@@ -718,6 +847,7 @@ impl Session {
             },
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -796,7 +926,7 @@ async fn write_reads_target(df: &DataFrame, path: &str) -> bool {
     crate::catalog::reads_files_at(a.analyzed.plan.root(), path)
 }
 
-fn columns_differ(quoted: &str) -> KrishivError {
+pub(super) fn columns_differ(quoted: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: format!(
             "a Delta write to {quoted} whose columns differ from the table's (schema evolution \

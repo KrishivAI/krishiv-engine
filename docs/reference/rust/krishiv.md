@@ -105,6 +105,23 @@ pub use krishiv_common::error::ErrorQueryContext;
 pub use krishiv_common::error::KrishivError as Error;
 ```
 
+### Re-export `pipeline_graph`
+
+A pipeline read from a `spark-pipeline.yml` spec and SQL files, and its start:
+`PipelineSpec`, `PipelineStart`.
+
+```rust
+pub use krishiv_session::pipeline_graph;
+```
+
+### Re-export `pipelines`
+
+Declarative pipelines: [`Session::pipelines`] with its requests, plans, statuses and run records.
+
+```rust
+pub use krishiv_session::pipelines;
+```
+
 ### Re-export `AggregateProperties`
 
 ```rust
@@ -405,4 +422,13 @@ Spark SQL data types, for [`Column::cast`].
 
 ```rust
 pub use krishiv_types::DataType;
+```
+
+### Re-export `krishiv_connector_sdk`
+
+The connector SDK (experimental, `krishiv.experimental.connectorSdk`): write a source or sink in Rust and
+register it with [`Session::with_connector`].
+
+```rust
+pub use krishiv_connector_sdk as connector;
 ```

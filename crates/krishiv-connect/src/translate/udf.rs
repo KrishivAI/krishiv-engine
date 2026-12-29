@@ -185,6 +185,8 @@ pub enum Command {
     /// `create_dataframe_view`: register the command's relation (translated by the server, which runs
     /// the command) as a temporary view.
     CreateView(ViewSpec),
+    /// `pipeline_command`: one step of a Declarative Pipelines client (`pyspark.pipelines`).
+    Pipeline(crate::pipelines::PipelineCommand),
 }
 
 /// What a `create_dataframe_view` asks besides its relation.
@@ -215,7 +217,8 @@ pub struct CheckpointSpec {
 /// [`python_udf`]'s errors for `register_function`, [`super::python_udtf`]'s for
 /// `register_table_function`, [`super::python_data_source`]'s for `register_data_source`, the
 /// writer-state errors of the write commands ([`super::write::write_spec`],
-/// [`super::write::write_v2_spec`]); every other command is refused as
+/// [`super::write::write_v2_spec`]), [`crate::pipelines::pipeline_command`]'s for `pipeline_command`; every
+/// other command is refused as
 /// [`super::command_not_supported`] refuses it (`INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, or
 /// `INVALID_ONE_OF_FIELD_NOT_SET` for an empty one).
 pub fn translate_command(
@@ -254,6 +257,9 @@ pub fn translate_command(
         Some(CommandType::WriteOperation(w)) => super::write::write_spec(w).map(Command::Write),
         Some(CommandType::WriteOperationV2(w)) => {
             super::write::write_v2_spec(w).map(Command::WriteV2)
+        }
+        Some(CommandType::PipelineCommand(p)) => {
+            crate::pipelines::pipeline_command(p, opts).map(Command::Pipeline)
         }
         // `resolve` names the capability a message lacks, or the slot a registered message does sit in.
         Some(CommandType::Extension(any)) => match resolve(any, Slot::Command)? {

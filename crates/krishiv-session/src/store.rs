@@ -28,6 +28,7 @@ use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
+use crate::pipelines::store::{DeployRefused, DeployWrite, PipelineCatalog};
 use crate::sql_functions::Entry;
 
 /// The namespace that always exists and cannot be dropped.
@@ -169,6 +170,11 @@ pub(crate) struct ViewDef {
     /// with the setting at its default reads `TIMESTAMP_LTZ`, as a Spark 4.2.0 run shows).
     /// `None` (a view stored without it) reads as `TIMESTAMP_LTZ`.
     pub(crate) timestamp_ntz: Option<bool>,
+    /// Whether the text's `a, b JOIN c` groups as `a, (b JOIN c)`:
+    /// [`krishiv_sql::ParserOptions::ansi_relation_precedence`] when the view was created or its
+    /// query last replaced, whatever the reader's setting (Spark's `view.sqlConfig.*`). `None` (a
+    /// view stored without it) reads as Spark's default, `(a, b) JOIN c`.
+    pub(crate) relation_precedence: Option<bool>,
     /// For a `SQL SECURITY DEFINER` view (`Some`, `None` for `INVOKER`): its functions, bound
     /// when its query was created or last replaced (review r8 item 1, ADR 0048 A1). Every name
     /// its text calls bare (scalar or table) that no built-in answers was resolved then, through
@@ -297,6 +303,10 @@ pub(crate) struct CatalogTable {
     pub(crate) column_stats: BTreeMap<String, ColumnStats>,
     /// The table's `DEFAULT COLLATION` (`None`: UTF8_BINARY, none declared).
     pub(crate) collation: Option<krishiv_types::Collation>,
+    /// The `path` option the DataFrame writer was given when it created the table, as
+    /// `Session::comparable_path` writes it. It does not place the table and is not one of its `options`, so no
+    /// command shows it: only `saveAsTable` in append mode reads it, to accept the same call made again.
+    pub(crate) created_with_path: Option<String>,
     /// Which entry of its name this is: set by the store when the table is created (a table dropped and created
     /// again, or replaced by `CREATE OR REPLACE`, gets a new one) and kept by [`CatalogStore::replace_table`]. A
     /// command that read the table and publishes later checks it, so a result never lands on a new table of the
@@ -468,7 +478,7 @@ impl StoredFunctions {
     /// The function `name` of `namespace`.
     pub(crate) fn get(&self, namespace: &str, name: &str) -> Option<&StoredFunction> {
         self.entries
-            .get(&(namespace.to_owned(), name.to_lowercase()))
+            .get(&(namespace.to_owned(), krishiv_types::fold_name(name)))
     }
 
     /// Every function, by namespace and name.
@@ -613,6 +623,8 @@ struct StoreState {
     namespaces: BTreeMap<String, NamespaceMeta>,
     tables: BTreeMap<(String, String), Arc<CatalogTable>>,
     functions: Arc<StoredFunctions>,
+    /// Under the same lock as the tables: a deploy is one write of the catalog.
+    pipelines: PipelineCatalog,
 }
 
 impl Default for InMemoryCatalogStore {
@@ -635,10 +647,33 @@ impl InMemoryCatalogStore {
                 )]),
                 tables: BTreeMap::new(),
                 functions: Arc::new(StoredFunctions::default()),
+                pipelines: PipelineCatalog::default(),
             }),
             epoch: AtomicU64::new(0),
             partition_locks: Mutex::default(),
         }
+    }
+
+    /// A private copy of this store's namespaces, tables and functions with the entries of
+    /// `members` in place: what a deploy analyses its members against, so that a member reads another of the
+    /// same deploy with the columns that deploy gives it. Nothing written to the copy reaches this store. An
+    /// entry of `members` replaces the one of its name; the caller has checked that it may.
+    pub(crate) fn snapshot_with(&self, members: &[CatalogTable]) -> Self {
+        let copy = Self::default();
+        {
+            let from = self.lock();
+            let mut to = copy.lock();
+            to.namespaces = from.namespaces.clone();
+            to.tables = from.tables.clone();
+            to.functions = Arc::clone(&from.functions);
+            for table in members {
+                let key = (table.namespace.clone(), table.name.clone());
+                to.tables.insert(key, Arc::new(table.clone()));
+            }
+        }
+        copy.epoch
+            .store(self.epoch.load(Ordering::Acquire), Ordering::Release);
+        copy
     }
 
     /// The partition lock of the table at `location` (see the field).
@@ -678,6 +713,25 @@ impl InMemoryCatalogStore {
     /// analyses are stale though the metadata is the same.
     pub(crate) fn bump(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Records a pipeline deployment in one write (see [`PipelineCatalog::deploy`]). A refused one
+    /// changes nothing, the epoch included.
+    pub(crate) fn deploy_pipeline(&self, write: DeployWrite) -> Result<(), DeployRefused> {
+        self.lock().pipelines.deploy(write)?;
+        self.bump();
+        Ok(())
+    }
+
+    /// Reads the pipelines at one moment. `read` runs under the catalog's lock: it only copies out
+    /// what it needs.
+    pub(crate) fn pipelines<R>(&self, read: impl FnOnce(&PipelineCatalog) -> R) -> R {
+        read(&self.lock().pipelines)
+    }
+
+    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        write(&mut self.lock().pipelines)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
@@ -954,7 +1008,7 @@ impl CatalogStore for InMemoryCatalogStore {
         }
         let mut next = StoredFunctions::clone(&state.functions);
         next.entries
-            .remove(&(namespace.to_owned(), name.to_lowercase()));
+            .remove(&(namespace.to_owned(), krishiv_types::fold_name(name)));
         next.version += 1;
         state.functions = Arc::new(next);
         self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -992,7 +1046,7 @@ impl Warehouse {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         let own = own.get_or_insert_with(OwnDir::named);
         if !own.made {
-            std::fs::create_dir_all(&own.dir)?;
+            make_private_dir(&own.dir)?;
             own.made = true;
         }
         Ok(own.dir.clone())
@@ -1013,6 +1067,19 @@ impl Warehouse {
 fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
     let dir = configured.filter(|d| !d.is_empty())?;
     Some(krishiv_exec::files::native_path(dir))
+}
+
+/// Makes `dir`, which must not exist yet, for this user alone (mode 0700 on Unix), and its
+/// parents when missing.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix only"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 impl OwnDir {
@@ -1053,6 +1120,20 @@ pub(crate) fn managed_location(warehouse: &Path, namespace: &str, name: &str) ->
 mod tests {
     use super::*;
 
+    /// The warehouse a session makes for itself is this user's alone.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_warehouse_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent").join("wh");
+        make_private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // A directory that already exists is refused.
+        assert!(make_private_dir(&dir).is_err());
+    }
+
     fn table(ns: &str, name: &str) -> CatalogTable {
         CatalogTable {
             namespace: ns.to_owned(),
@@ -1079,6 +1160,7 @@ mod tests {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1206,6 +1288,7 @@ mod tests {
                 definer: None,
                 cte_precedence: None,
                 timestamp_ntz: None,
+                relation_precedence: None,
                 functions: None,
                 revision: 0,
                 author: author.into(),
@@ -1337,5 +1420,20 @@ mod tests {
         assert!(named.is_dir());
         drop(w);
         assert!(!named.exists());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod warehouse_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::Warehouse;
+
+    #[test]
+    fn the_runtimes_own_warehouse_is_private() {
+        let warehouse = Warehouse::default();
+        let dir = warehouse.root(None).unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

@@ -181,7 +181,8 @@ class DataSourceRegistration
 def register(self, dataSource: type[DataSource]) -> None
 ```
 
-Registers `dataSource` under its `name()`; a later registration of the name replaces it.
+Registers `dataSource` under its `name()`; a later registration of the name replaces it. The name
+of a built-in source is refused (`DATA_SOURCE_ALREADY_EXISTS`), as in Spark.
 
 ## `DataSourceWriter`
 

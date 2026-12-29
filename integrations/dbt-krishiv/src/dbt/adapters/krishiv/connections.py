@@ -51,6 +51,7 @@ class KrishivCredentials(Credentials):
     token: str | None = None
     tls: bool = False
     query_timeout: int | None = None
+    catalog: str | None = None
 
     def __post_init__(self) -> None:
         if not self.schema:
@@ -59,6 +60,8 @@ class KrishivCredentials(Credentials):
         if self.database is not None and self.database != self.schema:
             raise DbtRuntimeError("krishiv: set `schema` only; `database` must be unset or equal to it")
         check_seconds(self.query_timeout, "`query_timeout`")
+        if self.catalog == "":
+            raise DbtRuntimeError("krishiv: `catalog` is empty; name a catalog or leave the key out")
         # Flight SQL and Spark Connect (`connect_url`) both send the token over this connection.
         if self.token and not self.tls and not self._on_this_machine():
             raise DbtRuntimeError(
@@ -88,7 +91,12 @@ class KrishivCredentials(Credentials):
 
     def _connection_keys(self) -> tuple[str, ...]:
         # What `dbt debug` prints: never the token.
-        return ("host", "port", "schema", "tls", "query_timeout")
+        return ("host", "port", "catalog", "schema", "tls", "query_timeout")
+
+
+def quoted(name: str) -> str:
+    """``name`` as a quoted identifier."""
+    return "`" + name.replace("`", "``") + "`"
 
 
 def _without_zone(value: Any) -> Any:
@@ -138,8 +146,9 @@ def spark_type(t: pa.DataType) -> str:
 class Cursor:
     """The part of DB-API that dbt-spark uses, over an ADBC cursor."""
 
-    def __init__(self, cursor: Any, query_timeout: int | None = None) -> None:
+    def __init__(self, cursor: Any, query_timeout: int | None = None, catalog: str | None = None) -> None:
         self._cursor = cursor
+        self._catalog = catalog
         self._query_timeout = query_timeout
         self._schema: Any = None
         self._rows: Iterator[tuple[Any, ...]] = iter(())
@@ -160,8 +169,10 @@ class Cursor:
             timer.daemon = True
             timer.start()
         try:
-            self._cursor.execute(sql)
-            table = self._cursor.fetch_arrow_table()
+            if self._catalog is not None and not self._is_current(self._current_catalog()):
+                # The server gave this connection a new session: nothing set on the old one is left.
+                self.set_up_session()
+            table = self._run(sql)
         except Exception as e:
             if timed_out.is_set():
                 raise DbtDatabaseError(f"Query exceeded timeout of {self._query_timeout} seconds") from e
@@ -172,6 +183,28 @@ class Cursor:
         self._schema = table.schema
         columns = [[_without_zone(v) for v in column.to_pylist()] for column in table.columns]
         self._rows = iter(list(zip(*columns, strict=True)))
+
+    def set_up_session(self) -> None:
+        """Sets what every session needs: ANSI mode off and the profile's catalog."""
+        self._run(f"SET {ANSI_MODE}=false")
+        if self._catalog is None:
+            return
+        self._run(f"USE {quoted(self._catalog)}")
+        # `USE` with a name that is no catalog looks for a schema of that name: check where it went.
+        current = self._current_catalog()
+        if not self._is_current(current):
+            raise DbtRuntimeError(f"krishiv: there is no catalog {self._catalog!r}; the current one is {current!r}")
+
+    def _is_current(self, current: str) -> bool:
+        # The engine takes a catalog name in any letter case and answers with the name as it was declared.
+        return self._catalog is not None and current.lower() == self._catalog.lower()
+
+    def _current_catalog(self) -> str:
+        return self._run("SELECT current_catalog()").column(0)[0].as_py()
+
+    def _run(self, sql: str) -> pa.Table:
+        self._cursor.execute(sql)
+        return self._cursor.fetch_arrow_table()
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)
@@ -202,13 +235,14 @@ class Cursor:
 class Handle:
     """One ADBC connection, so one session on the server."""
 
-    def __init__(self, connection: Any, query_timeout: int | None = None) -> None:
+    def __init__(self, connection: Any, query_timeout: int | None = None, catalog: str | None = None) -> None:
         self._connection = connection
+        self._catalog = catalog
         self._query_timeout = query_timeout
         self._cursor: Cursor | None = None
 
     def cursor(self) -> Cursor:
-        self._cursor = Cursor(self._connection.cursor(), self._query_timeout)
+        self._cursor = Cursor(self._connection.cursor(), self._query_timeout, self._catalog)
         return self._cursor
 
     def cancel(self) -> None:
@@ -240,9 +274,10 @@ class KrishivConnectionManager(SparkConnectionManager):
         uri = f"{scheme}://{credentials.endpoint}"
         handle = None
         try:
-            handle = Handle(flight.connect(uri, db_kwargs=options, autocommit=True), credentials.query_timeout)
+            flight_connection = flight.connect(uri, db_kwargs=options, autocommit=True)
+            handle = Handle(flight_connection, credentials.query_timeout, credentials.catalog)
             setup = handle.cursor()
-            setup.execute(f"SET {ANSI_MODE}=false")
+            setup.set_up_session()
             setup.close()
         except Exception as e:
             connection.state = ConnectionState.FAIL

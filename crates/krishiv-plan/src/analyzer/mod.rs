@@ -70,13 +70,13 @@
 //! catalog functions exist before P3).
 
 mod access;
-pub mod access_control;
 mod aggregate_text;
 mod analytics;
 mod bind;
 mod builtins;
 mod catalog;
 mod catalog_soft_delete;
+mod catalog_views;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
@@ -136,6 +136,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod row_policy;
 mod setops;
 mod sqlfn;
 mod subquery;
@@ -172,25 +173,29 @@ use krishiv_common::stack::on_big_stack;
 use twox_hash::XxHash3_128;
 
 pub use access::{
-    allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
-    insufficient_permissions, namespace_parts, secret_scopes, table_ident,
+    allowed, authorize, authorize_quietly, authorize_read, authorize_reported,
+    authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
 pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, Constant, DenyAll, FileMetadata, FileSchemaResolver,
-    FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType, Inputs,
-    MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, Privilege,
-    ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
-    TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
+    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
+    Inputs, MemoryCatalog, NameForm, Operator, PolicyVersion, Principal, PrincipalKind, ResultType,
+    RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn, TableFunctionKind,
+    TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind, TableMeta,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
+pub use catalog_views::{
+    CatalogViews, CreateMetricViewOutcome, CreateMetricViewRequest, ExistingKind, LoadedMetricView,
+    MetricField, MetricFieldKind, MetricViewContent, ResolvedIn,
+};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
+pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use table_change::{
@@ -224,6 +229,13 @@ pub enum SessionZone {
 pub struct RegionZone {
     id: String,
     zone: ZoneRef,
+}
+
+impl RegionZone {
+    /// The zone's id, lower-cased.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl PartialEq for RegionZone {
@@ -433,6 +445,11 @@ pub struct ResolutionConf {
     /// `spark.sql.function.concatBinaryAsString`: `concat` of binaries
     /// returns a string.
     pub concat_binary_as_string: bool,
+    /// `spark.sql.function.eltOutputAsString`: `elt` of binaries returns a string.
+    pub elt_output_as_string: bool,
+    /// `spark.sql.jsonGenerator.ignoreNullFields`: `to_json` leaves out a field that is null
+    /// when its options do not say.
+    pub json_ignore_null_fields: bool,
     /// `spark.sql.legacy.allowHashOnMapType`: `hash` and `xxhash64` accept
     /// an argument holding a map (otherwise
     /// `DATATYPE_MISMATCH.HASH_MAP_TYPE`).
@@ -532,6 +549,8 @@ impl Default for ResolutionConf {
             legacy_interval: false,
             legacy_null_in_empty_list: false,
             concat_binary_as_string: false,
+            elt_output_as_string: false,
+            json_ignore_null_fields: true,
             allow_hash_on_map: false,
             legacy_exists_in_count: false,
             legacy_scalar_count: false,
@@ -554,7 +573,7 @@ impl Default for ResolutionConf {
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 39] = [
+    pub const KEYS: [&'static str; 41] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -594,6 +613,8 @@ impl ResolutionConf {
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
         "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
         "spark.sql.legacy.allowHashOnMapType",
+        "spark.sql.function.eltOutputAsString",
+        "spark.sql.jsonGenerator.ignoreNullFields",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -676,6 +697,9 @@ impl ResolutionConf {
             insert_map_sort_in_distinct: conf(Self::KEYS[37])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             allow_hash_on_map: on(Self::KEYS[38]),
+            elt_output_as_string: on(Self::KEYS[39]),
+            json_ignore_null_fields: conf(Self::KEYS[40])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
 
@@ -740,6 +764,9 @@ pub struct AnalysisContext {
     /// [`FileSchemaResolver`]); without it such reads are
     /// `KRISHIV_UNSUPPORTED_FEATURE`.
     pub files: Option<Arc<dyn FileSchemaResolver>>,
+    /// Connectors registered with the session (see [`ConnectorResolver`]); without it a
+    /// connector read is `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub connectors: Option<Arc<dyn ConnectorResolver>>,
     /// The session variables the query resolves, taken once per query
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,
@@ -847,6 +874,8 @@ impl ContextFingerprint {
             c.legacy_interval,
             c.legacy_null_in_empty_list,
             c.concat_binary_as_string,
+            c.elt_output_as_string,
+            c.json_ignore_null_fields,
             c.legacy_percentile_disc,
             c.legacy_exists_in_count,
             c.legacy_scalar_count,
@@ -962,6 +991,9 @@ pub struct AnalyzedPlan {
     pub pins: BTreeMap<TableIdent, TableVersion>,
     /// The securables read, in first-use order.
     pub securables: Vec<SecurableUse>,
+    /// The tables and views of [`Self::securables`] the catalogs have. The others are names that were
+    /// checked and led nowhere: a miss on the SQL path, another spelling, or a file path.
+    pub found: BTreeSet<TableIdent>,
     /// The structural hash of the unresolved input.
     pub input_key: StructuralHash,
     /// The context inputs.
@@ -989,6 +1021,7 @@ impl PartialEq for AnalyzedPlan {
             && self.output == other.output
             && self.pins == other.pins
             && self.securables == other.securables
+            && self.found == other.found
             && self.input_key == other.input_key
             && self.context == other.context
             && self.query_text == other.query_text
@@ -1391,6 +1424,7 @@ async fn analyze_with(
         plan.root().origin,
     )
     .await?;
+    let found = bindings.found();
     // What only a definer view's text reads is its owner's, not the principal's (P3-T062 §2.4).
     if !bindings.definer_only.is_empty() {
         securables = securables
@@ -1450,6 +1484,7 @@ async fn analyze_with(
         output_comments,
         pins,
         securables,
+        found,
         input_key: input.structural_hash(),
         context,
         query_text,

@@ -7,9 +7,11 @@
 //! [`StreamChannel`] instead: pipelined, bounded and credit-based.
 //!
 //! - **Ordering** (S0 §1.2, checked by every sender): frames of one input
-//!   arrive in send order; barrier epochs rise by one; watermarks never fall
-//!   (a smaller value is `INTERNAL_ERROR`); after `Barrier(e)` exactly one
-//!   `EpochStart(e+1)` comes before the next rows; `End` is the last frame,
+//!   arrive in send order; barrier epochs rise by one, or skip to the epoch
+//!   an `EpochStart` named (a replay planned past a damaged checkpoint);
+//!   watermarks never fall (a smaller value is `INTERNAL_ERROR`); after
+//!   `Barrier(e)` exactly one `EpochStart` of a later epoch comes before the
+//!   next rows, and the next barrier closes that epoch; `End` is the last frame,
 //!   and an input whose sender is dropped without `End` fails the receiver.
 //! - **Credit** (S0 §1.3). The receiver reserves, on its own [`Reservation`],
 //!   a floor of `min_input_bytes` per input plus a shared part of
@@ -49,11 +51,13 @@ use tokio::sync::Notify;
 use crate::error::{Result, internal};
 use crate::sync::{Mutex, lock};
 
+mod align;
 mod bridge;
 mod reader;
 mod route;
 mod writer;
 
+pub use align::{EpochAligner, Step};
 pub use bridge::{BridgedInput, Grant};
 pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
@@ -229,9 +233,9 @@ struct Input {
     has_sender: bool,
     /// Ordering state of the sender.
     last_barrier: Option<EpochId>,
-    /// An `EpochStart` came after the last barrier: the epoch's rows may
-    /// follow (S0 §1.2 rule 5).
-    epoch_started: bool,
+    /// The `EpochStart` that came after the last barrier: that epoch's rows
+    /// may follow, then its barrier (S0 §1.2 rule 5).
+    epoch_started: Option<EpochId>,
     last_watermark: Option<i64>,
     /// Barriers in `queue` ([`MAX_QUEUED_BARRIERS`] at most).
     queued_barriers: usize,
@@ -552,7 +556,7 @@ fn check_order(
     match frame {
         StreamFrame::Barrier(b) => {
             if let Some(last) = input.last_barrier
-                && last.0.checked_add(1) != Some(b.epoch.0)
+                && input.epoch_started.or(last.next()) != Some(b.epoch)
             {
                 return Err(internal(format!(
                     "stream input {from}: barrier {} after barrier {}",
@@ -560,17 +564,17 @@ fn check_order(
                 )));
             }
             input.last_barrier = Some(b.epoch);
-            input.epoch_started = false;
+            input.epoch_started = None;
         }
         StreamFrame::EpochStart(ctx) => {
             if let Some(last) = input.last_barrier {
-                let next = last.0.checked_add(1);
-                if input.epoch_started || next != Some(ctx.epoch.0) {
+                // A planned replay may skip epochs, so any later one may start.
+                if input.epoch_started.is_some() || ctx.epoch <= last {
                     return Err(internal(format!(
                         "stream input {from}: EpochStart({}) after barrier {}{}",
                         ctx.epoch.0,
                         last.0,
-                        if input.epoch_started {
+                        if input.epoch_started.is_some() {
                             " and its EpochStart"
                         } else {
                             ""
@@ -578,9 +582,9 @@ fn check_order(
                     )));
                 }
             }
-            input.epoch_started = true;
+            input.epoch_started = Some(ctx.epoch);
         }
-        StreamFrame::Data(_) if input.last_barrier.is_some() && !input.epoch_started => {
+        StreamFrame::Data(_) if input.last_barrier.is_some() && input.epoch_started.is_none() => {
             return Err(internal(format!(
                 "stream input {from}: rows after barrier {} before the next EpochStart",
                 input.last_barrier.map_or(0, |e| e.0)

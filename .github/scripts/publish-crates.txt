@@ -1,8 +1,10 @@
 krishiv-common
+krishiv-jose
 krishiv-arrow-bridge
 krishiv-types
 krishiv-kernels
 krishiv-udf-sdk
+krishiv-connector-sdk
 krishiv-udf-sandbox
 krishiv-memory
 krishiv-store
@@ -11,9 +13,12 @@ krishiv-functions
 krishiv-plan
 krishiv-optimizer
 krishiv-exec
+krishiv-plan-codec
+krishiv-state
+krishiv-stream
 krishiv-connectors-iceberg
 krishiv-connectors-delta
-krishiv-plan-codec
+krishiv-connectors-jdbc
 krishiv-udf-pool
 krishiv-sql
 krishiv-session
@@ -23,8 +28,8 @@ krishiv-connect-server
 krishiv-flight-sql
 krishiv-ui-assets
 krishiv-access-proto
-krishiv-server
 krishiv-mcp
+krishiv-server
 krishiv
 krishiv-alloc
 krishiv-cli
