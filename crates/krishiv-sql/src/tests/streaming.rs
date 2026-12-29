@@ -6,13 +6,6 @@ use super::*;
 #[test]
 fn streaming_sql_is_refused_as_unsupported() {
     for (sql, feature) in [
-        ("SELECT * FROM STREAM t", "the STREAM relation"),
-        ("SELECT * FROM STREAM db.t AS s", "the STREAM relation"),
-        ("SELECT * FROM STREAM t CHANGES", "the STREAM relation"),
-        (
-            "SELECT * FROM a JOIN STREAM b ON a.x = b.x",
-            "the STREAM relation",
-        ),
         (
             "SELECT * FROM t CHANGES FROM VERSION 1",
             "the CHANGES clause",
@@ -33,6 +26,45 @@ fn streaming_sql_is_refused_as_unsupported() {
             "{sql}: {error}"
         );
         assert!(error.to_string().contains(feature), "{sql}: {error}");
+    }
+}
+
+/// The parser reads `STREAM t` from Spark 4.1 on; a query outside a pipeline is refused when it is lowered.
+#[test]
+fn a_stream_relation_outside_a_pipeline_is_refused_as_unsupported() {
+    for sql in [
+        "SELECT * FROM STREAM t",
+        "SELECT * FROM STREAM db.t AS s",
+        "SELECT * FROM STREAM t CHANGES",
+        "SELECT * FROM a JOIN STREAM b ON a.x = b.x",
+    ] {
+        let query = parse_query(sql, &ParserOptions::default().for_release(41))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let Err(refused) = crate::lower(&query, krishiv_plan::SourceId(0)) else {
+            panic!("{sql} was lowered");
+        };
+        let error = refused.error;
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{sql}: {error}"
+        );
+        assert!(error.to_string().contains("STREAM reads"), "{sql}: {error}");
+    }
+}
+
+/// Before Spark 4.1 `STREAM t` reads the table `stream` under the alias `t`.
+#[test]
+fn an_older_release_reads_a_table_named_stream() {
+    for code in [35, 40] {
+        let query = parse_query(
+            "SELECT t.x FROM STREAM t",
+            &ParserOptions::default().for_release(code),
+        )
+        .unwrap_or_else(|e| panic!("{code}: {}", e.error));
+        if let Err(e) = crate::lower(&query, krishiv_plan::SourceId(0)) {
+            panic!("{code}: {}", e.error);
+        }
     }
 }
 

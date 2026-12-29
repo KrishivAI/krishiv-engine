@@ -1188,8 +1188,6 @@ impl Parser<'_> {
 
     pub(super) fn table_factor(&mut self) -> PR<TableFactor> {
         let start = self.start();
-        let first = self.pos;
-        let stream_word = self.kw_at(0, "STREAM");
         let kind = if self.kw_at(0, "VALUES") && !self.item_end_at(1) {
             let values = self.values()?;
             return Ok(TableFactor {
@@ -1298,12 +1296,6 @@ impl Parser<'_> {
             None
         };
         self.refuse_stream_clauses()?;
-        // `STREAM name`: Spark's streaming relation, which would otherwise read a table called
-        // `stream` under the alias `name`.
-        let bare_stream = stream_word
-            && self.pos == first + 1
-            && matches!(kind, TableFactorKind::Table { .. })
-            && !self.kw_at(0, "AS");
         // A table function takes no sample: Spark reads `TABLESAMPLE` there
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.
         let alias = if self.kw_at(0, "TABLESAMPLE")
@@ -1323,13 +1315,6 @@ impl Parser<'_> {
         } else {
             self.table_alias()?
         };
-        if bare_stream
-            && alias.as_ref().is_some_and(|a| a.name.is_some())
-            && !self.in_pipeline_statement()
-        {
-            let span = self.span_from(start);
-            return Self::fatal(error::streaming_sql("the STREAM relation", span));
-        }
         Ok(TableFactor {
             kind,
             sample,
