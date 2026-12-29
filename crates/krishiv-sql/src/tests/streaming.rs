@@ -5,6 +5,12 @@ use super::*;
 
 #[test]
 fn streaming_sql_is_refused_as_unsupported() {
+    // Before Spark 4.1 the parser refuses `STREAM t`; from 4.1 it parses, and lowering refuses it outside a pipeline
+    // (`tests/pipeline_stream.rs`).
+    let options = ParserOptions {
+        stream_relations: false,
+        ..ParserOptions::default()
+    };
     for (sql, feature) in [
         ("SELECT * FROM STREAM t", "the STREAM relation"),
         ("SELECT * FROM STREAM db.t AS s", "the STREAM relation"),
@@ -26,7 +32,7 @@ fn streaming_sql_is_refused_as_unsupported() {
             "the WATERMARK clause",
         ),
     ] {
-        let error = err(sql, &ParserOptions::default()).error;
+        let error = err(sql, &options).error;
         assert_eq!(
             error.error_class().name(),
             "KRISHIV_UNSUPPORTED_FEATURE",
