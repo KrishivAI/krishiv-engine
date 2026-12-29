@@ -81,8 +81,9 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, PlanSchemas, SpillScopes, TaskSpec, WorkerContext, exchange_schemas,
-    instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
+    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext,
+    exchange_schemas, instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
+    stream_join_predicates,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -91,7 +92,8 @@ pub use splits::{
 };
 pub use stream::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -870,6 +872,8 @@ pub enum PhysNode {
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
     StreamRecomputeGroups(StreamAggregatePlan),
+    /// The join of two append-only streams (`stream_join_v1`).
+    StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the

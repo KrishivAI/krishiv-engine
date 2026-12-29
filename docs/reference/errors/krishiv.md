@@ -476,6 +476,22 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 The request id <requestId> was already used for another request. Send a new request id for a different request.
 ~~~
 
+## KRISHIV_INGEST_HISTORY_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
+~~~
+
+## KRISHIV_INGEST_TARGET_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
 
 SQLSTATE `42501`.
@@ -772,6 +788,38 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh.
 ~~~
 
+## KRISHIV_MYSQL_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from MySQL failed: <reason>. A query that starts again goes on from its last commit.
+~~~
+
+## KRISHIV_MYSQL_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from MySQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_MYSQL_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option "columnMapping" which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_MYSQL_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The MySQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
+~~~
+
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
 
 SQLSTATE `58030`.
@@ -818,6 +866,38 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_POSTGRES_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_POSTGRES_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_POSTGRES_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
 ~~~
 
 ## KRISHIV_PREPARED_COMMIT_CORRUPT
@@ -1092,6 +1172,38 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 Spill I/O failed while trying to <operation> <path>: <reason>.
 ~~~
 
+## KRISHIV_SQLSERVER_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
+~~~
+
 ## KRISHIV_STATEMENT_ACCESS_DENIED
 
 SQLSTATE `42501`.
@@ -1284,6 +1396,22 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
 ~~~
 
+## KRISHIV_STREAM_COLUMNS_ADDED
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+~~~
+
+## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1300,12 +1428,28 @@ SQLSTATE `0A000`.
 The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location.
 ~~~
 
+## KRISHIV_STREAM_NEW_COLUMNS
+
+SQLSTATE `55000`.
+
+~~~text
+Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: the batch duration should not be negative
+~~~
+
+## KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE
+
+SQLSTATE `55000`.
+
+~~~text
+Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED
@@ -1322,6 +1466,14 @@ SQLSTATE `22000`.
 
 ~~~text
 Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`.
+~~~
+
+## KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
@@ -1458,6 +1610,14 @@ SQLSTATE `42K0I`.
 
 ~~~text
 The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference.
+~~~
+
+## KRISHIV_UNKNOWN_FIELD_IN_RECORD
+
+SQLSTATE `22000`.
+
+~~~text
+A record has the field <field> that is not in the schema of the read. Add it to the schema, or read without the check for unknown fields to ignore it.
 ~~~
 
 ## KRISHIV_UNKNOWN_FORMAT_OPTION
