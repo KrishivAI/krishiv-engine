@@ -159,7 +159,8 @@ impl SessionAdmin {
         };
         let deadline = tokio::time::Instant::now() + wait;
         while !running.ended && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(WAIT_POLL).await;
+            let next = tokio::time::Instant::now() + WAIT_POLL;
+            tokio::time::sleep_until(next.min(deadline)).await;
             running = look();
         }
         running
