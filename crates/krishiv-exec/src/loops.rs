@@ -279,6 +279,9 @@ impl UnionLoopSource {
             g.query.config().clone(),
             g.query.pool().child("recursive round", None),
         );
+        if let Some(budget) = g.query.core_budget() {
+            child.set_core_budget(Arc::clone(budget));
+        }
         let stream = QueryRunner::new(Arc::clone(&g.executor))
             .execute(node, Arc::clone(&child))
             .await?;

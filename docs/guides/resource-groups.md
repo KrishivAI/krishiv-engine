@@ -1,12 +1,12 @@
 ---
-description: "Route queries into resource groups with concurrency, queue, memory and scan limits; tag requests and cancel by tag."
+description: "Route queries into resource groups with concurrency, queue, memory, core and scan limits; tag requests and cancel by tag."
 ---
 
 # Resource groups and request tags
 
 A single-node Krishiv server can share its engine between several clients. Resource groups let you decide how
-much of the engine each kind of query may use: how many run at once, how many wait, how much memory and scan each
-one gets, and which query is stopped first when memory runs out.
+much of the engine each kind of query may use: how many run at once, how many wait, how much memory, how many cores
+and how much scan each one gets, and which query is stopped first when memory runs out.
 
 Resource groups are configured for the server as a whole, so the limits hold across every session on it.
 
@@ -53,14 +53,16 @@ What each field controls:
 | `perQueryMemoryLimit` | Memory one query of the group may hold, as a size or a percentage of the pool. |
 | `perQueryExecutionTimeLimit` | Longest one query of the group may run, as `"30s"`, `"15m"`, `"1h"` or `"1d"`. Past it the query fails with `KRISHIV_QUERY_TIMEOUT`. |
 | `perQueryScanLimit` | Most bytes one query of the group may read from storage. Past it the query fails with `KRISHIV_QUERY_SCAN_LIMIT`. |
+| `perQueryCoreLimit` | Most cores one query of the group uses at once. A query is never failed for it: it runs on fewer cores, and the others stay free for the queries beside it. Reads from storage, planning, a connector's own blocking calls and Python worker processes are not counted. |
 | `perQueryResultRowsLimit`, `perQueryResultBytesLimit` | Most rows, or bytes by Arrow size, one query of the group may return to its client. Past either one the query fails with `KRISHIV_QUERY_RESULT_LIMIT`. Rows are counted as they reach the client, after the whole plan has run, user-defined functions included; bytes are those of the rows returned (the values and offsets of each batch's own rows, a `LIMIT` or a filter counting only what it keeps), not of the buffers behind them, except in a dictionary, fixed-size-list or nested (list, struct, map or union) column, where a sliced batch counts its whole backing buffers even when a `LIMIT` or a filter keeps few rows. A write is never stopped by these, nor is a query the engine runs for itself, whose rows no client receives: a cache fill (`cache()`, `CACHE TABLE`), a checkpoint, the find query and the source read of a `DELETE`, `UPDATE` or `MERGE`, and a SQL script's statements before its last (the script's result is held, and capped when it is returned). |
 | `workloadClass` | The class the group's queries run as, for example `interactive`, `batch`, `background` or `agent`. |
 | `selectors` | Rules that route a query to a group, by `source` (a pattern), by `clientTags` or by `queryType`. |
 | `defaultGroup` | The group for a query no selector matches. |
 
-The four `perQuery*Limit` fields other than memory are limits a session cannot raise. A group that leaves one out takes
+The five `perQuery*Limit` fields other than memory are limits a session cannot raise. A group that leaves one out takes
 its parent's, so a parent can hold the defaults and a subgroup can set numbers of its own. A session's own
-`krishiv.query.maxExecutionTime` or `krishiv.query.maxScanBytes` still applies when it is lower than the group's.
+`krishiv.query.maxExecutionTime`, `krishiv.query.maxScanBytes` or `krishiv.query.maxCores` still applies when it is
+lower than the group's.
 Each limit must be at least 1; leave a field out for no limit. `perQueryScanLimit` and
 `perQueryResultBytesLimit` take whole numbers of bytes only (`1000000`, not `1g`), unlike `perQueryMemoryLimit` and the
 session's `krishiv.query.maxScanBytes`, which take sizes. The error of a scan limit or a time limit names the setting
