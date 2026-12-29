@@ -2606,18 +2606,22 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "nested_loop_existence",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::Existence,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
         (
             "nested_loop_join",
             PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
                 probe: boxed(scan()),
                 build: boxed(PhysNode::OneRow),
                 join_type: JoinType::LeftSemi,
+                marks: None,
                 residual: Some(residual()),
             }),
         ),
@@ -2860,6 +2864,31 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 cache: None,
                 source_schema: lookup_schema(),
             })),
+        ),
+        (
+            "nested_loop_split",
+            PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
+                probe: boxed(scan()),
+                build: boxed(PhysNode::ExchangeSource {
+                    id: ExchangeId(19),
+                    partitioning: Partitioning::Broadcast,
+                    schema: schema(),
+                }),
+                join_type: JoinType::FullOuter,
+                marks: Some(krishiv_exec::physical::MarksId(2)),
+                residual: Some(residual()),
+            }),
+        ),
+        (
+            "unmatched_build",
+            PhysNode::UnmatchedBuild(krishiv_exec::physical::UnmatchedBuildPlan {
+                marks: krishiv_exec::physical::MarksId(2),
+                join_type: JoinType::RightOuter,
+                exchange: ExchangeId(19),
+                probe_schema: schema(),
+                build_schema: schema(),
+            }),
         ),
     ]
 }
@@ -4026,9 +4055,11 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
         },
     );
     let residual_join = PhysNode::NestedLoopJoin(NestedLoopPlan {
+        probe_schema: None,
         probe: boxed(scan()),
         build: boxed(PhysNode::OneRow),
         join_type: JoinType::Inner,
+        marks: None,
         residual: Some(Residual {
             layout: vec![AttrId(1), AttrId(5)],
             conjuncts: vec![call(Builtin::IsNull, vec![geometry], DataType::Boolean)],

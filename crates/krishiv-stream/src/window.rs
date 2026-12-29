@@ -333,6 +333,30 @@ impl WindowTask {
     }
 }
 
+/// Every input column that a window function reads.
+fn columns_read(f: &WindowFunctionPlan) -> Vec<usize> {
+    let mut columns: Vec<usize> = f.filter.into_iter().collect();
+    match &f.function {
+        WindowFunction::Aggregate(a) => columns.extend(a.args.iter().copied().chain(a.mask)),
+        WindowFunction::Offset { input, default, .. } => {
+            columns.extend(std::iter::once(*input).chain(*default));
+        }
+        WindowFunction::NthValue { input, .. } => columns.push(*input),
+        WindowFunction::CounterDiff {
+            counter,
+            start_time,
+            ..
+        } => columns.extend(std::iter::once(*counter).chain(*start_time)),
+        WindowFunction::RowNumber
+        | WindowFunction::Rank
+        | WindowFunction::DenseRank
+        | WindowFunction::PercentRank
+        | WindowFunction::CumeDist
+        | WindowFunction::Ntile(_) => {}
+    }
+    columns
+}
+
 impl StreamWindow {
     /// The operator of `spec`.
     ///
@@ -364,10 +388,34 @@ impl StreamWindow {
                 "the event time of a stream window is not a partition column",
             ));
         }
+        // The function runs over whole columns, so a key cannot select a part of one.
+        let lacks = |ordinal, part| {
+            !spec
+                .partition_by
+                .iter()
+                .any(|p| p.ordinal == ordinal && p.field.is_none_or(|f| f == part))
+        };
+        if spec
+            .partition_by
+            .iter()
+            .any(|p| p.field.is_some() && (lacks(p.ordinal, 0) || lacks(p.ordinal, 1)))
+        {
+            return Err(internal(
+                "a stream window partitioned by a part of a window column",
+            ));
+        }
         if let Some(part) = spec.partition_by.iter().find(|p| p.ordinal >= fields.len()) {
             return Err(internal(format!(
                 "a stream window is partitioned by column {} of {}",
                 part.ordinal,
+                fields.len()
+            )));
+        }
+        // Checked against the input, before the hidden columns widen it.
+        let read = spec.functions.iter().flat_map(columns_read);
+        if let Some(column) = read.into_iter().find(|&c| c >= fields.len()) {
+            return Err(internal(format!(
+                "a stream window function reads column {column} of {}",
                 fields.len()
             )));
         }

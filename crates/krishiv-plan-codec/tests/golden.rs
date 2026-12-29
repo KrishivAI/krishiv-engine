@@ -195,8 +195,8 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // `nested_types`; and `nested_literals`, whose literal's type is a
         // nested type too, so its plans file there; and `table_delete_where`,
         // whose plan is always a table write, so its plans file under
-        // `table_write`; and `stream_window_v1`, whose window functions bring
-        // `window` or another feature that sorts after it.
+        // `table_write`; and `stream_window_v1`, whose window functions file
+        // its plans under `window`.
         assert!(
             files > 0
                 || matches!(

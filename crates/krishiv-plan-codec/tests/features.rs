@@ -174,10 +174,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     for name in ["stream_window_changes", "stream_window_append"] {
-        let features = message(name).features;
-        assert!(
-            features.iter().any(|f| f == "stream_window_v1"),
-            "{features:?}"
+        assert_eq!(
+            message(name).features,
+            ["stream_window_v1", "window"],
+            "{name}"
         );
     }
     assert_eq!(
@@ -209,6 +209,14 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
     assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -883,7 +891,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
     // A reader without `stream_exchange` refuses a stream plan's exchange
     // and its source (batch instantiation would refuse them anyway), and one
     // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
-    // stream limit, a stream top-N and a stream window, whose functions need `window` too.
+    // stream limit, a stream top-N and a stream window, whose functions also need `window`.
     for (name, features) in [
         ("stream_exchange", &["stream_exchange"][..]),
         ("stream_exchange_source", &["stream_exchange"][..]),
@@ -3619,16 +3627,19 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
     });
     assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
 
-    for change in [
-        (|t| t.output = 0) as fn(&mut Wire),
-        |t| t.output = 99,
-        |t| t.function = 0,
+    for (change, expected) in [
+        (
+            (|t| t.output = 0) as fn(&mut Wire),
+            "an unknown stream top-N output",
+        ),
+        (|t| t.output = 99, "an unknown stream top-N output"),
+        (|t| t.function = 0, "an unknown rank-like function"),
     ] {
         let e = corrupted("stream_topn_append", |k| match k {
             pb::node::Kind::StreamTopN(t) => change(t),
             other => panic!("not a stream top-N: {other:?}"),
         });
-        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
     }
 }
 
@@ -3675,8 +3686,10 @@ fn malformed_stream_windows_are_refused() {
         CodecError::Corrupt("a stream operator with id 0".to_owned())
     );
     for change in [(|w| w.output = 0) as OnWire, |w| w.output = 99] {
-        let e = wire(change);
-        assert!(matches!(e, CodecError::Corrupt(_)), "{e:?}");
+        assert_eq!(
+            wire(change),
+            CodecError::Corrupt("an unknown stream window output".to_owned())
+        );
     }
 }
 
