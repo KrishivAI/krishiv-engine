@@ -231,6 +231,7 @@ impl Expander<'_> {
             view: None,
             declared: Some(view.ident.clone()),
             withheld: view.content.is_none(),
+            connector: false,
         });
         let Some(content) = &view.content else {
             return Ok(None);

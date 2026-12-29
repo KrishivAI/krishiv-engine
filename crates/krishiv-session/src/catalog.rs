@@ -1744,6 +1744,9 @@ pub(crate) struct ReadCandidate {
     pub(crate) declared: Option<TableIdent>,
     /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
     pub(crate) withheld: bool,
+    /// Whether the name is a connector's table. Its read binds no table, so no row filter or
+    /// column mask can be placed over it.
+    pub(crate) connector: bool,
 }
 
 /// What [`expand_views`] found besides the expanded plan.

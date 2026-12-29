@@ -797,6 +797,9 @@ impl Expander<'_> {
                 .map(|e| (e.namespace.clone(), e.name.clone())),
             declared: None,
             withheld: false,
+            connector: entry
+                .as_ref()
+                .is_some_and(|e| crate::table_commands::connector_tables::is_connector_table(e)),
         };
         self.record_read(candidate);
         // A connector's table is a read of the connector under the table's name; a time travel

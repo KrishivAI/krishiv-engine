@@ -19,6 +19,7 @@ use krishiv_connector_sdk::{
     OpenRequest, OptionValue, Partition, PlanContext, PushdownResult, ReadContext, ReadTask,
     ScanPlan, ScanRequest, Table,
 };
+use krishiv_plan::analyzer::RowColumnPolicy;
 use krishiv_session::Session;
 
 const KEY: &str = "krishiv.experimental.connectorSdk";
@@ -1240,6 +1241,7 @@ fn statements_a_connector_table_refuses() {
         "CREATE TABLE t USING range OPTIONS (n '2') LOCATION '/tmp/x'",
         "CREATE TABLE t (id BIGINT, twice BIGINT) USING range PARTITIONED BY (id)",
         "CREATE TABLE t (id BIGINT, twice BIGINT) USING range CLUSTERED BY (id) INTO 2 BUCKETS",
+        "CREATE TABLE t (id BIGINT, twice BIGINT, CONSTRAINT c CHECK (id > 0)) USING range",
     ] {
         assert_eq!(
             refused(&s, sql),
@@ -1780,6 +1782,83 @@ fn a_denied_reader_does_not_learn_that_a_table_is_a_connector_table() {
     assert_ne!(allowed, ErrorClass::KrishivInsufficientPermissions);
     policy.deny.store(1, Ordering::SeqCst);
     assert_eq!(read(), ErrorClass::KrishivInsufficientPermissions);
+}
+
+/// Answers a `Select` on a table with `.0` once `.1` is set; allows everything else.
+struct Guarded(RowColumnPolicy, AtomicUsize);
+
+impl krishiv_session::AccessPolicy for Guarded {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1 + self.1.load(Ordering::SeqCst) as u64)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let guarded = self.1.load(Ordering::SeqCst) != 0
+            && privilege == krishiv_session::Privilege::Select
+            && matches!(securable, krishiv_session::Securable::Table(_));
+        let decision = if guarded {
+            krishiv_session::AccessDecision::AllowWith(self.0.clone())
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// No row filter or column mask can be placed over a connector's table, so a read that needs one
+/// is refused, never answered unfiltered.
+#[test]
+fn a_connector_table_under_a_row_filter_or_column_mask_is_not_read() {
+    let parsed = |text: &str| {
+        krishiv_sql::parse_and_lower_named_expression(
+            text,
+            &krishiv_sql::ParserOptions::default(),
+            krishiv_plan::SourceId(0),
+        )
+        .unwrap()
+    };
+    let filter = RowColumnPolicy {
+        row_filter: Some(parsed("id = 0")),
+        ..RowColumnPolicy::default()
+    };
+    let mask = RowColumnPolicy {
+        column_masks: [("twice".to_owned(), parsed("0L"))].into(),
+        ..RowColumnPolicy::default()
+    };
+    for rows in [filter, mask] {
+        let policy = Arc::new(Guarded(rows, AtomicUsize::new(0)));
+        let s = Session::builder()
+            .principal(krishiv_session::Principal::new(
+                "ana",
+                krishiv_session::PrincipalKind::User,
+            ))
+            .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+            .build()
+            .unwrap();
+        s.with_connector(Range).unwrap();
+        s.conf().set(KEY, "true").unwrap();
+        run(&s, "CREATE TABLE t USING range OPTIONS (n '2')").unwrap();
+        assert_eq!(scalar(&s, "SELECT count(*) FROM t"), 2);
+        policy.1.store(1, Ordering::SeqCst);
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT count(*) FROM spark_catalog.default.t",
+        ] {
+            assert_eq!(
+                run(&s, sql).unwrap_err().error_class(),
+                ErrorClass::KrishivInsufficientPermissions,
+                "{sql}"
+            );
+        }
+    }
 }
 
 /// A multi-clause `INSERT` checks a connector clause before an earlier clause writes.

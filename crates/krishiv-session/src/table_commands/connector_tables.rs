@@ -119,6 +119,8 @@ impl Session {
             (!t.partitioned_by.is_empty(), "PARTITIONED BY"),
             (!t.cluster_by.is_empty(), "CLUSTER BY"),
             (t.bucket.is_some(), "CLUSTERED BY"),
+            // The connector keeps the data, so nothing here would enforce one.
+            (super::create::has_constraint(t), "CONSTRAINT"),
             (t.location.is_some(), "LOCATION (use `OPTIONS (path ...)`)"),
             (
                 t.file_format.is_some() || t.row_format.is_some() || t.skew.is_some(),
