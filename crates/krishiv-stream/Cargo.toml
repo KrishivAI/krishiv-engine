@@ -69,4 +69,6 @@ proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true
 async-trait.workspace = true
 futures = { workspace = true, features = ["executor"] }
+krishiv-kernels = { path = "../krishiv-kernels" }
+krishiv-plan = { path = "../krishiv-plan" }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

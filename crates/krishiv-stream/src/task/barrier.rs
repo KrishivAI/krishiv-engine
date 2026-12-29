@@ -71,9 +71,6 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 
-/// The state one `prefetch` may pin: a batch whose state is larger runs in slices.
-const PREFETCH_BYTES: usize = 1 << 20;
-
 /// One operator of a task's chain.
 #[derive(Clone)]
 pub enum Stage {
@@ -119,10 +116,14 @@ enum Slot {
     },
 }
 
+/// The bytes one [`StreamStateOp::prefetch`] may pin before it slices the batch.
+const PREFETCH_BYTES: usize = 8 << 20;
+
 struct Pending {
     input: u32,
     batch: Batch,
-    /// What the last `prefetch` said, until `process` has consumed its slice.
+    /// What the last [`StreamStateOp::prefetch`] of this batch returned; `None` before the next
+    /// one.
     prefetched: Option<PrefetchStep>,
     /// Whether the stage's [`EventTime`] has read the batch.
     timed: bool,
@@ -653,18 +654,23 @@ impl BarrierStep {
                         side.write(late, epoch).await?;
                     }
                 }
-                out
+                // A sliced batch stays pending until the slice after `Ready` is processed.
+                match out {
+                    OperatorOutput::NeedMoreInput(b)
+                        if p.prefetched == Some(PrefetchStep::More) =>
+                    {
+                        p.prefetched = None;
+                        self.pending[s] = Some(p);
+                        self.drain_bad().await?;
+                        return Ok(b);
+                    }
+                    out => out,
+                }
             }
         };
         self.drain_bad().await?;
         match out {
-            OperatorOutput::NeedMoreInput(b) => {
-                // The slice is consumed; the batch stays pending while it has more of them.
-                if p.prefetched.take() == Some(PrefetchStep::More) {
-                    self.pending[s] = Some(p);
-                }
-                Ok(b)
-            }
+            OperatorOutput::NeedMoreInput(b) => Ok(b),
             OperatorOutput::HaveMoreOutput(b) => {
                 self.pending[s] = Some(p);
                 Ok(Some(b))

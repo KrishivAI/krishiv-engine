@@ -143,6 +143,9 @@ pub enum EmitStep {
     Done(Option<Vec<StateSnapshot>>),
 }
 
+#[cfg(test)]
+mod tests;
+
 /// What the crate root re-exports from this module.
 pub(crate) mod exports {
     pub use super::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};

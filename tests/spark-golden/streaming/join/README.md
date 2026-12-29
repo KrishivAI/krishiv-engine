@@ -34,12 +34,12 @@ The rules below were written from the 4.2.0 run. The runs `*-old-rows-*` and `*-
   `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, and the rows emitted (`emitted`, sorted; a
   window is `start/end`). After each step, `join_plan` holds the join node of the executed plan; its
   `state cleanup [...]` part is the state watermark predicate Spark derived per side (golden 3). Checkpoint paths,
-  run ids and expression ids (`#N`) are scrubbed. `observed.schema` is the query's output: each column's name, type
-  and nullability. A run that fails holds the error instead.
+  run ids and expression ids (`#N`) are scrubbed. `schema` holds the output columns (name, `simpleString` type,
+  nullable), the same for every batch, also one without rows. A run that fails holds the error instead.
 - `support_matrix` (goldens 1-2): join type x condition x which side has a watermark x output mode, both sides
   streaming; and join type x which side is static x output mode. `started`, or the error from `start()`.
 - `static_refresh` (golden 7): one running query (`processAllAvailable` per step) joining a stream to a static JSON
-  path whose files change between batches; it holds the output `schema` too.
+  path whose files change between batches.
 
 Event times are seconds after 2026-01-01 00:00:00 UTC; the predicates in `join_plan` are microseconds since the
 epoch (1767225600000000 is 2026-01-01 00:00:00).

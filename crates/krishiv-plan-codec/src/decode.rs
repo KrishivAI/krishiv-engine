@@ -12,10 +12,9 @@ use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
-    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
-    JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
-    PythonCallPlan, Residual, ScanId, SortMergeJoinPlan, StreamExchangePlan, SubqueryId,
-    SubqueryPlan, SubqueryValueKind, WritePlan,
+    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, NestedLoopPlan, PhysNode,
+    PhysicalPlan, ProjectItemPlan, PythonCallPlan, Residual, ScanId, SortMergeJoinPlan,
+    StreamExchangePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, MarksId, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage,
@@ -29,7 +28,7 @@ use krishiv_exec::window::{
     WindowFunctionPlan, WindowPlan,
 };
 use krishiv_exec::{FetchSlot, SortKey};
-use krishiv_io::{FilterId, KeyFilterOptions};
+use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
@@ -39,6 +38,7 @@ use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
+use crate::decode_join::{distribution, join_filter, join_type, partitioning};
 use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};

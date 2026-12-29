@@ -21,7 +21,7 @@ async fn handle(backend: &MemoryBackend) -> Box<dyn StateHandle> {
         operator: StateOperatorId(3),
         name: Arc::from("join_l"),
     };
-    backend.open(&ns, 0..1, None).await.expect("a handle")
+    backend.open(&ns, 0, 0..1, &[]).await.expect("a handle")
 }
 
 async fn committed(rows: &[(&str, &str)]) -> Box<dyn StateHandle> {

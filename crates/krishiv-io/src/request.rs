@@ -799,6 +799,10 @@ pub struct ScanRequest {
     pub metadata_cols: MetadataCols,
     /// Column resolution between table and file.
     pub mapping: FieldMapping,
+    /// The scan's `spark.sql.caseSensitive` for a format that matches names
+    /// of its own (a CSV header), set on a file-level request, whose
+    /// `mapping` is always exact. `None`: as `mapping` says.
+    pub name_case: Option<bool>,
     /// Variant columns read as extractions (design 0.4-VS1): each column
     /// here is also in `projection`, and the scan returns it as
     /// [`VariantRequest::output_type`]. Empty reads variants whole.
@@ -826,9 +830,21 @@ impl ScanRequest {
             limit: None,
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
+            name_case: None,
             variant_requests: Vec::new(),
             partition_columns: Vec::new(),
         }
+    }
+
+    /// Whether names a format matches itself are compared case-sensitively.
+    #[must_use]
+    pub fn names_case_sensitive(&self) -> bool {
+        self.name_case.unwrap_or(matches!(
+            self.mapping,
+            FieldMapping::ByName {
+                case_sensitive: true
+            }
+        ))
     }
 
     /// Reads every column of `table_schema`.
