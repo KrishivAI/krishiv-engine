@@ -62,8 +62,8 @@ pub use error::{ParseError, parse_exception_suffix};
 pub use frontend::Frontend;
 #[cfg(feature = "lower")]
 pub use lower::{
-    lower, lower_expression, lower_identified, lower_select_item, lower_with, parse_and_lower,
-    parse_and_lower_named_expression,
+    lower, lower_definition, lower_expression, lower_identified, lower_select_item, lower_with,
+    parse_and_lower, parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
@@ -213,6 +213,9 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// Spark 4.1 grammar: `STREAM t` and `STREAM(t)` read a relation as a stream. Before, `STREAM` is a name like any
+    /// other.
+    pub stream_relations: bool,
 }
 
 impl Default for ParserOptions {
@@ -224,10 +227,10 @@ impl Default for ParserOptions {
 
 impl ParserOptions {
     /// These options with the grammar of a Spark release, given as its code (`42` for Spark 4.2; a
-    /// session profile's `code()`). The seven fields that follow the release and no Spark config:
+    /// session profile's `code()`). The eight fields that follow the release and no Spark config:
     /// [`Self::spark_4_3`], [`Self::spark_4_3_grammar`], [`Self::spark_4_1_grammar`],
-    /// [`Self::spark_3_5_grammar`], [`Self::table_constraints`], [`Self::qualified_temp_functions`] and
-    /// [`Self::adjacent_quoted_literals`].
+    /// [`Self::spark_3_5_grammar`], [`Self::table_constraints`], [`Self::qualified_temp_functions`],
+    /// [`Self::adjacent_quoted_literals`] and [`Self::stream_relations`].
     #[must_use]
     pub const fn for_release(self, code: u8) -> Self {
         Self {
@@ -240,6 +243,7 @@ impl ParserOptions {
             // `'it''s'` is one literal with a quote from Spark 4.1; before, always two joined
             // literals.
             adjacent_quoted_literals: code < 41,
+            stream_relations: code >= 41,
             ..self
         }
     }
@@ -298,6 +302,7 @@ impl ParserOptions {
             spark_4_3_grammar: false,
             spark_4_1_grammar: false,
             qualified_temp_functions: true,
+            stream_relations: true,
         }
     }
 }

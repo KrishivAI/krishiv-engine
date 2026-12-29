@@ -52,3 +52,11 @@ fn before_4_1_a_doubled_quote_joins_two_literals() {
         );
     }
 }
+
+#[test]
+fn streaming_relations_parse_from_spark_4_1() {
+    for (code, streams) in [(35, false), (40, false), (41, true), (43, true)] {
+        let o = ParserOptions::default().for_release(code);
+        assert_eq!(o.stream_relations, streams, "{code}");
+    }
+}
