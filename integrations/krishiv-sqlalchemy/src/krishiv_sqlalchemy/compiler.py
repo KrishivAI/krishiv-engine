@@ -70,9 +70,14 @@ class KrishivDDLCompiler(compiler.DDLCompiler):
 
 
 class KrishivTypeCompiler(compiler.GenericTypeCompiler):
+    def _sized(self, name: str, type_: Any) -> str:
+        if type_.collation is not None:
+            raise exc.CompileError(f"Krishiv takes a collation on STRING only, not on {name}({type_.length})")
+        return f"{name}({type_.length})"
+
     def visit_string(self, type_: Any, **kw: Any) -> str:
         if type_.length is not None:
-            return f"VARCHAR({type_.length})"
+            return self._sized("VARCHAR", type_)
         # A reflected collated string keeps its collation; only STRING takes one here.
         return "STRING" if type_.collation is None else f"STRING COLLATE {type_.collation}"
 
@@ -88,7 +93,7 @@ class KrishivTypeCompiler(compiler.GenericTypeCompiler):
     visit_NCLOB = visit_string
 
     def visit_CHAR(self, type_: Any, **kw: Any) -> str:
-        return "STRING" if type_.length is None else f"CHAR({type_.length})"
+        return self.visit_string(type_, **kw) if type_.length is None else self._sized("CHAR", type_)
 
     visit_NCHAR = visit_CHAR
 

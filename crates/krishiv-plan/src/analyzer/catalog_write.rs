@@ -84,8 +84,12 @@ impl TableInfo {
 pub trait CatalogWrite: Catalog {
     /// Whether the catalog takes [`CreateMode::Replace`] and [`CreateMode::CreateOrReplace`]. By
     /// default `false`: the statement is refused by name.
-    fn replaces_tables(&self) -> bool {
-        false
+    ///
+    /// # Errors
+    ///
+    /// When the catalog cannot be opened.
+    fn replaces_tables(&self) -> Result<bool, KrishivError> {
+        Ok(false)
     }
 
     /// Whether every table this catalog creates is an Iceberg table, whatever `USING` names (it then

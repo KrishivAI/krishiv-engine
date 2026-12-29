@@ -1097,12 +1097,12 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
-    fn replaces_tables(&self) -> bool {
-        self.0
-            .catalog()
-            .ok()
-            .and_then(|c| c.as_write().map(CallerWrite::replaces_tables))
-            .unwrap_or(false)
+    fn replaces_tables(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::replaces_tables))
     }
 
     fn creates_iceberg(&self) -> Result<bool, KrishivError> {

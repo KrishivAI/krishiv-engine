@@ -52,7 +52,8 @@ fn rewrite(text: &str, path: &[Hop], rename: Option<&str>) -> Option<String> {
             parts[at] = format!("{name}:{}", rewrite(ty, rest, rename)?);
         } else if let Some(to) = rename {
             // The old name's quoting says nothing of what the new one needs.
-            let plain = to.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let plain = to.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && to.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             let to = if !plain || name.trim().starts_with('`') {
                 format!("`{}`", to.replace('`', "``"))
             } else {
@@ -109,5 +110,11 @@ mod tests {
             rewrite("struct<a:char(1),b:int>", &[Hop::Field(0)], Some("c:,d")).as_deref(),
             Some("struct<`c:,d`:char(1),b:int>")
         );
+        for name in ["1a", ""] {
+            assert_eq!(
+                rewrite("struct<a:char(1)>", &[Hop::Field(0)], Some(name)),
+                Some(format!("struct<`{name}`:char(1)>"))
+            );
+        }
     }
 }
