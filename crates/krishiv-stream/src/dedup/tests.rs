@@ -506,22 +506,45 @@ async fn a_resent_point_drops_and_series_with_the_same_time_stay() {
 }
 
 #[tokio::test]
-async fn one_task_does_not_restore_the_state_of_two() {
-    let backend = Arc::new(MemoryBackend::new());
-    let mut spec = keys_spec(&backend, false);
-    let half = KEY_GROUPS / 2;
-    let mut restore = Vec::new();
-    for groups in [0..half, half..KEY_GROUPS] {
-        let mut run = Run::with(spec.clone(), None, groups).await;
-        run.begin(1).await;
-        restore.extend(run.checkpoint().await);
+async fn one_task_restores_the_state_of_two() {
+    for within in [false, true] {
+        let backend = Arc::new(MemoryBackend::new());
+        let spec = if within {
+            within_spec(&backend)
+        } else {
+            keys_spec(&backend, false)
+        };
+        let names: Vec<String> = (0..200).map(|i| format!("k{i}")).collect();
+        let input: Vec<Row<'_>> = names
+            .iter()
+            .map(|k| (Some(k.as_str()), Some(30), "x"))
+            .collect();
+        let half = KEY_GROUPS / 2;
+        let mut restore = Vec::new();
+        for groups in [0..half, half..KEY_GROUPS] {
+            let mut run = Run::with(spec.clone(), None, groups.clone()).await;
+            let mine: Vec<Row<'_>> = input
+                .iter()
+                .filter(|row| {
+                    let key: ArrayRef = Arc::new(StringArray::from(vec![row.0]));
+                    let group = run.op.encoder.key_groups(&[key], 1).expect("a group")[0];
+                    groups.contains(&u32::from(group))
+                })
+                .copied()
+                .collect();
+            assert!(!mine.is_empty() && mine.len() < 200);
+            run.begin(1).await;
+            assert_eq!(run.push(&mine).await.len(), mine.len());
+            restore.extend(run.checkpoint().await);
+        }
+
+        let mut run = Run::new(StreamDedupSpec { restore, ..spec }).await;
+        run.epoch = 1;
+        run.begin(2).await;
+        assert_eq!(run.push(&input).await, [""; 0], "within: {within}");
+        let new = run.push(&[(Some("new"), Some(30), "new")]).await;
+        assert_eq!(new, ["new"], "within: {within}");
     }
-    assert_eq!(restore.len(), 2);
-    spec.restore = restore;
-    let op = StreamDedup::new(spec).expect("an operator");
-    let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
-    let error = started.expect_err("an error").to_string();
-    assert!(error.contains("no snapshot of the state"), "{error}");
 }
 
 #[tokio::test]

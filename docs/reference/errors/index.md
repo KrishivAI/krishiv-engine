@@ -1867,9 +1867,9 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
 | [`KRISHIV_LOOKUP_FAILED`](krishiv.md#krishiv_lookup_failed) | `58030` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT`](krishiv.md#krishiv_lookup_join_unsupportedcheckpoint_timeout) | `0A000` |
-| [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY`](krishiv.md#krishiv_lookup_join_unsupportedno_key_equality) | `0A000` |

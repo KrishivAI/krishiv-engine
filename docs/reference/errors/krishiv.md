@@ -660,6 +660,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_LISTENER_IO_ERROR
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
+~~~
+
 ## KRISHIV_LOOKUP_FAILED
 
 SQLSTATE `58030`.
@@ -674,12 +682,6 @@ SQLSTATE `0A000`.
 
 ~~~text
 The LOOKUP hint on the join with <relation> cannot be a lookup join: the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout.
-## KRISHIV_LISTENER_IO_ERROR
-
-SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
-
-~~~text
-The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
 ~~~
 
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
