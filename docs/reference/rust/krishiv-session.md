@@ -14449,6 +14449,12 @@ pub use runtime::EngineRuntime;
 pub use runtime::EngineRuntimeBuilder;
 ```
 
+### Re-export `RunningStatements`
+
+```rust
+pub use runtime::RunningStatements;
+```
+
 ### Re-export `RecordBatchStream`
 
 ```rust
