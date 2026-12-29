@@ -1490,6 +1490,8 @@ SQLSTATE `55000`.
 
 ~~~text
 Cannot wait for a query state from the same thread that is running the query
+~~~
+
 ## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
 
 SQLSTATE `40001`.

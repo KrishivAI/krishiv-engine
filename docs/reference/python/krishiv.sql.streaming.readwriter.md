@@ -30,7 +30,7 @@ Not available: the engine does not stream a table's changes yet (`NOT_IMPLEMENTE
 ### `csv`
 
 ```python
-def csv(self, path: str, schema: StructType | str | None=None, **options: Any) -> DataFrame
+def csv(self, path: str, schema: StructType | str | None=None, sep: str | None=None, encoding: str | None=None, quote: str | None=None, escape: str | None=None, comment: str | None=None, header: bool | str | None=None, inferSchema: bool | str | None=None, ignoreLeadingWhiteSpace: bool | str | None=None, ignoreTrailingWhiteSpace: bool | str | None=None, nullValue: str | None=None, nanValue: str | None=None, positiveInf: str | None=None, negativeInf: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, maxColumns: int | str | None=None, maxCharsPerColumn: int | str | None=None, maxMalformedLogPerPartition: int | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, charToEscapeQuoteEscaping: bool | str | None=None, enforceSchema: bool | str | None=None, emptyValue: str | None=None, locale: str | None=None, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, unescapedQuoteHandling: str | None=None) -> DataFrame
 ```
 
 Streams the CSV files that appear under `path`. Options as in `spark.read.csv`.
@@ -46,7 +46,7 @@ Sets the source's format (`rate-micro-batch`, `parquet`, `json` ...).
 ### `json`
 
 ```python
-def json(self, path: str, schema: StructType | str | None=None, **options: Any) -> DataFrame
+def json(self, path: str, schema: StructType | str | None=None, primitivesAsString: bool | str | None=None, prefersDecimal: bool | str | None=None, allowComments: bool | str | None=None, allowUnquotedFieldNames: bool | str | None=None, allowSingleQuotes: bool | str | None=None, allowNumericLeadingZero: bool | str | None=None, allowBackslashEscapingAnyCharacter: bool | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, multiLine: bool | str | None=None, allowUnquotedControlChars: bool | str | None=None, lineSep: str | None=None, locale: str | None=None, dropFieldIfAllNull: bool | str | None=None, encoding: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, allowNonNumericNumbers: bool | str | None=None, useUnsafeRow: bool | str | None=None) -> DataFrame
 ```
 
 Streams the JSON files that appear under `path`. Options as in `spark.read.json`.
@@ -86,7 +86,7 @@ Adds several source options.
 ### `orc`
 
 ```python
-def orc(self, path: str, **options: Any) -> DataFrame
+def orc(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
 ```
 
 Streams the ORC files that appear under `path`.
@@ -94,7 +94,7 @@ Streams the ORC files that appear under `path`.
 ### `parquet`
 
 ```python
-def parquet(self, path: str, **options: Any) -> DataFrame
+def parquet(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, datetimeRebaseMode: bool | str | None=None, int96RebaseMode: bool | str | None=None) -> DataFrame
 ```
 
 Streams the Parquet files that appear under `path`.
@@ -118,7 +118,7 @@ The stream of a table's new rows.
 ### `text`
 
 ```python
-def text(self, path: str, **options: Any) -> DataFrame
+def text(self, path: str, wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
 ```
 
 Streams the lines of the text files that appear under `path`.
@@ -126,7 +126,7 @@ Streams the lines of the text files that appear under `path`.
 ### `xml`
 
 ```python
-def xml(self, path: str, rowTag: str | None=None, schema: StructType | str | None=None, **options: Any) -> DataFrame
+def xml(self, path: str, rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | str | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | str | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | str | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | str | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, samplingRatio: float | str | None=None, locale: str | None=None) -> DataFrame
 ```
 
 Streams the XML files that appear under `path`. Options as in `spark.read.xml`.

@@ -1,14 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """The stateful tasks of the pool worker (``krishiv/_udf/stateful.py``) over a socket pair, with PySpark's own
-functions and state client. The server's side is played here; its Rust side is ``krishiv-udf-pool``'s."""
+functions and state client. The server's side is played here; its Rust side is ``krishiv-udf-pool``'s.
+
+A worker takes its types and errors from ``pyspark`` (``krishiv/_udf/_host.py``), so these tests run against a second
+copy of ``krishiv._udf``, imported under the stub ``krishiv`` package that the server gives its workers."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import socket
 import struct
+import sys
 import threading
+import types
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -22,8 +29,38 @@ from pyspark.serializers import CPickleSerializer  # noqa: E402  # ty: ignore[un
 from pyspark.sql import Row  # noqa: E402  # ty: ignore[unresolved-import]
 from pyspark.sql.types import StructType  # noqa: E402  # ty: ignore[unresolved-import]
 
-from krishiv._udf.pool_worker import _Worker  # noqa: E402
-from krishiv._udf.stateful import Stateful  # noqa: E402
+import krishiv  # noqa: E402
+
+
+def _swap_krishiv(modules: dict[str, types.ModuleType]) -> dict[str, types.ModuleType]:
+    """Makes ``modules`` the imported ``krishiv`` modules; returns those that were."""
+    before = {name: mod for name, mod in sys.modules.items() if name.partition(".")[0] == "krishiv"}
+    for name in before:
+        del sys.modules[name]
+    sys.modules.update(modules)
+    return before
+
+
+_stub = types.ModuleType("krishiv")
+_stub.__path__ = list(krishiv.__path__)
+_stub._UDF_WORKER = True  # ty: ignore[unresolved-attribute]
+_in_process = _swap_krishiv({"krishiv": _stub})
+try:
+    _Worker: Any = importlib.import_module("krishiv._udf.pool_worker")._Worker
+    Stateful: Any = importlib.import_module("krishiv._udf.stateful").Stateful
+finally:
+    _worker_modules = _swap_krishiv(_in_process)
+
+
+@pytest.fixture(autouse=True)
+def _as_a_worker() -> Iterator[None]:
+    """The imports a test, or the code it runs, makes of ``krishiv`` find the worker's copy."""
+    in_process = _swap_krishiv(_worker_modules)
+    try:
+        yield
+    finally:
+        _worker_modules.update(_swap_krishiv(in_process))
+
 
 messages: Any = None
 StatefulProcessor: Any = object

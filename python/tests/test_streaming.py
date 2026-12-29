@@ -127,6 +127,39 @@ def test_foreach_batch_gets_a_batch_frame_and_its_number(ticks: DataFrame) -> No
     assert got[:2] == [(0, [0, 1, 2, 3, 4], False), (1, [5, 6, 7, 8, 9], False)]
 
 
+def test_a_slow_batch_inside_foreach_batch() -> None:
+    """A batch that takes longer than the reader's signal check (100 ms), read by pyarrow with the GIL released.
+
+    The check runs on the query's thread, inside the callback; it once crashed the interpreter, so this runs in its own.
+    """
+    script = """
+import threading, time
+from krishiv.sql import SparkSession
+from krishiv.sql.functions import udf
+
+@udf("long")
+def slow(value):
+    time.sleep(0.1)
+    return value
+
+spark = SparkSession.builder.getOrCreate()
+got, done = [], threading.Event()
+
+def sink(batch, batch_id):
+    got.append(sorted(r[0] for r in batch.select(slow("value")).collect()))
+    done.set()
+
+ticks = spark.readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
+query = ticks.writeStream.foreachBatch(sink).start()
+assert done.wait(60), query.exception()
+query.stop()
+assert got[0] == [0, 1, 2, 3, 4], got
+print("ok")
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=WAIT * 4, check=False)
+    assert (run.returncode, run.stdout.strip()) == (0, "ok"), run.stderr
+
+
 def test_foreach_function(ticks: DataFrame) -> None:
     rows: list[Row] = []
     enough = threading.Event()

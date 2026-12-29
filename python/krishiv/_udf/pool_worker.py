@@ -300,7 +300,7 @@ class _Frames:
         if kind in ("end_group", "end") and batch is None:
             self.ended = kind == "end"
             return (kind,)
-        raise _ProtocolError(f"unexpected frame {kind!r}")
+        raise _ProtocolError(f"unexpected frame {kind!r} with {0 if batch is None else 1} descriptors")
 
 
 def _ask(sock: socket.socket, request: dict[str, Any]) -> tuple[str, dict[str, Any], Any]:
