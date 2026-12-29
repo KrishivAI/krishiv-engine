@@ -6,9 +6,11 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod groups;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;
+mod state;
 mod stream;
 mod stream_recovery;
 mod watermark_policy;
@@ -300,28 +302,6 @@ fn the_variant_pushdown_switch_is_a_boolean() {
         c.get(&VARIANT_PUSH_INTO_SCAN),
         Some(&ConfigValue::Bool(false))
     );
-}
-
-#[test]
-fn state_entries_parse_and_default() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        (
-            c.get(&STATE_MAX_INSTANCES_PER_WORKER)
-                .and_then(ConfigValue::as_int),
-            c.get(&STATE_PUT_BUFFER_BYTES)
-                .and_then(ConfigValue::as_size),
-            c.get(&STATE_BLOCK_CACHE_BYTES)
-                .and_then(ConfigValue::as_size),
-        )
-    };
-    assert_eq!(get(&c), (Some(128), Some(64 << 20), Some(256 << 20)));
-    c.set("krishiv.state.maxInstancesPerWorker", "16").unwrap();
-    c.set("krishiv.state.putBufferBytes", "8m").unwrap();
-    c.set("krishiv.state.blockCacheBytes", "1g").unwrap();
-    assert_eq!(get(&c), (Some(16), Some(8 << 20), Some(1 << 30)));
-    assert!(c.set("krishiv.state.maxInstancesPerWorker", "0").is_err());
-    assert!(c.set("krishiv.state.putBufferBytes", "lots").is_err());
 }
 
 #[test]
@@ -745,7 +725,7 @@ fn registry_is_well_formed() {
 #[test]
 fn docs_markdown_lists_every_entry_deterministically() {
     let md = docs_markdown();
-    assert!(md.contains("\n# Krishiv configuration reference\n"));
+    assert!(md.contains("\n# Krishiv Data Engine configuration reference\n"));
     assert!(md.contains(
         "| Key | Type | Default | Scope | Settable by | Since | Spark alias | Description |"
     ));
@@ -1794,6 +1774,10 @@ fn a_key_named_like_a_credential_is_on_the_allow_list() {
         (
             "krishiv.mcp.limits.perToken",
             "a number of calls one token may make in a minute, not a credential",
+        ),
+        (
+            "krishiv.stream.writerToken",
+            "a number that orders the starts of one query, not a credential",
         ),
         (
             "krishiv.write.idempotencyKey",

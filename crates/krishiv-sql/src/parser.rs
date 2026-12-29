@@ -16,6 +16,7 @@
 //! stack fits that depth.
 
 mod access;
+mod auto_cdc;
 mod case;
 mod ddl;
 mod expr;
@@ -24,6 +25,7 @@ mod interval;
 pub(crate) mod jvm_udf;
 mod metric_view;
 mod names;
+mod optimize;
 mod script;
 mod types;
 mod undrop;

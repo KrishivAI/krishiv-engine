@@ -210,6 +210,8 @@ mod decimal_carrier;
 mod decimal_rounding_goldens;
 #[path = "declared_catalogs.rs"]
 mod declared_catalogs;
+#[path = "declared_metric_views.rs"]
+mod declared_metric_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -238,6 +240,8 @@ mod error_context;
 mod estimate;
 #[path = "events.rs"]
 mod events;
+#[path = "events_audit.rs"]
+mod events_audit;
 #[path = "except_nested.rs"]
 mod except_nested;
 #[path = "execute_immediate.rs"]
@@ -460,6 +464,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "openlineage.rs"]
+mod openlineage;
 #[path = "orc_reads.rs"]
 mod orc_reads;
 #[path = "ordered_collect.rs"]

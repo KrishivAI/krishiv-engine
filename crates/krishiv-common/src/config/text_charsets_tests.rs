@@ -28,6 +28,7 @@ fn json_strings_are_exact_without_surrogates_by_default() {
             true,
         ),
         (&IO_JSON_SURROGATES, "krishiv.io.json.surrogates", false),
+        (&IO_JSON_SORT_KEYS, "krishiv.io.json.sortKeys", true),
     ] {
         assert_eq!(c.get(entry), Some(&ConfigValue::Bool(default)), "{key}");
         c.set(key, if default { "false" } else { "true" }).unwrap();

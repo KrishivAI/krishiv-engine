@@ -31,6 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operation/replay.rs` `Replay`: responses numbered from 1, the retry-buffer eviction, `release_until`, every response id kept, attach generations
 - `src/sender.rs` `attach`: one response stream from an index
 - `src/execute.rs` `ExecutePlan` for ROOT relations
+- `src/execute/pipeline_command.rs` `pipeline_command`: the dataflow graph commands of `pyspark.pipelines` and `start_run`
 - `src/udf.rs` Python UDFs: `UdfHost` and `SessionPython`, each session's UDFs
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request`
 - `src/status.rs` `status_of`: a `KrishivError` as Spark's gRPC status

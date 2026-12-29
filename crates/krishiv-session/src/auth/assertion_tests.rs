@@ -284,6 +284,16 @@ fn assertion_settings_are_checked_at_startup() {
         )])
         .is_err()
     );
+    // A plain name needs a key location, as for `krishiv.auth.oidc.issuer`.
+    let named = ("krishiv.auth.impersonation.assertion.issuer", "platform");
+    let keys = |uri| ("krishiv.auth.impersonation.assertion.jwksUri", uri);
+    assert!(config(&[named]).is_err());
+    assert!(config(&[named, keys("http://platform.example.test/keys")]).is_err());
+    let c = config(&[named, keys("https://platform.example.test/keys")]).expect("valid");
+    assert_eq!(
+        c.impersonation.assertion.issuer.as_deref(),
+        Some("platform")
+    );
     assert!(config(&[("krishiv.auth.impersonation.signedAssertion", "yes")]).is_err());
     let c = config(&[("krishiv.auth.impersonation.assertion.maxLifetime", "10m")]).expect("valid");
     assert!(c.impersonation.signed_assertion);

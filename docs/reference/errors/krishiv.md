@@ -388,6 +388,14 @@ SQLSTATE `KD001`. Only operators see its details: a server sends a client the me
 <message>
 ~~~
 
+## KRISHIV_ICEBERG_METADATA_UNREADABLE
+
+SQLSTATE `22000`.
+
+~~~text
+The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.
@@ -596,6 +604,14 @@ SQLSTATE `22003`.
 An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query.
 ~~~
 
+## KRISHIV_JDBC_MESSAGE_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.
@@ -692,6 +708,22 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_METRIC_VIEW_ALTER_AS
+
+SQLSTATE `0A000`.
+
+~~~text
+<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS.
+~~~
+
+## KRISHIV_METRIC_VIEW_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -772,6 +804,14 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PIPELINE_AWAITING_OWNER
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
+~~~
+
 ## KRISHIV_PIPELINE_CHECK_FAILED
 
 SQLSTATE `23514`.
@@ -786,6 +826,174 @@ SQLSTATE `42000`.
 
 ~~~text
 The pipeline check <check> of dataset <dataset> is not valid: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
+
+SQLSTATE `40001`.
+
+~~~text
+The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again.
+~~~
+
+## KRISHIV_PIPELINE_CONF_NOT_SETTABLE
+
+SQLSTATE `42501`.
+
+~~~text
+A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session.
+~~~
+
+## KRISHIV_PIPELINE_DATASET_OWNED
+
+SQLSTATE `42710`.
+
+~~~text
+The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_DEFINITION_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>.
+~~~
+
+## KRISHIV_PIPELINE_FORMAT_CHANGED
+
+SQLSTATE `0A000`.
+
+~~~text
+The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again.
+~~~
+
+## KRISHIV_PIPELINE_GRAPH_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The pipeline cannot be deployed: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_IDENTITY_CONFLICT
+
+SQLSTATE `42710`.
+
+~~~text
+The pipeline cannot use this storage location or name: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE
+
+SQLSTATE `55000`.
+
+~~~text
+The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>.
+~~~
+
+## KRISHIV_PIPELINE_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name.
+~~~
+
+## KRISHIV_PIPELINE_PAUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> is <state>, so no run starts. Resume it first.
+~~~
+
+## KRISHIV_PIPELINE_RECORD_UNREADABLE
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A stored pipeline deployment cannot be read: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_RUN_ABANDONED
+
+SQLSTATE `57000`.
+
+~~~text
+The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept.
+~~~
+
+## KRISHIV_PIPELINE_SECRET_LITERAL
+
+SQLSTATE `22023`.
+
+~~~text
+The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature.
+~~~
+
+## KRISHIV_PIPELINE_SELECTION_INVALID
+
+SQLSTATE `42K03`.
+
+~~~text
+The datasets selected for this pipeline run are not valid: <message>
+~~~
+
+## KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE
+
+SQLSTATE `42K0F`.
+
+~~~text
+The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The storage location of the pipeline is not valid: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set "krishiv.pipeline.adoptStorage" to true to start a new pipeline there; every dataset is then refreshed from the start.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_REQUIRED
+
+SQLSTATE `22023`.
+
+~~~text
+A pipeline that stores datasets needs a storage location. Set "storage" in the pipeline specification to a directory that the server can write.
+~~~
+
+## KRISHIV_PIPELINE_TARGET_EXISTS
+
+SQLSTATE `42P07`.
+
+~~~text
+The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
+
+SQLSTATE `42501`.
+
+~~~text
+The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
 ~~~
 
 ## KRISHIV_PREPARED_COMMIT_CORRUPT
@@ -1172,6 +1380,14 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_INSTANCE_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise "krishiv.state.maxInstancesPerWorker" (read when the process starts), start with a new checkpoint and fewer "spark.sql.shuffle.partitions", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count.
+~~~
+
 ## KRISHIV_STATE_KEY_TOO_LARGE
 
 SQLSTATE `54000`.
@@ -1268,12 +1484,52 @@ SQLSTATE `22023`.
 requirement failed: the batch duration should not be negative
 ~~~
 
+## KRISHIV_STREAM_SOURCE_CHANGED
+
+SQLSTATE `22000`.
+
+~~~text
+The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): it has the writer token <token>, and the location has already seen <maxToken>. A newer deployment of the query owns the location. Start with "krishiv.stream.writerToken" set to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.REPLACED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): a newer start or a fence with the writer token <maxToken> replaced this run, which has the token <token>. Nothing this run did since its last checkpoint counts. Stop this run; the newer one continues from that checkpoint.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.SEALED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location is sealed, because the query moved to another one. Start the query on its new checkpoint location.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
