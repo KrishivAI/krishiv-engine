@@ -1877,6 +1877,7 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
@@ -1969,6 +1970,7 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WRITE_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_write_commit_state_unknown) | `40003` |
 | [`KRISHIV_XPATH_FAILED`](krishiv.md#krishiv_xpath_failed) | `22018` |
 
 ## Legacy classes
