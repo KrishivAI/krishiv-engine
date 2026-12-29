@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::files::file_url;
 use krishiv_io::uri_path;
 use krishiv_session::Session;
 
@@ -47,7 +48,7 @@ fn log_batch(root: &Path, name: &str, files: &[&Path]) {
     let mut text = String::from("v1");
     for f in files {
         let entry = serde_json::json!({
-            "path": format!("file://{}", uri_path(&f.display().to_string())),
+            "path": uri_path(&file_url(f)),
             "size": 1, "isDir": false, "modificationTime": 0,
             "blockReplication": 1, "blockSize": 33_554_432, "action": "add",
         });
@@ -151,7 +152,7 @@ fn a_directory_written_by_spark_reads_as_spark_reads_it() {
     }
     // The log names files by the path the generator wrote them at.
     let written_at = "file:///work/out";
-    let here = format!("file://{}", uri_path(&root.display().to_string()));
+    let here = uri_path(&file_url(&root));
     for entry in std::fs::read_dir(fixture.join("_spark_metadata")).unwrap() {
         let entry = entry.unwrap();
         let text = std::fs::read_to_string(entry.path()).unwrap();
