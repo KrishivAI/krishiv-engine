@@ -14,6 +14,7 @@ use std::sync::Arc;
 use krishiv_common::error::{
     InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError, MalformedLogFile,
 };
+use krishiv_io::spark_sink_log::{MAX_SEARCHED_BATCHES, smallest_divisor_from};
 use krishiv_types::stream::{QueryId, SinkId};
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +72,14 @@ pub enum FileLogError {
     /// The compaction interval is not positive.
     #[error("the compact interval must be positive")]
     ZeroInterval,
+    /// The only compaction file has an id too large to derive the interval from.
+    #[error(
+        "the file sink log's only compaction id {0} is too large to derive the compact interval from"
+    )]
+    IdTooLarge(u64),
+    /// The newest file has the largest id a log file can have.
+    #[error("the file sink log has no id left after {0}")]
+    NoIdLeft(u64),
 }
 
 impl From<FileLogError> for KrishivError {
@@ -443,12 +452,32 @@ impl LogListing {
     /// Reads the file names of a listing. `default_interval` is the directory's configured interval.
     ///
     /// # Errors
-    /// `default_interval` is 0.
+    /// `default_interval` is 0, or the only compaction id is too large to derive the interval from.
     pub fn new<'a>(
         names: impl IntoIterator<Item = &'a str>,
         default_interval: u32,
     ) -> Result<Self, FileLogError> {
-        if default_interval == 0 {
+        let mut listing = Self::with_interval(names, default_interval)?;
+        let mut newest = listing.compact.iter().rev();
+        listing.interval = match (newest.next(), newest.next()) {
+            (Some(last), Some(previous)) => last - previous,
+            (Some(only), None) => derive_interval(listing.interval, *only)?,
+            (None, _) => listing.interval,
+        };
+        Ok(listing)
+    }
+
+    /// Reads the file names of a listing of a directory whose interval is known. A writer uses this: a compaction file
+    /// that a sleeping writer creates after others compacted and deleted that id would change the interval that
+    /// [`Self::new`] derives, and no later commit would find the log's state.
+    ///
+    /// # Errors
+    /// `interval` is 0.
+    pub fn with_interval<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+        interval: u32,
+    ) -> Result<Self, FileLogError> {
+        if interval == 0 {
             return Err(FileLogError::ZeroInterval);
         }
         let (mut plain, mut compact) = (BTreeSet::new(), BTreeSet::new());
@@ -456,29 +485,11 @@ impl LogListing {
             let ids = if is_compact { &mut compact } else { &mut plain };
             ids.insert(id);
         }
-        let default = u64::from(default_interval);
-        let mut newest = compact.iter().rev();
-        let derived = match (newest.next(), newest.next()) {
-            (Some(last), Some(previous)) => last - previous,
-            (Some(only), None) => derive_interval(default, *only),
-            (None, _) => default,
-        };
         Ok(Self {
             plain,
             compact,
-            interval: derived,
+            interval: u64::from(interval),
         })
-    }
-
-    /// Reads a listing of a directory whose interval is recorded, whatever the file names imply. A writer that slept
-    /// can create a compaction file that others have already passed and deleted, which misleads the names' spacing.
-    pub(crate) fn recorded<'a>(
-        names: impl IntoIterator<Item = &'a str>,
-        interval: u32,
-    ) -> Result<Self, FileLogError> {
-        let mut listing = Self::new(names, interval)?;
-        listing.interval = u64::from(interval);
-        Ok(listing)
     }
 
     /// The compaction interval, by Spark's rule.
@@ -494,9 +505,18 @@ impl LogListing {
     }
 
     /// The id of the next commit.
-    #[must_use]
-    pub fn next_id(&self) -> u64 {
-        self.newest().map_or(0, |id| id + 1)
+    ///
+    /// # Errors
+    /// [`FileLogError::NoIdLeft`] when the newest file has the largest id Spark reads, a
+    /// signed 64-bit number.
+    pub fn next_id(&self) -> Result<u64, FileLogError> {
+        match self.newest() {
+            None => Ok(0),
+            Some(newest) if newest >= i64::MAX.unsigned_abs() => {
+                Err(FileLogError::NoIdLeft(newest))
+            }
+            Some(newest) => Ok(newest + 1),
+        }
     }
 
     /// Whether `id` is written as a compaction file.
@@ -581,16 +601,17 @@ impl LogListing {
 }
 
 /// Spark's `deriveCompactInterval`: the smallest divisor of `only + 1` that is at least `default` and at most half of
-/// it, else `only + 1`.
-fn derive_interval(default: u64, only: u64) -> u64 {
-    let n = only + 1;
-    if default < n / 2 {
-        (default..=n / 2)
-            .find(|i| n.is_multiple_of(*i))
-            .unwrap_or(n)
-    } else {
-        n
+/// it, else `only + 1`. The search is bounded ([`MAX_SEARCHED_BATCHES`]): an id from a damaged directory must not
+/// stall a commit, and a guessed interval would write the log wrong, so a larger one is refused.
+fn derive_interval(default: u64, only: u64) -> Result<u64, FileLogError> {
+    let n = only.saturating_add(1);
+    if default >= n / 2 {
+        return Ok(n);
     }
+    if n > MAX_SEARCHED_BATCHES {
+        return Err(FileLogError::IdTooLarge(only));
+    }
+    Ok(smallest_divisor_from(n, default).unwrap_or(n))
 }
 
 /// Spark's `getAllValidBatches`.

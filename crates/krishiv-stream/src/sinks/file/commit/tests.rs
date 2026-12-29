@@ -225,7 +225,17 @@ async fn commits_and_compacts() {
     assert_eq!(store.names(), ["0", "1", "2.compact", "3"]);
     assert_eq!(store.visible(), paths(&["f0", "f1", "f2", "f3"]));
     // The compaction keeps only the newest mark.
-    assert_eq!(store.entries("2.compact").len(), 4);
+    let mark = CommitMark {
+        query: QUERY,
+        sink: sink("0"),
+        commit: 2,
+        writer: writer(1),
+    };
+    let mark = mark.to_entry(BASE, 0).unwrap();
+    assert_eq!(
+        store.entries("2.compact"),
+        [file("f0"), file("f1"), file("f2"), mark]
+    );
 }
 
 #[tokio::test]
@@ -297,26 +307,8 @@ async fn a_writer_that_slept_commits_again() {
     });
     let c = committer(&store, 1, options());
     assert_eq!(ok(&c, &fresh(0, None), &[file("a")]).await, Committed);
-    // The 0 it created is below the compaction, so it took it away again.
     assert_eq!(store.names(), ["2.compact", "3", "4"]);
     assert_eq!(store.visible(), paths(&["x", "y", "a"]));
-}
-
-#[tokio::test]
-async fn a_late_compaction_file_does_not_change_the_interval() {
-    let store = Arc::new(MemStore::default());
-    let c = committer(&store, 1, options());
-    for i in 0..2 {
-        let files = [file(&format!("f{i}"))];
-        assert_eq!(ok(&c, &fresh(i, i.checked_sub(1)), &files).await, Committed);
-    }
-    // Before this writer's create of 2 arrives, others commit up to 8 and keep only the newest compaction file.
-    store.before("2.compact", |s| {
-        lock(&s.files).clear();
-        s.put("8.compact", &[file("x"), other(8)]);
-    });
-    assert_eq!(ok(&c, &fresh(2, Some(1)), &[file("a")]).await, Committed);
-    assert_eq!(store.names(), ["8.compact", "9"]);
 }
 
 #[tokio::test]
@@ -345,6 +337,24 @@ async fn another_runs_mark_stops_the_query() {
         assert!(matches!(result, Err(FileCommitError::ForeignWriter(m)) if m.writer == writer(5)));
     }
     assert_eq!(store.names(), ["0"]);
+}
+
+#[tokio::test]
+async fn a_run_accepts_its_own_earlier_generations() {
+    let store = Arc::new(MemStore::default());
+    let first = committer(&store, 1, options());
+    assert_eq!(ok(&first, &fresh(0, None), &[file("a")]).await, Committed);
+    let later = FileCommitter::new(
+        Arc::clone(&store) as Arc<dyn FileLogStore>,
+        BASE.to_owned(),
+        writer(3),
+        Vec::new(),
+        options(),
+    );
+    assert_eq!(
+        ok(&later, &fresh(1, Some(0)), &[file("b")]).await,
+        Committed
+    );
 }
 
 #[tokio::test]
@@ -482,7 +492,7 @@ async fn expired_files_are_deleted() {
 }
 
 #[tokio::test]
-async fn the_directorys_interval_wins() {
+async fn the_interval_of_the_directory_wins() {
     let store = Arc::new(MemStore::default());
     // Another writer creates the config file first.
     store.before(CONFIG_FILE, |s| {
@@ -498,6 +508,40 @@ async fn the_directorys_interval_wins() {
         assert_eq!(ok(&c, &fresh(i, i.checked_sub(1)), &files).await, Committed);
     }
     assert_eq!(store.names(), ["0", "1.compact"]);
+}
+
+#[tokio::test]
+async fn a_log_without_a_config_file_records_the_interval_of_its_compaction_files() {
+    // As Spark leaves a directory: compaction files and no config file.
+    let store = Arc::new(MemStore::default());
+    store.put("9.compact", &[file("a")]);
+    let c = committer(&store, 1, options());
+    assert_eq!(ok(&c, &fresh(0, None), &[file("b")]).await, Committed);
+    let config = lock(&store.files)[CONFIG_FILE].0.clone();
+    // Spark's `deriveCompactInterval(3, 9)` is 5, not the configured 3.
+    assert_eq!(LogConfig::parse(&config).unwrap().compact_interval, 5);
+    assert_eq!(store.names(), ["10", "9.compact"]);
+}
+
+#[tokio::test]
+async fn a_compaction_file_that_a_newer_one_overtook_is_deleted() {
+    let store = Arc::new(MemStore::default());
+    let c = committer(&store, 1, options());
+    for i in 0..2 {
+        let files = [file(&format!("f{i}"))];
+        assert_eq!(ok(&c, &fresh(i, i.checked_sub(1)), &files).await, Committed);
+    }
+    // Before the writer's compaction file lands, the log has moved two compactions on.
+    store.before("2.compact", |s| {
+        let mut entries = s.entries("0");
+        entries.extend(s.entries("1"));
+        s.put("5.compact", &entries);
+        s.remove("0");
+        s.remove("1");
+    });
+    assert_eq!(ok(&c, &fresh(2, Some(1)), &[file("f2")]).await, Committed);
+    assert_eq!(store.names(), ["5.compact", "6"]);
+    assert_eq!(store.visible(), paths(&["f0", "f1", "f2"]));
 }
 
 #[tokio::test]

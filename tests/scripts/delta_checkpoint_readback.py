@@ -18,7 +18,6 @@ import json
 import os
 import shutil
 import sys
-import time
 
 from pyspark.sql import DataFrame, SparkSession
 
@@ -41,6 +40,7 @@ TABLES = {
     ),
     "w7_features": (7, {"delta.enableDeletionVectors": "true"}),
 }
+EXPIRED_MS = 1_700_000_000_000
 ACTIONS = ("txn", "add", "remove", "metaData", "protocol", "domainMetadata")
 FILTERS = ("id = 1", "d = DATE'2024-01-02'", "ts > TIMESTAMP'2024-01-02 12:00:00'", "m > 2.00", "f IS NULL", "p = 1")
 # What a replay of commit files and one of a checkpoint both have: a checkpoint drops the statistics it is told to drop,
@@ -104,13 +104,35 @@ def make(spark, path, name):
     return delta_log(spark, path).update(False, *[spark._jvm.scala.Option.empty()] * 2).version()
 
 
+def expire(spark, path):
+    """Dates every ``txn`` and ``remove`` in the log of ``path`` to long before the table's retention."""
+    log = os.path.join(path, "_delta_log")
+    for name in os.listdir(log):
+        # Delta's own checksum of a version and Hadoop's of a file hold what the rewrite changes.
+        if name.endswith(".crc"):
+            os.remove(os.path.join(log, name))
+    for name in os.listdir(log):
+        if not name.endswith(".json"):
+            continue
+        with open(os.path.join(log, name)) as f:
+            actions = [json.loads(line) for line in f]
+        for action in actions:
+            if "txn" in action:
+                action["txn"]["lastUpdated"] = EXPIRED_MS
+            if "remove" in action:
+                action["remove"]["deletionTimestamp"] = EXPIRED_MS
+        with open(os.path.join(log, name), "w") as f:
+            f.writelines(json.dumps(action, separators=(",", ":")) + "\n" for action in actions)
+    spark._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
 def create(spark, out):
     tables = {}
     for name in TABLES:
         path, work = os.path.join(out, "delta", name), os.path.join(out, "work", name)
         version = make(spark, path, name)
         if name == "w4_expired":
-            time.sleep(3)
+            expire(spark, path)
         shutil.copytree(path, work)
         delta_log(spark, work).checkpoint()
         spark.sql(f"INSERT INTO delta.`{path}` VALUES {values([7])}")

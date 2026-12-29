@@ -1091,12 +1091,12 @@ pub(crate) async fn validate(
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
 }
 
-/// The MV mark and epoch a snapshot summary carries.
 /// The writer a snapshot's summary records.
 pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredWriter> {
     summary.get(SINK_WRITER).cloned().map(StoredWriter::Text)
 }
 
+/// The MV mark and epoch a snapshot summary carries.
 fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }

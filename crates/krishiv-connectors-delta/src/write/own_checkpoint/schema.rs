@@ -51,7 +51,10 @@ impl AddColumns {
         let data = schema
             .fields()
             .filter(|f| !partitioned_by.contains(f.name()));
-        let stats = stats_schema(data, mode, &limit, &clustering)?;
+        let features = config.protocol().writer_features();
+        let vectors =
+            features.is_some_and(|f| f.iter().any(|f| f.to_string() == "deletionVectors"));
+        let stats = stats_schema(data, mode, &limit, &clustering, vectors)?;
         let partitions = partitioned_by
             .iter()
             .filter_map(|name| schema.field(name))
@@ -272,6 +275,7 @@ fn stats_schema<'f>(
     mode: ColumnMappingMode,
     indexed: &Indexed<'_>,
     required: &[ColumnName],
+    vectors: bool,
 ) -> KernelResult<SchemaRef> {
     let mut walk = Walk {
         mode,
@@ -291,6 +295,11 @@ fn stats_schema<'f>(
     if !level.nulls.is_empty() {
         let nulls = StructType::try_new(level.nulls)?;
         out.push(StructField::nullable("nullCount", nulls));
+    }
+    // delta-spark's `StatisticsCollection.statsSchema`: last, and only for a table that can
+    // have deletion vectors. Without it a file's wide bounds would read as tight ones.
+    if vectors {
+        out.push(StructField::nullable("tightBounds", DataType::BOOLEAN));
     }
     Ok(Arc::new(StructType::try_new(out)?))
 }
@@ -352,8 +361,13 @@ mod tests {
     }
 
     fn of(indexed: &Indexed<'_>, required: &[ColumnName]) -> Vec<String> {
+        with(indexed, required, false)
+    }
+
+    fn with(indexed: &Indexed<'_>, required: &[ColumnName], vectors: bool) -> Vec<String> {
         let table = table();
-        let s = stats_schema(table.fields(), ColumnMappingMode::None, indexed, required).unwrap();
+        let mode = ColumnMappingMode::None;
+        let s = stats_schema(table.fields(), mode, indexed, required, vectors).unwrap();
         let mut out = Vec::new();
         leaves(&s, "", &mut out);
         out
@@ -414,5 +428,19 @@ mod tests {
     #[test]
     fn no_indexed_column_leaves_the_row_count() {
         assert_eq!(of(&Indexed::First(0), &[]), ["numRecords"]);
+    }
+
+    #[test]
+    fn a_table_with_deletion_vectors_ends_with_tight_bounds() {
+        assert_eq!(
+            with(&Indexed::First(1), &[], true),
+            [
+                "numRecords",
+                "minValues.a",
+                "maxValues.a",
+                "nullCount.a",
+                "tightBounds"
+            ]
+        );
     }
 }

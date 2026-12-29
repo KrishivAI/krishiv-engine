@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 arrow-array.workspace = true
+arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-schema.workspace = true
 bytes.workspace = true
@@ -21,6 +22,8 @@ krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
 # Spark's `_spark_metadata` sink log, which the file source reads through.
 krishiv-io = { path = "../krishiv-io" }
+# The key-group hash versions a checkpoint names (design gap 5).
+krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-memory = { path = "../krishiv-memory" }
 # The plan features a manifest records and a restore checks (ADR 0040, E22).
 krishiv-plan-codec = { path = "../krishiv-plan-codec" }
@@ -39,4 +42,7 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 arrow-array.workspace = true
 async-trait.workspace = true
+futures = { workspace = true, features = ["executor"] }
+# The TTL state against a reference model (S14, T11).
+proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

@@ -19,8 +19,16 @@ on:
         type: string
         required: false
         default: ""
+      skip_nightly_gate:
+        description: "main-push.yml and nightly.yml only: build without requiring a green nightly (they publish nothing)"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/binaries.yml
       - pgo/**
@@ -52,11 +60,11 @@ env:
   RELEASE_FEATURES: server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity
 
 jobs:
-  # Not for the pull-request run of this file. The merge queue skips Miri, the fuzz-target build and
+  # Not for the pull-request run of this file, nor for the main-push and nightly builds. The merge queue skips Miri, the fuzz-target build and
   # the wheel matrix; the nightly CI run of main runs them, and binaries are built only on code that
   # run has seen green.
   nightly-green:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.skip_nightly_gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -78,7 +86,7 @@ jobs:
 
   cli-x86_64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (${{ matrix.artifact }})
     # Not ubuntu-latest: since 26.04 its system packages are built for x86-64-v3
     # (amd64v3). Its own ld.so faults under the QEMU step whatever we build, and a
@@ -113,6 +121,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.artifact }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
@@ -155,6 +164,9 @@ jobs:
       # (.github/scripts/pgo-check-mode.sh).
       - name: PGO crate ids
         if: matrix.pgo
+        env:
+          # Only main-push.yml and nightly.yml skip the nightly gate, and they publish nothing.
+          PGO_UNPUBLISHED: ${{ inputs.skip_nightly_gate }}
         run: |
           mode=$(.github/scripts/pgo-check-mode.sh)
           if ! cargo xtask pgo check-ids target/x86_64-unknown-linux-gnu/dist/deps; then
@@ -202,7 +214,7 @@ jobs:
 
   cli-aarch64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (krishiv-linux-aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -219,6 +231,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-linux-aarch64
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/setup-uv
@@ -255,7 +268,7 @@ jobs:
   # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml).
   cli-macos-arm64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) }}
     name: cli (krishiv-macos-arm64)
     runs-on: macos-15
     timeout-minutes: 120
@@ -274,6 +287,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-macos-arm64
       - uses: $/.github/actions/setup-uv
       - name: Build
@@ -302,7 +316,7 @@ jobs:
 
   cli-windows-x86_64:
     needs: nightly-green
-    if: ${{ !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
+    if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.nightly-green.result == 'success' || needs.nightly-green.result == 'skipped') }}
     name: cli (krishiv-windows-x86_64.exe)
     runs-on: windows-2025
     timeout-minutes: 90
@@ -322,6 +336,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: krishiv-windows-x86_64
       - uses: $/.github/actions/setup-uv
       - name: Build
@@ -373,6 +388,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: artifact-sizes
       - uses: $/.github/actions/setup-mold
       - name: Measure the binaries

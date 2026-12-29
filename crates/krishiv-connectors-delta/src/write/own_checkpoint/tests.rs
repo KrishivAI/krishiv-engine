@@ -316,6 +316,53 @@ fn a_form_of_the_statistics_is_made_from_the_other() {
     }
 }
 
+/// Bounds that a deletion vector made loose stay marked so in both forms: read as tight, they
+/// would answer `min` and `max` from deleted rows.
+#[test]
+fn loose_bounds_stay_loose_through_both_forms() {
+    let mut log = log_of(&case("struct"));
+    let protocol = log[0].iter_mut().find_map(|a| a.get_mut("protocol"));
+    *protocol.unwrap() = json!({
+        "minReaderVersion": 3, "minWriterVersion": 7,
+        "readerFeatures": ["deletionVectors"], "writerFeatures": ["deletionVectors"],
+    });
+    let mut changed = 0;
+    for add in log.iter_mut().flatten().filter_map(|a| a.get_mut("add")) {
+        let mut stats: Value = serde_json::from_str(add["stats"].as_str().unwrap()).unwrap();
+        stats["tightBounds"] = json!(false);
+        add["stats"] = json!(stats.to_string());
+        changed += 1;
+    }
+    assert!(changed > 0);
+    let env = Env::new(&log);
+    env.checkpoint(3).unwrap().unwrap();
+    let (_, rows) = env.file("00000000000000000003.checkpoint.parquet");
+    let adds = |rows: &[Value]| -> Vec<Value> {
+        let adds = rows.iter().filter_map(|r| r.get("add"));
+        adds.filter(|a| !a.is_null()).cloned().collect()
+    };
+    assert!(!adds(&rows).is_empty());
+    for add in adds(&rows) {
+        assert_eq!(add["stats_parsed"]["tightBounds"], json!(false), "{add}");
+    }
+
+    // The JSON form, turned on later, is rebuilt from the struct of that checkpoint.
+    let mut metadata = log.remove(0).remove(1);
+    metadata["metaData"]["configuration"] =
+        log_of(&case("default"))[0][1]["metaData"]["configuration"].clone();
+    env.commit(4, &[metadata]);
+    for version in 0..4 {
+        std::fs::remove_file(env.log.join(format!("{version:020}.json"))).unwrap();
+    }
+    env.checkpoint(4).unwrap().unwrap();
+    let (_, rows) = env.file("00000000000000000004.checkpoint.parquet");
+    assert!(!adds(&rows).is_empty());
+    for add in adds(&rows) {
+        let stats: Value = serde_json::from_str(add["stats"].as_str().unwrap()).unwrap();
+        assert_eq!(stats["tightBounds"], json!(false), "{add}");
+    }
+}
+
 #[test]
 fn a_text_that_is_no_statistics_costs_only_its_own_row() {
     let mut log = log_of(&case("struct"));

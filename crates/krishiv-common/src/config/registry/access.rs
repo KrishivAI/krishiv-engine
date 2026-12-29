@@ -145,7 +145,9 @@ pub static PLATFORM_ACCESS_CHECK_URL: ConfigEntry = ConfigEntry {
           check (`POST .../internal/compute/v1/access:check`). Set, every new Spark Connect, \
           Flight SQL and statement-API session is opened only after the platform answers that \
           its caller holds `RUN` on this compute, whatever the credential; an allowed answer is \
-          kept 30 s per caller, a denial never. `https://` (roots of \
+          kept 30 s per caller, a denial of a session never. The admin listener asks it too \
+          before an operator or administrator role opens the console or shows other principals' \
+          work, and keeps a denial 5 s. `https://` (roots of \
           `krishiv.platform.accessCheck.caFile`), or `http://` to a loopback address only. \
           Needs `krishiv.compute.id` set and `krishiv.platform.accessCheck.tokenFile`. Unset: \
           no check (a compute registered by its owner).",

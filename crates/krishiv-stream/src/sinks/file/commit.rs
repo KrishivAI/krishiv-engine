@@ -169,7 +169,7 @@ pub struct FileCommitter {
 
 impl FileCommitter {
     /// A committer for the run `writer`. `base` is the sink's path, URI-encoded. `ancestors` are the earlier runs this
-    /// one continues; a mark of any other run stops the query.
+    /// one continues, each at its highest generation. A mark of any other run, or of a later generation, stops the query.
     #[must_use]
     pub fn new(
         store: Arc<dyn FileLogStore>,
@@ -188,6 +188,18 @@ impl FileCommitter {
         }
     }
 
+    /// Whether `stored` is this run or one it continues, up to the generation named for it. The same rule as the
+    /// table sinks' `SinkLineage::admit`.
+    fn admits(&self, stored: &MarkWriter) -> bool {
+        std::iter::once(&self.writer)
+            .chain(&self.ancestors)
+            .any(|run| {
+                run.cluster_id == stored.cluster_id
+                    && run.incarnation == stored.incarnation
+                    && stored.generation <= run.generation
+            })
+    }
+
     /// Commits `files`, the entries of the group's data files, at the time `now_ms`.
     ///
     /// # Errors
@@ -203,7 +215,7 @@ impl FileCommitter {
         let mut missing = None;
         loop {
             let listing = listing_of(&self.store.list().await?, interval)?;
-            let id = listing.next_id();
+            let id = listing.next_id()?;
             // Every lost race means that someone else's id landed. Otherwise the next attempt cannot do better.
             if last_id.is_some_and(|last| id <= last) {
                 return Err(missing.map_or(FileCommitError::Stuck(id), FileCommitError::Log));
@@ -221,8 +233,8 @@ impl FileCommitter {
                             self.clean(&listing, &log_files, id, now_ms).await.err();
                         return Ok(done);
                     }
-                    // The file is below a newer compaction file, so no reader needs it. Left in place, a late
-                    // compaction file would change the interval that Spark derives from the names.
+                    // No reader needs the file: a newer compaction holds the log. Left behind, a late compaction file
+                    // misleads readers about the interval.
                     self.store.delete(&listing.file_name(id)).await?;
                     missing = None;
                 }
@@ -245,7 +257,7 @@ impl FileCommitter {
         };
         let mark = newest_mark(&entries, key.query_id, &key.sink_id)?;
         if let Some(mark) = &mark {
-            if mark.writer != self.writer && !self.ancestors.contains(&mark.writer) {
+            if !self.admits(&mark.writer) {
                 return Err(FileCommitError::ForeignWriter(Box::new(mark.clone())));
             }
             if mark.commit >= key.c.0 {
@@ -275,7 +287,7 @@ impl FileCommitter {
         .to_entry(&self.base, now_ms)?;
         let mut new: Vec<LogEntry> = files.into_iter().cloned().collect();
         new.push(own);
-        let id = listing.next_id();
+        let id = listing.next_id()?;
         if listing.is_compaction(id) {
             entries.extend(new);
             new = compact(entries, now_ms, self.options.retention_ms)?;
@@ -317,19 +329,19 @@ impl FileCommitter {
     }
 
     /// The directory's compact interval. The first commit to a directory records it in [`CONFIG_FILE`], so that all
-    /// writers name the same ids compaction files. A directory that already has compaction files keeps their spacing.
+    /// writers name the same ids compaction files.
     async fn interval(&self) -> Result<u32, FileCommitError> {
         if let Some(interval) = self.interval.get() {
             return Ok(*interval);
         }
         let mut stored = self.store.read(CONFIG_FILE).await?;
         if stored.is_none() {
+            // A log without the file, such as Spark's, already has an interval: the one its compaction files imply.
             let files = self.store.list().await?;
             let names = files.iter().map(|f| f.name.as_str());
-            let found = LogListing::new(names, self.options.compact_interval)?.interval();
+            let existing = LogListing::new(names, self.options.compact_interval)?.interval();
             let own = LogConfig {
-                compact_interval: u32::try_from(found)
-                    .map_err(|_| FileLogError::BadConfig(format!("interval {found}")))?,
+                compact_interval: u32::try_from(existing).unwrap_or(u32::MAX),
             };
             let bytes = Bytes::from(own.serialize()?);
             stored = match self.store.create(CONFIG_FILE, bytes.clone()).await? {
@@ -401,7 +413,7 @@ impl FileCommitter {
 }
 
 fn listing_of(files: &[LogFile], interval: u32) -> Result<LogListing, FileLogError> {
-    LogListing::recorded(files.iter().map(|f| f.name.as_str()), interval)
+    LogListing::with_interval(files.iter().map(|f| f.name.as_str()), interval)
 }
 
 #[cfg(test)]

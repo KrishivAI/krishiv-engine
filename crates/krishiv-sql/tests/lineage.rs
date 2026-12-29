@@ -2,6 +2,7 @@
 //! Column lineage (`krishiv_plan::analyzer::lineage`, P3-T063 unit N1a) of plans the SQL front end
 //! lowers and the analyzer resolves: one test per row of the design's §3.1 table, and a property over
 //! generated queries.
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::collections::BTreeMap;

@@ -4,8 +4,8 @@
 //!
 //! The source decides once. A log at the first listing that finds one, or files without a log,
 //! settle it for the life of the source; an empty listing does not. A glob input path never
-//! uses the log. A log directory with no batch in it yet is a log too: nothing is read
-//! ([`FileStore::dir_exists`](super::FileStore::dir_exists)).
+//! uses the log. A [`FileStore`](super::FileStore) lists files only, so a log directory with no
+//! batch in it yet is not seen (Spark reads nothing from such a directory).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -14,7 +14,7 @@ use krishiv_common::error::{FailedReadFileFileNotExist, LegacyErrorTemp2261};
 use krishiv_exec::Result;
 use krishiv_io::spark_sink_log;
 
-use super::{CleanSource, FileEntry, FileSource, is_hidden_path, path_parts};
+use super::{CleanSource, FileEntry, FileSource, is_hidden_name, is_hidden_path, path_parts};
 
 /// Whether the source reads through a sink log.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ impl SinkLog {
         }
     }
 
-    fn used(&self) -> Option<bool> {
+    pub(super) fn used(&self) -> Option<bool> {
         *self.used.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -89,8 +89,8 @@ impl FileSource {
             self.sink_log.input_path.trim_end_matches('/'),
             spark_sink_log::DIR
         );
-        // Asked after the listing, so a log created during it is seen.
-        if batches.is_empty() && used.is_none() && !self.store.dir_exists(&dir).await? {
+        // An empty metadata directory still means the log decides: nothing is committed yet.
+        if batches.is_empty() && used.is_none() && !self.store.is_dir(&dir).await? {
             let visible = files
                 .values()
                 .any(|f| !is_hidden_path(&f.path, &self.input_parts));
@@ -136,7 +136,7 @@ impl FileSource {
             }
             match files.remove(&rel) {
                 Some(file) => kept.push(file),
-                None if is_hidden_path(&rel, &[]) || self.was_read(&entry) => {}
+                None if is_hidden_name(&rel) || self.was_read(&rel) => {}
                 None => return Err(FailedReadFileFileNotExist { path: entry }.into()),
             }
         }

@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -173,6 +177,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("stream_exchange_global").features,
         ["stream_exchange"]
     );
+    // The scheme is not on the wire: a reader that knows version 1 only must refuse the plan.
+    assert_eq!(
+        message("stream_exchange_nested_key").features,
+        ["key_group_hash_v2", "nested_types", "stream_exchange"]
+    );
     assert_eq!(
         message("stream_exchange_source").features,
         ["stream_exchange"]
@@ -198,6 +207,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
+    assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
         message("collated_exchange_source").features,
@@ -484,6 +502,10 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             krishiv_exec::physical::HashScheme::KeyGroupV1,
             Some(Feature::KeyGroupHash),
         ),
+        (
+            krishiv_exec::physical::HashScheme::KeyGroupV2,
+            Some(Feature::KeyGroupHashV2),
+        ),
     ] {
         assert_eq!(
             feature_of(Construct::Partitioning(
@@ -549,6 +571,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
@@ -1379,6 +1409,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
+        ("aggregate_product", "product_aggregate"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
     ] {
@@ -2127,6 +2158,41 @@ fn an_unknown_hash_scheme_is_corrupt() {
     corrupt(&m, "an unknown hash scheme");
 }
 
+/// Version 2 of the routing hash is a feature of its own: a reader that knows version 1 only would
+/// send the rows of one nested key to another task, so it refuses both kinds of exchange by name.
+#[test]
+fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::KeyGroupHashV2),
+    );
+    for name in ["exchange_hash_key_group_v2", "stream_exchange_nested_key"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["key_group_hash_v2".to_owned()]
+            },
+            "{name}"
+        );
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+    }
+    // Version 1 plans stay readable by it.
+    for name in ["exchange_hash_key_group", "stream_exchange"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap(),
+            plan,
+            "{name}"
+        );
+    }
+    assert_eq!(Feature::KeyGroupHashV2.kind(), FeatureKind::Semantic);
+}
+
 /// A `Subquery` expression's `IN` values are entered when scanning for UDF
 /// calls, so a UDF hiding there still needs the feature.
 #[test]
@@ -2848,6 +2914,28 @@ fn a_python_udf_needs_its_feature() {
         decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
         CodecError::UnsupportedFeatures {
             missing: vec!["python_udf".to_owned()]
+        }
+    );
+}
+
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
         }
     );
 }

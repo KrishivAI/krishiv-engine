@@ -28,6 +28,8 @@
 //! - `VACUUM .. USING INVENTORY` (`vacuum`): `DELTA_INVALID_INVENTORY_SCHEMA`, `ROW_VALUE_IS_NULL`;
 //! - schema changes through the action writer (`commit::actions`): `DELTA_UNSUPPORTED_RENAME_COLUMN`,
 //!   `DELTA_UNSUPPORTED_DROP_COLUMN` (a rename or drop on a table without column mapping);
+//! - column mapping: `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`,
+//!   `DELTA_UNSUPPORTED_DROP_PARTITION_COLUMN`, `DELTA_DROP_COLUMN_ON_SINGLE_FIELD_SCHEMA`;
 //! - time travel: `DELTA_VERSION_NOT_FOUND`, `DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION`,
 //!   `DELTA_TIMESTAMP_GREATER_THAN_COMMIT`, `DELTA_TIMESTAMP_INVALID`;
 //! - conflicts: `DELTA_CONCURRENT_APPEND`, `DELTA_CONCURRENT_DELETE_READ`,
@@ -35,7 +37,8 @@
 //!   `DELTA_CONCURRENT_TRANSACTION`, `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`.
 //!
 //! Kernel errors map to Krishiv's classes in [`error`]. Krishiv's own: `KRISHIV_CATALOG_LIMIT_EXCEEDED`
-//! (a parse limit), `KRISHIV_UNSUPPORTED_FEATURE` (a commit on a store without conditional put).
+//! (a parse limit), `KRISHIV_UNSUPPORTED_FEATURE` (a commit on a store without conditional put),
+//! `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` (a log path `VACUUM` cannot read).
 //!
 //! # Engine
 //! [`engine::DeltaEngine`] is the kernel's `Engine`: Krishiv's storage, JSON and Parquet handlers

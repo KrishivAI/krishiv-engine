@@ -79,11 +79,13 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    UnmatchedBuild,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
     match node {
         PhysNode::Scan(_) => Variant::Scan,
+        PhysNode::UnmatchedBuild(_) => Variant::UnmatchedBuild,
         PhysNode::OneRow => Variant::OneRow,
         PhysNode::Range(_) => Variant::Range,
         PhysNode::Filter { .. } => Variant::Filter,
@@ -284,6 +286,19 @@ fn an_exchanges_planned_schema_round_trips_and_is_ignorable() {
     )])));
     assert_eq!(round_trip(&variant), variant);
     assert!(plan_features(&variant).contains(&krishiv_plan_codec::Feature::VariantType));
+    // A partial aggregate's list-typed state columns name the nested type;
+    // the encoder must agree with the header (percentile_cont, nightly).
+    let list = with(Arc::new(Schema::new(vec![Field::new(
+        "values",
+        arrow_schema::DataType::List(Arc::new(Field::new(
+            "item",
+            arrow_schema::DataType::Float64,
+            true,
+        ))),
+        true,
+    )])));
+    assert_eq!(round_trip(&list), list);
+    assert!(plan_features(&list).contains(&krishiv_plan_codec::Feature::NestedTypes));
 }
 
 /// An exchange's and an exchange source's schema with a nested column puts `nested_types` in the
@@ -323,6 +338,28 @@ fn a_nested_schema_on_an_exchange_or_its_source_lists_nested_types() {
         assert!(plan_features(&plan).contains(&krishiv_plan_codec::Feature::NestedTypes));
         assert_eq!(round_trip(&plan), plan);
     }
+}
+
+#[test]
+fn a_subquerys_sql_span_round_trips_and_is_ignorable() {
+    let plan = |site| {
+        plan_of(PhysNode::Filter {
+            input: Box::new(PhysNode::OneRow),
+            layout: Vec::new(),
+            predicate: inventory::predicate(),
+            subqueries: vec![krishiv_exec::physical::SubqueryPlan {
+                site,
+                ..inventory::subquery()
+            }],
+        })
+    };
+    let spanned = plan(Some(krishiv_common::error::ErrorSite {
+        source: 0,
+        start: 7,
+        end: 30,
+    }));
+    assert_eq!(round_trip(&spanned), spanned);
+    assert_eq!(plan_features(&spanned), plan_features(&plan(None)));
 }
 
 #[test]
@@ -770,6 +807,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
             | "aggregate_listagg"
+            | "aggregate_mode_built"
             | "aggregate_moments"
             | "aggregate_any_value"
             | "aggregate_max_min_by"
@@ -791,7 +829,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
+            "variant_scan_request" | "aggregate_product" | "python_udf_named_args" => {
+                POST_MIGRATION_READER_VERSION
+            }
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -816,7 +856,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "hash_join_single_match"
             | "nested_loop_existence"
             | "exchange_hash_key_group"
+            | "exchange_hash_key_group_v2"
             | "exchange_filters"
+            | "nested_loop_split"
+            | "unmatched_build"
             | "window_frames"
             | "window_offset_values"
             | "window_counter_diff"
@@ -1069,6 +1112,49 @@ fn a_corrupt_listagg_is_refused() {
         &edit(&|a| a.args.clear()),
         "another argument count than its orders",
     );
+}
+
+#[test]
+fn a_corrupt_built_mode_is_refused() {
+    use pb::ModeValueKind as Value;
+    use pb::node::Kind;
+    let edit = |f: &dyn Fn(&mut pb::AggregateExpr)| {
+        let mut m = message("aggregate_mode_built");
+        for node in &mut m.nodes {
+            if let Some(Kind::Aggregate(a)) = &mut node.kind {
+                a.aggregates.iter_mut().for_each(f);
+            }
+        }
+        m
+    };
+    let entry = |kind: Value, parts: u32| pb::ModeValue {
+        kind: kind as i32,
+        parts,
+    };
+    let of = |nodes: Vec<pb::ModeValue>| edit(&move |a| a.mode_value.clone_from(&nodes));
+    corrupt(&of(Vec::new()), "without its value");
+    corrupt(&of(vec![entry(Value::Read, 0)]), "a value that is read");
+    corrupt(&of(vec![entry(Value::Unspecified, 0)]), "an unknown kind");
+    let unknown = pb::ModeValue { kind: 99, parts: 0 };
+    corrupt(&of(vec![unknown]), "an unknown kind");
+    // Only a value made of parts has them.
+    corrupt(&of(vec![entry(Value::Literal, 1)]), "with parts");
+    corrupt(&of(vec![entry(Value::Parts, u32::MAX)]), "ends early");
+    corrupt(&of(vec![entry(Value::Literal, 0); 2]), "left over");
+    corrupt(
+        &edit(&|a| a.function = pb::AggregateFunction::Mode as i32),
+        "a built mode value on another function",
+    );
+    // Its parts are those of its type, and nest to a limit.
+    let nested = |levels: usize| {
+        let mut nodes = vec![entry(Value::Parts, 1); levels];
+        nodes.push(entry(Value::Read, 0));
+        of(nodes)
+    };
+    corrupt(&nested(1), "its type cannot have");
+    corrupt(&nested(32), "its type cannot have");
+    corrupt(&nested(33), "nests too deeply");
+    corrupt(&nested(100_000), "nests too deeply");
 }
 
 #[test]

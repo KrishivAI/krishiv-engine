@@ -5,8 +5,11 @@
 //! `h = H_kg(keys)` is a **seedless** 64-bit hash, computed column-wise once
 //! per row, that every operator instance, worker and process computes
 //! alike. It is in every checkpoint key (`(key group, key)`), so it is fixed
-//! and versioned: this module is version 1, and a change is a new version
-//! named in the plan (the `key_group_hash` feature of `krishiv.plan.v1`).
+//! and versioned: this module is versions 1 and 2, and a change is a new
+//! version named in the plan (the `key_group_hash` features of
+//! `krishiv.plan.v1`). **Every version equals the earlier ones on the keys
+//! they route**, so one function computes them all and a version only says
+//! which key types it covers ([`key_group_version`]).
 //!
 //! # Definition (version 1)
 //! - A column's value is hashed as XXH64, seed 0, of its **normalized key
@@ -32,9 +35,26 @@
 //!   column's hash) keeps the fold order-dependent and keeps rows whose
 //!   columns are equal (`(a, a)`) from collapsing to one value.
 //!
+//! # Definition (version 2: `time` and nested keys)
+//! Version 2 adds these column types; every key version 1 routes keeps its
+//! hash bit for bit. `h(v)` is the hash of a value of any depth, `fold` is
+//! [`fold_column`], `len` the XXH64 of a length as 8 bytes, little-endian:
+//!
+//! | Value | `h` |
+//! |---|---|
+//! | NULL, at any depth | [`NULL_HASH`] |
+//! | a version 1 type | its version 1 column hash |
+//! | `time(p)` | XXH64 of the nanoseconds of the day, 8 bytes, little-endian |
+//! | `array` | from [`LIST_INIT`], fold `len`, then each element's `h` in order |
+//! | `struct`, calendar `interval` | from [`STRUCT_INIT`], fold each field's `h` in order; names do not count |
+//! | `map` | from [`MAP_INIT`], fold `len`, then the entries' hashes in ascending unsigned order, equal ones all kept; an entry is, from [`ENTRY_INIT`], fold `h(key)`, fold `h(value)` |
+//!
+//! What a NULL array, struct or map holds underneath never counts.
+//! `variant`, `geometry`, `geography` and 256-bit decimals have no hash.
+//!
 //! Equal logical keys hash equally whatever their physical carrier:
-//! dictionary, view and offset arrays of one type agree
-//! ([`hash_columns`]).
+//! dictionary, view and offset arrays of one type agree, as do lists of
+//! 32-bit offsets, 64-bit offsets and a fixed size ([`hash_columns`]).
 //!
 //! # Bits of `h`
 //! - top [`KEY_GROUP_BITS`] bits: the **key group** ([`key_group`]);
@@ -58,21 +78,28 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, DurationMicrosecondType,
     DurationMillisecondType, DurationNanosecondType, DurationSecondType, Float32Type, Float64Type,
-    Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
-    UInt32Type, UInt64Type,
+    Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType, Time64NanosecondType,
+    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{Array, ArrowPrimitiveType};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+use krishiv_types::arrow::{is_spatial_struct, is_variant_struct};
 
 use super::SparkHasher;
 use super::xxh64::Xxh64;
 use crate::error::KernelError;
 
+mod nested;
+
+pub use nested::{ENTRY_INIT, LIST_INIT, MAP_INIT, STRUCT_INIT};
+
 /// Bits of `h` that name a key group (its top bits).
 pub const KEY_GROUP_BITS: u32 = 12;
 /// Key groups: 4096 (ADR 0020; pending E20).
 pub const KEY_GROUPS: u32 = 1 << KEY_GROUP_BITS;
+/// The newest version of `H_kg` this build computes.
+pub const KEY_GROUP_VERSION: u32 = 2;
 
 /// The hash of a NULL column value (version 1).
 pub const NULL_HASH: u64 = 0xA5A5_5A5A_C3C3_3C3C;
@@ -266,7 +293,7 @@ pub fn key_group_range(p: u32, n: u32) -> Range<u32> {
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a key type without normalized bytes
-/// (nested, 256-bit decimal, time of day, month-day-nano interval);
+/// (see [`routable`]);
 /// `INTERNAL_ERROR` for columns of different lengths.
 pub fn hash_columns(columns: &[&dyn Array], out: &mut Vec<u64>) -> Result<(), KernelError> {
     out.clear();
@@ -292,14 +319,32 @@ pub fn hash_columns(columns: &[&dyn Array], out: &mut Vec<u64>) -> Result<(), Ke
     Ok(())
 }
 
-/// Whether [`hash_columns`] hashes a key column of type `t` (version 1).
-/// `false` for the types it refuses: nested (list, map, struct, and the
-/// calendar interval's struct carrier), 256-bit decimal, time of day,
-/// month-day-nano and day-time intervals, and a dictionary of any of these.
-/// A planner checks it once per exchange instead of failing mid-query.
+/// Whether [`hash_columns`] hashes a key column of type `t`, by any version.
+/// `false` for the types it refuses: variant and spatial values, 256-bit
+/// decimal, month-day-nano and day-time intervals, times not in nanoseconds,
+/// list views, and a nested type or dictionary holding any of these. A
+/// planner checks it once per exchange instead of failing mid-query.
 #[must_use]
 pub fn routable(t: &DataType) -> bool {
+    type_version(t).is_some()
+}
+
+/// The lowest version of `H_kg` that routes a key of columns of `types`: 1
+/// when version 1 routes them all (and for no columns), 2 when a `time` or
+/// nested column needs version 2, `None` when one has no hash
+/// ([`routable`]). Everything that names a version (the planner's exchanges,
+/// a checkpoint's manifest) asks here.
+#[must_use]
+pub fn key_group_version<'t>(types: impl IntoIterator<Item = &'t DataType>) -> Option<u32> {
+    types
+        .into_iter()
+        .try_fold(1, |version, t| Some(type_version(t)?.max(version)))
+}
+
+/// The version of `H_kg` that first hashes a column of type `t`.
+fn type_version(t: &DataType) -> Option<u32> {
     use DataType as D;
+    let nested = |child: &DataType| type_version(child).map(|_| 2);
     match t {
         D::Null
         | D::Boolean
@@ -327,9 +372,15 @@ pub fn routable(t: &DataType) -> bool {
         | D::Binary
         | D::LargeBinary
         | D::BinaryView
-        | D::FixedSizeBinary(_) => true,
-        D::Dictionary(_, values) => routable(values),
-        _ => false,
+        | D::FixedSizeBinary(_) => Some(1),
+        D::Time64(TimeUnit::Nanosecond) => Some(2),
+        D::Dictionary(_, values) => type_version(values),
+        D::List(f) | D::LargeList(f) | D::FixedSizeList(f, _) | D::Map(f, _) => {
+            nested(f.data_type())
+        }
+        D::Struct(_) if is_variant_struct(t) || is_spatial_struct(t) => None,
+        D::Struct(fields) => fields.iter().all(|f| routable(f.data_type())).then_some(2),
+        _ => None,
     }
 }
 
@@ -376,6 +427,7 @@ fn column_hashes(a: &dyn Array, out: &mut [u64]) -> Result<(), KernelError> {
         D::Duration(TimeUnit::Millisecond) => prim::<DurationMillisecondType>(a, out, i64_hash),
         D::Duration(TimeUnit::Microsecond) => prim::<DurationMicrosecondType>(a, out, i64_hash),
         D::Duration(TimeUnit::Nanosecond) => prim::<DurationNanosecondType>(a, out, i64_hash),
+        D::Time64(TimeUnit::Nanosecond) => prim::<Time64NanosecondType>(a, out, i64_hash),
         D::Decimal32(..) => prim::<Decimal32Type>(a, out, |v| decimal_hash(i128::from(v))),
         D::Decimal64(..) => prim::<Decimal64Type>(a, out, |v| decimal_hash(i128::from(v))),
         D::Decimal128(..) => prim::<Decimal128Type>(a, out, decimal_hash),
@@ -425,6 +477,11 @@ fn column_hashes(a: &dyn Array, out: &mut [u64]) -> Result<(), KernelError> {
                 }
             }
         }
+        D::List(_) => nested::list_hashes::<i32>(a, out)?,
+        D::LargeList(_) => nested::list_hashes::<i64>(a, out)?,
+        D::FixedSizeList(..) => nested::fixed_list_hashes(a, out)?,
+        D::Struct(_) => nested::struct_hashes(a.as_struct(), out)?,
+        D::Map(..) => nested::map_hashes(a, out)?,
         t => return Err(super::unsupported(t)),
     }
     // NULL slots hold arbitrary values: overwrite them. Logical nulls

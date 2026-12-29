@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_io::uri_path;
 use krishiv_session::Session;
 
 /// The data files under `root`, sorted.
@@ -44,20 +46,21 @@ fn log_batch(root: &Path, name: &str, files: &[&Path]) {
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = String::from("v1");
     for f in files {
-        text.push_str(&format!(
-            "\n{{\"path\":\"file://{}\",\"size\":1,\"isDir\":false,\"modificationTime\":0,\
-             \"blockReplication\":1,\"blockSize\":33554432,\"action\":\"add\"}}",
-            f.display()
-        ));
+        let entry = serde_json::json!({
+            "path": format!("file://{}", uri_path(&f.display().to_string())),
+            "size": 1, "isDir": false, "modificationTime": 0,
+            "blockReplication": 1, "blockSize": 33_554_432, "action": "add",
+        });
+        text.push_str(&format!("\n{entry}"));
     }
     std::fs::write(dir.join(name), text).unwrap();
 }
 
-fn ids(s: &Session, path: &Path) -> Result<Vec<i64>, String> {
+fn ids(s: &Session, path: &Path) -> Result<Vec<i64>, KrishivError> {
     let sql = format!("SELECT id FROM parquet.`{}`", path.display());
-    let df = block_on(s.sql(&sql)).map_err(|e| e.to_string())?;
+    let df = block_on(s.sql(&sql))?;
     let mut out = Vec::new();
-    for b in block_on(df.collect()).map_err(|e| e.to_string())? {
+    for b in block_on(df.collect())? {
         let c = b
             .column(0)
             .as_any()
@@ -88,6 +91,16 @@ fn only_the_files_the_sink_log_names_are_read() {
 }
 
 #[test]
+fn an_ordinary_file_named_as_the_log_directory_is_not_a_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("out");
+    let s = Session::new().unwrap();
+    append(&s, &root, 1);
+    std::fs::write(root.join("_spark_metadata"), "not a log").unwrap();
+    assert_eq!(ids(&s, &root).unwrap(), [1]);
+}
+
+#[test]
 fn a_logged_file_that_is_gone_fails_the_read() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("out");
@@ -97,7 +110,11 @@ fn a_logged_file_that_is_gone_fails_the_read() {
     log_batch(&root, "0", &[&first, &second]);
     std::fs::remove_file(&second).unwrap();
     let error = ids(&s, &root).unwrap_err();
-    assert!(error.contains("FILE_NOT_EXIST"), "{error}");
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::FailedReadFileFileNotExist,
+        "{error}"
+    );
 
     s.conf()
         .set("spark.sql.files.ignoreMissingFiles", "true")
@@ -113,7 +130,9 @@ fn a_missing_batch_of_the_log_fails_the_read() {
     let first = append(&s, &root, 1);
     log_batch(&root, "1", &[&first]);
     let error = ids(&s, &root).unwrap_err();
-    assert!(error.contains("doesn't exist"), "{error}");
+    let missing = "/_spark_metadata/0 doesn't exist (latestId: 1, compactInterval: 10)";
+    assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
+    assert!(error.to_string().contains(missing), "{error}");
 }
 
 /// A directory a Spark 4.2.0 stream wrote, with a compacted log and a data file the log does
@@ -132,7 +151,7 @@ fn a_directory_written_by_spark_reads_as_spark_reads_it() {
     }
     // The log names files by the path the generator wrote them at.
     let written_at = "file:///work/out";
-    let here = format!("file://{}", root.display());
+    let here = format!("file://{}", uri_path(&root.display().to_string()));
     for entry in std::fs::read_dir(fixture.join("_spark_metadata")).unwrap() {
         let entry = entry.unwrap();
         let text = std::fs::read_to_string(entry.path()).unwrap();

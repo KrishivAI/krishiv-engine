@@ -435,6 +435,7 @@ pub fn role_sessions(
 /// A provider that joins the role matrix in each caller's policy (ADR 0049 §1): `policy` builds
 /// one session's member, and `roles_decide_data` says whether the role matrix still decides data
 /// securables (`roles` is listed) or only the server's own objects ([`SystemOnlyPolicy`]).
+#[derive(Clone)]
 pub struct ExtraProvider {
     /// One session's member.
     pub policy: Arc<dyn Fn() -> Arc<dyn AccessPolicy> + Send + Sync>,
@@ -450,20 +451,14 @@ impl std::fmt::Debug for ExtraProvider {
     }
 }
 
-/// [`role_sessions`] with another provider: each caller's policy is then
-/// `PathPrefixPolicy(IntersectionPolicy[role matrix, extra])`, so the caller needs both to allow
-/// (owner Q6), and the path confinement is still asked first.
-///
-/// # Errors
-/// As [`role_sessions`].
-pub fn provider_sessions(
-    base: Session,
+/// The policy of one caller's session, by its role: `PathPrefixPolicy` over the role matrix, joined
+/// with the extra provider when there is one.
+fn caller_policy(
     config: &Config,
-    denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
-) -> Result<Box<SessionFactory>, KrishivError> {
+) -> impl Fn(Option<Role>) -> Result<PathPrefixPolicy, KrishivError> + Send + Sync + use<> {
     let config = config.clone();
-    let policy = move |role: Option<Role>| {
+    move |role: Option<Role>| {
         let roles: Arc<dyn AccessPolicy> =
             Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
         let inner = match &extra {
@@ -478,7 +473,87 @@ pub fn provider_sessions(
             }
         };
         PathPrefixPolicy::from_config(&config, inner)
-    };
+    }
+}
+
+/// Builds the session of one MCP tool call, for the principal and role of its token.
+pub type McpSessionFactory = dyn Fn(Principal, Role) -> Result<Session, KrishivError> + Send + Sync;
+
+/// The session factory of the MCP HTTP route: each call's session acts for the token's principal
+/// under the policy [`provider_sessions`] gives the same caller over Connect. It only reads, runs
+/// built-in functions only, and leaves `${...}` in a statement as written, whatever
+/// `krishiv.server.sql.substituteEnvironment` says. Denials are counted under the admin
+/// listener's surface, which serves the route.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn mcp_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_session_as_with_profile,
+    )
+}
+
+/// The session factory of the MCP write tool: a session of [`mcp_sessions`] that may also write,
+/// where the same policy allows it. It reads and writes no file path a statement names. A
+/// read-only `base` gives read-only sessions.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn mcp_write_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_no_paths_session_as_with_profile,
+    )
+}
+
+/// The factory over `open`, the constructor that sets what the session may do.
+fn mcp_factory(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+    open: fn(&Session, Principal, Arc<dyn AccessPolicy>, SparkProfile) -> Session,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    let policy = caller_policy(config, extra);
+    policy(None)?;
+    Ok(Box::new(move |principal: Principal, role: Role| {
+        let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
+        let session = open(&base, principal, policy, base.spark_profile());
+        session.count_denials(Arc::clone(&denials), Surface::Admin);
+        Ok(session)
+    }))
+}
+
+/// [`role_sessions`] with another provider: each caller's policy is then
+/// `PathPrefixPolicy(IntersectionPolicy[role matrix, extra])`, so the caller needs both to allow
+/// (owner Q6), and the path confinement is still asked first.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn provider_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<SessionFactory>, KrishivError> {
+    let policy = caller_policy(config, extra);
     policy(None)?;
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
@@ -552,6 +627,34 @@ impl SessionOwner {
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
         }
+    }
+
+    /// A digest of [`Self::cap_key`] that names the same owner in another process: what a kept
+    /// result in object storage records (ADR 0067 §8).
+    #[must_use]
+    pub(crate) fn fingerprint(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        let method = format!("{:?}", self.method);
+        let kind = format!("{:?}", self.kind);
+        let mut hash = Sha256::new();
+        for part in [
+            Some(method.as_str()),
+            Some(kind.as_str()),
+            self.tenant.as_deref(),
+            Some(self.name.as_str()),
+            self.delegated_by.as_deref(),
+        ] {
+            // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
+            match part {
+                Some(p) => {
+                    hash.update([1]);
+                    hash.update((p.len() as u64).to_le_bytes());
+                    hash.update(p.as_bytes());
+                }
+                None => hash.update([0]),
+            }
+        }
+        hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// The owner `krishiv.connect.maxSessionsPerPrincipal` counts under: this one without the

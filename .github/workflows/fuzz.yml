@@ -57,6 +57,8 @@ jobs:
             args: -max_len=262144
           - target: delta_commit_json
             args: -max_len=262144
+          - target: pgoutput_decode
+            args: -max_len=65536
           - target: remap_alloc
             args: -max_len=4096
     env:
@@ -106,6 +108,16 @@ jobs:
                        tests/fixtures/delta-4.4.1/*/_delta_log/_last_checkpoint; do
                 cp "$f" "fuzz/corpus/$TARGET/$(sha1sum "$f" | cut -c1-16)"
               done ;;
+            pgoutput_decode)
+              # Per message a real Postgres sent ("<lsn> <hex>" lines): the message, and the same in a data frame.
+              mkdir -p "fuzz/corpus/$TARGET"
+              n=0
+              while read -r _ hex; do
+                n=$((n + 1))
+                printf '%s' "$hex" | xxd -r -p > "fuzz/corpus/$TARGET/seed-$n"
+                { printf 'w'; head -c 24 /dev/zero; cat "fuzz/corpus/$TARGET/seed-$n"; } > "fuzz/corpus/$TARGET/frame-$n"
+              done < <(cat crates/krishiv-connectors-cdc/tests/data/pgoutput-*.txt)
+              { printf 'k'; head -c 17 /dev/zero; } > "fuzz/corpus/$TARGET/keepalive" ;;
             iceberg_rest_response)
               mkdir -p "fuzz/corpus/$TARGET"
               cp fuzz/seeds/iceberg_rest_response/* "fuzz/corpus/$TARGET/" ;;

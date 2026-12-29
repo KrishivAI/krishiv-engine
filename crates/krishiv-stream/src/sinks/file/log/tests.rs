@@ -170,7 +170,16 @@ fn compaction_keeps_newest_marks_and_retained_files() {
         ]
     );
     let all = compact(log, i64::MAX, None).unwrap();
-    assert_eq!(all.len(), 5);
+    assert_eq!(
+        all,
+        [
+            file("old", 10),
+            entry("b", 1),
+            file("edge", 50),
+            entry("a", 2),
+            file("new", 90)
+        ]
+    );
 }
 
 #[test]
@@ -212,16 +221,36 @@ fn intervals() {
         );
     }
     assert_eq!(LogListing::new([], 0), Err(FileLogError::ZeroInterval));
+    // A name above the signed 64-bit range is no log file, so it sets no interval.
+    for only in [1 << 40, i64::MAX.unsigned_abs()] {
+        let name = format!("{only}.compact");
+        assert_eq!(
+            LogListing::new([name.as_str()], 10),
+            Err(FileLogError::IdTooLarge(only))
+        );
+    }
+}
+
+#[test]
+fn the_largest_id_has_no_next_one() {
+    let last = i64::MAX.unsigned_abs();
+    let name = last.to_string();
+    assert_eq!(
+        listing(&[&name], 3).next_id(),
+        Err(FileLogError::NoIdLeft(last))
+    );
+    let name = (last - 1).to_string();
+    assert_eq!(listing(&[&name], 3).next_id(), Ok(last));
 }
 
 #[test]
 fn ids_and_files() {
     let empty = listing(&["krishiv.json"], 3);
-    assert_eq!((empty.newest(), empty.next_id()), (None, 0));
+    assert_eq!((empty.newest(), empty.next_id()), (None, Ok(0)));
     assert_eq!(empty.state_files().unwrap(), Vec::<String>::new());
 
     let log = listing(&["0", "1", "2.compact", "3", "4"], 3);
-    assert_eq!(log.next_id(), 5);
+    assert_eq!(log.next_id(), Ok(5));
     assert_eq!(log.file_name(5), "5.compact");
     assert_eq!(log.state_files().unwrap(), ["2.compact", "3", "4"]);
     assert_eq!(log.compaction_inputs(5).unwrap(), ["2.compact", "3", "4"]);

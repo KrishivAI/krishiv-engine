@@ -84,20 +84,22 @@ fn compact_interval(compacted: &[u64], default: u64) -> u64 {
 }
 
 /// The largest batch count whose divisors are searched: at most about a million steps.
-const MAX_SEARCHED_BATCHES: u64 = 1 << 40;
+pub const MAX_SEARCHED_BATCHES: u64 = 1 << 40;
 
 /// The smallest divisor of `n` in `min..=n / 2` (`min` at least 1), found by trial division up
 /// to the square root, so that a log with an absurd batch number cannot stall the read.
-fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
+/// `None` also for an `n` above [`MAX_SEARCHED_BATCHES`].
+#[must_use]
+pub fn smallest_divisor_from(n: u64, min: u64) -> Option<u64> {
     if n > MAX_SEARCHED_BATCHES {
         return None;
     }
     let root = n.isqrt();
-    (min..=root).find(|d| n % d == 0).or_else(|| {
+    (min..=root).find(|d| n.is_multiple_of(*d)).or_else(|| {
         // Divisors above the root are `n / d`, ascending as `d` descends.
         (2..=root.min(n / min))
             .rev()
-            .find(|d| n % d == 0)
+            .find(|d| n.is_multiple_of(*d))
             .map(|d| n / d)
     })
 }
@@ -135,6 +137,10 @@ pub fn parse_batch(bytes: &[u8], out: &mut Vec<String>) -> Result<()> {
     for line in lines {
         let entry: BTreeMap<String, serde_json::Value> =
             serde_json::from_str(line).map_err(|_| malformed(line))?;
+        // Spark's `MetadataLogFileIndex` drops directory entries.
+        if entry.get("isDir").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
         let path = entry
             .get("path")
             .and_then(serde_json::Value::as_str)
@@ -193,6 +199,18 @@ mod tests {
 
     fn read(names: &[&str], default: u64) -> Vec<String> {
         batches_to_read(names, default, "d").unwrap_or_else(|e| vec![e.to_string()])
+    }
+
+    #[test]
+    fn directory_entries_are_skipped() {
+        let batch = concat!(
+            "v1\n",
+            "{\"path\":\"/t/d\",\"isDir\":true}\n",
+            "{\"path\":\"/t/f\",\"isDir\":false}",
+        );
+        let mut out = Vec::new();
+        parse_batch(batch.as_bytes(), &mut out).map_or_else(|e| panic!("{e}"), drop);
+        assert_eq!(out, ["/t/f"]);
     }
 
     #[test]

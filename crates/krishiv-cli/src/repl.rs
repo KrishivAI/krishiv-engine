@@ -684,7 +684,7 @@ mod tests {
             &r,
             &mut args,
             1,
-            "SELECT id FROM range(5)",
+            "SELECT id FROM range(0, 5, 1, 5)",
             &mut out
         ));
         let table = String::from_utf8(std::mem::take(&mut out)).expect("utf-8");
@@ -698,7 +698,7 @@ mod tests {
             &r,
             &mut args,
             2,
-            "SELECT id FROM range(5)",
+            "SELECT id FROM range(0, 5, 1, 5)",
             &mut out
         ));
         let agent = String::from_utf8(std::mem::take(&mut out)).expect("utf-8");

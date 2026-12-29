@@ -217,23 +217,30 @@ fn another_runs_commit_is_refused_whatever_its_epoch() {
 fn the_lineages_commits_and_commits_without_a_writer_pass() {
     let env = Env::new();
     let s = env.snapshot();
-    let landed =
-        |done: &Committed, writer: SinkWriter| {
-            assert!(!done.deduplicated, "{}", writer.to_text());
-            let log = env.log(done.version);
-            let app = format!("{APP}/writer");
-            assert!(log.iter().any(|a| a["txn"]["appId"] == app.as_str()
-                && a["txn"]["version"] == writer.delta_stamp()));
+    let written = |commit: StagedCommit, epoch: i64, writer: Option<SinkWriter>| {
+        let done = env.commit(&s, commit).unwrap();
+        assert!(!done.deduplicated, "epoch {epoch}");
+        let log = env.log(done.version);
+        let txn = |app: &str, version: i64| {
+            log.iter()
+                .any(|a| a["txn"]["appId"] == app && a["txn"]["version"] == version)
+        };
+        assert!(txn(APP, epoch), "{log:?}");
+        if let Some(writer) = writer {
+            assert!(
+                txn(&format!("{APP}/writer"), writer.delta_stamp()),
+                "{log:?}"
+            );
             let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
             assert_eq!(info["tags"][SINK_WRITER], writer.to_text());
-        };
-    let first = env.commit(&s, sink_commit("w0", "w0.parquet", 1)).unwrap();
-    assert!(!first.deduplicated);
+        }
+    };
+    written(sink_commit("w0", "w0.parquet", 1), 1, None);
     let w1 = written_by("w1", 2, SinkLineage::new(run(7, 1)));
-    landed(&env.commit(&s, w1).unwrap(), run(7, 1));
-    // The next generation of the same run, from a stale and from a fresh snapshot.
+    written(w1, 2, Some(run(7, 1)));
+    // The next generation of the same run, also from the stale snapshot.
     let w2 = written_by("w2", 3, SinkLineage::new(run(7, 2)));
-    landed(&env.commit(&s, w2).unwrap(), run(7, 2));
+    written(w2, 3, Some(run(7, 2)));
     // A run restored from it.
     let restored = SinkLineage::new(run(9, 1)).with_ancestor(run(7, 2));
     let done = env

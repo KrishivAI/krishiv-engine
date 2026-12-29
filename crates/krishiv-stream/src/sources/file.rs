@@ -52,8 +52,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
-    /// Whether a directory exists at `path`, also one with no file in it.
-    fn dir_exists<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// Removes a file (`cleanSource = delete`).
@@ -230,6 +230,9 @@ struct Log {
     committed: i64,
     /// The newest batch whose files `cleanSource` has handled.
     cleaned: i64,
+    /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
+    /// run reads these files and lists no more, so one that vanishes fails its read.
+    available_now: Option<Vec<FileEntry>>,
 }
 
 impl Log {
@@ -339,16 +342,23 @@ impl FileSource {
         }
     }
 
-    /// Whether the logged file `entry` is one an earlier batch already holds.
-    fn was_read(&self, entry: &str) -> bool {
-        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
         let log = self.lock();
-        let wanted = name(entry);
-        log.seen.iter().any(|identity| name(identity) == wanted)
+        if self.options.file_name_only {
+            return log.seen.contains(&self.identity(rel));
+        }
+        log.seen.iter().any(|identity| {
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
     }
 
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
+        let sinked = self.sink_log.used() == Some(true);
         let mut log = self.lock();
         // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
         // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
@@ -360,7 +370,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
+                (sinked || !is_hidden_path(&f.path, &self.input_parts))
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -393,6 +403,19 @@ impl FileSource {
             log.batches.push(taken);
         }
         Ok(log.last())
+    }
+
+    /// [`Self::cut`] among the files of the `AvailableNow` listing only.
+    fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if start < self.lock().last() {
+            return Ok(self.lock().last());
+        }
+        let Some(listed) = self.lock().available_now.clone() else {
+            return Err(internal(
+                "an AvailableNow cut of the file source before its listing",
+            ));
+        };
+        self.select(listed, limit)
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
@@ -468,6 +491,11 @@ fn path_parts(path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
 }
 
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
@@ -549,6 +577,46 @@ impl StreamSource for FileSource {
             for (split, offset) in start {
                 let end = self.cut(decode(offset)?, limit).await?;
                 out.insert(split.clone(), encode(end));
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `FileStreamSource` implements `SupportsTriggerAvailableNow`.
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let listed = self.through_sink_log(self.store.list().await?).await?;
+            let mut log = self.lock();
+            log.available_now = Some(listed);
+            // The targets are the listing kept above; the offsets only name the splits.
+            Ok(start.clone())
+        }
+        .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                let end = if until.contains_key(split) {
+                    encode(self.cut_listed(decode(offset)?, limit)?)
+                } else {
+                    offset.clone()
+                };
+                out.insert(split.clone(), end);
             }
             Ok(out)
         }

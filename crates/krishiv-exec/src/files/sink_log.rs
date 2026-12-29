@@ -53,9 +53,15 @@ impl FileReads {
         }
         if names.is_empty() {
             // The log directory may still be empty (no batch committed yet): the read then has
-            // no files. Local disks, Azure hierarchical namespaces and marker objects have such.
+            // no files. Local disks and Azure hierarchical namespaces have empty directories,
+            // which only the store can name; a bucket shows one as an empty marker object, which
+            // the listing holds. An ordinary file of that name is no log.
             let dir = at.path.clone().join(spark_sink_log::DIR);
-            let exists = self.io.is_directory(&at.store, &dir).await?;
+            let exists = if self.io.has_empty_directories(&at.store) {
+                self.io.is_directory(&at.store, &dir).await?
+            } else {
+                listed.iter().any(|m| m.location == dir && m.size == 0)
+            };
             return Ok(exists.then(BTreeSet::new));
         }
         let interval = self

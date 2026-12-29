@@ -126,8 +126,8 @@ fn decode(o: &SourceOffset) -> IcebergOffset {
     serde_json::from_slice(&o.bytes).unwrap()
 }
 
-/// The paths of the units in `[from, to)`.
-fn files(f: &Fixture, from: &SourceOffset, to: Option<&SourceOffset>) -> Vec<String> {
+/// The snapshot and path of each unit in `[from, to)`.
+fn units(f: &Fixture, from: &SourceOffset, to: Option<&SourceOffset>) -> Vec<(i64, String)> {
     let units =
         f.rt.block_on(f.source.read_units(split(), from.clone(), to.cloned()))
             .unwrap();
@@ -135,9 +135,17 @@ fn files(f: &Fixture, from: &SourceOffset, to: Option<&SourceOffset>) -> Vec<Str
         .iter()
         .map(|u| {
             let d: serde_json::Value = serde_json::from_slice(&u.descriptor).unwrap();
-            d["path"].as_str().unwrap().to_owned()
+            (
+                d["snapshot_id"].as_i64().unwrap(),
+                d["path"].as_str().unwrap().to_owned(),
+            )
         })
         .collect()
+}
+
+/// The paths of the units in `[from, to)`.
+fn files(f: &Fixture, from: &SourceOffset, to: Option<&SourceOffset>) -> Vec<String> {
+    units(f, from, to).into_iter().map(|u| u.1).collect()
 }
 
 fn cut(f: &Fixture, from: &SourceOffset, limit: &ReadLimit) -> SourceOffset {
@@ -164,7 +172,7 @@ fn read_rows(f: &Fixture, from: &SourceOffset, to: &SourceOffset) -> usize {
             loop {
                 match reader.next().await.unwrap() {
                     SplitEvent::Data(b) => rows += b.num_rows(),
-                    SplitEvent::End => break,
+                    SplitEvent::End | SplitEvent::SplitEnd => break,
                     SplitEvent::Idle | SplitEvent::Watermark(_) => {}
                 }
             }
@@ -192,6 +200,40 @@ fn small_cuts_hand_over_with_no_gap_and_no_duplicate() {
     let end = cut(&f, &start, &ReadLimit::All);
     let whole = files(&f, &start, Some(&end));
     assert!(whole.len() >= 2, "the fixture has files over two snapshots");
+    // Snapshots in the table's order (Spark's own list), paths sorted within each.
+    let order: Vec<i64> = expected()["basic"]["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_i64().unwrap())
+        .collect();
+    let read = units(&f, &start, Some(&end));
+    let mut snapshots: Vec<i64> = read.iter().map(|u| u.0).collect();
+    snapshots.dedup();
+    assert_eq!(snapshots, order);
+    // Exactly the start snapshot's files, then the files each later snapshot added.
+    let mut before: Vec<String> = Vec::new();
+    let mut expected_units = Vec::new();
+    for id in &order {
+        let snapshot = f
+            .table
+            .snapshot(&crate::plan::VersionSpec::Id(*id))
+            .unwrap();
+        let (plan, _) = f.rt.block_on(f.table.plan_files(&snapshot)).unwrap();
+        let mut live: Vec<String> = plan
+            .tasks
+            .iter()
+            .map(|t| t.file.file.path.clone())
+            .collect();
+        live.sort();
+        expected_units.extend(
+            live.iter()
+                .filter(|p| !before.contains(p))
+                .map(|p| (*id, p.clone())),
+        );
+        before = live;
+    }
+    assert_eq!(read, expected_units);
     let mut at = start.clone();
     let mut seen = Vec::new();
     loop {
@@ -259,34 +301,30 @@ fn a_delete_or_overwrite_snapshot_is_refused_unless_skipped() {
     let ok = cut(&g, &from, &ReadLimit::All);
     assert_ne!(decode(&ok), decode(&from));
     assert!(!files(&g, &from, Some(&ok)).is_empty());
-    assert_eq!(cut(&g, &ok, &ReadLimit::All), ok);
+    // The next cut walks over what is left without a file and ends on the current snapshot.
+    let end = cut(&g, &ok, &ReadLimit::All);
+    let current = g
+        .table
+        .snapshot(&crate::plan::VersionSpec::Current)
+        .unwrap();
+    assert_eq!(Some(decode(&end).snapshot_id), current.snapshot_id);
+    assert!(files(&g, &ok, Some(&end)).is_empty());
+    assert_eq!(files(&g, &from, Some(&end)), files(&g, &from, Some(&ok)));
+    assert_eq!(cut(&g, &end, &ReadLimit::All), end);
 }
 
-/// The offset moves past skipped snapshots, so the next cut does not walk them again and a
-/// replay to that offset stops there.
 #[test]
-fn skipped_snapshots_after_the_last_file_are_passed() {
-    let f = open(
-        "pos_deletes",
-        IcebergStreamOptions {
-            skip_delete: true,
-            skip_overwrite: true,
-            ..IcebergStreamOptions::default()
-        },
-    );
-    let from = initial(&f);
-    let end = cut(&f, &from, &ReadLimit::All);
-    let current = expected()["pos_deletes"]["snapshots"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .as_i64()
-        .unwrap();
-    assert_eq!(decode(&end).snapshot_id, current);
-    assert_eq!(decode(&end).position, u64::MAX);
-    assert_eq!(files(&f, &from, Some(&end)), files(&f, &from, None));
-    assert!(files(&f, &end, None).is_empty());
+fn a_snapshot_is_planned_once_for_all_its_cuts() {
+    let f = open("basic", IcebergStreamOptions::default());
+    let id = decode(&initial(&f)).snapshot_id;
+    let table = f.source.table();
+    let list = |scan_all| {
+        f.rt.block_on(f.source.files_of(&table, id, scan_all))
+            .unwrap()
+    };
+    let first = list(true);
+    assert!(Arc::ptr_eq(&first, &list(true)));
+    assert!(!Arc::ptr_eq(&first, &list(false)));
 }
 
 #[test]
@@ -579,4 +617,17 @@ fn a_reader_position_moves_past_its_file_when_it_ends() {
         while !matches!(reader.next().await.unwrap(), SplitEvent::End) {}
         assert_eq!(decode(&reader.position()).position, before.position + 1);
     });
+}
+
+#[test]
+fn only_skipping_overwrites_may_lose_rows() {
+    let lossy = |skip_overwrite| {
+        let options = IcebergStreamOptions {
+            skip_overwrite,
+            ..IcebergStreamOptions::default()
+        };
+        open("basic", options).source.may_lose()
+    };
+    assert!(!lossy(false));
+    assert!(lossy(true));
 }

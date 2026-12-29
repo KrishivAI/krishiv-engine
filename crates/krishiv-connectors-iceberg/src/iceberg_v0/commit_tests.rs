@@ -479,6 +479,22 @@ pub(super) fn foreign_full(
     key: Option<&str>,
     sketched: Option<std::ops::Range<i64>>,
 ) -> Foreign {
+    foreign_with(env, clock, m, name, id, branch, key, sketched, Vec::new())
+}
+
+/// [`foreign_full`] with the snapshot-summary entries `extra`.
+#[expect(clippy::too_many_arguments, reason = "a test helper's knobs")]
+pub(super) fn foreign_with(
+    env: &Env,
+    clock: &Arc<TestClock>,
+    m: &TableMetadata,
+    name: &str,
+    id: i64,
+    branch: &str,
+    key: Option<&str>,
+    sketched: Option<std::ops::Range<i64>>,
+    extra: Vec<(&'static str, String)>,
+) -> Foreign {
     let f = file(env, m, name, 1, &[(id, name)]);
     let key = key.map_or_else(|| format!("uuid-{id}"), str::to_owned);
     let io = env.reg.file_io();
@@ -497,7 +513,7 @@ pub(super) fn foreign_full(
                 write_id: &key,
                 query_id: None,
                 idempotency_key: None,
-                extra: &[],
+                extra: &extra,
             };
             let a = prepare_attempt(&io, &m, &mut new, ids, ts, MAX)
                 .await
