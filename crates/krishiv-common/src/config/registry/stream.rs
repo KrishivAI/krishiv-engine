@@ -357,6 +357,7 @@ pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
