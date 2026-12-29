@@ -11,7 +11,6 @@
 #[path = "common/suites.rs"]
 mod suites;
 
-use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, WorkerContext, exchange_schemas, instantiate,
 };
@@ -175,27 +174,6 @@ fn a_barrier_plan_round_trips_without_its_guarded_scans() {
     assert!(back != plan, "the guarded set is part of plan equality");
 }
 
-/// Whether a partial aggregate's states cross a join before a final aggregate
-/// merges them.
-fn partial_crosses_a_join(root: &PhysNode) -> bool {
-    let mut stack = vec![(root, false)];
-    while let Some((node, below)) = stack.pop() {
-        let below = match node {
-            PhysNode::Aggregate { aggregate, .. } => match aggregate.output {
-                AggregateOutput::Partial if below => return true,
-                AggregateOutput::Final => false,
-                _ => below,
-            },
-            PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_) => {
-                true
-            }
-            _ => below,
-        };
-        stack.extend(node.children().into_iter().map(|c| (c, below)));
-    }
-    false
-}
-
 /// Rolling upgrades (ADR 0040): while a live worker lacks the optimization
 /// features, the planner masks them (`masked_config`). Every TPC-H and
 /// TPC-DS plan made for such a reader uses none of them, so the reader
@@ -234,13 +212,9 @@ fn plans_for_a_reader_without_optimizations_use_none_of_them() {
             let plan = suite
                 .plan_for(&sql, &old)
                 .unwrap_or_else(|e| panic!("{suite_name} {name}: {e}"));
-            // The header also declares `partial_aggregate` for a two-phase
-            // aggregate under a join, which every reader reads: only a
-            // partial whose states cross a join before their merge is eager.
             let used: Vec<_> = plan_features(&plan)
                 .into_iter()
                 .filter(|f| f.kind() == FeatureKind::Optimization)
-                .filter(|f| *f != Feature::PartialAggregate || partial_crosses_a_join(plan.root()))
                 .collect();
             assert!(used.is_empty(), "{suite_name} {name} still uses {used:?}");
             let bytes = encode(&plan).unwrap();

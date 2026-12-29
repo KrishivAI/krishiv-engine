@@ -331,6 +331,8 @@ fn committed_bytes_sum_the_first_committed_attempts() {
 fn frames_in_memory_are_charged_until_the_shuffle_drops() {
     let root = TreePool::new(&MemoryConfig {
         limit: Some(64 * 1024),
+        // No rounding up: the reservation is then exactly the frames stored.
+        quantum: 1,
         ..MemoryConfig::default()
     });
     let query = root.child("q", None);

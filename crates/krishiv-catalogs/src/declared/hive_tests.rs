@@ -9,11 +9,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_connectors_iceberg::testing::{LocalIo, write_table};
 use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
-use krishiv_session::catalog_registry::{CatalogCaller, CatalogFactory, CatalogSetup};
+use krishiv_session::catalog_registry::{
+    CatalogCaller, CatalogFactory, CatalogSetup, ScanInputs, ScopedStores,
+};
 use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TType};
@@ -234,9 +237,21 @@ fn a_spark_delta_table_names_its_version_and_its_id() {
         )
         .unwrap();
     let caller = CatalogCaller::server("hms");
-    let meta = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
+    // Inside a query (inputs present), so the load reads the Delta log.
+    let io = LocalIo::new(dir.path()).unwrap();
+    let load = |version| {
+        let config = Arc::new(Config::new());
+        let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
+        let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
+        block_on(built.load_declared_with(
+            &caller,
+            &ident(&["db"], "t"),
+            version,
+            FORM,
+            Some(inputs),
+        ))
+    };
+    let meta = load(None).unwrap().unwrap().meta;
     assert_eq!(meta.version, Some(TableVersion(0)));
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Node);
@@ -252,9 +267,8 @@ fn a_spark_delta_table_names_its_version_and_its_id() {
 
     // A plan analysed again asks for the version it pinned: the current one is read, any other
     // is time travel.
-    let at =
-        |v| block_on(built.load_table(&caller, &ident(&["db"], "t"), Some(TableVersion(v)), FORM));
-    assert_eq!(at(0).unwrap().unwrap().version, Some(TableVersion(0)));
+    let at = |v| load(Some(TableVersion(v)));
+    assert_eq!(at(0).unwrap().unwrap().meta.version, Some(TableVersion(0)));
     assert!(at(1).is_err());
 }
 

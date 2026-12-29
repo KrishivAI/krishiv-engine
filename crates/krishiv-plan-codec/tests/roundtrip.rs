@@ -776,6 +776,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "python_eval_types"
             | "table_write"
             | "connector_scan"
+            | "connector_scan_declared"
             | "connector_write"
             | "table_write_by_filter"
             | "table_write_row_level"

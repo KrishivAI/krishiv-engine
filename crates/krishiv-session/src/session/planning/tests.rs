@@ -119,3 +119,13 @@ fn the_mask_never_shows_in_the_sessions_configuration() {
     assert_eq!(s.conf().get(key), before);
     assert_ne!(before.as_deref(), Some("-1"));
 }
+
+/// A plan field no configuration switches off is left out unless every worker reads it.
+#[test]
+fn a_feature_is_written_only_when_every_worker_reads_it() {
+    let feature = Feature::TableWriteConflict;
+    assert!(session_with(None).every_worker_reads(feature));
+    let with = vec![feature.id().to_owned()];
+    assert!(session_with(Some(with)).every_worker_reads(feature));
+    assert!(!session_with(Some(semantic_ids())).every_worker_reads(feature));
+}

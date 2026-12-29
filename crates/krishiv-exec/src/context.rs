@@ -474,6 +474,10 @@ mod forward_observed_tests {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing via #[tokio::test]; never runs on a compute worker"
+)]
 mod task_identity_tests {
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -516,8 +520,8 @@ mod task_identity_tests {
         }
     }
 
-    #[test]
-    fn a_plan_run_whole_is_attempt_0_and_keeps_its_driver_ids() {
+    #[tokio::test]
+    async fn a_plan_run_whole_is_attempt_0_and_keeps_its_driver_ids() {
         for spec in [None, Some(TaskSpec::whole())] {
             let ctx = driver(spec.as_ref(), 5);
             assert_eq!((ctx.attempt(), ctx.stage_attempt()), (0, 0));
@@ -525,8 +529,8 @@ mod task_identity_tests {
         }
     }
 
-    #[test]
-    fn a_driver_sees_the_attempts_of_its_tasks_descriptor() {
+    #[tokio::test]
+    async fn a_driver_sees_the_attempts_of_its_tasks_descriptor() {
         let spec = TaskSpec {
             stage_attempt: 2,
             ..task(1, 4, 3)
@@ -535,8 +539,8 @@ mod task_identity_tests {
         assert_eq!((ctx.attempt(), ctx.stage_attempt()), (3, 2));
     }
 
-    #[test]
-    fn no_two_drivers_of_a_stage_share_a_write_partition() {
+    #[tokio::test]
+    async fn no_two_drivers_of_a_stage_share_a_write_partition() {
         let mut seen = HashSet::new();
         for partition in 0..3 {
             for id in 0..5 {

@@ -9,10 +9,11 @@
 //! masked plan computes the same rows: each switch only turns off a rewrite
 //! the planner has an equivalent plan for.
 //!
-//! The one optimization feature a configuration cannot avoid is
-//! [`Feature::ExchangeFilters`]: the fragmenter writes those when it cuts a
-//! plan into stages, so the scheduler drops them itself
-//! (`krishiv_scheduler::FragmentOptions`).
+//! A configuration cannot avoid two optimization features. The fragmenter
+//! writes [`Feature::ExchangeFilters`] when it cuts a plan into stages, so the
+//! scheduler drops them itself (`krishiv_scheduler::FragmentOptions`). The
+//! session leaves [`Feature::TableWriteConflict`] out of a row-level write's
+//! request, and the commit's check then takes every row as read.
 
 use krishiv_common::config::{
     Config, EAGER_AGGREGATION, EXEC_JOIN_BUILD_SIDE, EXEC_JOIN_FUSE_PROBE_SELECT,
@@ -24,8 +25,8 @@ use krishiv_common::error::KrishivError;
 use crate::features::{Feature, FeatureKind, ReaderFeatures};
 
 /// The planner setting (key, value) under which a plan never uses
-/// `feature`: `None` for a semantic feature and for
-/// [`Feature::ExchangeFilters`] (see the module docs).
+/// `feature`: `None` for a semantic feature, [`Feature::ExchangeFilters`] and
+/// [`Feature::TableWriteConflict`] (see the module docs).
 #[must_use]
 pub fn mask_of(feature: Feature) -> Option<(&'static str, &'static str)> {
     if feature.kind() != FeatureKind::Optimization {
@@ -86,12 +87,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_optimization_feature_but_exchange_filters_has_a_mask() {
+    fn every_optimization_feature_a_configuration_can_avoid_has_a_mask() {
         for f in Feature::ALL {
             let mask = mask_of(*f);
             match f.kind() {
                 FeatureKind::Semantic => assert!(mask.is_none(), "{f:?}"),
-                FeatureKind::Optimization if *f == Feature::ExchangeFilters => {
+                FeatureKind::Optimization
+                    if matches!(f, Feature::ExchangeFilters | Feature::TableWriteConflict) =>
+                {
                     assert!(mask.is_none());
                 }
                 FeatureKind::Optimization => assert!(mask.is_some(), "{f:?} has no mask"),

@@ -576,7 +576,9 @@ impl Session {
         // Every scan of the target reads at most what the condition selects (a re-read of it
         // widened the filter to the whole table above); the files are not listed yet.
         .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
-        request = conflict.on(request, rereads_target);
+        // An older worker does not read the filter: the commit then takes every row as read.
+        let unread = !self.every_worker_reads(krishiv_plan_codec::Feature::TableWriteConflict);
+        request = conflict.on(request, rereads_target || unread);
         #[cfg(test)]
         tests::READ_FILTERS
             .lock()

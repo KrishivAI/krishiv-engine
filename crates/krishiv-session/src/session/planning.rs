@@ -62,6 +62,16 @@ fn planning_config(
 }
 
 impl Session {
+    /// Whether every worker of the scheduler reads `feature`: for a plan field that no
+    /// configuration switches off, which is then left out of the plan.
+    pub(crate) fn every_worker_reads(&self, feature: krishiv_plan_codec::Feature) -> bool {
+        self.state
+            .runtime
+            .scheduler
+            .reader_features()
+            .is_none_or(|ids| ids.iter().any(|id| id == feature.id()))
+    }
+
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
     pub(crate) async fn physical(
