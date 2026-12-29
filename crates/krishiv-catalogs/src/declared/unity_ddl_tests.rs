@@ -181,7 +181,7 @@ fn create_schema_sends_once_and_moves_the_epoch_only_on_success() {
 #[test]
 fn a_cancelled_create_schema_moves_the_epoch() {
     use futures::FutureExt as _;
-    // The server answers only when released, so the request cannot finish before the first poll returns.
+    // The server answers only once released: an answer that came in time would finish the future on its first poll.
     let (release, held) = std::sync::mpsc::channel::<()>();
     let server = serve(move |_| {
         let _ = held.recv();
@@ -197,7 +197,7 @@ fn a_cancelled_create_schema_moves_the_epoch() {
         // One poll starts the request and leaves the future pending; then the caller gives up.
         assert!((&mut f).now_or_never().is_none());
         drop(f);
-        // Before the runtime is dropped: that waits for the blocking request.
+        // Before the runtime drops: that waits for the request on the blocking pool.
         release.send(()).unwrap();
     });
     assert_ne!(c.epoch(), before);

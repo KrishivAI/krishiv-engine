@@ -113,6 +113,8 @@ url = { version = "2.5", default-features = false, features = ["std"] }
 # Header types for the Hugging Face bearer token (T195); already in the tree through
 # object_store's reqwest. Only under krishiv-io/cloud.
 http = { version = "1", default-features = false }
+http-body = { version = "1", default-features = false }
+http-body-util = { version = "0.1.5", default-features = false }
 # Avro container files (P2-T081b): datum encode/decode, codecs and schema
 # parsing. Only the pure-Rust codecs are enabled (deflate is built in;
 # snappy needs no OpenSSL). The `zstandard` feature stays off (zstandard and
@@ -265,7 +267,6 @@ insta = { version = "1.48", default-features = false }
 regex-lite = { version = "0.1", default-features = false, features = ["std", "string"] }
 # Metric-view YAML (P3 4.2-MV, krishiv-session only): a pure-Rust event parser, no `unsafe`; our own mapping.
 saphyr-parser = { version = "0.3.4", default-features = false }
-sqllogictest = { version = "0.29", default-features = false }
 # Property tests (dev-dependency only).
 proptest = { version = "1.9", default-features = false }
 # Protobuf JSON for the golden tests of krishiv-connect (dev-dependency only).
