@@ -33,6 +33,10 @@ pub struct DataFrameWriter {
     pub(crate) replace_under: Option<String>,
     /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// [`WriteTarget::bad_records`](crate::session::WriteTarget).
+    pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
+    /// [`WriteTarget::table`](crate::session::WriteTarget).
+    pub(crate) table: Option<String>,
 }
 
 impl DataFrameWriter {
@@ -213,6 +217,22 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(&self.format) {
+            self.assert_not_bucketed("save")?;
+            // The table is in the options: a path means nothing here, as in Spark.
+            let df = self.df;
+            let session = df.session.clone();
+            let (mode, options, partition_by) = (self.mode, self.options, self.partition_by);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .save_jdbc(&df, &mode, &options, &partition_by, admitted, dry)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         if !dry
             && self
                 .df
@@ -259,9 +279,14 @@ impl DataFrameWriter {
             skip_duplicate_check: self.skip_duplicate_check,
             replace_under: self.replace_under,
             overwrite_dynamic: self.overwrite_dynamic,
+            bad_records: self.bad_records,
+            table: self.table,
         };
         let df = match &target.bucket {
-            Some(b) => b.with_bucket_id(&self.df).await?,
+            Some(b) => b
+                .with_bucket_id(&self.df)
+                .await?
+                .with_write_row_of(&self.df),
             None => self.df,
         };
         let session = df.session.clone();
@@ -270,6 +295,7 @@ impl DataFrameWriter {
                 let mut admitted = admitted;
                 let written = async {
                     let a = df.action_analysis().await?;
+                    crate::access::refuse_guarded_write(&df.session, &a.analyzed)?;
                     geo_gate::check(&a.analyzed.output, &target.format)?;
                     // A write reads the cache like any other action.
                     let (physical, fill) = df.physical_cached(&a, false).await?;
@@ -583,6 +609,42 @@ impl DataFrameWriter {
     pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
         self.format("xml").save(path).await
     }
+
+    /// Writes the rows into `table` of the `PostgreSQL` server at `url` (PySpark's `write.jdbc`).
+    /// `properties` are options and connection properties such as `user` and `password`; `url` and
+    /// `table` win over a `url` or `dbtable` among them.
+    ///
+    /// Every partition is one transaction of its own, so a write that fails can leave the rows of some
+    /// partitions in the table.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// // Only `jdbc:postgresql:` addresses are written to.
+    /// let written = s.table("t").write().jdbc("jdbc:other://host/db", "t", [("user", "me")]);
+    /// assert!(futures::executor::block_on(written).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// A refused option, address, column type or right, before anything is written; the server's own
+    /// refusals; as [`Self::save`].
+    #[cfg(feature = "jdbc")]
+    pub async fn jdbc(
+        self,
+        url: &str,
+        table: &str,
+        properties: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    ) -> Result<(), KrishivError> {
+        // The table is in the options; the path is not read.
+        self.format(crate::jdbc_write::JDBC)
+            .options(properties)
+            .option("url", url)
+            .option("dbtable", table)
+            .save("")
+            .await
+    }
 }
 
 /// Writes a DataFrame's rows to a table ([`DataFrame::write_to_table`];
@@ -596,8 +658,8 @@ impl DataFrameWriter {
 /// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
 /// `replace` and `create_or_replace` need `using("delta")` and replace a
 /// Delta table in place; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
-/// fails the same way at the write, except for `append`, which ignores it.
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`. No table is
+/// created with `cluster_by`; `append` ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -687,8 +749,12 @@ impl DataFrameWriterV2 {
     }
 
     /// Cluster the table by `cols` (each call replaces the columns of the
-    /// one before). Clustered tables are not created yet: any column fails
-    /// the write with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// one before). A write that creates a table fails with it: on Delta
+    /// with `DELTA_OPERATION_NOT_ALLOWED`, as delta-spark's does (create the
+    /// table with SQL's `CLUSTER BY` instead), on another provider with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Together with `partitioned_by` every
+    /// write fails, with
+    /// `SPECIFY_CLUSTER_BY_WITH_PARTITIONED_BY_IS_NOT_ALLOWED`.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -759,7 +825,7 @@ impl DataFrameWriterV2 {
     /// # Errors
     /// Analysis and planning errors; `TABLE_OR_VIEW_ALREADY_EXISTS`;
     /// `SCHEMA_NOT_FOUND`; `DATA_SOURCE_NOT_FOUND`; write failures;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when clustering was requested.
+    /// what [`Self::cluster_by`] names when clustering was requested.
     pub async fn create(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Create).await
     }

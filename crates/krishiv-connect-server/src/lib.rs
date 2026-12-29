@@ -15,6 +15,7 @@
 // Requests decode only through `krishiv_connect::wire` (the codec here).
 #![deny(clippy::disallowed_methods)]
 
+mod analysis_gate;
 pub mod analyze;
 pub mod artifacts;
 pub mod auth;
@@ -22,6 +23,7 @@ mod cache;
 pub mod codec;
 pub mod config;
 pub mod cors;
+mod decode_budget;
 pub mod errors;
 pub mod execute;
 #[cfg(feature = "function-catalog")]
@@ -37,6 +39,7 @@ pub mod server;
 pub mod service;
 pub mod statement;
 pub mod status;
+mod trace_errors;
 pub mod udf;
 #[cfg(feature = "function-catalog")]
 pub use function_store::SqliteFunctionStore;
@@ -45,7 +48,7 @@ pub use artifacts::{ArtifactLimits, ArtifactStore, SessionArtifacts};
 pub use auth::{
     ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER, AuthLayer, Check, ConnectAuth,
     ExtraProvider, McpSessionFactory, Rpc, SessionOwner, check_command, check_rpc, mcp_sessions,
-    provider_sessions, role_sessions,
+    mcp_write_sessions, provider_sessions, role_sessions,
 };
 pub use cors::{AllowedOrigins, CorsLayer};
 pub use errors::SessionErrors;

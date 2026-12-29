@@ -78,6 +78,7 @@ mod cohort;
 pub mod connector;
 pub mod console;
 mod context;
+mod cores;
 mod driver;
 mod error;
 pub mod exchange;
@@ -124,9 +125,10 @@ pub mod window;
 pub use cancel::CancellationToken;
 pub use console::maybe_init_tokio_console;
 pub use context::{
-    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, MemoryHandle, OperatorId, QueryContext,
-    QueryId, TaskContext,
+    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, LiveCounters, MemoryHandle, OperatorId,
+    QueryContext, QueryId, TaskContext,
 };
+pub use cores::{CappedExecutor, CoreBudget};
 pub use error::Result;
 pub use exchange_stats::{EXCHANGE_HLL_BITS, ExchangeStats, PartitionStats};
 pub use executor::{

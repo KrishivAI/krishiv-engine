@@ -12,7 +12,8 @@ use krishiv_exec::physical::{AiCallPlan, PhysNode};
 use krishiv_plan::{AiCall, AiFunction, AttrId, ai_call};
 
 use crate::decode::{self, Decoder};
-use crate::encode::{self, Encoder, map_entry};
+use crate::encode::{self, Encoder};
+use crate::encode_options::map_entry;
 use crate::error::{CodecError, Result, corrupt};
 use crate::proto as pb;
 

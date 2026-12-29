@@ -199,6 +199,9 @@ pub struct Repeat {
 
 impl Repeat {
     /// `count` copies of `0..rows`.
+    ///
+    /// # Errors
+    /// Building the one-column record batch fails.
     pub fn new(rows: usize, count: u64) -> Result<Arc<Self>> {
         let values = Int64Array::from_iter_values(0..i64::try_from(rows).unwrap_or(i64::MAX));
         let data = RecordBatch::try_new(schema(), vec![Arc::new(values)])
@@ -807,6 +810,8 @@ impl<T: Sink + Source> Breaker for T {}
 pub struct Break<B>(pub Arc<dyn ExecNode>, pub Arc<B>, pub bool);
 
 impl<B: Breaker + 'static> ExecNode for Break<B> {
+    /// # Errors
+    /// `child_pipeline` or `set_breaker_source` fails.
     fn build_pipelines(self: Arc<Self>, b: &mut PipelineBuilder) -> Result<()> {
         let sink = b.child_pipeline(Arc::clone(&self.1) as Arc<dyn Sink>, Arc::clone(&self.0))?;
         b.set_breaker_source(Arc::clone(&self.1) as Arc<dyn Source>, sink)?;
@@ -840,6 +845,19 @@ named_debug!(Scan, Pipe);
 /// # Errors
 /// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
 pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
+    task_context_within(None)
+}
+
+/// [`standalone_task_context`] of a query that may hold at most `limit` bytes, for tests of what an
+/// operator does when its memory runs out.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
+pub fn limited_task_context(limit: usize) -> Result<Arc<TaskContext>> {
+    task_context_within(Some(limit))
+}
+
+fn task_context_within(limit: Option<usize>) -> Result<Arc<TaskContext>> {
     use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
 
     use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId};
@@ -851,7 +869,7 @@ pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
         QueryId(1),
         WorkloadClass::Batch,
         ExecConfig::default(),
-        root.child("standalone", None),
+        root.child("standalone", limit),
     );
     Ok(Arc::new(TaskContext::new(
         query,

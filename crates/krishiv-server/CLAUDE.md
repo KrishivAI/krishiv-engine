@@ -15,7 +15,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` `router()`, `serve` and `run_blocking`
 - `src/guard.rs` `Guard`, the one check every guarded admin-listener route asks
-- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`
+- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`; `with_compute_check` also asks the platform for `RUN` on this compute (not for `/metrics` or client certificates) and keeps a refusal 5 s
 - `src/access_external/` the `external` access-policy provider
 - `src/access_check.rs` `AccessCheckConfig` and `HttpAccessCheck`, `krishiv-connect-server`'s `SessionOpenCheck` over reqwest/rustls
 - `src/platform_http.rs` `PlatformClient`: one request to the platform as the compute's member, for `access_check` and `gateway_token`

@@ -66,4 +66,11 @@ Apache ORC
   apache/orc, unchanged.
 
 --------------------------------------------------------------------------------
+OpenLineage
+  Copyright The OpenLineage contributors (https://openlineage.io).
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+  crates/krishiv-session/tests/fixtures/openlineage/: six JSON schemas of the specification
+  (commit e7640aec5049810e8595161dd590c88d57d1b810), unchanged.
+
+--------------------------------------------------------------------------------
 (Further entries: DataFusion, Feldera and others, if code is copied.)

@@ -71,6 +71,7 @@ mod decode_aggregate;
 mod decode_asof;
 mod decode_bucket;
 mod decode_counts;
+mod decode_join;
 mod decode_scan;
 mod decode_sketch;
 mod decode_stream;
@@ -80,10 +81,13 @@ mod decode_variant;
 mod encode;
 mod encode_agg;
 mod encode_filter;
+mod encode_mode;
+mod encode_options;
 mod encode_sketch;
 mod encode_stream;
 mod encode_units;
 mod encode_variant;
+mod encode_window;
 mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.
@@ -132,4 +136,11 @@ impl Default for Limits {
             max_depth: 1024,
         }
     }
+}
+
+/// Whether `style` is a name a writer puts on the wire for `binary_output_style`: the four non-default
+/// styles, spelled exactly. The default `HEX_DISCRETE` is never written (an absent field means it).
+/// Encode and decode share this one list.
+pub(crate) fn is_wire_binary_style(style: &str) -> bool {
+    matches!(style, "UTF-8" | "BASIC" | "BASE64" | "HEX")
 }
