@@ -203,10 +203,13 @@ fn krishiv_meets_spark_tables() {
 
         // UPDATE of one row of Spark's and one of Krishiv's. Id 8 sits in Spark's x = 2 file, the one with Spark's
         // delete of id 5, so the rewrite replaces a second Spark file that has deletes.
-        Dml::open(&env, &catalog, RowLevelOperation::Update)
-            .update("id IN (8, 101)", "'k'")
-            .unwrap();
-        steps.push(step(&env, &catalog, name, "update"));
+        // Not on `mor3`: its updates are merge-on-read, which a v3 table refuses (below).
+        if name != "mor3" {
+            Dml::open(&env, &catalog, RowLevelOperation::Update)
+                .update("id IN (8, 101)", "'k'")
+                .unwrap();
+            steps.push(step(&env, &catalog, name, "update"));
+        }
 
         // Merge-on-read on the tables Spark made merge-on-read (`write.*.mode`): a DELETE of a row in a Spark file
         // without deletes (id 3, x = 0) and of one in a Krishiv file (105), a position delete file per data file on
@@ -600,9 +603,9 @@ fn krishiv_reads_spark_on_top() {
             };
             let was = spark_deletes(&created[name]["spark"]).len();
             let pos = |what: &str| steps.iter().position(|st| st["what"] == what).unwrap();
-            // Krishiv's copy-on-write DELETE and UPDATE each replaced a Spark file that had deletes: on v3 each
-            // file's DV goes with it (`removeDanglingDeletesFor`); on v2 the partitions' position delete files stay
-            // live, as Java keeps them.
+            // Krishiv's copy-on-write DELETE and UPDATE (no UPDATE on v3) each replaced a Spark file that had
+            // deletes: on v3 the file's DV goes with it (`removeDanglingDeletesFor`); on v2 the partitions'
+            // position delete files stay live, as Java keeps them.
             let gone = usize::from(name == "mor3");
             assert_eq!(
                 count("append"),
@@ -610,15 +613,16 @@ fn krishiv_reads_spark_on_top() {
                 "{name}: an append adds no delete file"
             );
             assert_eq!(count("delete"), was - gone, "{name}: copy-on-write DELETE");
-            assert_eq!(
-                count("update"),
-                was - 2 * gone,
-                "{name}: copy-on-write UPDATE"
-            );
+            let copied = if name == "mor3" {
+                "delete"
+            } else {
+                assert_eq!(count("update"), was, "{name}: copy-on-write UPDATE");
+                "update"
+            };
             // The merge-on-read DELETE adds one delete file (v2) or DV (v3) for each of the two data files it hits.
             assert_eq!(
                 count("mor-delete"),
-                count("update") + 2,
+                count(copied) + 2,
                 "{name}: merge-on-read DELETE"
             );
             assert!(
