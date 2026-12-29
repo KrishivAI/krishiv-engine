@@ -96,14 +96,43 @@ fn nan_inf(name: &str, version: krishiv_kernels::SparkVersion) -> Vec<f32> {
     }
 }
 
+/// The statements Spark 4.2.1 added to `vector-norm.sql` (SPARK-58897), with the outputs of its
+/// `vector-norm.sql.out` at v4.2.1, on the 4.2 profile.
 #[test]
-fn a_nan_element_is_skipped_by_the_infinity_norm_in_42_and_propagated_in_43() {
-    use krishiv_kernels::SparkVersion::{V4_2, V4_3};
-    assert_eq!(nan_inf("vector_norm", V4_2), vec![5.0]);
+fn the_42_profile_answers_spark_421s_nan_statements() {
+    use krishiv_kernels::SparkVersion::V4_2;
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    let norm = |values: &[f32], degree: f32| run_on("vector_norm", values, degree, V4_2);
+    let is_nan = |out: Option<Vec<f32>>| out.is_some_and(|v| v.len() == 1 && v[0].is_nan());
+    assert!(is_nan(norm(&[nan], inf)));
+    assert!(is_nan(norm(&[nan, 5.0], inf)));
+    assert!(is_nan(norm(&[5.0, nan], inf)));
+    assert!(is_nan(norm(&[nan, inf], inf)));
+    assert!(is_nan(norm(&[nan, 5.0], 1.0)));
+    assert!(is_nan(norm(&[nan, 5.0], 2.0)));
+    let mut long: Vec<f32> = (1..=16_u8).map(f32::from).collect();
+    long[5] = nan;
+    assert!(is_nan(norm(&long, inf)));
+    // A NaN norm gives an all-NaN vector, not NULL.
+    for values in [&[nan][..], &[nan, 5.0]] {
+        let out = run_on("vector_normalize", values, inf, V4_2).unwrap();
+        assert_eq!(out.len(), values.len());
+        assert!(out.iter().all(|x| x.is_nan()), "{out:?}");
+    }
+}
+
+/// Spark's `vector-norm.sql` at v4.2.1 (SPARK-58897) and v4.3.0: `NaN` and `[NaN,NaN]`; 4.2.0 and earlier
+/// compare against the running maximum, which skips the NaN.
+#[test]
+fn a_nan_element_is_skipped_by_the_infinity_norm_before_42_and_propagated_since() {
+    use krishiv_kernels::SparkVersion::{V4_1, V4_2, V4_3};
+    assert_eq!(nan_inf("vector_norm", V4_1), vec![5.0]);
+    assert!(nan_inf("vector_norm", V4_2)[0].is_nan());
     assert!(nan_inf("vector_norm", V4_3)[0].is_nan());
-    // normalize divides by the norm: 4.2 by 5.0, 4.3 by NaN.
-    assert!(nan_inf("vector_normalize", V4_2)[0].is_nan());
-    assert_eq!(nan_inf("vector_normalize", V4_2)[1], 1.0);
+    // normalize divides by the norm: 4.1 by 5.0, 4.2 and 4.3 by NaN.
+    assert!(nan_inf("vector_normalize", V4_1)[0].is_nan());
+    assert_eq!(nan_inf("vector_normalize", V4_1)[1], 1.0);
+    assert!(nan_inf("vector_normalize", V4_2).iter().all(|x| x.is_nan()));
     assert!(nan_inf("vector_normalize", V4_3).iter().all(|x| x.is_nan()));
 }
 
@@ -408,13 +437,16 @@ fn the_43_double_norms_sum_in_blocks_of_eight() {
     use crate::scalar::vector::{Degree, norm_of};
     let mut l1 = vec![2.0_f32.powi(-54); 16];
     l1[0] = 1.0;
-    assert_eq!(norm_of(&l1, Degree::One, true), 1.0 + 2.0_f64.powi(-51));
+    assert_eq!(
+        norm_of(&l1, Degree::One, true, true),
+        1.0 + 2.0_f64.powi(-51)
+    );
     let mut l2 = vec![2.0_f32.powi(-27); 16];
     l2[0] = 1.0;
     assert_eq!(
-        norm_of(&l2, Degree::Two, true),
+        norm_of(&l2, Degree::Two, true, true),
         (1.0 + 2.0_f64.powi(-51)).sqrt()
     );
     // Under eight elements the block loop is empty: the tail is the plain fold.
-    assert_eq!(norm_of(&[3.0, 4.0], Degree::Two, true), 5.0);
+    assert_eq!(norm_of(&[3.0, 4.0], Degree::Two, true, true), 5.0);
 }

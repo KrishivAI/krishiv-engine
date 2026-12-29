@@ -408,11 +408,9 @@ fn words_of_names_this_build_does_not_know() {
 #[test]
 fn the_advice_for_an_aggregate_names_no_aggregate_that_recomputes_fully() {
     let op = NonIncrementalOp::NonLinearAggregate;
-    assert!(
-        op.plain_text().contains("min or max"),
-        "{}",
-        op.plain_text()
-    );
+    let text = op.plain_text();
+    assert!(text.contains("a percentile or a median"), "{text}");
+    assert!(!text.contains("min or max"), "{text}");
     assert_ne!(
         op.plain_text(),
         RecomputeCause::NonLinearAggregate.plain_text()
