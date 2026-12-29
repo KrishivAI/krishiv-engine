@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of Connect authentication: tokens, peers and roles.
+
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -334,7 +336,7 @@ fn every_command_has_its_class() {
             CommandType::PipelineCommand(Box::new(pb::PipelineCommand {
                 command_type: Some(PipelineCommandType::StartRun(Default::default())),
             })),
-            Check::SideEffect,
+            Check::PipelineRun,
         ),
         (
             CommandType::ExecuteExternalCommand(Box::default()),

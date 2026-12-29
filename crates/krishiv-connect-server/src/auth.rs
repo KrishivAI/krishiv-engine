@@ -304,7 +304,12 @@ impl ConnectAuth {
                 "refused a caller with no role"
             );
             if let Some(d) = &self.denials {
-                d.record(surface, Privilege::Browse);
+                d.refused(
+                    surface,
+                    &caller.principal,
+                    &Securable::System("cluster".to_owned()),
+                    Privilege::Browse,
+                );
             }
             return Err(Refusal::Error(error));
         }
@@ -342,6 +347,9 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
+        if let Some(d) = &self.denials {
+            d.impersonation_refused(&caller.principal.name);
+        }
         Refusal::Error(krishiv_session::auth::Denial::NoPrivilege.error())
     }
 
@@ -755,6 +763,11 @@ pub enum Check {
     /// (a viewer is refused even for a plan that reads no table): [`enforce`] asks `Operate` on
     /// `System("cache")` before anything is registered or held.
     SideEffect,
+    /// `StartRun`: [`Check::SideEffect`], except in a no-paths session, which
+    /// runs it without the operator floor (its policy refuses `Operate` to
+    /// every role): the deploy and the run ask the caller's grants about each
+    /// dataset, and the pipeline's own statements keep the no-path rule.
+    PipelineRun,
     /// The `Write` class: `Modify` on the target, plus `Create` when the save mode makes one,
     /// plus the source plan's securables, through the session's write path (P3-T012 runs it).
     Write,
@@ -870,7 +883,7 @@ pub fn check_command(command: &pb::Command) -> Check {
                 | PipelineCommandType::DefineFlow(_)
                 | PipelineCommandType::DefineSqlGraphElements(_),
             ) => Check::OwnSession,
-            Some(PipelineCommandType::StartRun(_)) => Check::SideEffect,
+            Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
             _ => Check::Unsupported("pipeline_command"),
         },
         CommandType::WriteStreamOperationStart(_)
@@ -915,7 +928,8 @@ pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivErro
         }
         // The operator floor of the non-durable side-effect row: `Operate` on the session's cache
         // (an operator and an admin hold it, a viewer does not, whatever the plan reads).
-        Check::SideEffect => {
+        Check::PipelineRun if session.is_no_paths() => Ok(()),
+        Check::SideEffect | Check::PipelineRun => {
             session
                 .authorize_privilege(
                     &Securable::System(SYSTEM_CACHE.to_owned()),

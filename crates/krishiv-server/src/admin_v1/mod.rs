@@ -23,6 +23,8 @@ mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
+mod session_admin_diagnostics;
+#[cfg(feature = "session")]
 mod session_admin_load;
 #[cfg(feature = "session")]
 mod session_admin_pipelines;
@@ -60,24 +62,25 @@ pub use pb::{
     CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
     CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
     DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
-    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
-    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
-    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, LoadHistogram, PausePipelineRequest, PausePipelineResponse, Pipeline,
-    PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
-    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
-    RunPipelineResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
-    StopPipelineRequest, StopPipelineResponse, Stream, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, LoadHistogram, PausePipelineRequest,
+    PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResourceGroup, ResumePipelineRequest,
+    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, Revocation,
+    RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse,
+    Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest,
+    SetLogLevelResponse, StopPipelineRequest, StopPipelineResponse, Stream,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -434,6 +437,24 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: RefreshPipelineRequest,
     ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
         unsupported("RefreshPipeline")
+    }
+
+    /// `GetDiagnosticBundle` (OB6).
+    fn get_diagnostic_bundle(
+        &self,
+        _call: &Call,
+        _request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        unsupported("GetDiagnosticBundle")
+    }
+
+    /// `SetLogLevel` (OB8).
+    fn set_log_level(
+        &self,
+        _call: &Call,
+        _request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        unsupported("SetLogLevel")
     }
 
     /// `RevokeCredentials` (HTTP-E24).

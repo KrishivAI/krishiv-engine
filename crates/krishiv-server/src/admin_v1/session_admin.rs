@@ -12,6 +12,7 @@
 //!   principals' with `Admin`, so `admin` in `system.queries.cancel_reason` always means someone
 //!   else acted.
 
+use krishiv_session::log_levels;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -41,9 +42,10 @@ use super::{
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
     ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
+use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
 use super::{
     GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
     ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
@@ -92,6 +94,8 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// `krishiv.server.memberId`; empty when none was given.
+    member_id: Arc<str>,
     /// The authentication whose revocation list the revocation RPCs change.
     pub(super) auth: Option<Arc<ServerAuth>>,
     sessions: Option<Arc<CallerSessions>>,
@@ -151,6 +155,7 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            member_id: Arc::from(""),
             auth: None,
             sessions: None,
             admission: None,
@@ -162,6 +167,13 @@ impl SessionAdmin {
     #[must_use]
     pub fn with_startup_auth(mut self, settings: Vec<(String, String)>) -> Self {
         self.startup_auth = settings.into();
+        self
+    }
+
+    /// The same, answering `member_id` in `GetVersion`.
+    #[must_use]
+    pub fn with_member_id(mut self, member_id: &str) -> Self {
+        self.member_id = member_id.into();
         self
     }
 
@@ -306,7 +318,7 @@ fn tag_matches(selector: &str, tags: &[(String, String)]) -> bool {
         .any(|(k, v)| krishiv_session::resource_groups::tag_matches(selector, k, v))
 }
 
-fn not_found(class: &str, what: &str, id: &str) -> AdminError {
+pub(super) fn not_found(class: &str, what: &str, id: &str) -> AdminError {
     // The SQLSTATE comes from the registry (default profile): `OPERATION_NOT_FOUND` has none of its
     // own (`HY000`), `SESSION_NOT_FOUND` is `08003` only from Spark 4.3.
     let state = if class.ends_with("SESSION_NOT_FOUND") {
@@ -373,6 +385,20 @@ impl SessionAdmin {
             error_class: class,
             replay: false,
         });
+        // The same action as an audit event on the runtime's bus (SN3). A request refused before it
+        // reached this API (it did not decode) and a replay of a stored answer make none: neither acted.
+        self.runtime
+            .events()
+            .audit(krishiv_session::events::AuditEventKind::AdminOperation {
+                principal: call.caller.principal.clone(),
+                operation: rpc.to_owned(),
+                target: (!target.is_empty()).then(|| target.to_owned()),
+                outcome: match result {
+                    "ok" => "allowed",
+                    other => other,
+                }
+                .to_owned(),
+            });
     }
 }
 
@@ -438,6 +464,17 @@ impl AdminApi for SessionAdmin {
         async move { self.do_get_config(&call, &request) }.boxed()
     }
 
+    fn get_diagnostic_bundle(
+        &self,
+        call: &Call,
+        request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // Reads the history store: off the async workers.
+        async move { blocking(move || me.do_get_diagnostic_bundle(&call, &request)).await }.boxed()
+    }
+
     fn set_config_defaults(
         &self,
         call: &Call,
@@ -445,6 +482,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<SetConfigDefaultsResponse>> {
         let call = call.clone();
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
+    }
+
+    fn set_log_level(
+        &self,
+        call: &Call,
+        request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        let call = call.clone();
+        async move { self.do_set_log_level(&call, &request, log_levels::table()) }.boxed()
     }
 
     fn revoke_credentials(
@@ -584,6 +630,7 @@ impl AdminApi for SessionAdmin {
                 version: crate::VERSION.to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: self.member_id.to_string(),
             })
         }
         .boxed()

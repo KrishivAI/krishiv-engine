@@ -32,6 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry
 - `append.rs` an append's metadata, as Java's `SnapshotProducer`/`MergeAppend`
+- `write_outcome.rs` what a commit did, as the sinks' `write.outcome` metrics
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
@@ -153,10 +154,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
+- `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
 - `compute_table_stats`: argument checks, sketches over the session's scan, the `set-statistics` commit loop (`maintenance/table_stats.rs`, `table_stats_tests.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- Expire and ingest streams: `main`'s history is kept down to the oldest `krishiv_cdc_*` tag, which never ages out (`maintenance/expire.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)

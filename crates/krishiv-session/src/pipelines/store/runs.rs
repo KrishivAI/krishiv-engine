@@ -358,6 +358,13 @@ impl PipelineCatalog {
         version: u64,
         def: DefFp,
     ) {
+        let removed = self.removed_at.get(pipeline_id);
+        if removed
+            .and_then(|all| all.get(member))
+            .is_some_and(|at| *at > version)
+        {
+            return;
+        }
         self.refreshed_defs
             .entry(pipeline_id.to_owned())
             .or_default()

@@ -66,6 +66,7 @@ use krishiv_memory::{Clock, Reservation};
 use krishiv_types::stream::{SourceOffset, SourceSplit};
 
 use crate::ack::BarrierAck;
+use crate::data_loss::SourceGap;
 use crate::source::ReadUnit;
 
 /// Per read unit, a source's position at a barrier.
@@ -99,6 +100,8 @@ pub struct SourceCut {
     /// Splits whose end the reader reported since the last cut (S2 R3), into the ack's
     /// `ended_splits`.
     pub ended_splits: Vec<SourceSplit>,
+    /// Gaps the readers found since the last cut.
+    pub gaps: Vec<SourceGap>,
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -119,6 +122,8 @@ pub struct StepInput<'a> {
     pub source_positions: &'a [(SourceSplit, ReadUnit, SourceOffset)],
     /// At a barrier or `End`: the splits of the cut that reached their end. Empty otherwise.
     pub ended_splits: &'a [SourceSplit],
+    /// At a barrier or `End`: the gaps of the cut. Empty otherwise.
+    pub source_gaps: &'a [SourceGap],
 }
 
 /// What a task does with each frame: the seam S2's barrier step and the stateful operators
@@ -425,6 +430,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             let at = StepInput {
                 source_positions: &cut.positions,
                 ended_splits: &cut.ended_splits,
+                source_gaps: &cut.gaps,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
             self.busy(t1, self.clock.now(), barrier);

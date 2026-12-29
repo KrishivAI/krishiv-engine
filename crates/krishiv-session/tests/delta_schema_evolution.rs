@@ -199,6 +199,18 @@ fn protocol_of(p: &Value) -> (i64, i64, Vec<String>, Vec<String>) {
         features("writerFeatures"),
     )
 }
+/// The oracle's commit parameters as the kernel writes them: every value a string (a recorded
+/// difference, as for `isDynamicPartitionOverwrite`).
+fn as_strings(v: &Value) -> Value {
+    let Value::Object(m) = v else {
+        return v.clone();
+    };
+    let text = |v: &Value| match v {
+        Value::String(s) => Value::from(s.clone()),
+        other => Value::from(other.to_string()),
+    };
+    Value::Object(m.iter().map(|(k, v)| (k.clone(), text(v))).collect())
+}
 
 fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
     assert_eq!(got.len(), want.len(), "{what}: commits");
@@ -216,11 +228,13 @@ fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
             "DROP COLUMNS",
             "CHANGE COLUMN",
             "ADD COLUMNS",
+            "WRITE",
         ]
         .contains(&wi["operation"].as_str().unwrap())
         {
             assert_eq!(
-                gi["operationParameters"], wi["operationParameters"],
+                gi["operationParameters"],
+                as_strings(&wi["operationParameters"]),
                 "{what}: operationParameters"
             );
         }
@@ -262,6 +276,16 @@ fn check_commits(what: &str, got: &[Vec<Value>], want: &[Value]) {
             (g, w) => panic!("{what}: protocol {g:?}, the oracle's {w:?}"),
         }
     }
+}
+
+/// One divergence in where an error surfaces: Spark folds the `MERGE` source's literal
+/// `'e'` while planning and raises its cast error as it is; Krishiv evaluates it while writing,
+/// so a `MERGE` reports it as the cause of `TASK_WRITE_FAILED`.
+fn raised_while_writing<'a>(sql: &str, e: &'a KrishivError) -> &'a KrishivError {
+    if !sql.contains("'e' AS extra") || e.error_class().name() != "TASK_WRITE_FAILED" {
+        return e;
+    }
+    e.cause().expect("TASK_WRITE_FAILED carries its cause")
 }
 
 fn check_error(what: &str, e: &KrishivError, want: &Value) {
@@ -327,6 +351,28 @@ fn krishiv_refuses(sql: &str) -> Option<(&'static str, bool)> {
     .then_some((CLASS, false))
 }
 
+/// Runs a step: SQL, or `DF:<mode>:<option>:<select>`, the generator's
+/// `spark.sql(select).write.format("delta").mode(mode).option(option, "true").save(path)`.
+fn step_result(s: &Session, step: &str, path: &str) -> Result<(), KrishivError> {
+    let Some(write) = step.strip_prefix("DF:") else {
+        return run(s, step).map(drop);
+    };
+    let mut parts = write.splitn(3, ':');
+    let (mode, option, select) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    block_on(async {
+        let mut writer = s.sql(select).await?.write().format("delta").mode(mode);
+        if !option.is_empty() {
+            writer = writer.option(option, "true");
+        }
+        writer.save(path).await
+    })
+    .map(drop)
+}
+
 fn replay(only: &[&str]) {
     let oracle = oracle();
     let mut ran = 0;
@@ -357,7 +403,7 @@ fn replay(only: &[&str]) {
             let sql = step["sql"].as_str().unwrap().replace("<path>", &path);
             let what = format!("{name}: {sql}");
             let before = log(&dir).len();
-            let got = run(&s, &sql);
+            let got = step_result(&s, &sql, &path);
             if let Some((class, stop)) = krishiv_refuses(&sql) {
                 let e = got.expect_err(&what);
                 assert_eq!(e.error_class().name(), class, "{what}: {e}");
@@ -379,7 +425,7 @@ fn replay(only: &[&str]) {
                 (Value::Null, Err(e)) => panic!("{what}: failed with {e}"),
                 (want, Ok(_)) => panic!("{what}: succeeded, the oracle failed with {want}"),
                 (want, Err(e)) => {
-                    check_error(&what, &e, want);
+                    check_error(&what, raised_while_writing(&sql, &e), want);
                     assert_eq!(log(&dir).len(), before, "{what}: commits nothing");
                 }
             }
@@ -398,6 +444,192 @@ fn column_mapping_rename_and_drop_match_delta_spark() {
         "drop_column",
         "drop_every_column",
     ]);
+}
+
+#[test]
+fn schema_evolution_of_appends_matches_delta_spark() {
+    replay(&[
+        "merge_schema_append",
+        "auto_merge_conf",
+        "insert_with_schema_evolution",
+    ]);
+}
+
+#[test]
+fn schema_evolution_of_merge_matches_delta_spark() {
+    replay(&["merge_into_auto_merge", "merge_explicit_struct_evolution"]);
+}
+
+#[test]
+fn overwrite_schema_matches_delta_spark() {
+    replay(&["overwrite_schema", "overwrite_schema_partitioned"]);
+}
+
+/// Rows probed on Spark 4.2.0 + delta-spark 4.4.1 (#1765).
+#[test]
+fn merge_update_star_keeps_the_struct_fields_the_source_lacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let flat = "STRUCT<x: INT, y: STRING>";
+    let deep = "STRUCT<a: STRUCT<x: INT, y: STRING>, b: INT>";
+    let one = "named_struct('x', 1, 'y', 'keep')";
+    let nulls_x = "CAST(NULL AS STRUCT<x: INT>)";
+    let cases = [
+        (flat, one, "named_struct('x', 2)", "*", "{2, keep}"),
+        (
+            flat,
+            one,
+            "named_struct('x', 2, 'z', 3)",
+            "*",
+            "{2, keep, 3}",
+        ),
+        (flat, one, nulls_x, "*", "{null, keep}"),
+        (flat, "NULL", nulls_x, "*", "NULL"),
+        (flat, "NULL", "named_struct('x', 2)", "*", "{2, null}"),
+        (
+            flat,
+            one,
+            "CAST(NULL AS STRUCT<x: INT, y: STRING>)",
+            "*",
+            "NULL",
+        ),
+        (
+            flat,
+            one,
+            "named_struct('x', 2, 'z', 3)",
+            "t.s = src.s",
+            "{2, null, 3}",
+        ),
+        (
+            deep,
+            "named_struct('a', named_struct('x', 1, 'y', 'keep'), 'b', 5)",
+            "named_struct('a', named_struct('x', 2))",
+            "*",
+            "{{2, keep}, 5}",
+        ),
+        (
+            "ARRAY<STRUCT<x: INT, y: STRING>>",
+            "array(named_struct('x', 1, 'y', 'keep'))",
+            "array(named_struct('x', 2))",
+            "*",
+            "[{2, null}]",
+        ),
+    ];
+    for (i, (ty, target, source, set, want)) in cases.into_iter().enumerate() {
+        let dir = tmp.path().join(format!("t{i}"));
+        for sql in [
+            format!(
+                "CREATE TABLE t{i} (id INT, s {ty}) USING delta LOCATION '{}'",
+                dir.display()
+            ),
+            format!("INSERT INTO t{i} SELECT 1, {target}"),
+            format!(
+                "MERGE WITH SCHEMA EVOLUTION INTO t{i} t \
+                 USING (SELECT 1 AS id, {source} AS s) src ON t.id = src.id \
+                 WHEN MATCHED THEN UPDATE SET {set}"
+            ),
+        ] {
+            run(&s, &sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let got = run(
+            &s,
+            &format!("SELECT coalesce(CAST(s AS STRING), 'NULL') FROM t{i}"),
+        );
+        assert_eq!(
+            rows_of(&got.unwrap()),
+            [serde_json::json!([want])],
+            "case {i}"
+        );
+    }
+}
+
+/// The commit keeps the table's id, properties and comment; a table whose kept properties the new
+/// schema would have to follow, or an append-only one, is refused and commits nothing.
+#[test]
+fn overwrite_schema_keeps_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let write = |dir: &Path, more: &[(&str, &str)]| {
+        block_on(async {
+            let mut w = s
+                .sql("SELECT 'x' AS other, 2 AS p")
+                .await?
+                .write()
+                .format("delta")
+                .mode("overwrite")
+                .option("overwriteSchema", "true");
+            for (k, v) in more {
+                w = w.option(k, v);
+            }
+            w.save(&dir.to_string_lossy()).await
+        })
+    };
+    let create = |name: &str, properties: &str| {
+        let dir = tmp.path().join(name);
+        run(
+            &s,
+            &format!(
+                "CREATE TABLE {name} (id BIGINT, p INT) USING delta PARTITIONED BY (p) \
+                 COMMENT 'kept' LOCATION '{}' TBLPROPERTIES ({properties})",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        run(&s, &format!("INSERT INTO {name} VALUES (1, 1)")).unwrap();
+        dir
+    };
+    let dir = create("k", "'my.key' = 'v'");
+    write(&dir, &[]).unwrap();
+    let commits = log(&dir);
+    let (first, last) = (
+        action(&commits[0], "metaData").unwrap(),
+        action(commits.last().unwrap(), "metaData").unwrap(),
+    );
+    for key in ["id", "description", "createdTime", "configuration"] {
+        assert_eq!(first[key], last[key], "{key}");
+    }
+    assert_eq!(last["configuration"]["my.key"], "v");
+    assert_eq!(last["partitionColumns"], serde_json::json!([]));
+
+    for more in [
+        ("replaceWhere", "p = 1"),
+        ("partitionOverwriteMode", "dynamic"),
+    ] {
+        let dir = create(&format!("w_{}", more.0.to_lowercase()), "'a' = 'b'");
+        let before = log(&dir).len();
+        let e = write(&dir, &[more]).unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert_eq!(log(&dir).len(), before);
+    }
+    for (name, property, class) in [
+        (
+            "ao",
+            "'delta.appendOnly' = 'true'",
+            "DELTA_CANNOT_MODIFY_APPEND_ONLY",
+        ),
+        (
+            "cdf",
+            "'delta.enableChangeDataFeed' = 'true'",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
+        (
+            "cm",
+            "'delta.columnMapping.mode' = 'name'",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
+    ] {
+        let dir = create(name, property);
+        let before = log(&dir).len();
+        let e = write(&dir, &[]).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{name}: {e}");
+        assert_eq!(log(&dir).len(), before, "{name}");
+    }
 }
 
 #[test]
@@ -422,6 +654,13 @@ fn a_renamed_column_keeps_its_comment_type_and_partitioning() {
     let text = serde_json::to_string(&columns).unwrap();
     assert!(text.contains(r#"["code","char(3)","code"]"#), "{text}");
     assert!(text.contains(r#"["part","string",null]"#), "{text}");
+    let commits = log(&tmp.path().join("t"));
+    let meta = commits
+        .iter()
+        .rev()
+        .find_map(|c| action(c, "metaData"))
+        .unwrap();
+    assert_eq!(meta["partitionColumns"], serde_json::json!(["part"]));
 }
 
 #[test]
@@ -464,4 +703,117 @@ fn show_tblproperties_reports_the_column_mapping_mode_once_set() {
         rows,
         vec![serde_json::json!(["delta.columnMapping.mode", "name"])]
     );
+}
+
+#[test]
+fn a_merge_that_changes_no_row_still_adds_its_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE t (id INT) USING delta").unwrap();
+    run(
+        &s,
+        "MERGE WITH SCHEMA EVOLUTION INTO t USING (SELECT 1 AS id, 2 AS extra) src \
+         ON t.id = src.id WHEN MATCHED THEN UPDATE SET *",
+    )
+    .unwrap();
+    run(&s, "SELECT extra FROM t").unwrap();
+}
+
+#[test]
+fn overwrite_schema_drops_a_char_length_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").display().to_string();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT, c CHAR(3)) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    block_on(async {
+        s.sql("SELECT 1 AS id, 'abc' AS c")
+            .await?
+            .write()
+            .format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+            .save(path.as_str())
+            .await
+    })
+    .unwrap();
+    run(&s, "INSERT INTO t VALUES (2, 'longer than three')").unwrap();
+}
+
+#[test]
+fn an_evolving_insert_by_path_updates_the_table_at_that_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").display().to_string();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(
+        &s,
+        &format!(
+            "INSERT WITH SCHEMA EVOLUTION INTO delta.`{path}` BY NAME SELECT 1 AS id, 2 AS extra"
+        ),
+    )
+    .unwrap();
+    let rows = rows_of(&run(&s, "SELECT id, extra FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, 2])]);
+}
+
+#[test]
+fn an_evolving_merge_by_path_updates_the_table_at_that_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").display().to_string();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(
+        &s,
+        &format!(
+            "MERGE WITH SCHEMA EVOLUTION INTO delta.`{path}` AS d \
+             USING (SELECT 1 AS id, 2 AS extra) AS src ON d.id = src.id \
+             WHEN NOT MATCHED THEN INSERT *"
+        ),
+    )
+    .unwrap();
+    let rows = rows_of(&run(&s, "SELECT id, extra FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, 2])]);
+}
+
+#[test]
+fn an_insert_only_merge_adds_a_column_named_like_a_row_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE t (id INT) USING delta").unwrap();
+    run(
+        &s,
+        "MERGE WITH SCHEMA EVOLUTION INTO t \
+         USING (SELECT 1 AS id, 2 AS __krishiv_row_write) src \
+         ON t.id = src.id WHEN NOT MATCHED THEN INSERT *",
+    )
+    .unwrap();
+    let rows = rows_of(&run(&s, "SELECT id, __krishiv_row_write FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, 2])]);
 }

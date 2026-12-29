@@ -391,6 +391,30 @@
         }
       }
     },
+    "GetDiagnosticBundleRequest": {
+      "fields": {
+        "query_id": {
+          "jsonName": "queryId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "GetDiagnosticBundleResponse": {
+      "fields": {
+        "bundle": {
+          "jsonName": "bundle",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "GetDrainStatusRequest": {
       "fields": {}
     },
@@ -607,6 +631,14 @@
           "oneof": null,
           "optional": false,
           "type": "int64"
+        },
+        "member_id": {
+          "jsonName": "memberId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
         },
         "preview": {
           "jsonName": "preview",
@@ -2221,6 +2253,54 @@
         }
       }
     },
+    "SetLogLevelRequest": {
+      "fields": {
+        "duration_seconds": {
+          "jsonName": "durationSeconds",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "uint32"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "session_id": {
+          "jsonName": "sessionId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "tenant": {
+          "jsonName": "tenant",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "SetLogLevelResponse": {
+      "fields": {
+        "duration_seconds": {
+          "jsonName": "durationSeconds",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "uint32"
+        }
+      }
+    },
     "StopPipelineRequest": {
       "fields": {
         "pipeline_id": {
@@ -2506,6 +2586,17 @@
       "response": "GetConfigResponse",
       "serverStreaming": false
     },
+    "GetDiagnosticBundle": {
+      "clientStreaming": false,
+      "http": {
+        "method": "GET",
+        "path": "/queries/{query_id}/diagnostics"
+      },
+      "privilege": "authenticated",
+      "request": "GetDiagnosticBundleRequest",
+      "response": "GetDiagnosticBundleResponse",
+      "serverStreaming": false
+    },
     "GetDrainStatus": {
       "clientStreaming": false,
       "http": {
@@ -2779,6 +2870,17 @@
       "privilege": "authenticated",
       "request": "SetConfigDefaultsRequest",
       "response": "SetConfigDefaultsResponse",
+      "serverStreaming": false
+    },
+    "SetLogLevel": {
+      "clientStreaming": false,
+      "http": {
+        "method": "PUT",
+        "path": "/logLevels"
+      },
+      "privilege": "authenticated",
+      "request": "SetLogLevelRequest",
+      "response": "SetLogLevelResponse",
       "serverStreaming": false
     },
     "StopPipeline": {

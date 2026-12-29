@@ -92,8 +92,8 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{RowLevelWrite, WriteRequest};
-use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_exec::planner::{RowLevelWrite, WriteOutcomeCell, WriteRequest};
+use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
@@ -107,6 +107,7 @@ use super::storage::{Registered, delete_or_warn};
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_outcome;
 
 /// The branch an append commits to.
 const BRANCH: &str = "main";
@@ -179,6 +180,8 @@ pub(crate) struct IcebergWriteSink {
     target_file_bytes: Option<u64>,
     /// The table sort order the rows come sorted by, recorded on every file.
     sort_order_id: Option<i32>,
+    /// What the commit did, reported as `write.outcome`.
+    outcome: WriteOutcomeCell,
     /// Where `commit` leaves the files instead of committing them: a file
     /// group of a rewrite, committed by its batch (`rewrite_batch.rs`).
     stage: Option<StageSlot>,
@@ -437,6 +440,7 @@ impl IcebergWriteSink {
             merged: None,
             target_file_bytes: None,
             sort_order_id: None,
+            outcome: WriteOutcomeCell::default(),
             stage: None,
         })
     }
@@ -522,12 +526,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
+            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
+                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -537,10 +543,10 @@ impl IcebergWriteSink {
         }
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
-        if let Some(key) = &self.idempotency_key
-            && super::append::records_idempotency_key(&t.base, key)
-        {
+        let key = self.idempotency_key.as_deref();
+        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
             written.delete().await;
+            self.outcome.set(found);
             return Ok(());
         }
         // The table's own metadata: `t.base` may have a schema that is not committed yet.
@@ -582,18 +588,14 @@ impl IcebergWriteSink {
             branch: BRANCH,
             write_id: &self.write_id,
             query_id: Some(&query_id),
-            idempotency_key: self.idempotency_key.as_deref(),
+            idempotency_key: key,
             extra: &[],
         };
-        match (&overwrite, &self.merged) {
-            (None, None) => commit_append(t.committer.as_ref(), cx, base, &mut new, ids)
-                .await
-                .map(drop),
+        let table = match (&overwrite, &self.merged) {
+            (None, None) => commit_append(t.committer.as_ref(), cx, base, &mut new, ids).await?,
             (None, Some(m)) => {
                 let validation = m.stage(&mut new, t.max_intervening);
-                commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation)
-                    .await
-                    .map(drop)
+                commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation).await?
             }
             (Some(o), _) => {
                 new.removals = Some(o.removals.clone());
@@ -605,10 +607,13 @@ impl IcebergWriteSink {
                     ids,
                     &o.validation,
                 )
-                .await
-                .map(drop)
+                .await?
             }
+        };
+        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+            self.outcome.set(o);
         }
+        Ok(())
     }
 }
 
@@ -888,6 +893,10 @@ impl Sink for IcebergWriteSink {
                 .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
             self.commit(global, ctx).await
         })
+    }
+
+    fn extra_metrics(&self) -> ExtraMetrics {
+        self.outcome.extra_metrics()
     }
 }
 
@@ -1201,6 +1210,7 @@ pub(crate) type StageSlot = Arc<Mutex<Option<StagedFiles>>>;
 
 /// Commits staged files as one snapshot. The manifests are written against `t.base`, the metadata
 /// the files were planned with; the commit starts from `base`, which may be newer.
+/// Returns what landed.
 pub(crate) async fn commit_overwrite(
     t: &WriteTarget,
     clock: &dyn CommitClock,
@@ -1209,8 +1219,9 @@ pub(crate) async fn commit_overwrite(
     mut written: Written,
     o: &Overwrite,
     ids: WriteIds<'_>,
-) -> Result<(), KrishivError> {
+) -> Result<Option<krishiv_exec::planner::TableWriteOutcome>, KrishivError> {
     let snapshot_id = snapshot_id(base);
+    let branch = ids.branch;
     let commit_uuid = random_uuid();
     // `t.base` and not `base`, on purpose: the files were written with the planned schema and
     // partition spec. The metadata directory and the manifest properties (target size, partition
@@ -1241,9 +1252,9 @@ pub(crate) async fn commit_overwrite(
         clock,
         max_metadata_bytes: t.max_metadata_bytes,
     };
-    commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &o.validation)
-        .await
-        .map(drop)
+    let table =
+        commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &o.validation).await?;
+    Ok(write_outcome::landed(&table, branch, snapshot_id, None))
 }
 
 #[cfg(test)]

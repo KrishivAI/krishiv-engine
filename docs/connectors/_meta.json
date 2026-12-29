@@ -8,6 +8,7 @@
   "aws-glue": "AWS Glue",
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
+  "jdbc": "JDBC (PostgreSQL)",
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
   "cdc": "Change data capture"

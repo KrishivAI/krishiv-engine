@@ -64,10 +64,12 @@ fn record(started_us: i64) -> RefreshRecord {
     }
 }
 
+/// The refusal of `bytes`, after checking its error class and SQLSTATE.
 fn refused(bytes: &str) -> String {
-    MvEntry::decode(bytes.as_bytes())
-        .expect_err("refused")
-        .to_string()
+    let e = MvEntry::decode(bytes.as_bytes()).expect_err("refused");
+    assert_eq!(e.error_class().name(), "KRISHIV_MV_CATALOG_UNREADABLE");
+    assert_eq!(e.sql_state(), Some("XX000"));
+    e.to_string()
 }
 
 #[test]
@@ -81,12 +83,12 @@ fn an_entry_is_stored_as_the_golden_bytes() {
 fn a_newer_format_and_an_unknown_kind_are_refused_by_name() {
     let newer = GOLDEN.replace(r#""entry_format_version":1"#, r#""entry_format_version":9"#);
     let e = refused(&newer);
-    assert!(e.contains("KRISHIV_MV_CATALOG_UNREADABLE"), "{e}");
     assert!(e.contains("entry format 9"), "{e}");
     let kind = GOLDEN.replace(r#""kind":"lake""#, r#""kind":"from_the_future""#);
     let e = refused(&kind);
     assert!(e.contains("from_the_future"), "{e}");
-    assert!(refused("{").contains("KRISHIV_MV_CATALOG_UNREADABLE"));
+    let e = refused("{");
+    assert!(e.contains("EOF"), "{e}");
 }
 
 #[test]

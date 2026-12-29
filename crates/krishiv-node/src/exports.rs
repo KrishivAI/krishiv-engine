@@ -40,18 +40,27 @@ fn napi_guarded<T>(f: impl FnOnce() -> Result<T, KrishivError>) -> napi::Result<
 #[napi]
 impl NativeSession {
     /// Opens an embedded session with the configuration `conf` (`krishiv.*` and Spark keys).
+    ///
+    /// # Errors
+    /// The configuration is refused or the session cannot be built.
     #[napi(factory)]
     pub fn open(conf: HashMap<String, String>) -> napi::Result<Self> {
         napi_guarded(|| Self::build(conf))
     }
 
     /// Starts the SQL statement `sql`; its result is read with `NativeQuery.next()`.
+    ///
+    /// # Errors
+    /// The session is closed. Statement errors come from `next`.
     #[napi]
     pub fn execute(&self, sql: String) -> napi::Result<NativeQuery> {
         napi_guarded(|| Ok(NativeQuery::new(self.session()?, sql)))
     }
 
     /// Sets the session configuration `key` to `value`, as SQL `SET` does.
+    ///
+    /// # Errors
+    /// The session is closed, or the key or value is invalid.
     #[napi]
     pub fn set_conf(&self, key: String, value: String) -> napi::Result<()> {
         napi_guarded(|| self.session()?.conf().set(&key, &value))
@@ -59,6 +68,9 @@ impl NativeSession {
 
     /// The session configuration value of `key`, or `undefined` when it is not set and has no
     /// default, as `SET key` reads it.
+    ///
+    /// # Errors
+    /// The session is closed, or the key cannot be read.
     #[napi]
     pub fn get_conf(&self, key: String) -> napi::Result<Option<String>> {
         napi_guarded(|| self.conf_value(&key))
@@ -96,6 +108,9 @@ impl NativeSession {
     }
 
     /// Closes the session: its running queries end and its state is freed. Idempotent.
+    ///
+    /// # Errors
+    /// Closing panics.
     #[napi]
     pub fn close(&self) -> napi::Result<()> {
         napi_guarded(|| {
@@ -109,6 +124,9 @@ impl NativeSession {
 impl NativeQuery {
     /// The next Arrow IPC chunk of the result (schema first, then one per batch, then the
     /// end-of-stream marker), or `null` once the stream has ended.
+    ///
+    /// # Errors
+    /// Query planning or execution fails, or the query was cancelled.
     #[napi]
     pub async fn next(&self) -> napi::Result<Option<Buffer>> {
         guarded_async(self.step())
@@ -119,6 +137,9 @@ impl NativeQuery {
 
     /// Cancels the query, before or while it streams: the next `next()` rejects with
     /// `OPERATION_CANCELED` unless the stream had already ended.
+    ///
+    /// # Errors
+    /// Cancelling panics.
     #[napi]
     pub fn cancel(&self) -> napi::Result<()> {
         napi_guarded(|| {

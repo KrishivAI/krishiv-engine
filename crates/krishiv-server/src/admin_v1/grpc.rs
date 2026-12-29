@@ -17,22 +17,23 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
-    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
-    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
-    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
-    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
-    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
-    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
-    ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
-    ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, PausePipelineRequest, PausePipelineResponse, RefreshPipelineRequest,
-    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
-    ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumePipelineRequest,
-    ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
+    ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
+    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
+    ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumePipelineResponse,
+    ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, StopPipelineRequest, StopPipelineResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
+    StopPipelineResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -197,6 +198,13 @@ impl AdminService for Service {
         self.run("ReloadResourceGroupConfig", request).await
     }
 
+    async fn get_diagnostic_bundle(
+        &self,
+        request: tonic::Request<GetDiagnosticBundleRequest>,
+    ) -> Result<tonic::Response<GetDiagnosticBundleResponse>, Status> {
+        self.run("GetDiagnosticBundle", request).await
+    }
+
     async fn get_config(
         &self,
         request: tonic::Request<GetConfigRequest>,
@@ -209,6 +217,13 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn set_log_level(
+        &self,
+        request: tonic::Request<SetLogLevelRequest>,
+    ) -> Result<tonic::Response<SetLogLevelResponse>, Status> {
+        self.run("SetLogLevel", request).await
     }
 
     async fn revoke_credentials(

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Writing rows: INSERT, INSERT OVERWRITE, saveAsTable, the v2 writer and their authorization.
 
+use super::column_mapping::{Assigned, write_lineage};
 use super::view_insert::Target;
+use super::write_helpers::*;
 use super::*;
+use crate::dead_letters::DeadLetters;
 use krishiv_common::error::LegacyErrorTemp1012;
-#[cfg(feature = "delta")]
-use krishiv_common::error::{
-    DeltaMetadataMismatch, DeltaNonPartitionColumnAbsent, DeltaPartitionColumnNotFound,
-};
 
 /// Spark's `DataFrameWriterV2` refuses `partitionedBy` with `clusterBy` in the builder, so for
 /// every mode.
@@ -465,6 +464,16 @@ impl Session {
         let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
             .into_iter()
             .collect();
+        // Of the session's tables only Delta evolves on a write: Spark ignores the clause on a
+        // file table (`Analyzer.ResolveInsertInto` reads it for v2 tables only).
+        #[cfg(feature = "delta")]
+        let options = {
+            let mut options = options;
+            if c.with_schema_evolution && declared.is_none() && is_delta_table(&table) {
+                super::delta_evolution::request(&mut options);
+            }
+            options
+        };
         self.insert_rows(
             &name,
             &table,
@@ -505,6 +514,8 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "delta")]
+        let entry = table;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
         // included), not the entry's copy.
         let table = &match target.declared {
@@ -551,15 +562,11 @@ impl Session {
                 )
             })
             .collect();
-        // The query provides every column but the static partition columns.
-        let assigned: CatalogTable = if statics.is_empty() {
-            (**table).clone()
-        } else {
-            let mut t = (**table).clone();
-            t.columns
-                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
-            t
-        };
+        // Read once: the arity and type checks below and the Delta write must agree.
+        #[cfg(feature = "delta")]
+        let merges = delta && super::delta_evolution::insert_evolves(target, &env.config);
+        #[cfg(feature = "delta")]
+        let evolves = merges && target.declared.is_none() && listed.is_empty();
         // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.
         #[cfg(feature = "delta")]
         if delta && listed.is_empty() && !by_name {
@@ -576,14 +583,40 @@ impl Session {
             );
             // Spark adds a static partition's values to the query before delta-spark's check, so
             // they count as data columns (`INSERT-PATH.json` `static_partition_arity*`).
-            if let Some(refusal) = super::delta_writes::delta_insert_arity(
-                &shown,
-                table.columns.len(),
-                output.len() + statics.len(),
-            ) {
+            // A write that evolves the schema appends the columns past the table's.
+            let provided = output.len() + statics.len();
+            if !(evolves && provided > table.columns.len())
+                && let Some(refusal) =
+                    super::delta_writes::delta_insert_arity(&shown, table.columns.len(), provided)
+            {
                 return Err(refusal);
             }
         }
+        #[cfg(feature = "delta")]
+        let evolved =
+            if delta && target.declared.is_none() && listed.is_empty() && (evolves || by_name) {
+                super::delta_evolution::insert_columns(
+                    table,
+                    statics,
+                    by_name,
+                    evolves,
+                    &output,
+                    &name.quoted(),
+                )?
+            } else {
+                None
+            };
+        #[cfg(feature = "delta")]
+        let table = evolved.as_ref().unwrap_or(table);
+        // The query provides every column but the static partition columns.
+        let assigned: CatalogTable = if statics.is_empty() {
+            (**table).clone()
+        } else {
+            let mut t = (**table).clone();
+            t.columns
+                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
+            t
+        };
         // Spark's own errors name a Delta table by path as its v2 identifier, the two parts
         // quoted (`INSERT-PATH.json` `arity_column_list`): `delta`.`file:/p`.
         let spark_name = target
@@ -656,8 +689,11 @@ impl Session {
         let base = source.to_df(renamed.iter());
         let mut values = Vec::with_capacity(table.columns.len());
         let mut assigned_columns = assigned.columns.iter().zip(&assignment);
+        // What each column gets, for the statement's column lineage.
+        let mut mapping = Vec::with_capacity(table.columns.len());
         for column in &table.columns {
             if let Some((_, value)) = statics.iter().find(|(k, _)| *k == column.name) {
+                mapping.push((column.name.clone(), Assigned::Static));
                 let value = if value == krishiv_io::partition::DEFAULT_PARTITION {
                     lit_null().cast(column.data_type.clone())
                 } else {
@@ -669,6 +705,15 @@ impl Session {
             let Some((column, from)) = assigned_columns.next() else {
                 return Err(internal("an INSERT lost a column".to_owned()));
             };
+            let gets = match from {
+                Source::Position(i) => Assigned::Output {
+                    ordinal: *i,
+                    cast: output[*i].data_type != column.data_type,
+                },
+                Source::Default if column.default.is_some() => Assigned::Default,
+                Source::Default => Assigned::Unset,
+            };
+            mapping.push((column.name.clone(), gets));
             let value = match from {
                 Source::Position(i) => {
                     let value = col(&renamed[*i]);
@@ -732,7 +777,12 @@ impl Session {
                 crate::char_write::checked(col(name), column, &env.analysis.conf, null_checks)?;
             select.push(checked.alias(&column.name));
         }
-        let df = computed.select(select);
+        let (df, row) = computed.select(select).for_write();
+        let lineage = if dry {
+            None
+        } else {
+            write_lineage(&env, &analysis.analyzed, || mapping)
+        };
         if let Some(declared) = target.declared {
             if dry {
                 return Ok(());
@@ -745,24 +795,39 @@ impl Session {
             if let Some(writer) = target.options {
                 options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-            return self
-                .write_declared(declared, &df, overwrite, statics, &options)
+            self.write_declared(declared, &df, overwrite, statics, &options)
                 .await
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         #[cfg(feature = "delta")]
         if delta {
             if dry {
                 return Ok(());
             }
+            // A write by path has no entry of its own to follow the log.
+            let path = match target.delta_name {
+                Some(_) => Some(self.qualify_path(&table.location.display().to_string())?),
+                None => None,
+            };
             let written = self
-                .insert_delta(name, table, &df, target, reads_target)
+                .insert_delta(name, table, &df, target, reads_target, merges)
                 .await;
+            // The log has the new columns; the catalog entries that read it follow.
+            let written = match written {
+                Ok(()) if evolved.is_some() => match &path {
+                    Some(path) => self.follow_path_write(path).await,
+                    None => self.follow_logged_columns(entry).await,
+                },
+                written => written,
+            };
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);
-            return written
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+            written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         let _ = reads_target;
         let key = target
@@ -799,9 +864,9 @@ impl Session {
         self.forget_cached(name);
         if target.view.is_some() {
             // The folder is no table of the catalog: it has no statistics or partitions there.
-            return written
-                .map(|_| ())
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+            written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         self.state.catalog.store.bump();
         self.forget_column_stats(name);
@@ -817,6 +882,7 @@ impl Session {
             self.forget_replaced_partitions(name, statics, &dirs, table);
         }
         self.register_partitions(name, &dirs, false);
+        self.record_lineage(row.id(), lineage);
         Ok(())
     }
 
@@ -1724,6 +1790,8 @@ impl Session {
         let mut writer = table_writer(table, df, mode, key)?;
         writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        writer.bad_records = Some(DeadLetters::of(&table.namespace, &table.name));
+        writer.table = Some(quoted(&table.namespace, &table.name));
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
         Box::pin(crate::grants::engine_dir(
@@ -1848,124 +1916,4 @@ enum Access {
     Read,
     /// Writes or changes it.
     Write,
-}
-
-/// Whether an Arrow type is or contains a map (which the bucket hash cannot take).
-fn arrow_type_has_map(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Map(..) => true,
-        T::List(f) | T::LargeList(f) | T::FixedSizeList(f, _) => arrow_type_has_map(f.data_type()),
-        T::Struct(fs) => fs.iter().any(|f| arrow_type_has_map(f.data_type())),
-        _ => false,
-    }
-}
-
-/// Whether the write's sort can order a column of this type (the rule of the sort operator,
-/// `orderable` in `operators/sort/keys.rs`: a struct or array of sortable parts can, a map cannot).
-fn sortable_type(t: &arrow_schema::DataType) -> bool {
-    use arrow_schema::DataType as T;
-    match t {
-        T::Dictionary(_, values) => {
-            !matches!(**values, T::Float32 | T::Float64) && sortable_type(values)
-        }
-        T::Struct(fields) => fields.iter().all(|f| sortable_type(f.data_type())),
-        T::List(f) | T::LargeList(f) => sortable_type(f.data_type()),
-        T::Float16
-        | T::Interval(
-            arrow_schema::IntervalUnit::DayTime | arrow_schema::IntervalUnit::MonthDayNano,
-        )
-        | T::ListView(_)
-        | T::LargeListView(_)
-        | T::FixedSizeList(..)
-        | T::Map(..)
-        | T::Union(..)
-        | T::RunEndEncoded(..) => false,
-        _ => true,
-    }
-}
-
-/// The class name Spark's `_LEGACY_ERROR_TEMP_1159` prints for a provider (observed on Spark 4.3.0:
-/// `ParquetDataSourceV2`, `JsonDataSourceV2`); a provider without a known class prints as written.
-fn datasource_class(provider: &str) -> String {
-    match provider.to_ascii_lowercase().as_str() {
-        "parquet" => "ParquetDataSourceV2".to_owned(),
-        "json" => "JsonDataSourceV2".to_owned(),
-        "csv" => "CSVDataSourceV2".to_owned(),
-        "orc" => "OrcDataSourceV2".to_owned(),
-        "text" => "TextDataSourceV2".to_owned(),
-        "avro" => "AvroFileFormat".to_owned(),
-        "delta" => "DeltaDataSource".to_owned(),
-        _ => provider.to_owned(),
-    }
-}
-
-/// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).
-fn spark_name(name: &TableName) -> String {
-    format!("spark_catalog.{}.{}", name.namespace, name.name)
-}
-
-/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
-fn table_writer(
-    table: &CatalogTable,
-    df: &DataFrame,
-    mode: &str,
-    key: Option<&str>,
-) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
-    let mut writer = df.write().format(&table.provider).mode(mode);
-    if let Some(bucket) = &table.layout.bucket {
-        writer = writer.for_table_bucket(bucket);
-    }
-    if table.is_partitioned() {
-        writer = writer.partition_by(&table.layout.partition_columns);
-    }
-    for (k, v) in &table.options {
-        // A key stored before this rule would deduplicate every later write.
-        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
-            continue;
-        }
-        writer = writer.option(k, v);
-    }
-    if let Some(key) = key {
-        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
-    }
-    // The options of a file-backed temporary view are its creator's, asked about like any write's.
-    if table.namespace.is_empty() {
-        return Ok(writer);
-    }
-    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
-    Ok(writer.options_are_the_tables())
-}
-
-/// delta-spark's checks of the columns of a `writeTo(..)` overwrite, before Spark's: no column
-/// the table lacks, every partition column, and at least one other column
-/// (`OVERWRITE-PARTITIONS.json`).
-#[cfg(feature = "delta")]
-fn delta_v2_columns(table: &CatalogTable, data: &arrow_schema::Schema) -> Result<(), KrishivError> {
-    let is_in = |names: &[&str], name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
-    let names: Vec<&str> = data.fields().iter().map(|f| f.name().as_str()).collect();
-    let columns: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
-    if names.iter().any(|n| !is_in(&columns, n)) {
-        return Err(DeltaMetadataMismatch {}.into());
-    }
-    let partitions: Vec<&str> = table
-        .layout
-        .partition_columns
-        .iter()
-        .map(String::as_str)
-        .collect();
-    if let Some(missing) = partitions.iter().find(|p| !is_in(&names, p)) {
-        return Err(DeltaPartitionColumnNotFound {
-            column_name: format!("`{missing}`"),
-            schema_map: names.join(", "),
-        }
-        .into());
-    }
-    if !partitions.is_empty() && names.iter().all(|n| is_in(&partitions, n)) {
-        return Err(DeltaNonPartitionColumnAbsent {
-            details: String::new(),
-        }
-        .into());
-    }
-    Ok(())
 }

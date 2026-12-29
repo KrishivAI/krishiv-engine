@@ -12,13 +12,14 @@ use super::action::{self, Action};
 use super::idempotency::{Idempotency, MAX_ID_LEN, Run};
 use super::{
     AdminApi, AdminError, AdminResult, Call, CancelQueriesByTagRequest, CancelQueryRequest,
-    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDrainStatusRequest, GetLoadRequest,
-    GetPipelineRequest, GetPipelineRunRequest, GetReadinessRequest, GetResourceGroupConfigRequest,
-    GetVersionRequest, KillSessionRequest, LiftRevocationRequest, ListPipelineRunsRequest,
-    ListPipelinesRequest, ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest,
-    ListSessionsRequest, ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
-    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
-    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
+    DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
+    GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest, GetPipelineRunRequest,
+    GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
+    LiftRevocationRequest, ListPipelineRunsRequest, ListPipelinesRequest, ListQueriesRequest,
+    ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest,
+    PausePipelineRequest, RefreshPipelineRequest, ReloadResourceGroupConfigRequest,
+    ReplaceResourceGroupConfigRequest, ResumePipelineRequest, ResumeServingRequest,
+    RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest, SetLogLevelRequest,
     StopPipelineRequest, ValidateResourceGroupConfigRequest,
 };
 
@@ -34,6 +35,7 @@ const MUTATING: &[&str] = &[
     "ReloadResourceGroupConfig",
     "SetConfigDefaults",
     "RefreshPipeline",
+    "SetLogLevel",
     "RevokeCredentials",
     "LiftRevocation",
     "RunPipeline",
@@ -242,6 +244,10 @@ impl Core {
                     .await?
                     .encode_to_vec())
             }
+            "GetDiagnosticBundle" => {
+                let r = GetDiagnosticBundleRequest::decode(request).map_err(bad)?;
+                Ok(api.get_diagnostic_bundle(call, r).await?.encode_to_vec())
+            }
             "GetConfig" => {
                 let r = GetConfigRequest::decode(request).map_err(bad)?;
                 Ok(api.get_config(call, r).await?.encode_to_vec())
@@ -253,6 +259,10 @@ impl Core {
             "SetConfigDefaults" => {
                 let r = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
                 Ok(api.set_config_defaults(call, r).await?.encode_to_vec())
+            }
+            "SetLogLevel" => {
+                let r = SetLogLevelRequest::decode(request).map_err(bad)?;
+                Ok(api.set_log_level(call, r).await?.encode_to_vec())
             }
             "RevokeCredentials" => {
                 let r = RevokeCredentialsRequest::decode(request).map_err(bad)?;
@@ -348,6 +358,7 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
                 .map_err(bad)?
                 .request_id
         }
+        "SetLogLevel" => SetLogLevelRequest::decode(request).map_err(bad)?.request_id,
         "RevokeCredentials" => {
             RevokeCredentialsRequest::decode(request)
                 .map_err(bad)?
@@ -425,6 +436,11 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
         }
         "SetConfigDefaults" => {
             let mut m = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "SetLogLevel" => {
+            let mut m = SetLogLevelRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

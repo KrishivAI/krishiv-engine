@@ -37,6 +37,7 @@
   "delta-dml": "Changing rows in a Delta table",
   "asof-join": "As-of joins",
   "query-events": "Query events",
+  "openlineage": "OpenLineage events",
   "python-udf-tenants": "Python UDFs per tenant",
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",
@@ -44,5 +45,6 @@
   "run-krishiv-in-docker": "Run Krishiv in Docker",
   "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
   "incremental-views": "Incremental materialized views",
-  "pipelines": "Declarative pipelines"
+  "pipelines": "Declarative pipelines",
+  "late-rows": "Late rows in streaming queries"
 }

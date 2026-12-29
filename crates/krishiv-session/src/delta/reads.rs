@@ -329,7 +329,8 @@ impl DeltaReads {
         Ok(table)
     }
 
-    /// The root `source` reads, and the table id and version this query reads there.
+    /// The store and root of the table `source` reads (stored with a view, so without
+    /// credentials), and the table id and version this query reads there.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -338,12 +339,12 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<(String, String), KrishivError> {
-        let (_, root) = self.root_of(source)?;
+        let (store, root) = self.root_of(source)?;
         let table = self.open(source, name).await?;
         // With the id, a table created again at the same root is a change.
         let id = table.snapshot().table_configuration().metadata().id();
         let at = format!("{id}@{}", table.version());
-        Ok((root.as_str().to_owned(), at))
+        Ok((format!("{} {root}", store.redacted_key()), at))
     }
 
     /// The root `source` reads, and when the version this query reads there was committed;

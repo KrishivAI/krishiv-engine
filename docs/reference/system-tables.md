@@ -91,6 +91,10 @@ GROUP BY principal;
 - **The rows are in memory**, with the same limits as [`system.query_history`](#systemquery_history). They are not a
   billing record: a dropped event or a full table loses rows.
 
+`client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
+client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
+are null when there is neither.
+
 ## `system.materialized_views` and `system.mv_refreshes`
 
 A caller sees the materialized views they own; MANAGE on the cluster sees all. A definer's statement sees
