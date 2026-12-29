@@ -536,13 +536,26 @@ async fn a_graph_is_started_once() {
     let dry = responses_in(&run, SESSION, run_of(&g, |r| r.dry = Some(true)))
         .await
         .expect("a dry run");
-    match dry.as_slice() {
-        [ResponseType::PipelineEventResult(r)] => assert_eq!(
-            r.event.as_ref().and_then(|e| e.message.as_deref()),
-            Some("Run is COMPLETED.")
-        ),
-        other => panic!("{other:?}"),
-    }
+    let messages: Vec<_> = dry
+        .iter()
+        .map(|response| match response {
+            ResponseType::PipelineEventResult(r) => r
+                .event
+                .as_ref()
+                .and_then(|e| e.message.as_deref())
+                .expect("a message"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let [plan, completed] = messages[..] else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(completed, "Run is COMPLETED.");
+    let plan: serde_json::Value =
+        serde_json::from_str(plan.strip_prefix("Plan: ").expect("a plan")).expect("JSON");
+    assert_eq!(plan["change"], "added", "{plan}");
+    assert_eq!(plan["effect"], "initial", "{plan}");
+    assert_eq!(plan["schema"]["type"], "struct", "{plan}");
     let again = pipeline(&run, run_of(&g, |_| ()))
         .await
         .expect_err("started already");
