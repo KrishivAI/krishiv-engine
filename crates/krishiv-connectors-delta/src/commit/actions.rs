@@ -231,6 +231,15 @@ impl TableActions {
             && self.cdc.is_empty()
             && self.cubes.is_empty()
     }
+
+    /// Whether the commit does more than add, remove and record changed data, so that it cannot
+    /// be a prepared part of a commit.
+    pub(crate) fn changes_table(&self) -> bool {
+        !self.schema_ops.is_empty()
+            || self.metadata.is_some()
+            || self.protocol.is_some()
+            || !self.cubes.is_empty()
+    }
 }
 
 /// What [`prepare`] checked, ready for the committer: log lines as JSON values.
