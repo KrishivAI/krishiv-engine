@@ -52,6 +52,8 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
 streaming = ["krishiv-session/streaming"]
+# `df.write.format("jdbc")` to PostgreSQL. In no wheel yet.
+jdbc = ["krishiv-session/jdbc"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }

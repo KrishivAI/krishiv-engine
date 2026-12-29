@@ -80,6 +80,8 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -91,6 +93,7 @@ pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]

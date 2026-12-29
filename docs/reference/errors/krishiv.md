@@ -476,6 +476,22 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 The request id <requestId> was already used for another request. Send a new request id for a different request.
 ~~~
 
+## KRISHIV_INGEST_HISTORY_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again.
+~~~
+
+## KRISHIV_INGEST_TARGET_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table.
+~~~
+
 ## KRISHIV_INSUFFICIENT_PERMISSIONS
 
 SQLSTATE `42501`.
@@ -732,6 +748,14 @@ SQLSTATE `54000`.
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
+## KRISHIV_MV_CATALOG_UNREADABLE
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -762,6 +786,38 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh.
+~~~
+
+## KRISHIV_MYSQL_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from MySQL failed: <reason>. A query that starts again goes on from its last commit.
+~~~
+
+## KRISHIV_MYSQL_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from MySQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_MYSQL_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option "columnMapping" which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_MYSQL_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The MySQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
@@ -810,6 +866,38 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_POSTGRES_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_POSTGRES_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_POSTGRES_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
 ~~~
 
 ## KRISHIV_PREPARED_COMMIT_CORRUPT
@@ -1082,6 +1170,38 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 Spill I/O failed while trying to <operation> <path>: <reason>.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_GAP
+
+SQLSTATE `55000`.
+
+~~~text
+The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table.
+~~~
+
+## KRISHIV_SQLSERVER_CDC_TABLE_STOPPED
+
+SQLSTATE `55000`.
+
+~~~text
+The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again.
 ~~~
 
 ## KRISHIV_STATEMENT_ACCESS_DENIED
@@ -1512,6 +1632,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>.
 ~~~
 
 ## KRISHIV_XPATH_FAILED

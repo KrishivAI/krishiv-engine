@@ -79,6 +79,7 @@ platform = ["dep:krishiv-client"]
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
 streaming = ["krishiv/streaming"]
+jdbc = ["krishiv/jdbc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
