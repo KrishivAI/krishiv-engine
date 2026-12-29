@@ -26,7 +26,7 @@ use krishiv_state::wide::{
 };
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot,
+    StateNamespace, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -63,7 +63,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
         (
             "slatedb",
             Arc::new(SlateDbBackend::new(
-                store,
+                StateStore::for_tests(store),
                 Path::from("w"),
                 &SlateDbOptions::default(),
             )),
@@ -547,11 +547,13 @@ async fn barrier_reports_wide_and_hot_keys() {
         error: 0,
     };
     assert_eq!(r.hot, [count(hot, 12), count(cold, 1)]);
+    assert_eq!(r.rows, 13);
     let r = s.barrier().await.unwrap_or_else(|e| panic!("{e}"));
     assert!(
         r.hot.is_empty() && r.wide.is_empty(),
         "counters reset per barrier"
     );
+    assert_eq!(r.rows, 0);
 }
 
 /// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed
@@ -779,6 +781,7 @@ async fn one_wide_key_in_bounded_memory() {
                 dir.path(),
                 &SlateDbOptions {
                     block_cache_bytes: 32 << 20,
+                    ..SlateDbOptions::default()
                 },
             )
             .unwrap_or_else(|e| panic!("{e}")),

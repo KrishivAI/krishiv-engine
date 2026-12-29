@@ -90,6 +90,20 @@ fn delete_from_a_declared_table() {
     assert_eq!(operations(&server), ["delete", "overwrite", "delete"]);
 }
 
+/// `TRUNCATE TABLE` takes every file in one `delete` commit, as Spark's does on Iceberg.
+#[test]
+fn truncate_empties_a_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    run(&s, "TRUNCATE TABLE lake.db.t").unwrap();
+    assert_eq!(read_back(&s), pairs(&[]));
+    assert_eq!(operations(&server), ["delete"]);
+    let e = run(&s, "TRUNCATE TABLE lake.db.missing").unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+}
+
 /// `UPDATE` rewrites the file it touches, and so does a `MERGE` that updates and inserts.
 #[test]
 fn update_and_merge_rewrite_a_declared_table() {

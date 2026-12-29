@@ -66,8 +66,8 @@ use crate::request::{
 
 /// Arrow field-metadata key of a field id (Parquet's, as arrow-rs reads it).
 pub const FIELD_ID_KEY: &str = "PARQUET:field_id";
-const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
-const DELTA_ID: &str = "delta.columnMapping.id";
+pub(crate) const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
+pub(crate) const DELTA_ID: &str = "delta.columnMapping.id";
 
 /// How one value is converted from its file type to its table type.
 #[derive(Debug, Clone)]
@@ -289,6 +289,7 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            name_case: Some(req.names_case_sensitive()),
             // In the file's names; a column the file lacks (or that does not
             // resolve) is read as NULL by the mapper, so it has nothing to
             // extract.

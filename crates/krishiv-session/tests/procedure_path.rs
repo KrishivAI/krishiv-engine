@@ -240,23 +240,29 @@ fn a_denied_path_refuses_the_call_before_the_procedure_runs() {
 fn the_path_is_asked_after_the_namespace_and_in_the_qualified_form() {
     let s = setup(&[]);
     s.register("'/open/./v1.metadata.json'").unwrap();
+    // `Create` on the namespace asks `Select` on it first: a filtered reader changes nothing.
     let log = s.log.lock().unwrap().clone();
-    assert_eq!(log.len(), 2, "{log:?}");
-    assert!(
-        log[0].0 == Privilege::Create && log[0].1.contains("lake") && !log[0].1.contains(":/"),
+    let asked: Vec<Privilege> = log.iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        asked,
+        [Privilege::Select, Privilege::Create, Privilege::Select],
         "{log:?}"
     );
     assert!(
-        log[1].0 == Privilege::Select && log[1].1.contains("file:/open/v1.metadata.json"),
+        log[..2].iter().all(|(_, on)| on == "namespace `lake`.`db`"),
         "{log:?}"
     );
+    assert!(log[2].1.contains("file:/open/v1.metadata.json"), "{log:?}");
 
     let s = setup(&["lake"]);
     let e = s.register("'/open/v1.metadata.json'").unwrap_err();
     assert_eq!(e.sql_state(), Some("42501"), "{e}");
     let log = s.log.lock().unwrap().clone();
-    assert_eq!(log.len(), 1, "{log:?}");
-    assert_eq!(log[0].0, Privilege::Create, "{log:?}");
+    assert!(!log.is_empty());
+    assert!(
+        log.iter().all(|(_, on)| on == "namespace `lake`.`db`"),
+        "{log:?}"
+    );
     assert_eq!(s.calls.load(Ordering::SeqCst), 0);
 }
 

@@ -55,6 +55,8 @@ and commits are the same in the three versions, except `alter.several` (several 
 3.5.9 refuses to parse; 3.5.9 also names some analyzer errors differently. Regenerate with
 `tests/scripts/gen_iceberg_alter_goldens.py` (command in its docstring).
 
+`rest-ddl.json`: CREATE/DROP TABLE, namespace DDL and TRUNCATE against an Iceberg REST catalog, Spark 4.1.0 (the 4.1 runtime does not load on 4.2.0). Recorded by `tests/scripts/iceberg_rest_ddl_goldens.sh`; `<out>` replaces the run folder.
+
 `w2a_goldens.json` (W2a, design `0.4-W2-iceberg-v3.md` §9 G7, G8, G11, G12): `rewrite_data_files` with
 `partial-progress.*`, `max-concurrent-file-group-rewrites` and `remove-dangling-deletes`, `rewrite_position_delete_files`
 on v2 and on a v3 table upgraded from v2, and a rewrite commit with and without `use-starting-sequence-number` against a

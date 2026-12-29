@@ -126,6 +126,12 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
+    /// The `onBadRecord` action the table was declared with, for the
+    /// operators above a scan of it; `None` (the default) when it has none.
+    fn on_bad_record(&self) -> Option<&str> {
+        None
+    }
+
     /// The sink a write ends in. Every write commits atomically through the
     /// table's format, never by rename (spec 13 §7): the commit happens when
     /// the sink finalizes, with `request.write_id` as its idempotency key, and

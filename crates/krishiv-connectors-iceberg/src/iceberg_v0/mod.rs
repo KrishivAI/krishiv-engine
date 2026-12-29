@@ -74,6 +74,8 @@ mod commit_tests;
 #[cfg(all(test, unix))]
 mod conformance_tests;
 #[cfg(test)]
+mod convert_race_tests;
+#[cfg(test)]
 mod cow_fault_tests;
 #[cfg(test)]
 mod cow_tests;
