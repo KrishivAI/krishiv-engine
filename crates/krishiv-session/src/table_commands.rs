@@ -55,7 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-pub(crate) use provider::PROVIDERS;
+pub(crate) use provider::is_file_provider;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {

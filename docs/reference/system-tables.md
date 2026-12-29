@@ -26,6 +26,10 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.caches` | cached relations and checkpoints of the session |
 | `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
+| `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Declarative pipelines](../guides/pipelines.md#manage-a-pipeline)) |
+| `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
+| `system.materialized_views` | one per materialized view: state, last refresh and why, freshness, sources and last error; the owner sees their own, `MANAGE` on the cluster sees all ([below](#systemmaterialized_views-and-systemmv_refreshes)) |
+| `system.mv_refreshes` | one per kept refresh of a materialized view, newest first; the same visibility |
 | `system.capabilities` | what this build and server offer |
 | `system.materialized_view_checks` | one per drift check of a materialized view (`krishiv.ivm.driftCheckInterval`): its outcome (`clean`, `drifted`, `not_checked`, `failed`), the rows missing and extra, and the table version of the repair; your own views' unless you may see every query |
 
@@ -91,6 +95,22 @@ GROUP BY principal;
 `client_trace_id` and `client_span_id` in `system.queries` are the trace and span of the `traceparent` header the
 client sent with the request, or else of the trace set for its session; `trace_id` holds the same trace id. All three
 are null when there is neither.
+
+## `system.materialized_views` and `system.mv_refreshes`
+
+A caller sees the materialized views they own; MANAGE on the cluster sees all. A definer's statement sees
+none. Both tables are empty in a build without the `delta` feature.
+
+`system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
+`last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
+`row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
+`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+
+`system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
+`started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
+`duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
+`rows_deleted` and `error` are null for now.
 
 ## `system.capabilities`
 

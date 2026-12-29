@@ -322,6 +322,9 @@ impl<'s> Parser<'s> {
                     action,
                     span,
                 }))
+            } else if p.kw_at(0, "PIPELINE") {
+                p.bump();
+                p.alter_pipeline(start)
             } else {
                 p.fail()
             }
@@ -1876,3 +1879,4 @@ fn resource_paths(raw: &str) -> Vec<String> {
 }
 
 mod data;
+mod pipeline;
