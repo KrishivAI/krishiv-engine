@@ -510,6 +510,6 @@ fn a_read_only_copy_still_runs_built_ins_only() {
     let (base, caller, _dir) = sessions();
     run(&base, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x").unwrap();
     let copy = caller.clone_read_only().unwrap();
-    assert_eq!(text(&copy, "SELECT abs(-1)"), "1\n");
+    assert_eq!(run(&copy, "SELECT abs(-1)").unwrap(), 1);
     refusal(&copy, "SELECT f(1)");
 }
