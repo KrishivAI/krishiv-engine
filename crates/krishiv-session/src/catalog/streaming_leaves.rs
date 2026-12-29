@@ -28,6 +28,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             // instantiation refuses them), so they add no split leaves.
             | PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}

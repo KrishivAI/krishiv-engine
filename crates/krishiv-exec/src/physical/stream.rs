@@ -5,9 +5,12 @@
 //! Each stateful node carries its stable operator id (S0 §4 `StateNamespace` = (query id, operator id, state
 //! name)); a plan change that renumbers them is refused at restore. Batch lowering refuses every stream node with an
 //! internal error ([`instantiate`](super::instantiate)); stream lowering in krishiv-stream builds the operators.
-//! The rows between stream nodes are weighted changes (design §2); the plan holds no weight column of its own.
+//! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
+//!
+//! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
 
 use krishiv_plan::TableVersion;
+use krishiv_types::DataType;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
@@ -82,9 +85,167 @@ pub struct StreamDistinctPlan {
     pub args: Vec<usize>,
 }
 
+/// Which rows a [`StreamSymmetricJoinPlan`] emits. Neither side is a build side, so this is Spark's join type and not
+/// [`JoinType`](crate::join::JoinType).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamJoinType {
+    /// Matching pairs.
+    Inner,
+    /// Matching pairs, and each left row that can no longer match with NULL right columns.
+    LeftOuter,
+    /// Matching pairs, and each right row that can no longer match with NULL left columns.
+    RightOuter,
+    /// Both sides preserved.
+    FullOuter,
+    /// Each left row once, when its first match is found; the output is the left columns.
+    LeftSemi,
+}
+
+/// One side's part of a join key: a column, or a field of a struct column (a window's start or end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamJoinColumn {
+    /// The input column.
+    pub column: usize,
+    /// The field of the struct column, if the key is one.
+    pub field: Option<usize>,
+}
+
+/// One equality of a stream join. A window key is two of them, its start and its end, as the exchanges in front of
+/// the join are keyed (the key-group hash takes no struct).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamJoinKey {
+    /// The left side's column.
+    pub left: StreamJoinColumn,
+    /// The right side's column.
+    pub right: StreamJoinColumn,
+    /// The Spark type both sides have.
+    pub data_type: DataType,
+    /// Whether it compares with `<=>` (NULL equals NULL).
+    pub null_safe: bool,
+}
+
+/// The event time of one side of a stream join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamJoinTime {
+    /// The input column.
+    pub column: usize,
+    /// Whether the column is a window, whose end is the event time.
+    pub window: bool,
+    /// Whether the side declares a watermark, so that its late rows are dropped.
+    pub late: bool,
+    /// Whether a row with a NULL event time is kept (it can still match, or the side is preserved). Not for a column
+    /// that `window()` made over the side itself: Spark filters its NULL times out before the join.
+    pub keep_null: bool,
+}
+
+/// One end of a time range: an offset from the other side's event time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamJoinEnd {
+    /// The offset in microseconds.
+    pub offset_us: i64,
+    /// Whether the end itself is outside the range (`<`, `>`).
+    pub strict: bool,
+}
+
+/// The event times of one side that a row of the other side can match; an absent end is unbounded. Without a lower
+/// end the side's state never expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamJoinRange {
+    /// The earliest event time that matches.
+    pub lower: Option<StreamJoinEnd>,
+    /// The latest event time that matches.
+    pub upper: Option<StreamJoinEnd>,
+}
+
+/// What bounds the state of a stream join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamJoinBound {
+    /// The key at this position is the event time of both sides (a raw event time, or a window's end).
+    Key(usize),
+    /// A range of event times per side.
+    Time {
+        /// The left rows a right row can match.
+        left: StreamJoinRange,
+        /// The right rows a left row can match.
+        right: StreamJoinRange,
+    },
+}
+
+/// One input of a [`StreamSymmetricJoinPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamJoinSide {
+    /// The input stream: append-only, exchanged by the join key.
+    pub input: Box<PhysNode>,
+    /// The side's event time, if it has one the join uses.
+    pub time: Option<StreamJoinTime>,
+    /// The `ON` conjuncts over this side alone. A row that fails them matches nothing.
+    pub predicate: Option<Residual>,
+}
+
+/// The join of two append-only streams, each side's rows kept in state for the other side's later ones (S13). The
+/// output is the left columns, then the right columns (the left ones alone for [`StreamJoinType::LeftSemi`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSymmetricJoinPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// Which rows it emits.
+    pub join_type: StreamJoinType,
+    /// The left input (input 0).
+    pub left: StreamJoinSide,
+    /// The right input (input 1).
+    pub right: StreamJoinSide,
+    /// The equalities, at least one.
+    pub keys: Vec<StreamJoinKey>,
+    /// What bounds the state.
+    pub bound: StreamJoinBound,
+    /// Conjuncts over the joined columns, both sides' whatever the join type, if any.
+    pub residual: Option<Residual>,
+}
+
+impl StreamSymmetricJoinPlan {
+    /// Why the plan is no join an operator can run, if it is not: it has no key, its bound names a key it does not
+    /// have, or its bound reads an event time a side lacks. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.keys.is_empty() {
+            return Some("a stream join without a key");
+        }
+        let timed = match self.bound {
+            StreamJoinBound::Key(key) if key >= self.keys.len() => {
+                return Some("a stream join bounded by a key it does not have");
+            }
+            StreamJoinBound::Key(_) => true,
+            StreamJoinBound::Time { left, right } => {
+                [left.lower, left.upper, right.lower, right.upper]
+                    .iter()
+                    .any(Option::is_some)
+            }
+        };
+        (timed && (self.left.time.is_none() || self.right.time.is_none()))
+            .then_some("a stream join bounded by an event time a side does not have")
+    }
+}
+
 plan_data!(tuple OperatorId(id));
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
 plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
+plan_data!(
+    enum StreamJoinType {
+        Inner,
+        LeftOuter,
+        RightOuter,
+        FullOuter,
+        LeftSemi,
+    }
+);
+plan_data!(struct StreamJoinColumn { column, field });
+plan_data!(struct StreamJoinKey { left, right, data_type, null_safe });
+plan_data!(struct StreamJoinTime { column, window, late, keep_null });
+plan_data!(struct StreamJoinEnd { offset_us, strict });
+plan_data!(struct StreamJoinRange { lower, upper });
+plan_data!(enum StreamJoinBound { Key(key), Time { left, right } });
+plan_data!(struct StreamJoinSide { input, time, predicate });
+plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right, keys, bound, residual });
