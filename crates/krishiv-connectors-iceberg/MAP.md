@@ -60,6 +60,8 @@ merged paths in `NewManifests::merged` for §7.4 cleanup; tests `merge_tests.rs`
 count/switch/target, packEnd order, two specs, review-1 P2's `DELETED` entry, v3 row ids, empty manifests dropped
 and delete manifests merged apart, v1, first attempt only; every merged manifest read back through
 `Manifest::parse_avro`)
+· (`append.rs`'s `NewManifests::keep_data_files`: the data and delete files belong to the caller, which commits them again after a
+failure, so no failure path of the commit deletes them; its own manifests are cleaned up as always)
 · `commit.rs` (PR-36a, design note §7, Tier U) the append commit loop `commit_append` over the crate-private
 `CommitTable` (`commit(requirements, updates) -> CommitOutcome { Committed, Conflict { stale }, Unknown, Failed }`,
 `load(all_snapshots)`; the REST status mapping documented on `CommitOutcome`, implemented by the catalog client
@@ -68,7 +70,7 @@ later) and `CommitClock` (time and jitter, injected): an unknown outcome probed 
 the branch moved; own-key search (snapshot id or `krishiv.write-id`) before every rebase; a streaming sink's writer check (`check_writer`) on the base and on every reloaded head, after the search for the write's own snapshot id and before the replay search by mark, so another run's commit at the same epoch is never taken for this write's replay; per-request outcomes;
 rebase across v2 → v3 only (other format changes and a replaced table `KRISHIV_ICEBERG_COMMIT_CONFLICT`); Iceberg's
 `commit.retry.*` budget and Java's `Tasks` backoff; `KRISHIV_ICEBERG_COMMIT_FAILED` / `_STATE_UNKNOWN`; §7.4 cleanup (statistics files as lists: kept when the committed metadata names them); a known refusal of a request carrying `set-statistics` resent once at once without it (PR-54b).
-The production `CommitTable` is `rest_commit.rs`'s (krishiv-catalogs attaches it to declared REST tables with `option.write = true`); the production clock is `sink.rs`'s `IoClock`. Tests `commit_tests.rs` (DST: `TestCatalog`
+The production `CommitTable` is `rest_commit.rs`'s (krishiv-catalogs attaches it to declared REST tables with `option.write = true`); the production clock is `sink.rs`'s `IoClock`. Tests `commit_keep_tests.rs` (`keep_data_files`: which failures keep the data files) and `commit_tests.rs` (DST: `TestCatalog`
 applies requests as `append_tests` does, with scripted faults per request and foreign writers at chosen points,
 on virtual time; the §10 36a cases; merged first attempts committed, rebased, failed and left unknown; the sweep
 merging in one schedule in three; table invariants and the store's files checked after each case)

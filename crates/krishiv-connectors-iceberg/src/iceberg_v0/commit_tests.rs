@@ -680,7 +680,7 @@ impl Case {
     }
 
     /// A foreign append carrying the write key `key`.
-    fn foreign_keyed(&self, name: &str, id: i64, branch: &str, key: &str) -> Foreign {
+    pub(super) fn foreign_keyed(&self, name: &str, id: i64, branch: &str, key: &str) -> Foreign {
         foreign_keyed(
             &self.env,
             &self.clock,

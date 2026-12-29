@@ -211,6 +211,11 @@ pub(crate) struct NewManifests {
     /// change landing at any point before the request is applied is reverted too. Empty:
     /// properties are kept.
     pub(crate) properties: Vec<(String, String)>,
+    /// Whether [`Self::data_files`] and [`Self::delete_files`] belong to a caller that may commit
+    /// them again (a streaming epoch's, listed by its checkpoint; the snapshot of a replayed epoch
+    /// names the very same files): no outcome of this write then deletes them. Its manifests,
+    /// manifest lists and statistics files are cleaned up as ever.
+    pub(crate) keep_data_files: bool,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -243,6 +248,7 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            keep_data_files: false,
             attempts: 0,
         }
     }
@@ -428,6 +434,7 @@ pub(crate) async fn write_manifests_at(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        keep_data_files: false,
         attempts: 0,
     })
 }

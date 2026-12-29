@@ -63,6 +63,8 @@ mod azure_tests;
 #[cfg(test)]
 mod baseline_tests;
 #[cfg(test)]
+mod commit_keep_tests;
+#[cfg(test)]
 mod commit_tests;
 #[cfg(test)]
 mod convert_race_tests;
