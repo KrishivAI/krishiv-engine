@@ -743,6 +743,10 @@ impl Decoder {
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
+            Kind::StreamDedup(d) => self.stream_dedup(d)?,
+            Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamTopN(t) => self.stream_top_n(t)?,
+            Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
@@ -1268,16 +1272,20 @@ fn group_limit(g: &pb::WindowGroupLimitNode) -> Result<GroupLimitPlan> {
     Ok(GroupLimitPlan {
         partition_by: usizes(&g.partition_by)?,
         order_by: sort_keys(&g.order_by)?,
-        function: enum_map!(pb::RankLikeFunction, g.function, "rank-like function", {
-            RowNumber => RankLike::RowNumber,
-            Rank => RankLike::Rank,
-            DenseRank => RankLike::DenseRank,
-        })?,
+        function: rank_like(g.function)?,
         limit: g.limit,
     })
 }
 
-fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
+pub(crate) fn rank_like(function: i32) -> Result<RankLike> {
+    enum_map!(pb::RankLikeFunction, function, "rank-like function", {
+        RowNumber => RankLike::RowNumber,
+        Rank => RankLike::Rank,
+        DenseRank => RankLike::DenseRank,
+    })
+}
+
+pub(crate) fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
     use pb::window_function_plan::Function;
     let function = match required(&f.function, "a window function")? {
         Function::RowNumber(_) => WindowFunction::RowNumber,

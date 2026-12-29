@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The `krishiv.pipeline.*` entries (kept out of `registry.rs`, which is at its size cap): what a deploy does with
+//! a changed definition, and how many deployed versions a pipeline keeps (design `0.4-M4-pipeline-deploy.md` §4.3
+//! and §5).
+
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// `krishiv.pipeline.onDefinitionChange`.
+pub static PIPELINE_ON_DEFINITION_CHANGE: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.onDefinitionChange",
+    value_type: ValueType::Enum(&["spark", "error"]),
+    default: None,
+    doc: "What deploying a pipeline does when the definition of a member it already has \
+          changed and the deploy carries no decision for it: `spark` does what Spark's \
+          declarative pipelines do, `error` refuses the deploy with \
+          KRISHIV_PIPELINE_DEFINITION_CHANGED, which names the members and how to decide. \
+          Unset, a Spark declarative pipeline uses `spark` and the pipeline API uses `error`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.pipeline.deploymentRetention`.
+pub static PIPELINE_DEPLOYMENT_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.deploymentRetention",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(100)),
+    doc: "How many of a pipeline's newest deployed versions are kept. A version a running run \
+          or a retained epoch names, or one that holds a decision no run has applied yet, is \
+          kept beyond that.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.pipeline.historyRetention`.
+pub static PIPELINE_HISTORY_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.historyRetention",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1000)),
+    doc: "How many run records the catalog keeps for each declarative pipeline. The oldest \
+          finished runs are dropped first; a run that is queued or running is never dropped.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

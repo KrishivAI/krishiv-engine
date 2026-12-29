@@ -46,6 +46,11 @@
 struct ReadmeDoctests;
 
 pub use krishiv_common::error::{ErrorClass, ErrorQueryContext, KrishivError as Error};
+/// A pipeline read from a `spark-pipeline.yml` spec and SQL files, and its start:
+/// [`PipelineSpec`](pipeline_graph::PipelineSpec), [`PipelineStart`](pipeline_graph::PipelineStart).
+pub use krishiv_session::pipeline_graph;
+/// Declarative pipelines: [`Session::pipelines`] with its requests, plans, statuses and run records.
+pub use krishiv_session::pipelines;
 pub use krishiv_session::{
     AggregateProperties, AggregateUdf, ArgField, CancelReason, Column, CounterSample, DataFrame,
     DataFrameReader, DataFrameWriter, EngineRuntime, EngineRuntimeBuilder, Estimate, ExplainMode,

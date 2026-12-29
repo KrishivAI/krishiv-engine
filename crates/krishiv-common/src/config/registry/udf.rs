@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.udf.wasm.enabled`: whether a session may create WebAssembly functions.
 pub static UDF_WASM_ENABLED: ConfigEntry = ConfigEntry {
@@ -18,6 +18,7 @@ pub static UDF_WASM_ENABLED: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.udf.wasm.memoryLimit`: the linear memory one instance may use.
@@ -32,6 +33,7 @@ pub static UDF_WASM_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.udf.javascript.memoryLimit`: the linear memory one JavaScript instance may use.
@@ -49,6 +51,7 @@ pub static UDF_JAVASCRIPT_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };
 
 /// `krishiv.udf.wasm.batchTimeout`: the time one batch may take.
@@ -62,4 +65,5 @@ pub static UDF_WASM_BATCH_TIMEOUT: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Sandbox,
 };

@@ -19,8 +19,8 @@ process. Results are Arrow record batches ([`arrow`]). Errors are
 
 Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
 (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
-the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
-default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `extensions-wasm`
+(`LANGUAGE WASM` functions; not in `full`), `extensions-js` (`LANGUAGE JAVASCRIPT` and `TYPESCRIPT`, implies `extensions-wasm`; not in `full`), `collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
 optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
 gone: a `Cargo.toml` that names one fails with "feature not found".
 
@@ -103,6 +103,23 @@ pub use krishiv_common::error::ErrorQueryContext;
 
 ```rust
 pub use krishiv_common::error::KrishivError as Error;
+```
+
+### Re-export `pipeline_graph`
+
+A pipeline read from a `spark-pipeline.yml` spec and SQL files, and its start:
+`PipelineSpec`, `PipelineStart`.
+
+```rust
+pub use krishiv_session::pipeline_graph;
+```
+
+### Re-export `pipelines`
+
+Declarative pipelines: [`Session::pipelines`] with its requests, plans, statuses and run records.
+
+```rust
+pub use krishiv_session::pipelines;
 ```
 
 ### Re-export `AggregateProperties`
