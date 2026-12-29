@@ -158,6 +158,9 @@ pub struct Doomed {
     pub is_dir: bool,
     /// Its length (`0` for a directory).
     pub size: u64,
+    /// A directory row modified within retention. An inventory's `isDir` may be wrong, so such a
+    /// row is only ever removed as an empty directory, never as a file.
+    pub young: bool,
 }
 
 /// Where the candidates of a delete set come from.
@@ -231,14 +234,15 @@ pub(crate) fn delete_set_of(
     for entry in newest.values() {
         if entry.is_dir {
             directories += 1;
-            bump(&mut rows, entry.path.clone(), 0, true);
+            let young = entry.modified_ms >= cut_ms;
+            bump(&mut rows, entry.path.clone(), 0, true, young);
         } else if entry.modified_ms < cut_ms {
             if origin == Origin::Listing {
                 for parent in parents(&entry.path) {
-                    bump(&mut rows, parent, 0, true);
+                    bump(&mut rows, parent, 0, true, false);
                 }
             }
-            bump(&mut rows, entry.path.clone(), entry.size, false);
+            bump(&mut rows, entry.path.clone(), entry.size, false, false);
         }
     }
 
@@ -249,6 +253,7 @@ pub(crate) fn delete_set_of(
             path,
             is_dir: row.is_dir,
             size: row.size,
+            young: row.young,
         })
         .collect();
     order_entries(&mut entries);
@@ -287,13 +292,15 @@ struct Row {
     count: u64,
     size: u64,
     is_dir: bool,
+    young: bool,
 }
 
-fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool) {
+fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool, young: bool) {
     let row = rows.entry(path).or_insert(Row {
         count: 0,
         size: 0,
         is_dir,
+        young,
     });
     row.count += 1;
     // An inventory's lengths are the user's.

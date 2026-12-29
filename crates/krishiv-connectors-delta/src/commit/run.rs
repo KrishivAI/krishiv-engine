@@ -207,15 +207,16 @@ async fn run(
     if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
         return Ok(deduplicated(version));
     }
-    let (base, table) = (read_version, prepared.staged.table.clone());
-    engine
-        .delta_blocking(move |e| check_base(e, base, &table))
-        .await??;
     let mut snapshot = snapshot;
     let mut attempts: u64 = 0;
     let mut conflicts: u32 = 0;
     loop {
         attempts += 1;
+        // Before each attempt: cleanup may have passed the version this one would write.
+        let (base, table) = (snapshot.version(), prepared.staged.table.clone());
+        engine
+            .delta_blocking(move |e| check_base(e, base, &table))
+            .await??;
         let (p, s) = (Arc::clone(&prepared), Arc::clone(&snapshot));
         *unsure = true;
         // An error of the attempt itself comes before its put.
@@ -330,11 +331,15 @@ fn check_winners(
         commits: winners,
         missing,
     } = winner::walk(e, version, WINNERS_PER_READ, &p.staged.table)?;
-    let Some(last) = winners.last().map(|w| w.version) else {
+    // With a commit missing, the winners read may be none at all.
+    let next = winners
+        .last()
+        .map_or(version, |w| w.version.saturating_add(1));
+    if winners.is_empty() && missing.is_none() {
         return Err(internal(&format!(
             "the commit at version {version} conflicted but no commit file is there"
         )));
-    };
+    }
     if let Some(w) = winners
         .iter()
         .find(|w| w.tag(WRITE_ID_TAG) == Some(p.staged.write_id.as_str()))
@@ -342,7 +347,9 @@ fn check_winners(
         return Ok(Round::Landed(w.version));
     }
     // Before the epoch: another run's commit of this group is no deduplicated write.
-    if let Some(writer) = p.sink_writer() {
+    if missing.is_none()
+        && let Some(writer) = p.sink_writer()
+    {
         writer.check_winners(&winners, &p.staged.table)?;
     }
     if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
@@ -350,12 +357,7 @@ fn check_winners(
     }
     if let Some(missing) = missing {
         return Ok(
-            match search(
-                e,
-                last.saturating_add(1),
-                &p.staged.table,
-                &p.staged.write_id,
-            )? {
+            match search(e, next, &p.staged.table, &p.staged.write_id)? {
                 Search::Found(v) => Round::Landed(v),
                 Search::Absent | Search::Gap(_) => Round::Gap(missing),
             },
@@ -368,7 +370,7 @@ fn check_winners(
             }
         }
     }
-    Ok(Round::Clear(last))
+    Ok(Round::Clear(next.saturating_sub(1)))
 }
 
 fn landed(version: u64, attempts: u64) -> Committed {
@@ -601,9 +603,12 @@ fn check_base(e: &DeltaEngine, base: u64, table: &str) -> Result<(), KrishivErro
         return Ok(());
     }
     match winner::next_commit(e, base, table)? {
-        Some(next) if next > base + 1 && !winner::exists(e, base + 1, table)? => {
+        Some(next)
+            if next > base.saturating_add(1)
+                && !winner::exists(e, base.saturating_add(1), table)? =>
+        {
             Err(DeltaLogFileNotFound {
-                version: (base + 1).to_string(),
+                version: base.saturating_add(1).to_string(),
                 checkpoint_version: "-1".to_owned(),
                 log_path: format!("{}/_delta_log", crate::table::hadoop_path(e.table_root())),
             }
@@ -829,8 +834,11 @@ pub(crate) fn replace_lost(
     {
         return Ok(None);
     }
-    if let (Some(missing), Some(last)) = (missing, winners.last()) {
-        return match search(e, last.version.saturating_add(1), table, write_id)? {
+    if let Some(missing) = missing {
+        let next = winners
+            .last()
+            .map_or(version, |w| w.version.saturating_add(1));
+        return match search(e, next, table, write_id)? {
             Search::Found(_) => Ok(None),
             Search::Absent | Search::Gap(_) => {
                 Err(state_unknown(write_id, table, version, missing, None))

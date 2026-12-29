@@ -627,7 +627,6 @@ impl Loop<'_> {
                 match self.probe(base).await? {
                     Probe::Found(m) => return Ok(m),
                     Probe::Moved(m) => {
-                        self.check_history(&m, base)?;
                         self.check_rebase(&m)?;
                         self.validate(&m).await?;
                         current = m;
@@ -710,6 +709,8 @@ impl Loop<'_> {
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));
             }
+            // An expired snapshot may be this write's: never "not applied".
+            self.check_history(&m, base)?;
             self.resolve(&m);
             self.check_writer(&m)?;
             if matches!(self.head(&m), Some(head) if head != base) {

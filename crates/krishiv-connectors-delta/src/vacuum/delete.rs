@@ -162,7 +162,7 @@ mod local {
             match listing.store.remove_empty_dir(&location).await {
                 // Not empty, gone, or a file: only a file goes here, and a directory's refusal is
                 // the `false` it already was.
-                Ok(false) if origin == Origin::Inventory => {
+                Ok(false) if origin == Origin::Inventory && !doomed.young => {
                     match listing.store.remove_file(&location).await {
                         // A runtime shutting down is an error of the run, not a refusal.
                         Err(object_store::Error::Generic { store, source })

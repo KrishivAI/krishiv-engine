@@ -625,6 +625,32 @@ mod subscriptions {
         let e = env.block_on(old.next()).unwrap_err();
         assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired);
     }
+
+    #[test]
+    fn a_position_whose_commit_left_the_log_expires() {
+        let env = Env::fixture("cdf/basic");
+        let open = |since| env.block_on(Subscription::open(env.engine.clone(), since, FOREVER));
+        let head = open(Since::Latest).unwrap().position().to_string();
+        let id = head.splitn(3, ':').nth(2).unwrap();
+        let first: Position = format!("ks1:0:{id}").parse().unwrap();
+        let mut old = open(Since::Position(first)).unwrap();
+        let root = env.engine.table_root().to_string();
+        env.block_on(env.engine.delta_blocking(move |e| {
+            let snapshot = delta_kernel::Snapshot::builder_for(&root)
+                .at_version(6)
+                .build(e)
+                .unwrap();
+            snapshot.checkpoint(e, None).unwrap();
+        }))
+        .unwrap();
+        let log = env.engine.table_root().join("_delta_log/").unwrap();
+        for version in 0..4 {
+            let file = log.join(&format!("{version:020}.json")).unwrap();
+            std::fs::remove_file(file.to_file_path().unwrap()).unwrap();
+        }
+        let e = env.block_on(old.next()).map(|_| ()).unwrap_err();
+        assert_eq!(class(&e), ErrorClass::KrishivSubscriptionExpired, "{e}");
+    }
 }
 
 /// Sets the modification time of `cdf/basic`'s commit `i` to `seconds[i]` past 2026-01-01.
