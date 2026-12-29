@@ -491,6 +491,36 @@ fn a_right_row_touches_the_left_rows_up_to_the_next_right_value() {
 }
 
 #[test]
+fn overlapping_ranges_of_one_key_are_read_once() {
+    let changed = [
+        (row(1, 1, 0), 1),
+        (row(1, 2, 0), 1),
+        (row(1, 3, 0), 1),
+        (row(2, 1, 0), 1),
+        (row(2, 5, 0), 1),
+    ];
+    for forward in [false, true] {
+        let conditional = AsOfOptions {
+            forward,
+            conditional: true,
+            ..BACKWARD
+        };
+        let mut s = asof(conditional);
+        let left: Vec<_> = (1..=2)
+            .flat_map(|k| (0..=6).map(move |v| (row(k, v, 0), 1)))
+            .collect();
+        asof_step(&mut s, conditional, &left, &[]);
+        let delta = asof_prepare(&s, &[], &changed, LateRetraction::Error).expect("ok");
+        // Without a nearer row that hides one, every changed row reaches to the end of its key.
+        let ranges = s.affected_ranges(&delta).expect("ranges");
+        assert_eq!(ranges.len(), 2, "one range for each key: {ranges:?}");
+        // Backward: 1..=6 of both keys. Forward: 0..=3 of key 1 and 0..=5 of key 2.
+        let affected = s.affected(&delta).expect("affected");
+        assert_eq!(affected.len(), if forward { 10 } else { 12 });
+    }
+}
+
+#[test]
 fn rows_that_match_nothing_are_not_stored() {
     let null = vec![None, Some(1), Some(1)];
     let policy = LateRetraction::Error;

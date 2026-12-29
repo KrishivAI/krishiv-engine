@@ -536,9 +536,9 @@ fn mv_always_takes_a_nondeterministic_value_column_under_a_primary_key() {
     };
     assert_eq!(class(""), ErrorClass::KrishivMvNotIncrementalizable);
     // The statement's own refusal without a lake table to write to, as for any incremental view.
-    assert_ne!(
+    assert_eq!(
         class("PRIMARY KEY (n_regionkey)"),
-        ErrorClass::KrishivMvNotIncrementalizable
+        ErrorClass::UnsupportedFeatureCreatePipelineDatasetQueryExecution
     );
 }
 

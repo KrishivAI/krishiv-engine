@@ -1265,8 +1265,7 @@ impl DataFrame {
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
         // A cached subplan may hold other versions of its tables than the pinned ones.
-        #[cfg(feature = "delta")]
-        if crate::delta::pins::active() {
+        if crate::cache::reads_pinned() {
             return self.pin_substituted(a, &a.analyzed, None);
         }
         let sub = self.session.state.cache.substitute(&a.analyzed);
@@ -1379,7 +1378,7 @@ impl DataFrame {
         };
         // A second run of the analysis plans into the same warnings: the first ones stay.
         let _ = a.ran.set(physical.warnings().to_vec());
-        let claim = if hit || self.refreshing {
+        let claim = if hit || self.refreshing || crate::cache::reads_pinned() {
             None
         } else {
             self.session.state.cache.claim_fill(&key)

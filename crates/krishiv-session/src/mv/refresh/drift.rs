@@ -201,14 +201,19 @@ fn due(last: Option<i64>, now: i64, interval: Duration) -> bool {
 
 impl Session {
     /// Checks the view for drift when `krishiv.ivm.driftCheckInterval` says one is due, repairs what
-    /// it finds and records the result.
+    /// it finds and records the result. `started_us` is the time now, in microseconds since the epoch.
     ///
     /// The caller holds the view's refresh lock and has just found nothing to refresh. A check that
     /// fails is recorded as such and does not fail the refresh.
     ///
     /// # Errors
-    /// The materialized view store cannot be read or written.
-    pub(super) async fn check_drift_when_due(&self, name: &MvName) -> Result<(), KrishivError> {
+    /// The materialized view store cannot be read or written; the refresh that called has succeeded
+    /// all the same.
+    pub(super) async fn check_drift_when_due(
+        &self,
+        name: &MvName,
+        started_us: i64,
+    ) -> Result<(), KrishivError> {
         let interval = self
             .state
             .conf
@@ -221,7 +226,6 @@ impl Session {
         }
         let store = &self.runtime().mvs.store;
         let last = store.checks(name)?.last().map(|c| c.started_us);
-        let started_us = now_us();
         if !due(last, started_us, interval) {
             return Ok(());
         }
@@ -234,13 +238,10 @@ impl Session {
         let source_versions = stored.entry.state.source_versions.clone();
         let (rows, outcome) = match Box::pin(self.check_drift(stored)).await {
             Ok(checked) => checked,
-            Err(e) => (
-                0,
-                CheckOutcome::Failed {
-                    class: e.error_class().name().to_owned(),
-                    message: e.message().to_string(),
-                },
-            ),
+            Err(e) => {
+                let (class, message) = recorded_error(name, "drift check", &e);
+                (0, CheckOutcome::Failed { class, message })
+            }
         };
         if let CheckOutcome::Drifted {
             groups,

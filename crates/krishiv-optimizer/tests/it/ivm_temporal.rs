@@ -135,7 +135,11 @@ fn dates_against_the_clock() {
 fn bounds_saturate() {
     let f = bounds("CAST(ts AS DATE) >= current_date()", Some(0)).unwrap();
     assert_eq!(f.until[0].at(i64::MAX), i64::MAX);
-    assert_eq!(f.until[0].at(i64::MIN), i64::MIN + DAY);
+    assert_eq!(f.until[0].at(i64::MIN), i64::MIN);
+    // The first day whose start is before `i64::MIN`: its end is not.
+    let day = i64::MIN / DAY - 1;
+    let end = i128::from(day + 1) * i128::from(DAY);
+    assert_eq!(i128::from(f.until[0].at(day)), end);
 }
 
 #[test]

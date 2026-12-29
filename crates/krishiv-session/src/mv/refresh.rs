@@ -92,6 +92,23 @@ fn unsupported(feature: impl Into<String>) -> KrishivError {
     .into()
 }
 
+/// The class and text of `e` for the view's history, which users read: the client form, with the
+/// parameters of an operator-only class redacted. The full error goes to the log.
+fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
+    let client = e.for_client();
+    tracing::warn!(
+        target: "krishiv::mv",
+        view = %quoted(name),
+        error_id = %client.error_id(),
+        error = %e,
+        "the {what} of a materialized view failed"
+    );
+    (
+        client.error().error_class().name().to_owned(),
+        client.error().message().to_string(),
+    )
+}
+
 impl Session {
     /// Records the materialized view `name` over `definition`, with its table at the local
     /// directory `location`, and runs its first refresh. The view stays recorded when that
@@ -237,13 +254,10 @@ impl Session {
             Ok(Refreshed::Skipped {
                 source_versions, ..
             }) => (RefreshOutcome::Skipped, source_versions.clone()),
-            Err(e) => (
-                RefreshOutcome::Failed {
-                    class: e.error_class().name().to_owned(),
-                    message: e.message().to_string(),
-                },
-                BTreeMap::new(),
-            ),
+            Err(e) => {
+                let (class, message) = recorded_error(name, "refresh", e);
+                (RefreshOutcome::Failed { class, message }, BTreeMap::new())
+            }
         };
         let reason = match &result {
             Ok(Refreshed::Skipped { .. }) => Some("no_source_change"),
@@ -277,7 +291,15 @@ impl Session {
         let refreshed = result?;
         recorded?;
         if matches!(refreshed, Refreshed::Skipped { .. }) {
-            self.check_drift_when_due(name).await?;
+            // The refresh succeeded and is recorded: a store that fails the check does not undo it.
+            if let Err(e) = self.check_drift_when_due(name, now_us()).await {
+                tracing::warn!(
+                    target: "krishiv::mv",
+                    view = %quoted(name),
+                    error = %e,
+                    "the drift check of a materialized view was not recorded"
+                );
+            }
         }
         Ok(())
     }

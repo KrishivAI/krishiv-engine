@@ -545,8 +545,8 @@ fn with_function_catalog(
 /// Keeps materialized views in the SQLite catalog named by `krishiv.materializedViews.catalog`.
 ///
 /// # Errors
-/// The file cannot be opened, or the key is set in a build without the `catalog-sql` and `delta`
-/// features.
+/// The key is set to an empty path, the file cannot be opened, or the key is set in a build without
+/// the `catalog-sql` and `delta` features.
 fn with_mv_store(
     builder: krishiv_session::EngineRuntimeBuilder,
     config: &Config,
@@ -557,6 +557,13 @@ fn with_mv_store(
     else {
         return Ok(builder);
     };
+    // SQLite takes an empty path as a private temporary database: the views would be lost at exit.
+    if path.is_empty() {
+        return Err(
+            "krishiv.materializedViews.catalog is empty; set a catalog file path or unset the key"
+                .to_owned(),
+        );
+    }
     #[cfg(all(feature = "catalog-sql", feature = "delta"))]
     {
         let catalog = krishiv_catalogs::sqlite::SqliteCatalog::open(

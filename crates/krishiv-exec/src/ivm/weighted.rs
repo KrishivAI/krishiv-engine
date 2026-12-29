@@ -147,9 +147,9 @@ impl WeightedSet {
         if weight == 0 {
             return Ok(());
         }
-        let mut encoded = Vec::new();
-        encode_row(rows, row, &mut encoded).map_err(|e| internal(e.to_string()))?;
-        self.add_encoded(delta, norm, &encoded, weight)
+        let (prefix, mut full) = (norm.len(), norm);
+        encode_row(rows, row, &mut full).map_err(|e| internal(e.to_string()))?;
+        self.add_entry(delta, prefix, full, weight)
     }
 
     /// [`add`](Self::add) for a row that is already `RowValue v1`.
@@ -166,9 +166,19 @@ impl WeightedSet {
         if weight == 0 {
             return Ok(());
         }
-        let prefix = norm.len();
-        let mut full = norm;
+        let (prefix, mut full) = (norm.len(), norm);
         full.extend_from_slice(row);
+        self.add_entry(delta, prefix, full, weight)
+    }
+
+    /// Adds `weight` to the state key `full`, whose first `prefix` bytes are the lookup prefix.
+    fn add_entry(
+        &self,
+        delta: &mut PreparedDelta,
+        prefix: usize,
+        full: Vec<u8>,
+        weight: i64,
+    ) -> Result<()> {
         check_state_key_len(full.len(), self.operator_id, &self.state_name)?;
         let entry = delta.entries.entry(full).or_insert((prefix, 0));
         entry.1 = entry

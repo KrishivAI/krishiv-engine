@@ -158,6 +158,23 @@ fn delta_plans_follow_the_rule_table() {
     }
 }
 
+/// A join conjunct that may raise stays behind the subquery conjunct written before it: both filter the join's rows,
+/// in written order, while the equality stays the join's key. The plan is not optimized first: the subset would push
+/// the subquery's conjunct below the join.
+#[test]
+fn a_raising_join_conjunct_stays_behind_a_scalar_subquery() {
+    let sql = "SELECT t.b, u.d FROM t JOIN u \
+               ON t.a = u.a AND (SELECT max(a) FROM u) > 3 AND 1 / (t.a - u.a) < 0";
+    let Rewrite::Incremental(inc) = rewrite(&crate::as_of::resolve(sql), sql) else {
+        panic!("{sql}: not incremental");
+    };
+    insta::assert_snapshot!(
+        "ivm_delta_scalar_subquery_in_join_condition",
+        inc.delta().to_string(),
+        sql
+    );
+}
+
 /// One case per `unique_keys` rule (design §2.1): `(query, unique_keys, output_key)`, over the resolved plan.
 /// `(query, unique_keys, output_key)`.
 type KeyCase = (

@@ -16,12 +16,22 @@ use krishiv_types::DataType;
 
 use super::{Entry, OrderedBatch, OrderedSet, SortCode, SortColumn, split};
 use crate::error::Result;
-use crate::ivm::arrangement::JoinedRow;
 use crate::ivm::weighted::{LateRetraction, PreparedDelta};
 use crate::rows::norm_key::{NormKeyEncoder, is_null_value, prefix_successor as after};
 
 /// The most joined rows [`ThetaJoin::apply`] hands out at once.
 pub const CHUNK_ROWS: usize = 8_192;
+
+/// A joined row [`ThetaJoin::apply`] hands out, borrowed from the state and the Δ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThetaRow<'a> {
+    /// The left row, as `RowValue v1`.
+    pub left: &'a [u8],
+    /// The right row, as `RowValue v1`.
+    pub right: &'a [u8],
+    /// The weight of the pair in the change.
+    pub weight: i64,
+}
 
 /// A comparison `left column OP right column`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +166,7 @@ impl ThetaJoin {
     }
 
     /// Integrates `delta` and hands the change of the join to `sink`, at most [`CHUNK_ROWS`] rows at a time:
-    /// `ΔL ⋈ R + (L + ΔL) ⋈ ΔR`, not consolidated. A joined row holds the left row, then the right one.
+    /// `ΔL ⋈ R + (L + ΔL) ⋈ ΔR`, not consolidated. No chunk holds rows of both terms.
     ///
     /// After an error the state is part way through the epoch and must be dropped, as a failed refresh does.
     ///
@@ -165,34 +175,37 @@ impl ThetaJoin {
     pub fn apply(
         &mut self,
         delta: &ThetaDelta,
-        mut sink: impl FnMut(&[JoinedRow]) -> Result<()>,
+        mut sink: impl FnMut(&[ThetaRow<'_>]) -> Result<()>,
     ) -> Result<()> {
+        // The rows of a chunk borrow the state a phase probes, so each phase has its own chunk.
         let mut chunk = Vec::new();
         for (_, rest, weight) in delta.left.rows() {
             let entry = split(rest)?;
             matches(&self.right, self.band, entry, |right, w| {
-                let rows = vec![entry.row.to_vec(), right.to_vec()];
-                push(
-                    &mut chunk,
-                    rows,
-                    product(&self.right, weight, w)?,
-                    &mut sink,
-                )
+                let row = ThetaRow {
+                    left: entry.row,
+                    right,
+                    weight: product(&self.right, weight, w)?,
+                };
+                push(&mut chunk, row, &mut sink)
             })?;
         }
+        flush(&chunk, &mut sink)?;
         self.left.set.integrate(&delta.left)?;
+        let mut chunk = Vec::new();
         for (_, rest, weight) in delta.right.rows() {
             let entry = split(rest)?;
             matches(&self.left, self.band.map(BandOp::flip), entry, |left, w| {
-                let rows = vec![left.to_vec(), entry.row.to_vec()];
-                push(&mut chunk, rows, product(&self.left, weight, w)?, &mut sink)
+                let row = ThetaRow {
+                    left,
+                    right: entry.row,
+                    weight: product(&self.left, weight, w)?,
+                };
+                push(&mut chunk, row, &mut sink)
             })?;
         }
-        self.right.set.integrate(&delta.right)?;
-        if !chunk.is_empty() {
-            sink(&chunk)?;
-        }
-        Ok(())
+        flush(&chunk, &mut sink)?;
+        self.right.set.integrate(&delta.right)
     }
 
     /// The number of rows stored on the left and on the right (distinct ones).
@@ -204,11 +217,11 @@ impl ThetaJoin {
 }
 
 /// Calls `each` with every row of `other`, and its weight, that `band` pairs with `entry`.
-fn matches(
-    other: &OrderedSet,
+fn matches<'a>(
+    other: &'a OrderedSet,
     band: Option<BandOp>,
     entry: Entry<'_>,
-    mut each: impl FnMut(&[u8], i64) -> Result<()>,
+    mut each: impl FnMut(&'a [u8], i64) -> Result<()>,
 ) -> Result<()> {
     let (from, to) = band.map_or((Vec::new(), None), |op| op.range(entry.code));
     for (key, weight) in other.set.range(&from, to.as_deref()) {
@@ -221,18 +234,27 @@ fn product(probed: &OrderedSet, a: i64, b: i64) -> Result<i64> {
     a.checked_mul(b).ok_or_else(|| probed.set.weight_overflow())
 }
 
-fn push(
-    chunk: &mut Vec<JoinedRow>,
-    rows: Vec<Vec<u8>>,
-    weight: i64,
-    sink: &mut impl FnMut(&[JoinedRow]) -> Result<()>,
+fn push<'a>(
+    chunk: &mut Vec<ThetaRow<'a>>,
+    row: ThetaRow<'a>,
+    sink: &mut impl FnMut(&[ThetaRow<'_>]) -> Result<()>,
 ) -> Result<()> {
-    chunk.push(JoinedRow { rows, weight });
+    chunk.push(row);
     if chunk.len() >= CHUNK_ROWS {
         sink(chunk)?;
         chunk.clear();
     }
     Ok(())
+}
+
+fn flush(
+    chunk: &[ThetaRow<'_>],
+    sink: &mut impl FnMut(&[ThetaRow<'_>]) -> Result<()>,
+) -> Result<()> {
+    if chunk.is_empty() {
+        return Ok(());
+    }
+    sink(chunk)
 }
 
 #[cfg(test)]

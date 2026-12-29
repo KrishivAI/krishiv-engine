@@ -252,8 +252,8 @@ fn chain(n: i64, bounds: LoopBounds) -> (Paths, LoopState, Result<LoopDelta>) {
     (term, state, out)
 }
 
-fn class(result: Result<LoopDelta>) -> ErrorClass {
-    let error = result.expect_err("an error");
+fn class<T>(result: Result<T>) -> ErrorClass {
+    let error = result.err().expect("an error");
     error.error_class()
 }
 
@@ -287,13 +287,20 @@ fn a_new_cycle_hits_the_level_limit() {
 fn the_limits_are_those_of_the_batch_loop() {
     // Levels 0 to 3 have rows, so round 4 starts and finds nothing: it needs a limit of 4.
     let level = |level| LoopBounds { level, ..WIDE };
-    assert!(chain(3, level(4)).2.is_ok());
+    let complete = |(_, state, out): (Paths, LoopState, Result<LoopDelta>)| {
+        let mut rows = rows_of(&out.expect("a refresh"));
+        rows.sort_unstable();
+        let expected: Vec<(Row, i64)> = (0..4).map(|i| ((0, Some(i)), 1)).collect();
+        assert_eq!(rows, expected);
+        assert_eq!(state.levels(), [1, 1, 1, 1]);
+    };
+    complete(chain(3, level(4)));
     assert_eq!(
         class(chain(3, level(3)).2),
         ErrorClass::RecursionLevelLimitExceeded
     );
     let rows = |rows| LoopBounds { rows, ..WIDE };
-    assert!(chain(3, rows(4)).2.is_ok());
+    complete(chain(3, rows(4)));
     assert_eq!(
         class(chain(3, rows(3)).2),
         ErrorClass::RecursionRowLimitExceeded
@@ -302,6 +309,28 @@ fn the_limits_are_those_of_the_batch_loop() {
     let (mut term, mut state, out) = chain(3, rows(4));
     out.expect("a refresh");
     let out = state.refresh(delta_of(&[((8, Some(9)), 1)]), &mut term, rows(4));
+    assert_eq!(class(out), ErrorClass::RecursionRowLimitExceeded);
+}
+
+#[test]
+fn more_rows_than_a_count_holds_hit_the_row_limit() {
+    let bounds = LoopBounds {
+        rows: u64::MAX,
+        ..WIDE
+    };
+    let many = |nodes: &[i64]| {
+        let rows: Vec<_> = nodes.iter().map(|&n| ((n, Some(n)), i64::MAX)).collect();
+        delta_of(&rows)
+    };
+    // One level past `u64::MAX`.
+    let (mut term, mut state) = (Paths::new(Shape::LoopThenBase), LoopState::new(1));
+    let out = state.refresh(many(&[1, 2, 3]), &mut term, bounds);
+    assert_eq!(class(out), ErrorClass::RecursionRowLimitExceeded);
+    // Two levels, each within it.
+    let (mut term, mut state) = (Paths::new(Shape::LoopThenBase), LoopState::new(1));
+    term.begin(&[((1, Some(2)), 1), ((2, Some(3)), 1)])
+        .expect("begin");
+    let out = state.refresh(many(&[1, 2]), &mut term, bounds);
     assert_eq!(class(out), ErrorClass::RecursionRowLimitExceeded);
 }
 
@@ -333,10 +362,16 @@ fn a_weight_past_i64_is_an_error() {
 
 #[test]
 fn a_join_checks_its_inputs() {
-    assert!(LoopJoin::new(2, &[], [LoopSide::Base; 2]).is_err());
+    assert_eq!(
+        class(LoopJoin::new(2, &[], [LoopSide::Base; 2])),
+        ErrorClass::InternalError
+    );
     let mut itself = Paths::new(Shape::Itself);
-    assert!(itself.begin(&[]).is_err());
+    assert_eq!(class(itself.begin(&[])), ErrorClass::InternalError);
     let mut term = Paths::new(Shape::LoopThenBase);
-    assert!(term.join.step(0, [None, None]).is_err());
+    assert_eq!(
+        class(term.join.step(0, [None, None])),
+        ErrorClass::InternalError
+    );
     assert_eq!(term.join.state_names(), ["loop_0.k1", "arr_1_0.k1"]);
 }

@@ -58,9 +58,9 @@ impl TemporalBound {
     /// The refresh time of a value, in microseconds since the epoch, saturated to `i64`.
     #[must_use]
     pub fn at(&self, value: i64) -> i64 {
-        value
-            .saturating_mul(self.unit.micros())
-            .saturating_add(self.offset_us)
+        // In `i128`, so only the result saturates: a product past `i64` may come back with the offset.
+        let at = i128::from(value) * i128::from(self.unit.micros()) + i128::from(self.offset_us);
+        i64::try_from(at).unwrap_or(if at < 0 { i64::MIN } else { i64::MAX })
     }
 }
 

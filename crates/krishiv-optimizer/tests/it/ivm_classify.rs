@@ -14,7 +14,7 @@ use krishiv_optimizer::{
     Options, Statistics, TableStats, optimize_with_udfs, optimize_with_udfs_options,
 };
 use krishiv_plan::ivm::IvmOp;
-use krishiv_plan::ivm::reason::Retention;
+use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason, Retention};
 use krishiv_plan::{
     AttrId, BoundColumn, Expr, Literal, LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfRef,
     ReadSource, Scan, TableArg,
@@ -808,16 +808,19 @@ fn a_deterministic_python_table_function_is_a_constant_relation() {
         ("LATERAL", call(true, None, Some(Arc::clone(&input)))),
     ] {
         let class = class_of(&plan, name);
-        assert!(
-            class.starts_with("full: ") && class.contains("python_udtf"),
-            "{name}: {class}"
+        assert_eq!(
+            class, "full: non_incremental_operator(python_udtf)",
+            "{name}"
         );
+        let rewrite = incrementalize(&plan, &IvmOptions::default()).expect("a rewrite");
         assert!(
             matches!(
-                incrementalize(&plan, &IvmOptions::default()),
-                Ok(Rewrite::Full(_))
+                &rewrite,
+                Rewrite::Full(RefreshReason::NonIncrementalOperator(
+                    NonIncrementalOp::PythonUdtf
+                ))
             ),
-            "{name}"
+            "{name}: {rewrite:?}"
         );
     }
 }

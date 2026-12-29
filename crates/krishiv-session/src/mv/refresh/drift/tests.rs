@@ -4,10 +4,13 @@
 use std::path::Path;
 
 use futures::executor::block_on;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError, KrishivSpillIoError};
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
 
-use crate::{AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Privilege, Securable};
+use crate::mv::store::{MemoryMvStore, MvEntry, MvStore, RefreshRecord, StoredMv};
+use crate::{
+    AccessDecision, AccessPolicy, BoxFuture, EngineRuntime, PolicyVersion, Privilege, Securable,
+};
 
 use super::*;
 use crate::mv::refresh::tests::{name, refresh_reasons, rows, sql, view_over_source};
@@ -94,8 +97,11 @@ fn a_check_waits_for_its_interval() {
     let (session, _) = checked_view(dir.path(), "a");
     let key = IVM_DRIFT_CHECK_INTERVAL.key;
     session.conf().set(key, "1h").unwrap();
-    assert_eq!(checks(&session).len(), 1);
-    assert_eq!(checks(&session).len(), 1);
+    let hour = 3_600_000_000;
+    for (now, count) in [(0, 1), (hour - 1, 1), (hour, 2), (2 * hour - 1, 2)] {
+        block_on(session.check_drift_when_due(&name(&session), now)).unwrap();
+        assert_eq!(recorded(&session).len(), count, "at {now}");
+    }
 }
 
 #[test]
@@ -157,7 +163,7 @@ fn a_check_whose_source_version_is_gone_is_recorded_as_failed() {
         *version = format!("{id}@99");
     }
     store.replace(stored.entry, stored.revision).unwrap();
-    block_on(session.check_drift_when_due(&name(&session))).unwrap();
+    block_on(session.check_drift_when_due(&name(&session), 0)).unwrap();
     let found = recorded(&session);
     assert!(
         matches!(found[0].outcome, CheckOutcome::Failed { .. }),
@@ -165,6 +171,115 @@ fn a_check_whose_source_version_is_gone_is_recorded_as_failed() {
         found[0].outcome
     );
     assert_eq!(rows(&session, &dir.path().join("mv")), 1);
+}
+
+#[test]
+fn a_recorded_error_has_no_storage_details() {
+    let e = KrishivError::from(KrishivSpillIoError {
+        operation: "write".into(),
+        path: "/var/spill/tenant-7/x".into(),
+        reason: "disk full on host-12".into(),
+    });
+    let (class, message) = recorded_error(&vec!["v".to_owned()], "drift check", &e);
+    assert_eq!(class, e.error_class().name());
+    for detail in ["/var/spill", "tenant-7", "host-12", "disk full"] {
+        assert!(!message.contains(detail), "{message}");
+    }
+}
+
+/// A check reads the source at the version of the last refresh; a cache queued before it holds the
+/// current rows.
+#[test]
+fn a_check_does_not_fill_a_cache_with_the_rows_of_an_old_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, source) = checked_view(dir.path(), "a");
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    let query = format!("SELECT a FROM {source}");
+    let cached = block_on(session.sql(&query)).unwrap().cache();
+    let store = &session.runtime().mvs.store;
+    let stored = store.get(&name(&session)).unwrap().unwrap();
+    let (rows, outcome) = block_on(session.check_drift(stored)).unwrap();
+    assert_eq!((rows, outcome), (1, CheckOutcome::Clean));
+    for _ in 0..2 {
+        let batches = block_on(cached.collect()).unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 2);
+    }
+}
+
+/// A store that keeps views and refreshes but fails every call about drift checks.
+#[derive(Default)]
+struct NoChecks(MemoryMvStore);
+
+fn unavailable() -> KrishivError {
+    InternalError {
+        message: "the check store is unavailable".to_owned(),
+    }
+    .into()
+}
+
+impl MvStore for NoChecks {
+    fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> {
+        self.0.get(name)
+    }
+
+    fn list(&self) -> Result<Vec<StoredMv>, KrishivError> {
+        self.0.list()
+    }
+
+    fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError> {
+        self.0.create(entry)
+    }
+
+    fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
+        self.0.replace(entry, revision)
+    }
+
+    fn remove(&self, name: &[String]) -> Result<bool, KrishivError> {
+        self.0.remove(name)
+    }
+
+    fn record(
+        &self,
+        name: &[String],
+        id: &str,
+        record: RefreshRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        self.0.record(name, id, record, keep)
+    }
+
+    fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> {
+        self.0.history(name)
+    }
+
+    fn record_check(
+        &self,
+        _: &[String],
+        _: &str,
+        _: CheckRecord,
+        _: usize,
+    ) -> Result<(), KrishivError> {
+        Err(unavailable())
+    }
+
+    fn checks(&self, _: &[String]) -> Result<Vec<CheckRecord>, KrishivError> {
+        Err(unavailable())
+    }
+}
+
+#[test]
+fn a_store_that_fails_the_check_does_not_fail_the_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = EngineRuntime::builder()
+        .mv_store(Arc::new(NoChecks::default()))
+        .build()
+        .unwrap();
+    let session = Session::builder().runtime(runtime).build().unwrap();
+    view_over_source(dir.path(), &session, "a");
+    let key = IVM_DRIFT_CHECK_INTERVAL.key;
+    session.conf().set(key, "1us").unwrap();
+    assert!(block_on(session.check_drift_when_due(&name(&session), 0)).is_err());
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
 /// Allows everything but `MONITOR` on a `system` securable.
