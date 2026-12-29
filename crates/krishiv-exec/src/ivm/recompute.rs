@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG non-decimal; VAR/STDDEV"
-//! and "first/last/any_value/collect_*", R10 one rule per node, §3 states `groups` and `out`; engine commit 7a,
+//! The state of `RecomputeGroupsOp` (0.4 M1 design §2 rows "SUM over float/double; AVG non-decimal; VAR/STDDEV",
+//! "MIN/MAX" (ADR 0017 update 2026-12-23) and "first/last/any_value/collect_*", R10 one rule per node, §3 states `groups` and `out`; engine commit 7a,
 //! pure: no state backend, no epochs).
 //!
 //! An aggregate node with a call that has no invertible state (`recompute_touched_groups(float_aggregate |
-//! order_dependent_aggregate)`) keeps each group's whole input multiset and re-evaluates the aggregates of every
+//! order_dependent_aggregate | non_linear_aggregate)`) keeps each group's whole input multiset and re-evaluates the aggregates of every
 //! group a Δ touches:
 //!
 //! - `groups` (`WeightedSet` (`super::weighted`)): `norm(g) ‖ RowValue(g, args)` → weight. The group-key part of

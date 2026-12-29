@@ -1793,6 +1793,7 @@ Krishiv raises.
 | [`KRISHIV_ADMIN_UNAVAILABLE`](krishiv.md#krishiv_admin_unavailable) | `08004` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
+| [`KRISHIV_BAD_RECORDS_LIMIT`](krishiv.md#krishiv_bad_records_limit) | `54000` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |
 | [`KRISHIV_CATALOG_FAILURE`](krishiv.md#krishiv_catalog_failure) | `58030` |
 | [`KRISHIV_CATALOG_LIMIT_EXCEEDED`](krishiv.md#krishiv_catalog_limit_exceeded) | `54000` |
@@ -1875,6 +1876,7 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
@@ -1947,6 +1949,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
+| [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
@@ -1966,6 +1969,7 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_CONFIG`](krishiv.md#krishiv_unknown_config) | `42K0I` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WRITE_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_write_commit_state_unknown) | `40003` |
 | [`KRISHIV_XPATH_FAILED`](krishiv.md#krishiv_xpath_failed) | `22018` |
 
 ## Legacy classes

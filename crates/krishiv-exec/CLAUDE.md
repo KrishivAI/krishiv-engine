@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `cohort.rs` `reserve_in_cohort`: a request the pool refuses waits while another member of a query cohort holds memory it frees on its own
 - `loom_model.rs`
 - `operators/` stateless operators: `scan.rs` MemoryScan + `ScanPushdown`
+- `bad_rows.rs` `BadRows`, the rows skipped under `onBadRecord=skip` or `dead_letter`; `physical/instantiate/bad_records.rs` which operators skip
 - `filter.rs`
 - `project.rs`
 - `limit.rs`
@@ -80,6 +81,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/distinct.rs` `DistinctOp`'s state: `distinct` = `norm(key) ‖ RowValue(key, every float normalized)` → weight
+- `src/ivm/serve_index.rs` `ServeIndexOp`'s state: `norm(pk)` → the full output row
 - `src/rows/norm_key.rs` `norm v1`: the IVM state key's lookup prefix in Krishiv's own prefix-free
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
