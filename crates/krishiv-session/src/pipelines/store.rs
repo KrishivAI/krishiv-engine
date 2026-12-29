@@ -169,6 +169,15 @@ impl PipelineCatalog {
         self.rows.iter().map(|(id, row)| (id.as_str(), row))
     }
 
+    /// The retained version that the deploy `deploy_id` made.
+    pub(crate) fn version_of_deploy(&self, pipeline_id: &str, deploy_id: &str) -> Option<u64> {
+        let versions = self.deployments.get(pipeline_id)?;
+        versions
+            .values()
+            .find(|d| d.deploy_id.as_deref() == Some(deploy_id))
+            .map(|d| d.version)
+    }
+
     /// The recorded runs of a pipeline, oldest first.
     pub(crate) fn runs_of(&self, pipeline_id: &str) -> &[RunRecord] {
         self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)

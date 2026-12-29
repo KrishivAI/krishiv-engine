@@ -38,6 +38,7 @@ mod record;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+pub(crate) use storage::managed_root;
 pub(crate) mod store;
 
 /// The parts of a dataset's name, catalog first.
@@ -417,6 +418,10 @@ pub struct MemberPlan {
 }
 
 /// What a deploy did, or would do.
+///
+/// A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+/// the answer names that version and has no members. An id is forgotten when retention removes
+/// its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeployPlan {

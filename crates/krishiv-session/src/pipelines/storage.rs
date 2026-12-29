@@ -7,7 +7,36 @@
 
 use std::fmt::Write as _;
 
+use krishiv_common::config::{Config, ConfigValue, PIPELINE_MANAGED_STORAGE_ROOT};
 use krishiv_common::error::{KrishivError, KrishivPipelineStorageInvalid};
+
+/// The canonical form of `krishiv.pipeline.managedStorageRoot`, `None` when it is not set.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for a value that is no storage location. The error never repeats it.
+pub(crate) fn managed_root(config: &Config) -> Result<Option<String>, KrishivError> {
+    let entry = &PIPELINE_MANAGED_STORAGE_ROOT;
+    let Some(root) = config.get(entry).and_then(ConfigValue::as_str) else {
+        return Ok(None);
+    };
+    canonical_storage(root).map(Some).map_err(|_| {
+        crate::egress::invalid(
+            entry.key,
+            "(redacted)",
+            "it must be a storage URI, such as s3://bucket/pipelines",
+        )
+    })
+}
+
+/// Whether `storage`, in its canonical form, is a direct child folder of the managed storage root.
+pub(super) fn is_managed(config: &Config, storage: &str) -> bool {
+    managed_root(config).ok().flatten().is_some_and(|root| {
+        storage
+            .strip_prefix(&root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|child| !child.is_empty() && !child.contains('/'))
+    })
+}
 
 /// The canonical form of a storage URI.
 ///

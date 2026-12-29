@@ -716,6 +716,12 @@
     ],
     "sqlState" : "42K0F"
   },
+  "KRISHIV_PIPELINE_STALE_PARENT" : {
+    "message" : [
+      "The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version>. Nothing was changed. Read the live version and deploy again."
+    ],
+    "sqlState" : "40001"
+  },
   "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED" : {
     "message" : [
       "The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed."

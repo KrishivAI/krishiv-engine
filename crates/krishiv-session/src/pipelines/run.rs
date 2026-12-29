@@ -36,7 +36,7 @@ use super::analysis::{self, Graph, folded};
 use super::diff::{OnChange, quoted};
 use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKind, StoredSurface};
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
-use super::storage::located;
+use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
@@ -613,9 +613,10 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
     };
+    let managed = is_managed(&owner.query_env().config, uri);
     let uri = &*located(uri);
     let path = Securable::Path(OptionValue::from_user("path", uri));
-    if !deploy::holds(owner, &path, Privilege::Modify).await {
+    if !managed && !deploy::holds(owner, &path, Privilege::Modify).await {
         return Err(KrishivPipelineStorageAccessDenied {}.into());
     }
     let env = owner.query_env();

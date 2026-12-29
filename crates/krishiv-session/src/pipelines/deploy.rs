@@ -11,8 +11,9 @@ use krishiv_common::config::{
 use krishiv_common::error::{
     KrishivError, KrishivPipelineConcurrentDeploy, KrishivPipelineDatasetOwned,
     KrishivPipelineDefinitionChanged, KrishivPipelineIdentityConflict,
-    KrishivPipelineSessionScopedReference, KrishivPipelineStorageAccessDenied,
-    KrishivPipelineStorageNotEmpty, KrishivPipelineStorageRequired, KrishivPipelineTargetExists,
+    KrishivPipelineSessionScopedReference, KrishivPipelineStaleParent,
+    KrishivPipelineStorageAccessDenied, KrishivPipelineStorageNotEmpty,
+    KrishivPipelineStorageRequired, KrishivPipelineTargetExists,
     KrishivPipelineUserCodeRequiresOwner,
 };
 use krishiv_common::principal::{Principal, PrincipalKind};
@@ -34,7 +35,7 @@ use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
-use super::storage::{canonical_storage, located};
+use super::storage::{canonical_storage, is_managed, located};
 use super::store::{DeployRefused, DeployWrite, PipelineRow, Retention, StorageClaim};
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
@@ -69,6 +70,11 @@ pub(super) async fn deploy(
         .await
 }
 
+/// The graph's `sql_conf` keys that name this deploy and the version it was made from. They are
+/// taken out of the configuration: they are no setting of a flow and are not part of the graph.
+const DEPLOY_ID: &str = "krishiv.pipelines.deployId";
+const EXPECTED_PARENT: &str = "krishiv.pipelines.expectedParentVersion";
+
 /// A request that passed the checks that need no catalog.
 struct Prepared {
     request: DeployRequest,
@@ -77,6 +83,55 @@ struct Prepared {
     caller: OwnerIdentity,
     case_sensitive: bool,
     formats: Vec<Option<StoredFormat>>,
+    deploy_id: Option<String>,
+    /// The version the client's graph was made from, 0 for none.
+    expected_parent: Option<u64>,
+}
+
+/// Takes [`DEPLOY_ID`] and [`EXPECTED_PARENT`] out of the graph's configuration and out of every
+/// member's and flow's, which inherit it.
+fn take_deploy_keys(
+    request: &mut DeployRequest,
+) -> Result<(Option<String>, Option<u64>), KrishivError> {
+    let deploy_id = request.analysis.conf.remove(DEPLOY_ID);
+    let expected = request.analysis.conf.remove(EXPECTED_PARENT);
+    for member in &mut request.graph.members {
+        let flows = member.flows.iter_mut().filter_map(|f| f.analysis.as_mut());
+        for inputs in member.analysis.iter_mut().chain(flows) {
+            inputs.conf.remove(DEPLOY_ID);
+            inputs.conf.remove(EXPECTED_PARENT);
+        }
+    }
+    if deploy_id.as_ref().is_some_and(|id| id.trim().is_empty()) {
+        return Err(graph_invalid(format!("{DEPLOY_ID} is empty")));
+    }
+    let expected = expected
+        .map(|value| {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| graph_invalid(format!("{EXPECTED_PARENT} is not a version number")))
+        })
+        .transpose()?;
+    Ok((deploy_id, expected))
+}
+
+fn stale_parent(request: &DeployRequest, expected: u64, version: Option<u64>) -> KrishivError {
+    KrishivPipelineStaleParent {
+        pipeline: key_text(request),
+        expected: expected.to_string(),
+        version: version.unwrap_or(0).to_string(),
+    }
+    .into()
+}
+
+/// The plan of a deploy that was made before: nothing is changed by sending it again.
+fn repeated(pipeline_id: String, version: u64) -> DeployPlan {
+    DeployPlan {
+        pipeline_id: Some(pipeline_id),
+        version: Some(version),
+        members: Vec::new(),
+    }
 }
 
 impl Prepared {
@@ -126,6 +181,7 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         request.analysis.default_database = Some(session.catalog().current_database());
     }
     let profile = session.state.profile;
+    let (deploy_id, expected_parent) = take_deploy_keys(&mut request)?;
     check_conf(&request.analysis.conf, profile)?;
     let case_sensitive = match case_sensitivity(&request.analysis.conf) {
         Some(value) => value,
@@ -175,6 +231,8 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         caller,
         case_sensitive,
         formats,
+        deploy_id,
+        expected_parent,
     };
     if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
         return Err(KrishivPipelineStorageRequired {}.into());
@@ -289,6 +347,18 @@ async fn attempt(
         (existing, conflict, catalog.storage_version())
     });
     authorize_pipeline(session, prepared, existing.as_ref()).await?;
+    if let (Some(deploy_id), Some(found)) = (&prepared.deploy_id, &existing)
+        && let Some(version) =
+            store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
+    {
+        return Ok(Some(repeated(found.id.clone(), version)));
+    }
+    if let Some(expected) = prepared.expected_parent {
+        let current = existing.as_ref().map(|e| e.row.current_version);
+        if expected != current.unwrap_or(0) {
+            return Err(stale_parent(request, expected, current));
+        }
+    }
     if conflict {
         return Err(identity_conflict());
     }
@@ -324,6 +394,8 @@ async fn attempt(
             deployed_by: prepared.caller.clone(),
             deployed_at: crate::table_commands::now_ms().saturating_mul(1000),
             graph_fingerprint: graph_fingerprint(&request, &graph, &analysed),
+            deploy_id: prepared.deploy_id.clone(),
+            expected_parent_version: prepared.expected_parent,
         },
     );
     let (refreshed, progress) = store.pipelines(|catalog| {
@@ -412,7 +484,19 @@ async fn attempt(
             Some(version),
         ))),
         Err(DeployRefused::StorageVersionMoved) => Ok(None),
-        Err(DeployRefused::Moved { version }) => Err(concurrent(&request, version)),
+        // Another deploy was recorded first; it may be this one, sent twice.
+        Err(DeployRefused::Moved { version }) => {
+            let sent_twice = prepared.deploy_id.as_ref().and_then(|deploy_id| {
+                store.pipelines(|catalog| {
+                    Some((id.clone(), catalog.version_of_deploy(&id, deploy_id)?))
+                })
+            });
+            match (sent_twice, prepared.expected_parent) {
+                (Some((id, made)), _) => Ok(Some(repeated(id, made))),
+                (None, Some(expected)) => Err(stale_parent(&request, expected, version)),
+                (None, None) => Err(concurrent(&request, version)),
+            }
+        }
         Err(DeployRefused::StorageConflict { .. }) => Err(identity_conflict()),
         Err(DeployRefused::DatasetOwned { member, .. }) => Err(dataset_owned(&member)),
     }
@@ -490,7 +574,10 @@ async fn authorize_pipeline(
     existing: Option<&Existing>,
 ) -> Result<(), KrishivError> {
     let denied = || KrishivError::from(KrishivPipelineStorageAccessDenied {});
-    if let Some(uri) = &prepared.storage {
+    // A direct child of the server's managed storage root needs no `WRITE FILES` (design M4 §6).
+    if let Some(uri) = &prepared.storage
+        && !is_managed(&session.query_env().config, uri)
+    {
         let path = Securable::Path(OptionValue::from_user("path", &*located(uri)));
         if !holds(session, &path, Privilege::Modify).await {
             return Err(denied());

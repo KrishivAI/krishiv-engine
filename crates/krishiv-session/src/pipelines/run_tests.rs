@@ -990,3 +990,17 @@ async fn an_open_run_records_nothing_of_a_removed_member() {
         .unwrap();
     assert!(recorder.take().contains(&first("base")));
 }
+
+#[tokio::test]
+async fn an_owner_without_write_files_runs_a_pipeline_in_the_managed_root() {
+    let f = Fixture::managed("root").await;
+    let ann = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    let request = f.request("root/p", vec![mv("base", "SELECT k, v FROM src")]);
+    deploy(&ann, request.clone()).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&ann, everything(&request.key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    assert_eq!(markers(&f).len(), 1);
+}

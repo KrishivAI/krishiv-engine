@@ -27,11 +27,27 @@ pub(in crate::pipelines) struct Fixture {
 
 impl Fixture {
     pub(in crate::pipelines) async fn new() -> Self {
+        Self::with_root(None).await
+    }
+
+    /// A fixture whose server has the managed storage root `<dir>/<name>`.
+    pub(in crate::pipelines) async fn managed(name: &str) -> Self {
+        Self::with_root(Some(name)).await
+    }
+
+    async fn with_root(root: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let warehouse = dir.path().join("warehouse");
         std::fs::create_dir_all(&warehouse).unwrap();
-        let session = Session::builder()
-            .config("spark.sql.warehouse.dir", warehouse.to_str().unwrap())
+        let mut builder =
+            Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap());
+        if let Some(name) = root {
+            builder = builder.config(
+                "krishiv.pipeline.managedStorageRoot",
+                format!("file://{}", dir.path().join(name).display()),
+            );
+        }
+        let session = builder
             .principal(Principal::new("owner", PrincipalKind::User))
             .build()
             .unwrap();
@@ -937,4 +953,132 @@ async fn an_admin_who_is_not_the_owner_is_refused_where_the_owner_has_no_grant()
         error.contains("the owner of the pipeline cannot read"),
         "{error}"
     );
+}
+
+/// A deploy of one member into `<test folder>/<storage>`.
+fn into(f: &Fixture, storage: &str) -> DeployRequest {
+    f.request(storage, vec![mv("m", "SELECT k FROM src")])
+}
+
+#[tokio::test]
+async fn a_child_of_the_managed_root_needs_no_write_files() {
+    let f = Fixture::managed("root").await;
+    let ann = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    deploy(&ann, into(&f, "root/p")).await;
+}
+
+#[tokio::test]
+async fn storage_that_is_no_direct_child_of_the_managed_root_keeps_the_check() {
+    let f = Fixture::managed("root").await;
+    let ann = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    for storage in ["root", "root/a/b", "rootother", "outside"] {
+        let class = "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED";
+        refused(&ann, into(&f, storage), class).await;
+    }
+    refused(
+        &ann,
+        into(&f, "root/x/../../outside"),
+        "KRISHIV_PIPELINE_STORAGE_INVALID",
+    )
+    .await;
+    // Without the setting no folder is managed.
+    let plain = Fixture::new().await;
+    let ann = plain.as_user("ann", &[("Path", Privilege::Modify)]);
+    refused(
+        &ann,
+        into(&plain, "root/p"),
+        "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn another_pipelines_managed_folder_still_needs_manage() {
+    let f = Fixture::managed("root").await;
+    deploy(&f.session, into(&f, "root/p")).await;
+    let ann = f.as_user(
+        "ann",
+        &[("Path", Privilege::Modify), ("System", Privilege::Manage)],
+    );
+    let class = "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED";
+    refused(&ann, into(&f, "root/p"), class).await;
+}
+
+#[test]
+fn a_managed_root_that_is_no_location_stops_the_start() {
+    let error = Session::builder()
+        .config("krishiv.pipeline.managedStorageRoot", "not a location")
+        .build()
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INVALID_CONFIG_VALUE",
+        "{error}"
+    );
+}
+
+/// A request for one materialized view filtered by `filter`, with the deploy keys of the graph.
+fn keyed(f: &Fixture, filter: u32, id: Option<&str>, parent: Option<&str>) -> DeployRequest {
+    let sql = format!("SELECT k FROM src WHERE k > {filter}");
+    let mut request = f.request("p", vec![mv("m", &sql)]);
+    for (key, value) in [
+        ("krishiv.pipelines.deployId", id),
+        ("krishiv.pipelines.expectedParentVersion", parent),
+    ] {
+        if let Some(value) = value {
+            let conf = &mut request.analysis.conf;
+            conf.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    request
+}
+
+#[tokio::test]
+async fn the_same_deploy_id_returns_the_version_it_made() {
+    let f = Fixture::new().await;
+    let first = deploy(&f.session, keyed(&f, 0, Some("a"), Some("0"))).await;
+    assert_eq!(first.version, Some(1));
+    // Sent again, the expected parent is stale by now and the answer is still version 1.
+    let again = deploy(&f.session, keyed(&f, 0, Some("a"), Some("0"))).await;
+    assert_eq!(again.version, Some(1));
+    assert_eq!(again.pipeline_id, first.pipeline_id);
+    assert!(again.members.is_empty());
+    // Also after a later version replaced it.
+    let second = deploy(&f.session, keyed(&f, 1, Some("b"), Some("1"))).await;
+    assert_eq!(second.version, Some(2));
+    let again = deploy(&f.session, keyed(&f, 0, Some("a"), None)).await;
+    assert_eq!(again.version, Some(1));
+    // Neither key stays in the recorded configuration.
+    let store = &f.session.state.runtime.catalog_store;
+    let id = first.pipeline_id.unwrap();
+    store.pipelines(|catalog| {
+        let record = catalog.deployment(&id, 2).unwrap();
+        assert_eq!(record.deploy_id.as_deref(), Some("b"));
+        assert_eq!(record.expected_parent_version, Some(1));
+        let text = format!("{}", serde_json::to_value(&**record).unwrap());
+        assert!(!text.contains("krishiv.pipelines."), "{text}");
+    });
+}
+
+#[tokio::test]
+async fn a_stale_expected_parent_version_is_refused() {
+    let f = Fixture::new().await;
+    let class = "KRISHIV_PIPELINE_STALE_PARENT";
+    refused(&f.session, keyed(&f, 0, None, Some("1")), class).await;
+    deploy(&f.session, keyed(&f, 0, None, Some("0"))).await;
+    refused(&f.session, keyed(&f, 1, None, Some("0")), class).await;
+    // An unchanged graph is checked too.
+    refused(&f.session, keyed(&f, 0, None, Some("2")), class).await;
+    let plan = deploy(&f.session, keyed(&f, 1, None, Some("1"))).await;
+    assert_eq!(plan.version, Some(2));
+}
+
+#[tokio::test]
+async fn a_malformed_deploy_key_is_refused() {
+    let f = Fixture::new().await;
+    let class = "KRISHIV_PIPELINE_GRAPH_INVALID";
+    refused(&f.session, keyed(&f, 0, Some(""), None), class).await;
+    refused(&f.session, keyed(&f, 0, None, Some("-1")), class).await;
+    refused(&f.session, keyed(&f, 0, None, Some("one")), class).await;
 }
