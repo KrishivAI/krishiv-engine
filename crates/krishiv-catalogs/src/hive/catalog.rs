@@ -26,7 +26,7 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
-use krishiv_types::{DataType, parse_data_type};
+use krishiv_types::{DataType, equals_ignore_case, parse_data_type};
 
 use super::client::{HmsClient, HmsConfig, HmsError};
 use super::limits::Limit;
@@ -672,6 +672,32 @@ fn hive_schema(
     })
 }
 
+/// A Hive SerDe table's schema, as Spark's `restoreHiveSerdeTable`: the schema property (partition columns
+/// last) when it differs from the metastore's only in letter case and nullability, so its names keep their
+/// case; else the metastore's.
+fn restore_serde_schema(spark: Option<SparkSchema>, hive: SparkSchema) -> SparkSchema {
+    let Some(mut spark) = spark else {
+        return hive;
+    };
+    let SparkSchema {
+        columns,
+        partitions,
+        ..
+    } = &mut spark;
+    columns.sort_by_key(|c| {
+        partitions
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(&c.name))
+            .map_or(0, |i| i + 1)
+    });
+    let same = spark.columns.len() == hive.columns.len()
+        && spark.columns.iter().zip(&hive.columns).all(|(s, h)| {
+            equals_ignore_case(&s.name, &h.name)
+                && s.data_type.equals_ignore_case_and_nullability(&h.data_type)
+        });
+    if same { spark } else { hive }
+}
+
 fn check_width(columns: &[TableColumn], max_columns: usize) -> Result<(), Converted> {
     let width: usize = columns
         .iter()
@@ -752,18 +778,16 @@ fn convert(
     }
 
     let provider = table.parameters.get("spark.sql.sources.provider").cloned();
-    let from_spark = if provider.is_some() {
-        spark_table(catalog, relation, &table.parameters)?
-    } else {
-        None
-    };
     let SparkSchema {
         columns,
         comments,
         partitions: partition_columns,
-    } = match from_spark {
-        Some(spark) => spark,
-        None => hive_schema(catalog, relation, &sd.cols, &table.partition_keys)?,
+    } = match spark_table(catalog, relation, &table.parameters)? {
+        Some(spark) if provider.is_some() => spark,
+        spark => {
+            let hive = hive_schema(catalog, relation, &sd.cols, &table.partition_keys)?;
+            restore_serde_schema(spark, hive)
+        }
     };
     check_width(&columns, max_columns)?;
     let meta = TableMeta {

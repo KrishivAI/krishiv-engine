@@ -410,7 +410,8 @@ impl ScanStream {
         if o.unknown_fields_error() && format.capabilities(o).self_describing {
             crate::unknown_columns::check(req, &file_schema)?;
         }
-        let mapper = SchemaMapper::new(req, file_schema, &path)?;
+        let long_as_int = format.name() == "orc";
+        let mapper = SchemaMapper::with_long_as_int(req, file_schema, &path, long_as_int)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;

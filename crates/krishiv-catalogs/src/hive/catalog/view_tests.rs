@@ -95,7 +95,9 @@ fn every_view_spark_reads_has_sparks_schema() {
             );
             read += 1;
         }
-        assert!(read > 30, "{version}: {read} views");
+        // Every case of the fixture that has an answer with a schema.
+        let answered = if version.starts_with("3.5") { 30 } else { 36 };
+        assert_eq!(read, answered, "{version}");
     }
 }
 

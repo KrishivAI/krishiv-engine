@@ -325,3 +325,10 @@ fn nested_values_are_rebuilt_with_the_tables_field_types() {
         assert!(convert(&plain, &conv, &to).is_err(), "{conv:?} to {to}");
     }
 }
+
+#[test]
+fn a_long_read_as_int_is_null_out_of_range() {
+    let longs: ArrayRef = Arc::new(Int64Array::from(vec![Some(5), Some(1 << 32 | 1), None]));
+    let out = convert(&longs, &Conv::LongAsInt, &DataType::Int32).expect("converts");
+    assert_eq!(&out, &ints(&[Some(5), None, None]));
+}

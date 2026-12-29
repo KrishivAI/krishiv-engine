@@ -55,7 +55,7 @@ VIEWS = {
     "from t",
     "window_sum_decimal": "select g, sum(d) over (partition by g) r from t",
     "window_avg_decimal": "select g, avg(d) over (partition by g) r from t",
-    "regr_avgx": "select regr_avgx(d, d) r from t where g = 1",
+    "regr_avgx": "select regr_avgx(d, d) r from t where g = 1 and l = 1",
     "corr_no_variance": "select corr(x, y) r from c where g = 1",
     "corr_one_row": "select corr(x, y) r from c where g = 2",
     "corr": "select corr(x, y) r from c where g = 3",

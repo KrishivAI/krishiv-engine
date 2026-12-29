@@ -219,8 +219,7 @@ fn a_view_made_under_another_setting_reads_once_the_setting_is_the_same() {
 }
 
 /// The text of a view runs in the ANSI mode stored with it, else by the version that made it, whatever the reader's is; the
-/// reader's own expressions over the view keep the reader's. A view of the other mode is refused when it holds an
-/// aggregate that has no mode of its own.
+/// reader's own expressions over the view keep the reader's, its aggregates included.
 #[test]
 fn a_text_runs_in_the_ansi_mode_of_its_view() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -237,14 +236,12 @@ fn a_text_runs_in_the_ansi_mode_of_its_view() {
         );
     }
     let server = FakeMetastore::start(state);
-    let (mut wrong, mut refused) = (Vec::new(), 0);
+    let mut wrong = Vec::new();
     for ansi in ["true", "false"] {
         let s = session(&server.address, &[]);
         s.conf().set("spark.sql.ansi.enabled", ansi).unwrap();
         for case in reads {
             let name = case["name"].as_str().unwrap();
-            let on = matches!(case["stored"].as_str().unwrap(), "on" | "none_v4");
-            let sums = ["sum_", "window_sum"].iter().any(|n| name.contains(n));
             let own = format!("SELECT * FROM hms.d1.{name}");
             let over = format!(
                 "SELECT CAST(concat('q', CAST(x AS STRING)) AS INT) AS y FROM hms.d1.{name}"
@@ -253,10 +250,6 @@ fn a_text_runs_in_the_ansi_mode_of_its_view() {
                 let want = &case["reads"][&key];
                 let got = read(&s, &sql);
                 let right = match (&got, want["error"].as_str()) {
-                    (Err(e), _) if sums && on != (ansi == "true") => {
-                        refused += 1;
-                        e.error_class() == ErrorClass::KrishivUnsupportedFeature
-                    }
                     // Spark's error of a subquery reaches Python without its class.
                     (Err(e), Some("Py4JJavaError")) => {
                         e.error_class() == ErrorClass::CastInvalidInput
@@ -272,7 +265,6 @@ fn a_text_runs_in_the_ansi_mode_of_its_view() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(refused > 0, "no view with a sum was refused");
 }
 
 /// A text is parsed and its `WITH`s resolve under the settings stored with the view, Spark's defaults for those it does

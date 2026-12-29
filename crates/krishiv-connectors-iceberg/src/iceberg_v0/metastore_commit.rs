@@ -313,6 +313,10 @@ impl CommitTable for MetastoreCommit {
         self.store.name()
     }
 
+    async fn prepare(&self) -> Result<(), KrishivError> {
+        self.store.prepare().await
+    }
+
     async fn commit(
         &self,
         requirements: Vec<TableRequirement>,

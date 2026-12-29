@@ -83,6 +83,8 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A `bigint` read as `int`, NULL out of range ([`Resolver::long_as_int`]).
+    LongAsInt,
     /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
@@ -118,6 +120,9 @@ struct Resolver {
     /// The file's top-level columns are nameless: the k-th is the table's
     /// k-th ([`BY_POSITION_KEY`]).
     nameless: bool,
+    /// A `bigint` of the file reads into an `int` column, NULL where the value
+    /// does not fit, as Spark's ORC reader does (its Parquet reader refuses).
+    long_as_int: bool,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -145,6 +150,17 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
+        Self::with_long_as_int(req, file_schema, path, false)
+    }
+
+    /// [`Self::new`]; with `long_as_int`, a `bigint` of the file reads into an
+    /// `int` column as NULL where it does not fit, as Spark's ORC reader does.
+    pub(crate) fn with_long_as_int(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        long_as_int: bool,
+    ) -> Result<Self> {
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
             _ => None,
@@ -172,6 +188,7 @@ impl SchemaMapper {
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
             nameless,
+            long_as_int,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
         let mut file_projection = Vec::new();
@@ -747,6 +764,9 @@ impl Resolver {
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
             }
+            (DataType::Int32, DataType::Int64) if self.long_as_int => {
+                Ok(Some((Conv::LongAsInt, whole)))
+            }
             _ if leaf_castable(f, t) => Ok(Some((Conv::Cast, whole))),
             _ => Err(self.mismatch(at, t, f)),
         }
@@ -1171,6 +1191,11 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
+        Conv::LongAsInt => Ok(Arc::new(
+            array
+                .as_primitive::<Int64Type>()
+                .unary_opt::<_, Int32Type>(|v| i32::try_from(v).ok()),
+        )),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
         Conv::Struct(children) => {

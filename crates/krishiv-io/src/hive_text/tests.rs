@@ -396,7 +396,7 @@ fn table(columns: &[(&str, &str)]) -> SchemaRef {
 }
 
 #[test]
-fn only_the_tables_last_column_takes_the_rest_of_the_line() {
+fn the_last_field_of_a_struct_takes_the_rest_of_its_text() {
     let o = options(&[
         ("field.delim", ","),
         ("serialization.last.column.takes.rest", "true"),
@@ -405,7 +405,10 @@ fn only_the_tables_last_column_takes_the_rest_of_the_line() {
     let out = read("f", b"1\x02p\x02extra,c,d\n", &o, &req, 100).unwrap();
     assert_eq!(
         rows(&out),
-        [[Some(r#"{"v":{"x":1,"y":"p"}}"#.into()), Some("c,d".into())]]
+        [[
+            Some(r#"{"v":{"x":1,"y":"p\u0002extra"}}"#.into()),
+            Some("c,d".into())
+        ]]
     );
 }
 

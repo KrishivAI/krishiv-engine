@@ -77,7 +77,7 @@ pub(super) struct Group {
     parts: Vec<Option<(usize, Node)>>,
     /// The fields read.
     fields: Fields,
-    /// The last field takes the rest of the text: only the table's own columns, never a nested struct.
+    /// The last field takes the rest of its text, at every level of nesting, as Spark reads it.
     last_takes_rest: bool,
 }
 
@@ -354,7 +354,7 @@ impl Group {
             separator: separator(lazy, level)?,
             parts,
             fields: read.clone(),
-            last_takes_rest: level == 0 && lazy.last_takes_rest,
+            last_takes_rest: lazy.last_takes_rest,
         })
     }
 

@@ -712,7 +712,7 @@
   {
    "case": "regr_avgx",
    "ansi": true,
-   "sql": "create view v_regr_avgx_ansi as select regr_avgx(d, d) r from t where g = 1"
+   "sql": "create view v_regr_avgx_ansi as select regr_avgx(d, d) r from t where g = 1 and l = 1"
   },
   {
    "case": "regr_avgx",
@@ -729,7 +729,7 @@
   {
    "case": "regr_avgx",
    "ansi": false,
-   "sql": "create view v_regr_avgx_legacy as select regr_avgx(d, d) r from t where g = 1"
+   "sql": "create view v_regr_avgx_legacy as select regr_avgx(d, d) r from t where g = 1 and l = 1"
   },
   {
    "case": "regr_avgx",
