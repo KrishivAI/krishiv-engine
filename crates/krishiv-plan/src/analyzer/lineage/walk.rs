@@ -562,11 +562,20 @@ impl<'a> Walker<'a> {
                     .collect::<Result<_, _>>()
                     .map(Rule::New)
             }
-            // The rows kept depend on the vector column, and so does the score.
+            // The rows kept depend on the searched column, and so does the score.
             PlanNode::VectorSearch {
                 input,
                 column,
                 query: _,
+                top_k: _,
+                exact: _,
+                output,
+            }
+            | PlanNode::KeywordSearch {
+                input,
+                column,
+                words: _,
+                stats: _,
                 top_k: _,
                 exact: _,
                 output,

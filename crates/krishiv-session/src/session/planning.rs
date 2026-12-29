@@ -245,6 +245,7 @@ impl Session {
         let _release = ReleaseFooters(&env.catalog);
         // The AI indexes its vector searches use, the plan's to keep: the catalog outlives it.
         let mut indexes = Vec::new();
+        let mut keyword_indexes = Vec::new();
         let tables = if withheld {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
@@ -274,6 +275,7 @@ impl Session {
                 )
                 .await?;
             indexes = self.open_vector_indexes(analyzed.plan.root(), env).await?;
+            keyword_indexes = self.open_keyword_indexes(analyzed.plan.root(), env).await?;
             // The tables are open: which version each read of the query gets, for its `finished` event.
             if !inspected {
                 env.used
@@ -370,6 +372,7 @@ impl Session {
             plan: physical,
             _footers: env.catalog.take_footers(),
             _indexes: indexes,
+            _keyword_indexes: keyword_indexes,
         };
         Ok((optimized, planned, steps))
     }
@@ -384,6 +387,7 @@ pub(crate) struct Planned {
     plan: PhysicalPlan,
     _footers: Vec<Arc<krishiv_io::MetadataPins>>,
     _indexes: Vec<Arc<dyn krishiv_exec::VectorIndex>>,
+    _keyword_indexes: Vec<Arc<dyn krishiv_exec::KeywordIndex>>,
 }
 
 impl Planned {
@@ -398,12 +402,12 @@ impl Planned {
     /// `stream` keeping the footers and indexes until it is dropped: for a plan that builds scans while it
     /// runs (a recursive CTE, once a round), not only when the run starts.
     pub(crate) fn hold(self, stream: RecordBatchStream) -> RecordBatchStream {
-        let (footers, indexes) = (self._footers, self._indexes);
-        if footers.is_empty() && indexes.is_empty() {
+        let (footers, indexes, words) = (self._footers, self._indexes, self._keyword_indexes);
+        if footers.is_empty() && indexes.is_empty() && words.is_empty() {
             return stream;
         }
         Box::pin(stream.inspect(move |_| {
-            let _held = (&footers, &indexes);
+            let _held = (&footers, &indexes, &words);
         }))
     }
 

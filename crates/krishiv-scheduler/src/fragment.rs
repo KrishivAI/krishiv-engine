@@ -79,6 +79,7 @@ pub fn streaming_scans(n: &PhysNode) -> Vec<&ScanNode> {
             PhysNode::NestedLoopJoin(j) => walk(&j.probe, out),
             PhysNode::UnionLoop { .. }
             | PhysNode::VectorSearchLoop(_)
+            | PhysNode::KeywordSearchLoop(_)
             | PhysNode::LateFetch { .. } => {}
             // The children after the input are subqueries' plans.
             PhysNode::Filter { input, .. }
@@ -152,8 +153,10 @@ fn refuse_index_search(plan: &PhysicalPlan) -> Result<()> {
     let mut stack: Vec<&PhysNode> = vec![plan.root()];
     stack.extend(plan.shared().iter().map(|s| &s.plan));
     while let Some(n) = stack.pop() {
-        if let PhysNode::VectorSearchLoop(p) = n {
-            return Err(p.not_in_cluster());
+        match n {
+            PhysNode::VectorSearchLoop(p) => return Err(p.not_in_cluster()),
+            PhysNode::KeywordSearchLoop(p) => return Err(p.not_in_cluster()),
+            _ => {}
         }
         stack.extend(n.children());
     }
@@ -308,6 +311,7 @@ impl Cutter<'_> {
                 });
             }
             PhysNode::VectorSearchLoop(p) => return Err(p.not_in_cluster()),
+            PhysNode::KeywordSearchLoop(p) => return Err(p.not_in_cluster()),
             PhysNode::UnionLoop { .. } => {
                 // Run whole, as on one worker: its exchanges are lowered.
                 holds.single = true;

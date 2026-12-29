@@ -11,7 +11,7 @@ use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::exprs::{Bound, Cx};
 use super::ops::{LimitKind, col_expr};
-use super::scope_signatures::scope_signatures;
+use super::resolve_scopes::scope_signatures;
 use super::{AnalysisContext, AnalysisError, SecurableUse};
 use crate::{
     AttrId, BoundColumn, Cte, Expr, ExprNode, LogicalPlan, Origin, Plan, PlanId, PlanNode,
@@ -516,7 +516,9 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         match node {
             Node::Plan(p) => match &p.node {
                 PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
-                PlanNode::Range { output, .. } | PlanNode::VectorSearch { output, .. } => {
+                PlanNode::Range { output, .. }
+                | PlanNode::VectorSearch { output, .. }
+                | PlanNode::KeywordSearch { output, .. } => {
                     bump(output);
                 }
                 PlanNode::MapPartitions { output, .. }
@@ -1267,6 +1269,7 @@ impl Resolver<'_> {
             | PlanNode::ReplicateRows { .. }
             | PlanNode::Sample { .. }
             | PlanNode::VectorSearch { .. }
+            | PlanNode::KeywordSearch { .. }
             | PlanNode::Expand { .. }
             | PlanNode::Range { .. }
             | PlanNode::PythonTableFunction { .. }
@@ -1435,7 +1438,31 @@ impl Resolver<'_> {
                     output: output.clone(),
                 };
                 let mut out = c.out.to_vec();
-                out.push(super::vector_search::score_attr(output));
+                out.push(super::search_args::added_attr(output));
+                Ok(self.make(o, node, out, &[&c]))
+            }
+            // Bound where `ai_search` was resolved.
+            PlanNode::KeywordSearch {
+                input,
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+            } => {
+                let c = self.child(input, env)?;
+                let node = PlanNode::KeywordSearch {
+                    input: Arc::clone(&c.plan),
+                    column: Arc::clone(column),
+                    words: Arc::clone(words),
+                    stats: Arc::clone(stats),
+                    top_k: *top_k,
+                    exact: *exact,
+                    output: output.clone(),
+                };
+                let mut out = c.out.to_vec();
+                out.push(super::search_args::added_attr(output));
                 Ok(self.make(o, node, out, &[&c]))
             }
             // Spark's `Sample`: the input's output, columns pass through.

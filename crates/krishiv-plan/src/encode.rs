@@ -1109,6 +1109,22 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::Offset { offset, .. } => self.expr(offset),
             search @ PlanNode::VectorSearch { .. } => self.vector_search(search),
+            PlanNode::KeywordSearch {
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+                ..
+            } => {
+                self.expr(column);
+                self.strs(words);
+                self.expr(stats);
+                self.i64(i64::from(*top_k));
+                self.bool(*exact);
+                self.bound(output);
+            }
             PlanNode::Window {
                 exprs,
                 partition_by,

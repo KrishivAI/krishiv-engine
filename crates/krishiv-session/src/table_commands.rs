@@ -1935,7 +1935,7 @@ mod lance_index;
 mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
-#[cfg(any(feature = "delta", feature = "lance"))]
+#[cfg(feature = "delta")]
 pub(crate) use files::is_absolute_path;
 
 pub(crate) mod ingest;

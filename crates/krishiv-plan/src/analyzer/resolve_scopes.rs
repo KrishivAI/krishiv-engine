@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Signatures of the collation scopes under each relation of a plan.
+//! Signatures of the collation scopes below each relation, by which the resolver tells apart
+//! relations of equal structure.
 
 use std::collections::HashMap;
 use std::sync::Arc;

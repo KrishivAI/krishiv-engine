@@ -65,6 +65,7 @@ mod shuffle;
 mod string;
 mod r#struct;
 mod text43;
+mod text_search;
 mod theta;
 mod time_window;
 mod tuple;
@@ -585,6 +586,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (xml::NAMES, xml::bind),
     (xpath::NAMES, xpath::bind),
     (vector::NAMES, vector::bind),
+    (text_search::NAMES, text_search::bind),
     (element::NAMES, element::bind),
     (time_window::NAMES, time_window::bind),
     (collation::NAMES, collation::bind),

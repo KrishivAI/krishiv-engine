@@ -8,13 +8,13 @@
 //! that fails or is cancelled leaves at most files that nothing names.
 
 mod build;
+mod keyword_search;
 mod manifest;
 mod options;
 mod pq;
 mod property;
 mod search;
 mod show;
-mod words;
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;

@@ -94,6 +94,7 @@
 //! | `PlanNode::ReplicateRows` | R | - | - |
 //! | `PlanNode::Sample` | U, R | - | - |
 //! | `PlanNode::VectorSearch` | R | - | - |
+//! | `PlanNode::KeywordSearch` | R | - | - |
 //! | `PlanNode::Pivot` | U | - | - |
 //! | `PlanNode::Unpivot` | U | - | - |
 //! | `PlanNode::Expand` | R | - | - |
