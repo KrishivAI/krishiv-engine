@@ -44,6 +44,9 @@ pub mod lower;
 #[cfg(test)]
 mod tests;
 
+/// The bytes of one slice of a key's stored variants.
+const LOAD_SLICE_BYTES: usize = 64 * 1024;
+
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
@@ -159,22 +162,40 @@ impl DistinctTask {
             let to = prefix_successor(&prefix)
                 .ok_or_else(|| internal("a distinct key without a successor"))?;
             let skip = prefix.len() - norm_key.len();
-            let span = Span {
-                from: &prefix,
-                to: &to,
-                committed_from: &prefix,
-            };
-            let chunk = self
-                .rows
-                .overlay
-                .read(self.rows.handle.as_ref(), LAST_COMMIT, span, usize::MAX)
-                .await?;
-            if chunk.next.is_some() {
-                return Err(internal("a distinct key's variants were not read whole"));
-            }
-            for (key, value) in chunk.entries {
-                let state_key = key.get(skip..).unwrap_or(&[]).to_vec();
-                state.load_row(state_key, weight_of(&value)?);
+            // A key holds any number of byte-distinct variants: they are read in slices, and each is charged
+            // to the pool before it is copied into `state`.
+            let mut from = prefix;
+            loop {
+                let span = Span {
+                    from: &from,
+                    to: &to,
+                    committed_from: &from,
+                };
+                let chunk = self
+                    .rows
+                    .overlay
+                    .read(
+                        self.rows.handle.as_ref(),
+                        LAST_COMMIT,
+                        span,
+                        LOAD_SLICE_BYTES,
+                    )
+                    .await?;
+                self.memory.try_grow(
+                    chunk
+                        .entries
+                        .iter()
+                        .map(|(key, value)| Overlay::entry_bytes(key, value))
+                        .sum(),
+                )?;
+                for (key, value) in chunk.entries {
+                    let state_key = key.get(skip..).unwrap_or(&[]).to_vec();
+                    state.load_row(state_key, weight_of(&value)?);
+                }
+                match chunk.next {
+                    Some(next) => from = next,
+                    None => break,
+                }
             }
         }
         let mut wanted = Vec::new();

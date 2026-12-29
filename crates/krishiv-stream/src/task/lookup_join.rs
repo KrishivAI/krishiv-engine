@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_cast::cast;
 use arrow_row::{RowConverter, SortField};
-use arrow_schema::{ArrowError, Field, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use arrow_select::concat::concat_batches;
 use arrow_select::take::{take, take_record_batch};
 use futures::future::{BoxFuture, Either, select};
@@ -197,7 +197,8 @@ impl<I: FrameInput> LookupJoinInput<I> {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the settings do not fit the schemas: a key count other than the source's, a key
-    /// index out of range, a source key that is not a source column, a zero capacity or attempt count.
+    /// index out of range, a source key that is not a source column, an input key type that could change value
+    /// when cast to the source's, a zero capacity or attempt count.
     pub fn new(
         inner: I,
         left_schema: &SchemaRef,
@@ -232,13 +233,21 @@ impl<I: FrameInput> LookupJoinInput<I> {
             )));
         }
         let mut key_fields = Vec::with_capacity(names.len());
-        for name in names {
+        for (name, &left) in names.iter().zip(&config.left_keys) {
             let field = right.field_with_name(name).map_err(|_| {
                 internal(format!(
                     "lookup join on {}: the source has no key column `{name}`",
                     config.relation
                 ))
             })?;
+            let from = left_schema.field(left).data_type();
+            if !keeps_values(from, field.data_type()) {
+                return Err(internal(format!(
+                    "lookup join on {}: an input key of type {from} can change value as {} of `{name}`",
+                    config.relation,
+                    field.data_type()
+                )));
+            }
             key_fields.push(field.clone().with_nullable(false));
         }
         let converter = RowConverter::new(
@@ -956,6 +965,36 @@ fn failed(config: &LookupJoinConfig, attempts: u32, cause: &str) -> KrishivError
         cause: cause.to_owned(),
     }
     .into()
+}
+
+/// Whether casting a key of type `from` to `to` keeps every value apart and unchanged, so that a match means the
+/// input's key equals the source's.
+fn keeps_values(from: &DataType, to: &DataType) -> bool {
+    use DataType as T;
+    match (from, to) {
+        _ if from.equals_datatype(to) => true,
+        (T::Dictionary(_, value), _) => keeps_values(value, to),
+        (T::Int8, T::Int16 | T::Int32 | T::Int64)
+        | (T::Int16, T::Int32 | T::Int64)
+        | (T::Int32, T::Int64)
+        | (T::UInt8, T::UInt16 | T::UInt32 | T::UInt64 | T::Int16 | T::Int32 | T::Int64)
+        | (T::UInt16, T::UInt32 | T::UInt64 | T::Int32 | T::Int64)
+        | (T::UInt32, T::UInt64 | T::Int64)
+        | (T::Float32, T::Float64)
+        | (T::Utf8 | T::LargeUtf8 | T::Utf8View, T::Utf8 | T::LargeUtf8 | T::Utf8View)
+        | (
+            T::Binary | T::LargeBinary | T::BinaryView,
+            T::Binary | T::LargeBinary | T::BinaryView,
+        ) => true,
+        (T::Decimal128(p, s), T::Decimal128(to_p, to_s)) => {
+            to_s >= s && i16::from(*to_p) - i16::from(*to_s) >= i16::from(*p) - i16::from(*s)
+        }
+        // One unit, and both instants or both local times; the zone's name does not change a value.
+        (T::Timestamp(unit, zone), T::Timestamp(to_unit, to_zone)) => {
+            unit == to_unit && zone.is_some() == to_zone.is_some()
+        }
+        _ => false,
+    }
 }
 
 fn internal(message: String) -> KrishivError {

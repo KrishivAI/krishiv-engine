@@ -290,3 +290,81 @@ proptest! {
         });
     }
 }
+
+/// Every spelling of a collated key is a stored variant; loading them is charged to the pool.
+#[tokio::test]
+async fn loading_a_keys_variants_is_charged_to_the_pool() {
+    let ty = "string collate utf8_lcase"
+        .parse::<krishiv_types::DataType>()
+        .expect("a type");
+    let schema = Arc::new(Schema::new(vec![ty.to_arrow_field("a", true)]));
+    let backend = Arc::new(MemoryBackend::default());
+    let spec = StreamDistinctSpec {
+        schema: Arc::clone(&schema),
+        ..spec(&backend)
+    };
+    let op = StreamDistinct::new(spec).expect("an operator");
+    let mut local = op
+        .local_state(&context(Some(256 * 1024)))
+        .await
+        .expect("a task");
+    let delta = |values: Vec<String>| {
+        let weights = Int64Array::from(vec![1; values.len()]);
+        let data = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow_array::StringViewArray::from_iter_values(
+                values,
+            ))],
+        )
+        .expect("a batch");
+        Batch::with_weights(data, Weights::Column(weights)).expect("a delta")
+    };
+    // 4,096 spellings of one key, committed 256 at a time so that each epoch fits the pool.
+    let spellings: Vec<String> = (0..4096_u32)
+        .map(|n| {
+            (0..12)
+                .map(|bit| if n & (1 << bit) == 0 { 'a' } else { 'A' })
+                .collect()
+        })
+        .collect();
+    let mut epochs: Vec<Vec<String>> = spellings.chunks(256).map(<[String]>::to_vec).collect();
+    epochs.push(vec![spellings[0].clone()]);
+    let mut failed = None;
+    for (epoch, values) in (1..).zip(epochs) {
+        let context = EpochContext {
+            epoch: EpochId(epoch),
+            batch_timestamp_us: 0,
+            watermark: WatermarkView {
+                for_late_events_us: i64::MIN,
+                for_eviction_us: i64::MIN,
+            },
+        };
+        op.emit(&EmitTrigger::EpochStart(Arc::new(context)), &mut local)
+            .await
+            .expect("an epoch");
+        let step = op.process(0, &delta(values), &mut local).expect("a step");
+        assert!(
+            !matches!(step, OperatorOutput::NeedMemory { .. }),
+            "{epoch}"
+        );
+        let barrier = EmitTrigger::Barrier(BarrierFrame {
+            epoch: EpochId(epoch),
+            kind: BarrierKind::Checkpoint,
+        });
+        loop {
+            match op.emit(&barrier, &mut local).await {
+                Ok(EmitStep::Done(_)) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    failed = Some((epoch, error.to_string()));
+                    break;
+                }
+            }
+        }
+        if failed.is_some() {
+            break;
+        }
+    }
+    let (epoch, error) = failed.expect("the variants do not fit the pool");
+    assert!(epoch > 1, "{epoch}: {error}");
+}

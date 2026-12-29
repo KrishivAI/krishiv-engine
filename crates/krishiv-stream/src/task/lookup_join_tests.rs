@@ -860,3 +860,30 @@ fn settings_come_from_the_plan_node() {
     plan.cache = None;
     assert!(LookupJoinConfig::from_plan(&plan).1.is_none());
 }
+
+#[test]
+fn a_key_type_that_could_change_value_is_refused() {
+    let new = |key: DataType| {
+        let input = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("key", key, true),
+        ]));
+        let source = Arc::new(Fake::new(table()));
+        let config = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+        LookupJoinInput::new(
+            ListInput::new(Vec::new()).0,
+            &input,
+            source,
+            config,
+            Arc::new(TokioClock),
+        )
+        .map(|_| ())
+    };
+    for key in [DataType::Int64, DataType::Int32, DataType::UInt32] {
+        assert!(new(key.clone()).is_ok(), "{key}");
+    }
+    for key in [DataType::Float64, DataType::UInt64, DataType::Utf8] {
+        let error = new(key.clone()).expect_err("a lossy key type").to_string();
+        assert!(error.contains("can change value"), "{key}: {error}");
+    }
+}
