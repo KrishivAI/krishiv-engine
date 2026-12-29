@@ -107,6 +107,19 @@ fn values(secrets: &TaskSecrets) -> Vec<OptionValue> {
     secrets.iter().cloned().collect()
 }
 
+/// Writes share the scan's messages but not its feature, and the other way round.
+#[test]
+fn a_connector_scan_and_a_connector_write_need_only_their_own_feature() {
+    for (name, other) in [
+        ("connector_write", Feature::ConnectorScan),
+        ("connector_scan", Feature::ConnectorWrite),
+    ] {
+        let (m, secrets) = message(name);
+        let reader = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != other));
+        decode_with_secrets(&m.encode_to_vec(), &Limits::default(), &reader, &secrets).unwrap();
+    }
+}
+
 #[test]
 fn a_reader_without_a_feature_names_it() {
     for (name, features) in [
@@ -184,10 +197,12 @@ fn a_connector_keeps_everything_over_the_wire() {
                 if declared {
                     source = source.with_schema(inventory::connector_schema());
                 }
-                for root in [
-                    PhysNode::Scan(connector_scan(source.clone())),
-                    connector_write(source.clone()),
-                ] {
+                // A write neither declares a schema nor pins a snapshot.
+                let mut roots = vec![PhysNode::Scan(connector_scan(source.clone()))];
+                if snapshot.is_none() && !declared {
+                    roots.push(connector_write(source.clone()));
+                }
+                for root in roots {
                     let plan = plan_of(root);
                     let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
                     assert!(read(&parsed(&bytes), &secrets).unwrap() == plan);
@@ -340,9 +355,41 @@ fn an_unfinished_connector_is_refused_at_encode() {
     for name in ["", "Range"] {
         refused(
             ReadSource::connector(name, BTreeMap::new()),
-            "a connector name that is empty or not lower case (an engine bug)",
+            "a connector name that is not one lower case word (an engine bug)",
         );
     }
+}
+
+#[test]
+fn a_connector_source_takes_no_table_version_and_a_write_no_pin() {
+    let text = "a table version on a connector source";
+    let (mut scan, _) = message("connector_scan");
+    scan.nodes
+        .iter_mut()
+        .find_map(|n| match &mut n.kind {
+            Some(pb::node::Kind::Scan(s)) => Some(s),
+            _ => None,
+        })
+        .unwrap()
+        .version = Some(5);
+    corrupt(&scan, &none(), text);
+
+    let (mut write, _) = message("connector_write");
+    write
+        .nodes
+        .iter_mut()
+        .find_map(|n| match &mut n.kind {
+            Some(pb::node::Kind::TableWrite(t)) => t.table.as_mut(),
+            _ => None,
+        })
+        .unwrap()
+        .version = Some(5);
+    corrupt(&write, &none(), text);
+
+    let text = "a schema or snapshot on a connector's write target";
+    let (mut pinned, _) = message("connector_write");
+    connector_of(&mut pinned).snapshot = Some(7);
+    corrupt(&pinned, &none(), text);
 }
 
 #[test]
@@ -354,9 +401,11 @@ fn a_damaged_connector_is_corrupt() {
             edit(connector_of(&mut m));
             corrupt(&m, &none(), text);
         };
-        let bad_name = "a connector name that is empty or not lower case";
+        let bad_name = "a connector name that is not one lower case word";
         edited(&|c| c.name.clear(), bad_name);
-        edited(&|c| c.name = "Range".to_owned(), bad_name);
+        for wrong in ["Range", " ", "a range", "range\t", "range\0"] {
+            edited(&|c| wrong.clone_into(&mut c.name), bad_name);
+        }
         edited(&|c| c.version = None, "a connector's version is missing");
         let wide = "a connector version part beyond 16 bits";
         edited(&|c| c.version.as_mut().unwrap().major = 65_536, wide);
@@ -410,6 +459,7 @@ fn an_identity_on_a_connector_is_corrupt() {
     for node in &mut m.nodes {
         if let Some(pb::node::Kind::Scan(s)) = &mut node.kind {
             s.source.clone_from(&connector);
+            s.version = None;
         }
     }
     corrupt(

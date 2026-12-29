@@ -33,6 +33,7 @@ enforcement of design P2-T171 invariant I1 (plans are pure data) and the wire fo
   to encode, and error messages never name a value. Only an SDK connector's options may hold one:
   `encode_with_secrets` writes a numbered slot (`OptionValue.task_secret`) and returns the values beside the bytes
   (`TaskSecrets`); `encode` keeps the refusal. `TaskSecrets` never prints, is never stored or logged.
+- A connector source takes no table version, and a connector's write target no declared schema or snapshot.
 - `PhysicalPlan::guarded` (the E14 security barrier's guarded scans) is coordinator-side and never encoded: access
   policies are enforced at analysis on the coordinator, and their row filters and column masks are ordinary plan
   nodes, so a worker needs no policy provider (test `ratchet` `a_barrier_plan_round_trips_without_its_guarded_scans`).

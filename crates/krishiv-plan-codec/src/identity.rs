@@ -103,6 +103,22 @@ pub(crate) fn decode_identity(
 
 /// `scan`, whose identity (if any) fits what it reads and the pinned state `base` of a written table.
 pub(crate) fn checked(scan: Scan, base: Option<&TableBase>) -> Result<Scan> {
+    if let ReadSource::Connector {
+        user_schema,
+        snapshot,
+        ..
+    } = &scan.source
+    {
+        // A connector pins its own `snapshot`, and a write neither declares a schema nor pins one.
+        if scan.version.is_some() {
+            return Err(corrupt("a table version on a connector source"));
+        }
+        if base.is_some() && (user_schema.is_some() || snapshot.is_some()) {
+            return Err(corrupt(
+                "a schema or snapshot on a connector's write target",
+            ));
+        }
+    }
     if let Some(identity) = &scan.identity {
         check(identity, &scan, base).map_err(|why| corrupt(format!("a table identity: {why}")))?;
     }

@@ -1980,7 +1980,9 @@ pub struct LocalSource {
     pub bytes: u64,
 }
 /// A table an SDK connector reads or writes, opened by the connector's
-/// registered name in the process that runs the plan.
+/// registered name in the process that runs the plan. A scan's source is
+/// feature `connector_scan`; a table write's is `connector_write`, which
+/// does not need the other.
 /// feature: connector_scan
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ConnectorSource {

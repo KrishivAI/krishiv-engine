@@ -145,7 +145,7 @@ pub(crate) fn read_source(
         } => {
             if !is_connector_name(name) {
                 return Err(CodecError::Unsupported(
-                    "a connector name that is empty or not lower case (an engine bug)".to_owned(),
+                    "a connector name that is not one lower case word (an engine bug)".to_owned(),
                 ));
             }
             let version = version.ok_or_else(|| {
@@ -176,9 +176,11 @@ pub(crate) fn read_source(
     Ok(pb::ReadSource { kind: Some(kind) })
 }
 
-/// Connectors are registered in lower case.
+/// Connectors are registered in lower case, under one word.
 fn is_connector_name(name: &str) -> bool {
-    !name.is_empty() && name.to_lowercase() == name
+    !name.is_empty()
+        && name.to_lowercase() == name
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub(crate) fn decode_read_source(
@@ -226,7 +228,7 @@ pub(crate) fn decode_read_source(
 
 fn connector(c: &pb::ConnectorSource, secrets: &SecretSlots<'_>) -> Result<ReadSource> {
     if !is_connector_name(&c.name) {
-        return Err(corrupt("a connector name that is empty or not lower case"));
+        return Err(corrupt("a connector name that is not one lower case word"));
     }
     let version = required(&c.version, "a connector's version")?;
     let part =
