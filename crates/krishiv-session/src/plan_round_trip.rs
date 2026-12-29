@@ -37,9 +37,14 @@ pub(crate) fn round_trip(
         }
         .into()
     };
+    // The codec does not carry the guarded-scan set (coordinator-side, design
+    // `P3-E14-security-barrier.md` §6) nor a connector scan's decision (it goes with the splits):
+    // both are taken off the plan that is sent.
+    let mut sent = plan.clone().without_guarded();
+    let decisions = sent.take_connector_decisions();
     // An SDK connector's options may hold secrets, which go to a task beside the plan's bytes.
     let (bytes, secrets) =
-        krishiv_plan_codec::encode_with_secrets(plan).map_err(|e| fail(e.to_string()))?;
+        krishiv_plan_codec::encode_with_secrets(&sent).map_err(|e| fail(e.to_string()))?;
     let mut back = krishiv_plan_codec::decode_with_secrets(
         &bytes,
         &krishiv_plan_codec::Limits::default(),
@@ -47,11 +52,6 @@ pub(crate) fn round_trip(
         &secrets,
     )
     .map_err(|e| fail(e.to_string()))?;
-    // The codec does not carry the guarded-scan set (coordinator-side, design
-    // `P3-E14-security-barrier.md` §6) nor a connector scan's decision (it goes with the splits):
-    // the decoded plan is compared with both cleared.
-    let mut sent = plan.clone().without_guarded();
-    let decisions = sent.take_connector_decisions();
     if back != sent {
         return Err(fail(
             "the decoded plan differs from the encoded one".to_owned(),

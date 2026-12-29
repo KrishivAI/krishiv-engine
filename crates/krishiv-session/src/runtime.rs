@@ -227,6 +227,8 @@ pub struct EngineRuntimeBuilder {
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
     #[cfg(test)]
     scheduler: Option<Arc<dyn Scheduler>>,
+    #[cfg(feature = "delta")]
+    mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -300,6 +302,8 @@ impl EngineRuntimeBuilder {
             self.catalogs,
             self.sinks,
             scheduler,
+            #[cfg(feature = "delta")]
+            self.mv_store,
         )
     }
 
@@ -308,6 +312,14 @@ impl EngineRuntimeBuilder {
     #[cfg(test)]
     pub(crate) fn scheduler(mut self, scheduler: Arc<dyn Scheduler>) -> Self {
         self.scheduler = Some(scheduler);
+        self
+    }
+
+    /// Where materialized view definitions and refresh history are kept; without one they stay
+    /// in memory and end with the process.
+    #[cfg(feature = "delta")]
+    pub fn mv_store(mut self, store: Arc<dyn crate::mv::store::MvStore>) -> Self {
+        self.mv_store = Some(store);
         self
     }
 
@@ -378,6 +390,8 @@ impl EngineRuntime {
             sinks: Vec::new(),
             #[cfg(test)]
             scheduler: None,
+            #[cfg(feature = "delta")]
+            mv_store: None,
         }
     }
 
@@ -434,7 +448,16 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new(), None)
+        Self::new(
+            pairs,
+            executor,
+            true,
+            None,
+            Vec::new(),
+            None,
+            #[cfg(feature = "delta")]
+            None,
+        )
     }
 
     fn new(
@@ -444,6 +467,7 @@ impl EngineRuntime {
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
         scheduler: Option<Arc<dyn Scheduler>>,
+        #[cfg(feature = "delta")] mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -616,7 +640,7 @@ impl EngineRuntime {
             private,
             delta,
             #[cfg(feature = "delta")]
-            mvs: crate::mv::Mvs::default(),
+            mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))

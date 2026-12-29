@@ -82,7 +82,9 @@ mod tier;
 
 mod checkpoint_stats;
 mod level;
+mod reads;
 pub(crate) use checkpoint_stats::CheckpointStats;
+pub(crate) use reads::{reads_pinned, unresolved_tables};
 pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
@@ -1572,41 +1574,6 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<
     out
 }
 
-/// The table names (last parts, as [`name_key`] gives them) the unresolved `plan` reads:
-/// what `REFRESH TABLE` / `UNCACHE TABLE` name. A view reads as its own
-/// name here while resolving to its snapshot pin, so entries over views
-/// clear by the view's name too.
-pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
-    enum Step<'a> {
-        Plan(&'a Arc<LogicalPlan>),
-        Expr(&'a Arc<Expr>),
-    }
-    let mut out = Vec::new();
-    let mut stack = vec![Step::Plan(plan)];
-    while let Some(step) = stack.pop() {
-        match step {
-            Step::Plan(p) => {
-                if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
-                    && let Some(last) = name.last()
-                {
-                    out.push(name_key(last, case_sensitive).into_owned());
-                }
-                p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
-                p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
-            }
-            Step::Expr(e) => {
-                if let ExprNode::Subquery { plan, .. } = &e.node {
-                    stack.push(Step::Plan(plan));
-                }
-                e.for_each_child(&mut |c| stack.push(Step::Expr(c)));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
 impl Session {
     /// Analyzes the `persist` calls queued since the last read of the registry and registers
     /// them, in order (Spark registers at the call; analysis is asynchronous here, so every
@@ -1618,7 +1585,13 @@ impl Session {
     /// registered, which is off the queue and not yet counted in flight). A reader that finds
     /// the queue empty while another analyzes an item waits for that item. Dropping the future
     /// puts the item it holds back at the front of the queue.
+    ///
+    /// A query at recorded table versions ([`reads_pinned`]) leaves the queue alone: an item
+    /// analyzed there would be registered at those versions.
     pub(crate) async fn register_pending_caches(&self) {
+        if reads_pinned() {
+            return;
+        }
         let cache = &self.state.cache;
         // Items standing on a lazy checkpoint that is taking its rows (this drain runs inside that
         // query): registering them would wait for the rows. They go back to the queue when the
@@ -1717,12 +1690,15 @@ impl Session {
     /// Runs, as queries of their own, the registered proper subtrees of `analyzed` that hold no
     /// data, so the plan reads their snapshots (Spark's "first use materializes"). A subtree whose
     /// fill is refused stays registered and runs inside the plan; one that fails is left to fail
-    /// there.
+    /// there. A query at recorded table versions ([`reads_pinned`]) fills nothing.
     pub(crate) fn fill_registered_subtrees<'a>(
         &'a self,
         analyzed: &'a AnalyzedPlan,
     ) -> futures::future::BoxFuture<'a, ()> {
         Box::pin(async move {
+            if reads_pinned() {
+                return;
+            }
             for key in self.state.cache.unfilled_subtrees(analyzed) {
                 // Re-checked: an earlier fill (a registered subtree inside this one) may have
                 // filled it, or another action is filling it now.

@@ -923,14 +923,18 @@ impl Encoder {
     }
 
     pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
-        // A connector's decision travels with the task's splits (`ConnectorSplits`), so the node
-        // is written without it.
-        if node.decided.is_some()
-            && !matches!(node.scan.source, krishiv_plan::ReadSource::Connector { .. })
-        {
-            return Err(CodecError::Unsupported(
-                "a Python data source in a distributed plan".to_owned(),
-            ));
+        // The node never carries what a source decided: a connector's decision travels with the
+        // task's splits (`ConnectorSplits`), and a sender of splits takes it off the plan first
+        // (`PhysicalPlan::take_connector_decisions`). One still here would be lost, and with it a
+        // predicate the engine no longer evaluates.
+        if node.decided.is_some() {
+            let what = match node.scan.source {
+                krishiv_plan::ReadSource::Connector { .. } => {
+                    "a connector scan's pushdown decision without its splits"
+                }
+                _ => "a Python data source in a distributed plan",
+            };
+            return Err(CodecError::Unsupported(what.to_owned()));
         }
         let Scan {
             source,

@@ -584,3 +584,17 @@ fn slots_and_secrets_must_match() {
         "a construct newer than the plan's reader version",
     );
 }
+
+/// A pushdown decision travels with the task's splits, never with the plan: encoding one would
+/// drop it, and with it a predicate the engine no longer evaluates.
+#[test]
+fn a_connector_scan_with_its_decision_is_refused() {
+    let mut scan = connector_scan(connector_source(connector_options()));
+    scan.decided = Some(Box::new(krishiv_exec::DecidedScan::undecided()));
+    let refused = encode_with_secrets(&plan_of(PhysNode::Scan(scan)));
+    assert!(
+        matches!(&refused, Err(CodecError::Unsupported(what)) if what.contains("without its splits")),
+        "{:?}",
+        refused.map(|_| ())
+    );
+}
