@@ -1913,6 +1913,7 @@ mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 mod create;
@@ -1928,6 +1929,8 @@ pub(crate) use delta::{delta_write_refused, is_delta_table};
 mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
+#[cfg(feature = "delta")]
+mod delta_evolution;
 #[cfg(feature = "delta")]
 mod delta_optimize;
 #[cfg(feature = "delta")]
