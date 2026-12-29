@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
 from krishiv._context import SparkConf, SparkContext
+from krishiv._context import _lock as _context_lock
 from krishiv.errors import (
     AnalysisException,
     PySparkRuntimeError,
@@ -99,6 +100,16 @@ class SparkSession:
 
         def getOrCreate(self) -> SparkSession:
             """The active session (with this builder's options applied to it), or a new one."""
+            # Bound to its context before the caller has it: a session bound at its first use could
+            # take the context of a session made later, and stop that one. The context lock is taken
+            # before the session lock, as when a context stops.
+            with _context_lock:
+                session = self._get_or_create()
+                SparkContext._of(session)
+                return session
+
+        def _get_or_create(self) -> SparkSession:
+            """``getOrCreate`` without the context, which ``SparkContext()`` sets itself."""
             global _active
             with _lock:
                 if _active is None:
@@ -110,7 +121,7 @@ class SparkSession:
                             "Using an existing Spark session; only runtime SQL configurations will take effect "
                             f"(ignored: {', '.join(skipped)}).",
                             UserWarning,
-                            stacklevel=2,
+                            stacklevel=3,
                         )
                     for k, v in self._config.items():
                         if k not in skipped:
@@ -119,7 +130,9 @@ class SparkSession:
 
         def create(self) -> SparkSession:
             """A new session, which does not become the active one."""
-            return SparkSession(_native.Session(list(self._config.items())), list(self._config.items()))
+            session = SparkSession(_native.Session(list(self._config.items())), list(self._config.items()))
+            SparkContext._of(session)  # as in getOrCreate
+            return session
 
     class _BuilderProperty:
         """``SparkSession.builder``: a fresh Builder per access, so options do not leak between callers."""
