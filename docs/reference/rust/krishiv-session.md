@@ -10647,6 +10647,10 @@ pub struct MemberPlan {
 
 What a deploy did, or would do.
 
+A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+the answer names that version and has no members. An id is forgotten when retention removes
+its version.
+
 ```rust
 pub struct DeployPlan {
     pub pipeline_id: Option<String>,

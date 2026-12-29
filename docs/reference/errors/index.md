@@ -1901,6 +1901,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_SECRET_LITERAL`](krishiv.md#krishiv_pipeline_secret_literal) | `22023` |
 | [`KRISHIV_PIPELINE_SELECTION_INVALID`](krishiv.md#krishiv_pipeline_selection_invalid) | `42K03` |
 | [`KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE`](krishiv.md#krishiv_pipeline_session_scoped_reference) | `42K0F` |
+| [`KRISHIV_PIPELINE_STALE_PARENT`](krishiv.md#krishiv_pipeline_stale_parent) | `40001` |
 | [`KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED`](krishiv.md#krishiv_pipeline_storage_access_denied) | `42501` |
 | [`KRISHIV_PIPELINE_STORAGE_INVALID`](krishiv.md#krishiv_pipeline_storage_invalid) | `22023` |
 | [`KRISHIV_PIPELINE_STORAGE_NOT_EMPTY`](krishiv.md#krishiv_pipeline_storage_not_empty) | `55000` |
