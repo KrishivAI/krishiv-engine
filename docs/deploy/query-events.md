@@ -63,7 +63,7 @@ Events of one query share `query.query_id`; order them by `seq`. A write of file
 `pending` in `writes`, then `committed` or the state `failed`: use the event with the highest `seq`. A consumer ignores members and kinds it does not
 know: later versions only add.
 
-To send which tables a query read and wrote to a lineage tool, see [OpenLineage events](openlineage.md).
+To send which tables a query read and wrote to a lineage tool, see [OpenLineage events](../guides/openlineage.md).
 
 ## What is never recorded
 
