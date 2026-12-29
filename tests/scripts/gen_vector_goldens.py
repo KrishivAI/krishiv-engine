@@ -18,8 +18,8 @@ For each case: `ip` (`vector_inner_product`), `l2`, `cos`, `norm1`, `norm2`, `no
 
 Usage (repo root, a Spark 4.2 Connect server at `$SPARK_REMOTE`, default sc://127.0.0.1:15002):
 
-    uv run --no-project --python 3.12 --with 'pyspark-client==4.2.0' \
-        python tests/scripts/gen_vector_goldens.py > tests/fixtures/spark-4.2.0/vector-goldens.json
+    uv run --no-project --python 3.12 --with 'pyspark-client==4.2.1' \
+        python tests/scripts/gen_vector_goldens.py > tests/fixtures/spark-4.2.1/vector-goldens.json
 """
 
 import json
