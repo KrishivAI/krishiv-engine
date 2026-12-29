@@ -105,6 +105,15 @@ impl QueryCatalog {
             else {
                 continue;
             };
+            #[cfg(feature = "jdbc")]
+            if crate::jdbc_write::handles(format) {
+                // A table of a server, never listed as files. A view over a load was not
+                // described by this query's analysis.
+                if self.scans.jdbc.provider(source).is_none() {
+                    self.scans.jdbc.columns(options).await?;
+                }
+                continue;
+            }
             let listing = match key {
                 FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
                     let Some(partitions) = partitions else {

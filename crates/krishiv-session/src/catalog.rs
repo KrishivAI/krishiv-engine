@@ -1451,6 +1451,20 @@ impl CatalogResolver for QueryCatalogs {
     }
 }
 
+#[cfg(feature = "jdbc")]
+impl QueryCatalog {
+    /// The provider of a JDBC read, described by this query's analysis.
+    fn jdbc_provider(&self, source: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        match self.scans.jdbc.provider(source) {
+            Some(table) => Ok(table),
+            None => Err(InternalError {
+                message: "a JDBC scan was planned before its table was described".to_owned(),
+            }
+            .into()),
+        }
+    }
+}
+
 impl TableProviderResolver for QueryCatalog {
     fn bind_scan(
         &self,
@@ -1557,7 +1571,11 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
-                        #[cfg(not(feature = "delta"))]
+                        #[cfg(feature = "jdbc")]
+                        if is_jdbc(&effective) {
+                            return self.jdbc_provider(&effective);
+                        }
+                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
                         let _ = effective;
                         self.files_provider(&key)
                     }
@@ -1574,16 +1592,7 @@ impl TableProviderResolver for QueryCatalog {
                 self.delta.provider(source)
             }
             #[cfg(feature = "jdbc")]
-            source @ ReadSource::Files { format, .. } if format == crate::jdbc_write::JDBC => {
-                match self.scans.jdbc.provider(source) {
-                    Some(table) => Ok(table as Arc<dyn TableProvider>),
-                    None => Err(InternalError {
-                        message: "a JDBC scan was planned before its table was described"
-                            .to_owned(),
-                    }
-                    .into()),
-                }
-            }
+            source if is_jdbc(source) => self.jdbc_provider(source),
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
             }
@@ -1781,6 +1790,12 @@ pub(crate) struct Expansion {
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+}
+
+/// Whether `source` reads a relational table over JDBC, not files.
+#[cfg(feature = "jdbc")]
+fn is_jdbc(source: &ReadSource) -> bool {
+    matches!(source, ReadSource::Files { format, .. } if crate::jdbc_write::handles(format))
 }
 
 /// Whether `a` and `b` name the same view: exactly when `case_sensitive`,

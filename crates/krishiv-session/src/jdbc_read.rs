@@ -84,7 +84,7 @@ impl JdbcReads {
         Ok(self
             .targets(options)?
             .iter()
-            .map(|target| OptionValue::from_user("path", &place(target)))
+            .map(|target| OptionValue::from_user("path", place(target)))
             .collect())
     }
 
