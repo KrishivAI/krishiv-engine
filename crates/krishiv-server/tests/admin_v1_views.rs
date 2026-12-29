@@ -287,7 +287,7 @@ async fn partition_advice_is_listed_by_table_and_rank() {
     assert_eq!(first["rank"], 1, "{listed}");
     let table = first["table"].as_str().unwrap();
     assert!(table.contains("events"), "{listed}");
-    let (_, other) = f
+    let (status, other) = f
         .get("olga:operator", "/partitionAdvice?table=no_such_table")
         .await;
     assert_eq!(status, StatusCode::OK, "{other}");
