@@ -48,6 +48,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// The run lock of each pipeline.
+    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -527,6 +529,8 @@ impl EngineRuntime {
         };
         let invalidation = crate::cache::Invalidation::new(Arc::clone(&results));
         let delta = Arc::new(crate::delta::DeltaCache::from_config(&config));
+        // A root that is no storage location fails the start, not every deploy after it.
+        crate::pipelines::managed_root(&config)?;
         let resource_groups = match config
             .get(&krishiv_common::config::WORKLOAD_RESOURCE_GROUPS_FILE)
             .and_then(krishiv_common::config::ConfigValue::as_str)
@@ -556,6 +560,7 @@ impl EngineRuntime {
             metrics,
             spill: Arc::new(Mutex::new(None)),
             formats: Arc::new(FormatRegistry::with_defaults()),
+            pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),

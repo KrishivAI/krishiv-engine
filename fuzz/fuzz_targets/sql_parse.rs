@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         legacy_identifier_clause: bits & 128 != 0,
         max_buckets: krishiv_sql::DEFAULT_MAX_BUCKETS,
         single_character_pipe_operator: true,
+        stream_relations: rest.first().is_some_and(|b| b & 2 != 0),
         consecutive_string_literals: rest.first().is_some_and(|b| b & 1 != 0),
         case_sensitive: rest.first().is_some_and(|b| b & 2 != 0),
         view_schema_binding: rest.first().is_some_and(|b| b & 4 != 0),

@@ -37,3 +37,11 @@ fn a_release_keeps_the_other_options() {
         ParserOptions::from_conf(conf).for_release(43)
     );
 }
+
+#[test]
+fn streaming_relations_parse_from_spark_4_1() {
+    for (code, streams) in [(35, false), (40, false), (41, true), (43, true)] {
+        let o = ParserOptions::default().for_release(code);
+        assert_eq!(o.stream_relations, streams, "{code}");
+    }
+}
