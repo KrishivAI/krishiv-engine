@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The console of one embedded session: one test per rule of the embedded mode (ADR 0024).
+#![recursion_limit = "256"]
 #![cfg(feature = "session")]
 #![expect(
     clippy::unwrap_used,

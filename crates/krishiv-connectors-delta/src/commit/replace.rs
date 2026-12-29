@@ -25,7 +25,7 @@ use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Int32Array, RecordBatch, StringArray, StructArray,
+    Array, ArrayRef, BooleanArray, Int32Array, Int64Array, RecordBatch, StringArray, StructArray,
 };
 use arrow_schema::{DataType as ArrowType, Field, Fields};
 use bytes::Bytes;
@@ -199,15 +199,58 @@ fn with_table_metadata(
     let Some(text) = description else {
         return Ok(data);
     };
-    let bad = || KernelError::internal_error("a metaData action without a description column");
+    let text = Arc::new(StringArray::from(vec![text])) as ArrayRef;
+    with_fields(&data, vec![("description", text)])
+}
+
+/// What the metaData of an `overwriteSchema` commit keeps of the table's: delta-spark's
+/// `updateMetadata` copies the read metadata, where a replace starts a new table.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptMetadata {
+    pub(crate) id: String,
+    pub(crate) name: Option<String>,
+    pub(crate) created_time: Option<i64>,
+}
+
+impl KeptMetadata {
+    /// The `metaData` action `data` with these fields.
+    fn applied(&self, data: &FilteredEngineData) -> KernelResult<FilteredEngineData> {
+        with_fields(
+            data,
+            vec![
+                (
+                    "id",
+                    Arc::new(StringArray::from(vec![self.id.as_str()])) as ArrayRef,
+                ),
+                (
+                    "name",
+                    Arc::new(StringArray::from(vec![self.name.as_deref()])) as ArrayRef,
+                ),
+                (
+                    "createdTime",
+                    Arc::new(Int64Array::from(vec![self.created_time])) as ArrayRef,
+                ),
+            ],
+        )
+    }
+}
+
+/// The one-row `metaData` action `data` with the named fields set to `values`.
+fn with_fields(
+    data: &FilteredEngineData,
+    values: Vec<(&str, ArrayRef)>,
+) -> KernelResult<FilteredEngineData> {
+    let bad = || KernelError::internal_error("a metaData action without an expected column");
     let batch = KrishivEngineData::batch_of(data.data())?;
     let meta = batch.column(0).as_struct_opt().ok_or_else(bad)?;
     let (fields, mut columns, nulls) = meta.clone().into_parts();
-    let at = fields
-        .iter()
-        .position(|f| f.name() == "description")
-        .ok_or_else(bad)?;
-    columns[at] = Arc::new(StringArray::from(vec![text])) as ArrayRef;
+    for (name, value) in values {
+        let at = fields
+            .iter()
+            .position(|f| f.name() == name)
+            .ok_or_else(bad)?;
+        columns[at] = value;
+    }
     let meta = StructArray::try_new(fields, columns, nulls).map_err(arrow)?;
     let batch = RecordBatch::from(
         StructArray::try_new(
@@ -389,6 +432,8 @@ pub(crate) struct ReplaceState {
     stored: BTreeMap<String, String>,
     /// The new table supports `allowColumnDefaults` (the kernel's create cannot say so).
     column_defaults: bool,
+    /// Set for an `overwriteSchema` commit: the table stays the same table.
+    kept: Option<KeptMetadata>,
     /// The old table is liquid clustered and the new one is not: the commit empties the
     /// `delta.clustering` domain.
     unclusters: bool,
@@ -399,7 +444,12 @@ pub(crate) struct ReplaceState {
 impl ReplaceState {
     /// The state of a replace of the table at `root` read at `read_version` with
     /// `read_protocol`; with `column_defaults` the new table supports `allowColumnDefaults`,
-    /// with `unclusters` the commit empties the old table's clustering domain.
+    /// with `unclusters` the commit empties the old table's clustering domain; `kept` is what
+    /// the metaData keeps of the read table's.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the replace read and what the new table keeps, each passed once"
+    )]
     pub(crate) fn new(
         root: Url,
         read_version: u64,
@@ -407,6 +457,7 @@ impl ReplaceState {
         description: Option<String>,
         stored: BTreeMap<String, String>,
         column_defaults: bool,
+        kept: Option<KeptMetadata>,
         unclusters: bool,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -416,6 +467,7 @@ impl ReplaceState {
             description,
             stored,
             column_defaults,
+            kept,
             unclusters,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
@@ -534,11 +586,14 @@ impl Committer for ReplaceCommitter {
                         )));
                     }
                 }
-                "metaData" => out.push(with_table_metadata(
-                    data,
-                    state.description.as_deref(),
-                    &state.stored,
-                )?),
+                "metaData" => {
+                    let data =
+                        with_table_metadata(data, state.description.as_deref(), &state.stored)?;
+                    out.push(match &state.kept {
+                        Some(kept) => kept.applied(&data)?,
+                        None => data,
+                    });
+                }
                 "domainMetadata" => out.push(with_domain_name(data)?),
                 _ => out.push(data),
             }

@@ -283,7 +283,7 @@ fn quoted_path(path: &[&str]) -> String {
 /// Whether two field names are the same under the session's case rule: Spark's `equalsIgnoreCase` when it is
 /// off, which compares code point by code point after `toUpperCase` and then `toLowerCase` (so `é` matches `É`
 /// and `İ` matches `i`), the one rule for matching, uniqueness and reorder detection.
-fn names_match(a: &str, b: &str, case_sensitive: bool) -> bool {
+pub(super) fn names_match(a: &str, b: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         return a == b;
     }
