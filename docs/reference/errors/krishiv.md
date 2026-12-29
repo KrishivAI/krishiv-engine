@@ -732,6 +732,14 @@ SQLSTATE `54000`.
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
+## KRISHIV_MV_CATALOG_UNREADABLE
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1473,7 +1481,7 @@ The feature <feature> is not supported by Krishiv yet.
 SQLSTATE `40003`.
 
 ~~~text
-The commit of write <writeId> through the connector <connector> may or may not have been applied: <message>. Nothing was rolled back. Check the target before writing the data again: repeating a write that was applied duplicates its rows.
+The commit of write <writeId> to <target> may or may not have been applied: <reason>. Nothing was rolled back, and Krishiv does not retry the write, because a retry could store the rows twice. Check the target before you run the write again.
 ~~~
 
 ## KRISHIV_XPATH_FAILED

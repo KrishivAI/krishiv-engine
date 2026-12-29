@@ -159,8 +159,8 @@ impl Shared {
     ) -> krishiv_common::error::KrishivError {
         krishiv_common::error::KrishivWriteCommitStateUnknown {
             write_id: write_id.to_owned(),
-            connector: self.name.clone(),
-            message: self.error(e).to_string(),
+            target: format!("the connector {}", self.name),
+            reason: self.error(e).to_string(),
         }
         .into()
     }
