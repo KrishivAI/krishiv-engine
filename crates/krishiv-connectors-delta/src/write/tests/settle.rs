@@ -47,7 +47,15 @@ fn message(env: &Env, table: &DeltaTable, sink: &DeltaWriteSink, values: &[Row])
         let plan = env
             .engine
             .delta_blocking(move |e| {
-                snapshot_plan(e, &snapshot, "t", partitions, FileLimits::default(), None)
+                snapshot_plan(
+                    e,
+                    &snapshot,
+                    "t",
+                    partitions,
+                    FileLimits::default(),
+                    None,
+                    None,
+                )
             })
             .await
             .unwrap()

@@ -201,24 +201,21 @@ async fn run(
     {
         read_set.whole_table = true;
     }
-    let checker = Arc::new(
-        Checker::new(CurrentTxn {
-            table: staged.table.clone(),
-            read_protocol,
-            partition_columns,
-            read_set,
-            removes,
-            changes_metadata: injected.changes_metadata,
-            changes_protocol: injected.changes_protocol,
-            read_metadata: read_metadata(&snapshot, &staged.table)?,
-            domains: Vec::new(),
-            blind_append,
-            snapshot_isolation: staged.operation.rearranges(),
-            limits: *engine.limits(),
-            sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
-        })
-        .reading(&snapshot),
-    );
+    let checker = Arc::new(Checker::new(CurrentTxn {
+        table: staged.table.clone(),
+        read_protocol,
+        partition_columns,
+        read_set,
+        removes,
+        changes_metadata: injected.changes_metadata,
+        changes_protocol: injected.changes_protocol,
+        read_metadata: read_metadata(&snapshot, &staged.table)?,
+        domains: Vec::new(),
+        blind_append,
+        snapshot_isolation: staged.operation.rearranges(),
+        limits: *engine.limits(),
+        sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
+    }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
         // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is

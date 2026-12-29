@@ -29,7 +29,7 @@ use serde_json::Value;
 use crate::commit::actions::{self, Injected, OnIct};
 use crate::commit::committer::parse;
 use crate::commit::run::Prepared;
-use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id};
+use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id, with_record_counts};
 use crate::engine::KrishivEngineData;
 use crate::engine::eval::create_many;
 use crate::engine::eval::expr::extract_column;
@@ -184,7 +184,9 @@ fn all_actions(
     }
     out.extend(txns(p, stamp)?);
     for r in &staged.removes {
-        out.push(remove(&selected(r)?, data_change, stamp)?);
+        // As on the kernel's path: a removed file keeps only its record count.
+        let rows = with_record_counts(&selected(r)?).map_err(|e| internal(e.to_string()))?;
+        out.push(remove(&rows, data_change, stamp)?);
     }
     out.extend(vector_updates(p, data_change, stamp)?);
     if !injected.cdc.is_empty() {

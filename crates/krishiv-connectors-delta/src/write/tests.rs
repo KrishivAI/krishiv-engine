@@ -762,7 +762,6 @@ fn delta_write_refusals() {
     refused.sort();
     let want = [
         "check-on-1-2",
-        "clustering",
         "generated-columns",
         "iceberg-compat-v2",
         "identity-columns",

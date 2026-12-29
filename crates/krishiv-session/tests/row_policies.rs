@@ -907,6 +907,8 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
         "DESCRIBE TABLE u PARTITION (p = 'x')",
         "DESCRIBE EXTENDED u a",
         "DESCRIBE EXTENDED u",
+        // Without Delta this is Spark's `DESCRIBE TABLE history u`, which reads nothing of `u`.
+        #[cfg(feature = "delta")]
         "DESCRIBE HISTORY u",
     ] {
         let e = run(&s, sql).unwrap_err();
