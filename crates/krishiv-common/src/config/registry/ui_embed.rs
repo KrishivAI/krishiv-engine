@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// The names the web UI answers to (P3-T050, threat model T-W5, DNS rebinding).
 pub static UI_ALLOWED_HOSTS: ConfigEntry = ConfigEntry {
@@ -20,6 +20,7 @@ pub static UI_ALLOWED_HOSTS: ConfigEntry = ConfigEntry {
           environment variable `KRISHIV_UI_ALLOWED_HOSTS` adds names to the list.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -38,6 +39,7 @@ pub static UI_ALLOWED_ORIGINS: ConfigEntry = ConfigEntry {
           a quote or a space inside it) makes the server refuse to start.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -51,6 +53,7 @@ pub static UI_EMBED_HIDE_ATTRIBUTION: ConfigEntry = ConfigEntry {
           mark. The embedded view never shows the Krishiv header either way.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -65,6 +68,7 @@ pub static UI_EMBED_LINK_TTL: ConfigEntry = ConfigEntry {
           signing key is made at start-up, so every link also ends when the server restarts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };

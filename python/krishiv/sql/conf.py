@@ -73,6 +73,7 @@ class RuntimeConfig:
 
     def set(self, key: str, value: str | int | bool) -> None:
         """Sets the configuration ``key`` for this session."""
+        self._before_set()
         if not isinstance(value, str | int | bool):
             raise not_expected_type("value", "str, int or bool", value)
         text = ("true" if value else "false") if isinstance(value, bool) else str(value)
@@ -80,6 +81,9 @@ class RuntimeConfig:
         # setting that was taken warns.
         self._set(key, text)
         _warn_if_cluster_setting(key, text, stacklevel=2)
+
+    def _before_set(self) -> None:
+        """Where a pipeline load refuses `set`, without adding a frame under its warning."""
 
     def _set(self, key: str, text: str) -> None:
         self._session.conf_set(key, text)
