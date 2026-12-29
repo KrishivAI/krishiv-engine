@@ -65,6 +65,7 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
 mod diagnostics;
 mod durable_file;
@@ -80,6 +81,8 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 mod lance;
 #[cfg(test)]
 mod lineage_tests;

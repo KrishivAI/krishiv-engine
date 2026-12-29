@@ -45,5 +45,6 @@
   "run-krishiv-in-docker": "Run Krishiv in Docker",
   "local-lakehouse-docker-compose": "Local lakehouse with docker compose",
   "incremental-views": "Incremental materialized views",
-  "lance": "Reading and writing Lance tables"
+  "lance": "Reading and writing Lance tables",
+  "late-rows": "Late rows in streaming queries"
 }

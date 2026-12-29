@@ -27,7 +27,6 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads
-- `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`
 - `src/events/http.rs` (feature `events-http`) the HTTP sender of the event file (EN-B1, experimental)
 - `src/partition_advice.rs` partition advice from the persisted history
 - `src/profile_history.rs` the persisted query history
@@ -49,7 +48,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/lance.rs` `CREATE TABLE .. USING lance LOCATION`, Lance temporary views and the refused Lance DDL; `located.rs` what it shares with `delta.rs`. A Lance table's columns come from its manifest (`QueryCatalog::manifest_meta`, `Session::with_manifest_columns`), never from the catalog's copy
 - `src/table_commands/lance_index.rs` `SHOW INDEXES` and `ALTER TABLE .. CREATE | DROP | OPTIMIZE INDEX` on Lance tables, refused by name on every other table
 - `src/table_root.rs` what the Delta and Lance reads share: the folder a read names, its query key and refusals
+- `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`
+- `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
+- `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
 - `src/carrier.rs` decimals and calendar intervals at the session's edges
+- `src/dead_letters.rs` the `<target>__bad` table of a batch write (`onBadRecord=dead_letter`)
 - `src/local_relation.rs` `Session::local_relation(ipc, user_schema)`
 - `src/view_schema.rs` schema binding modes of permanent views
 - `src/view_session_refs.rs` the objects of the session a permanent view may not reference

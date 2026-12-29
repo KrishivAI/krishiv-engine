@@ -67,7 +67,7 @@ impl Session {
     /// fails before it has one (closed session, refused admission, failed submit) with its
     /// error, and a run dropped during the setup with the reason it was dropped for (the action's
     /// cancellation, a panic, else the caller giving up: `OPERATION_CANCELED`).
-    pub(super) async fn run_on_query_logged(
+    pub(crate) async fn run_on_query_logged(
         &self,
         physical: &PhysicalPlan,
         worker: WorkerContext,
@@ -138,6 +138,9 @@ impl Session {
             },
             pool,
         );
+        if let Some(kept) = &env.bad_records {
+            query.set_bad_records(Arc::clone(kept));
+        }
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.

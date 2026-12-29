@@ -1305,6 +1305,7 @@ impl Session {
             io,
             config,
             history_hold: None,
+            bad_records: None,
             refused,
             parser,
             analysis,

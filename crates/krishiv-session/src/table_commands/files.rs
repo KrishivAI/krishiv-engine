@@ -192,7 +192,7 @@ impl Session {
     }
 
     /// Asks the session's policy about `securable` for each privilege, auditing each answer.
-    pub(super) async fn authorize_securable(
+    pub(crate) async fn authorize_securable(
         &self,
         securable: &Securable,
         privileges: &[Privilege],
