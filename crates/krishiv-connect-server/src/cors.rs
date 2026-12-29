@@ -10,6 +10,7 @@
 //!   a page sends (`authorization`, `content-type`) and a `Max-Age`;
 //! - any other response names a listed origin in `Access-Control-Allow-Origin` only when the request carries an
 //!   `Authorization` header; whether the token is good is the routes' answer (a `401` the page can then read);
+//!   such a response also names the routes' own headers in `Access-Control-Expose-Headers`;
 //! - `Access-Control-Allow-Credentials` is never sent (the API takes no cookie);
 //! - every response carries `Vary: Origin`.
 //!
@@ -27,7 +28,8 @@ use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_common::origin::{is_origin, without_default_port};
 use tonic::codegen::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, ORIGIN, VARY,
+    ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD,
+    AUTHORIZATION, ORIGIN, VARY,
 };
 use tonic::codegen::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use tower::Service;
@@ -35,8 +37,12 @@ use tower::Service;
 /// The statement API's path prefix (ADR 0067 §1).
 pub const STATEMENT_PREFIX: &str = "/api/sql/v1/";
 
-/// The methods of the statement routes: `POST` to submit and cancel, `GET` to poll and fetch.
-const ALLOW_METHODS: &str = "GET, POST";
+/// The methods of the statement routes: `POST` to submit and cancel, `GET` to poll and fetch,
+/// `DELETE` to release a kept session.
+const ALLOW_METHODS: &str = "GET, POST, DELETE";
+/// The response headers of the routes a page may read besides the safelisted ones.
+const EXPOSE_HEADERS: &str =
+    "krishiv-statement-id, krishiv-server-side-session-id, idempotent-replayed";
 /// The request headers a page sends besides the safelisted ones.
 const ALLOW_HEADERS: &str = "authorization, content-type";
 /// How long a browser may keep a preflight's answer, in seconds.
@@ -261,6 +267,10 @@ where
             h.remove(ACCESS_CONTROL_ALLOW_ORIGIN);
             if let Some(origin) = allow {
                 h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+                h.insert(
+                    ACCESS_CONTROL_EXPOSE_HEADERS,
+                    HeaderValue::from_static(EXPOSE_HEADERS),
+                );
             }
             h.append(VARY, HeaderValue::from_static("origin"));
             Ok(response)

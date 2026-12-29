@@ -163,7 +163,7 @@ impl PipelineStart {
     }
 
     /// [`run`](Self::run) as Spark reports it: a run that ended without success is an error. A dry run
-    /// reports its plan, one event per member ([`plan_message`]), and then that it completed.
+    /// reports its plan, one event per member (`plan_message`), and then that it completed.
     ///
     /// # Errors
     /// What the deploy or the run fails with; `PIPELINE_RUN_FAILED` for a run that ended without
