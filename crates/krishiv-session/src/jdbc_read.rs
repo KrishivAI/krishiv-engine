@@ -11,14 +11,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::config::{Config, ConfigValue, EXPERIMENTAL_JDBC, SESSION_TIME_ZONE};
-use krishiv_common::error::{KrishivError, KrishivJdbcReadFailed};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::connect::Target;
 use krishiv_connectors_jdbc::options::Options;
 use krishiv_connectors_jdbc::partition::{self, Partitions};
 use krishiv_connectors_jdbc::read::Reader;
-use krishiv_connectors_jdbc::table::{AddressRule, JdbcTable, schema_of};
+use krishiv_connectors_jdbc::sql::Statement;
+use krishiv_connectors_jdbc::table::{AddressRule, JdbcTable, describe_error, failed, schema_of};
 use krishiv_connectors_jdbc::target::{Given, targets};
 use krishiv_connectors_jdbc::url;
 use krishiv_io::egress::EgressPolicy;
@@ -129,34 +130,29 @@ impl JdbcReads {
         let scope = self.egress.scope(std::iter::empty::<&str>());
         let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
 
-        let failed = {
-            let host = target.host.clone();
-            let port = target.port;
-            move |message: String| -> KrishivError {
-                KrishivJdbcReadFailed {
-                    host: host.clone(),
-                    port: port.to_string(),
-                    message,
-                }
-                .into()
-            }
-        };
         let consumer = self.memory.register("jdbc table", None);
         let memory = Reservation::new(Arc::clone(&self.memory), consumer);
         let server = target.clone();
         let rule = Arc::clone(&allowed);
         let request = parsed.clone();
+        let statement = Statement::schema(&parsed);
         let described = self
             .io
             .spawn(async move {
                 let mut reader = Reader::open(&server, move |ip| rule(ip), memory)
                     .await
-                    .map_err(|e| e.to_string())?;
-                reader.describe(&request).await.map_err(|e| e.to_string())
+                    .map_err(|e| failed(&server, &e))?;
+                reader
+                    .describe(&request)
+                    .await
+                    .map_err(|e| describe_error(&server, statement.inner(), &e))
             })
             .await
-            .map_err(|e| failed(format!("the connection task ended: {e}")))?
-            .map_err(&failed)?;
+            .map_err(|e| {
+                KrishivError::from(InternalError {
+                    message: format!("the connection task ended: {e}"),
+                })
+            })??;
 
         let columns = schema_of(&described, &parsed, line)
             .fields()

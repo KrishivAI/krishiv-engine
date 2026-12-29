@@ -176,7 +176,7 @@ fn a_server_that_cannot_be_reached_is_named_without_the_password() {
         .option("dbtable", "t")
         .load(Vec::<String>::new());
     let error = block_on(df.collect()).unwrap_err();
-    assert_eq!(class(&error), "KRISHIV_JDBC_READ_FAILED", "{error}");
+    assert_eq!(class(&error), "FAILED_JDBC.CONNECTION", "{error}");
     assert!(
         error.to_string().contains(&format!("127.0.0.1:{port}")),
         "{error}"

@@ -127,3 +127,17 @@ fn a_frame_read_is_viewed_cached_and_joined() {
         count
     );
 }
+
+#[test]
+#[ignore = "needs KRISHIV_TEST_POSTGRES_URL, an empty PostgreSQL server"]
+fn a_missing_table_is_the_syntax_error_of_the_schema_statement() {
+    let df = load(&session(), "dbtable", "no_such_table");
+    let error = block_on(df.collect()).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("JDBC_EXTERNAL_ENGINE_SYNTAX_ERROR.DURING_OUTPUT_SCHEMA_RESOLUTION"),
+        "{text}"
+    );
+    assert!(text.contains("SELECT * FROM no_such_table"), "{text}");
+    assert!(text.contains("SQLSTATE 42P01"), "{text}");
+}

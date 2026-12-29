@@ -620,14 +620,6 @@ SQLSTATE `54000`.
 The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read.
 ~~~
 
-## KRISHIV_JDBC_READ_FAILED
-
-SQLSTATE `08000`.
-
-~~~text
-Reading from the PostgreSQL server <host>:<port> failed: <message>.
-~~~
-
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.
