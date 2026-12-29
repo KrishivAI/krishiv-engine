@@ -827,3 +827,113 @@ fn a_reserved_word_after_div_is_a_column() {
         assert_eq!(shape(sql).as_deref(), Ok(want), "{sql}");
     }
 }
+
+/// Spark 4.2.0 reads every reserved word but `FALSE`, `NULL` (literals) and
+/// `CURRENT_PATH` (a call) as the column before `AS` in `CAST` and
+/// `TRY_CAST` (TIME-COL).
+#[test]
+fn a_reserved_word_before_as_in_a_cast_is_a_column() {
+    for word in [
+        "all",
+        "and",
+        "any",
+        "as",
+        "authorization",
+        "both",
+        "call",
+        "case",
+        "cast",
+        "check",
+        "collate",
+        "collation",
+        "collations",
+        "column",
+        "constraint",
+        "create",
+        "current_date",
+        "current_schema",
+        "current_time",
+        "current_timestamp",
+        "current_user",
+        "distinct",
+        "else",
+        "end",
+        "escape",
+        "execute",
+        "fetch",
+        "filter",
+        "for",
+        "foreign",
+        "from",
+        "grant",
+        "group",
+        "having",
+        "in",
+        "into",
+        "is",
+        "leading",
+        "not",
+        "offset",
+        "only",
+        "or",
+        "order",
+        "outer",
+        "overlaps",
+        "primary",
+        "recursive",
+        "references",
+        "select",
+        "session_user",
+        "some",
+        "sql",
+        "table",
+        "then",
+        "time",
+        "to",
+        "trailing",
+        "unique",
+        "unknown",
+        "user",
+        "when",
+        "where",
+        "with",
+        "within",
+    ] {
+        for function in ["cast", "try_cast"] {
+            let sql = format!("SELECT {function}({word} AS string)");
+            assert_eq!(shape(&sql), Ok(format!("cast(col({word}))")), "{sql}");
+        }
+    }
+}
+
+/// The same before a select alias, but for `ALL` and `DISTINCT` (set
+/// quantifiers there) and `NOT` (the operator over a column `as`).
+#[test]
+fn a_reserved_word_before_an_alias_is_a_column() {
+    for word in ["time", "check", "case", "cast", "from", "end", "when"] {
+        let sql = format!("SELECT {word} AS x");
+        assert_eq!(shape(&sql), Ok(format!("col({word})")), "{sql}");
+    }
+}
+
+#[test]
+fn a_cast_of_not_reads_the_first_as_by_what_follows_it() {
+    for (sql, want) in [
+        ("SELECT CAST(not AS string)", "cast(col(not))"),
+        (
+            "SELECT CAST(not AS = 1 AS string)",
+            "cast(not((col(AS) Eq lit)))",
+        ),
+    ] {
+        assert_eq!(shape(sql).as_deref(), Ok(want), "{sql}");
+    }
+    let sql = "SELECT CAST(not AS string)";
+    let q = parse_query(sql, &ParserOptions::default()).unwrap();
+    let SetExprKind::Select(s) = q.body.kind else {
+        panic!("not a select");
+    };
+    let ExprKind::Cast { expr, .. } = &s.projection[0].expr.kind else {
+        panic!("not a cast");
+    };
+    assert_eq!(expr.span.text(sql), "not");
+}

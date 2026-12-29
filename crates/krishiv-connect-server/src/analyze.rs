@@ -315,8 +315,12 @@ fn fold_hash(hash: u128) -> i32 {
 /// The paths of the file scans under `plan` (Spark's `inputFiles`
 /// collects the files of its file relations; Krishiv lists the paths as
 /// written, not the files under them: a recorded difference). A path with
-/// credentials prints them redacted.
+/// credentials prints them redacted. Nothing below a filtered or masked
+/// table's barrier is listed, as in `EXPLAIN`.
 fn input_files(plan: &Arc<LogicalPlan>, out: &mut BTreeSet<String>) {
+    if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+        return;
+    }
     if let PlanNode::Scan(scan) = &plan.node
         && let ReadSource::Files { paths, .. } = &scan.source
     {

@@ -93,6 +93,53 @@ impl Hint {
             });
         format!("[{}] {at}{}", self.code.as_str(), self.message)
     }
+
+    /// The message as what happened and what to do about it. A message another version wrote, whose remedy is
+    /// not where this one puts it, is kept whole as the cause, with the code's general remedy.
+    pub(super) fn cause_and_fix(&self) -> (String, String) {
+        // How each rule's remedy starts in its message; `diagnosis/tests.rs` holds every rule to it.
+        let (starts, general): (&[&str], &str) = match self.code {
+            HintCode::Spill => (
+                &["Raise krishiv.memory.limit"],
+                "Raise krishiv.memory.limit, or reduce the rows held at once.",
+            ),
+            HintCode::MemoryWait => (
+                &["Raise krishiv.memory.limit"],
+                "Raise krishiv.memory.limit or run fewer queries at once.",
+            ),
+            HintCode::MissingStatistics => (
+                &["Run ANALYZE TABLE ", "Register it as a table "],
+                "Run ANALYZE TABLE ... COMPUTE STATISTICS on the table.",
+            ),
+            HintCode::Skew => (
+                &["Salting the key "],
+                "Salting the key or filtering the hot values may help.",
+            ),
+            // The rule's text ends with why no filter was used, which is part of the cause.
+            HintCode::RuntimeFilterOpportunity => {
+                let fix = if self
+                    .message
+                    .contains("krishiv.runtimeFilter.enabled is false")
+                {
+                    "Set krishiv.runtimeFilter.enabled to true."
+                } else if self.message.contains("is computed, so no filter") {
+                    "Join on the column itself instead of an expression over it."
+                } else {
+                    "Filter the probe side before the operator that stops the filter, if the result allows it."
+                };
+                return (self.message.clone(), fix.to_owned());
+            }
+        };
+        starts
+            .iter()
+            .filter_map(|start| self.message.rfind(&format!(". {start}")))
+            .max()
+            .and_then(|dot| self.message.split_at_checked(dot + 1))
+            .map_or_else(
+                || (self.message.clone(), general.to_owned()),
+                |(cause, fix)| (cause.to_owned(), fix.trim_start().to_owned()),
+            )
+    }
 }
 
 /// The thresholds of the rules (`krishiv.advisor.*`).

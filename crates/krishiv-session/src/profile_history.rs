@@ -445,7 +445,7 @@ fn stored(e: HistoryEntry, mask: bool) -> Option<StoredProfile> {
 }
 
 /// Replaces the argument text of every node with `?`.
-fn blank_details(node: &mut krishiv_exec::profile::ProfileNode) {
+pub(crate) fn blank_details(node: &mut krishiv_exec::profile::ProfileNode) {
     node.detail = "?".to_owned();
     if let Some(facts) = &mut node.facts {
         for gap in &mut Arc::make_mut(facts).filter_gaps {

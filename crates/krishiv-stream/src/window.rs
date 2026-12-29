@@ -533,7 +533,12 @@ impl StreamWindow {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(
+                &namespace,
+                ctx.generation,
+                groups.clone(),
+                from.map_or(&[], std::slice::from_ref),
+            )
             .await?;
         Ok(WindowTask {
             groups,

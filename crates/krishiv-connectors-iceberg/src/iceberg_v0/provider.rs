@@ -28,11 +28,12 @@
 //!   [`Pruner`] when the scan is built; every filter is still evaluated on the
 //!   rows ([`FilterPushdown::Inexact`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{FieldRef, SchemaRef};
+use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
@@ -40,7 +41,7 @@ use krishiv_common::config::{
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteMode, WriteRequest,
+    TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -62,7 +63,7 @@ use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
 use super::types::arrow_schema;
-use super::write::DEFAULT_MAX_OPEN_FILES;
+use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
@@ -72,6 +73,25 @@ use futures::future::BoxFuture;
 
 /// The table property naming a name mapping for files without field ids.
 const NAME_MAPPING: &str = "schema.name-mapping.default";
+
+/// Whether a write clusters its rows by partition before the writers, from the
+/// `distribution-mode` write option, else the table's `write.distribution-mode`.
+/// `range` clusters like `hash`; no sort is added.
+fn hash_distribution(
+    options: &BTreeMap<String, String>,
+    properties: &HashMap<String, String>,
+) -> Result<bool, KrishivError> {
+    let mode = options
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("distribution-mode"))
+        .map(|(_, value)| value)
+        .or_else(|| properties.get("write.distribution-mode"));
+    match mode.map(|mode| mode.to_ascii_lowercase()).as_deref() {
+        None | Some("hash" | "range") => Ok(true),
+        Some("none") => Ok(false),
+        Some(other) => Err(unsupported(format!("write distribution mode {other}"))),
+    }
+}
 
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
@@ -89,6 +109,41 @@ pub struct IcebergTableProvider {
     /// Where an append goes: set when the table has a committer and the
     /// provider reads its current state ([`super::sink`]).
     write: Option<Arc<WriteTarget>>,
+    /// The branch or tag the snapshot was found by, when it was found by one.
+    reference: Option<String>,
+    /// The table's root, as its metadata has it.
+    location: String,
+    /// Set with `write`: what opens another snapshot of the same table.
+    source: Option<Arc<SnapshotSource>>,
+}
+
+/// The table, settings and drivers a provider was opened with.
+#[derive(Debug)]
+pub(super) struct SnapshotSource {
+    table: IcebergTable,
+    config: Config,
+    worker_slots: u64,
+}
+
+impl SnapshotSource {
+    /// The provider of snapshot `id` of `metadata`, a load of the table that holds it.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`].
+    pub(super) async fn open(
+        &self,
+        metadata: TableMetadata,
+        id: i64,
+    ) -> Result<IcebergTableProvider, KrishivError> {
+        let table = self.table.at_metadata(metadata)?;
+        IcebergTableProvider::open(
+            &table,
+            &VersionSpec::Id(id),
+            &self.config,
+            self.worker_slots,
+        )
+        .await
+    }
 }
 
 impl IcebergTableProvider {
@@ -112,8 +167,17 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
+        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
+        let reference = match version {
+            VersionSpec::Ref(name) => Some(name.clone()),
+            VersionSpec::Current => snapshot
+                .snapshot_id
+                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
+            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
+        };
         let (plan, index) = table.plan_files(&snapshot).await?;
         let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
             let max_open_files = config
@@ -132,6 +196,11 @@ impl IcebergTableProvider {
                 })
                 .unwrap_or(false);
             let base = table.table.metadata();
+            provider.source = Some(Arc::new(SnapshotSource {
+                table: table.at_metadata(base.clone())?,
+                config: config.clone(),
+                worker_slots,
+            }));
             provider.write = Some(Arc::new(WriteTarget {
                 committer: Arc::clone(committer),
                 statistics: statistics_enabled(statistics, base.properties()),
@@ -208,6 +277,9 @@ impl IcebergTableProvider {
         Ok(Self {
             scan: Arc::new(scan),
             write: None,
+            reference: None,
+            location: table.table.metadata().location().to_owned(),
+            source: None,
         })
     }
 
@@ -243,6 +315,9 @@ impl IcebergTableProvider {
     /// scan, or with `lineage` its lineage scan; restricted to `files` (values
     /// of `_krishiv_row_file`) when given.
     ///
+    /// It reads with `ignoreCorruptFiles` and `ignoreMissingFiles` off: the commit removes
+    /// the files the statement read, so a skipped file would lose its rows.
+    ///
     /// # Errors
     /// [`Self::lineage_scan`]'s; `INTERNAL_ERROR` for a file value that does
     /// not decode or a file the snapshot does not hold.
@@ -251,11 +326,16 @@ impl IcebergTableProvider {
         lineage: bool,
         files: Option<&[Vec<u8>]>,
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut scan = (*self.scan).clone();
+        scan.parts.scan_options.ignore_corrupt_files = false;
+        scan.parts.scan_options.ignore_missing_files = false;
+        scan.base = scan.parts.file_scan(scan.files.to_vec());
+        scan.planned = Arc::default();
         let scan = if lineage {
-            lineage::check_table(self.scan.snapshot.format_version, &self.scan.parts.table)?;
-            self.scan.with_lineage()
+            lineage::check_table(scan.snapshot.format_version, &scan.parts.table)?;
+            scan.with_lineage()
         } else {
-            (*self.scan).clone()
+            scan
         };
         let scan = match files {
             None => scan,
@@ -427,6 +507,11 @@ impl IcebergTableProvider {
         self
     }
 
+    /// What opens another snapshot of a provider that has a write target.
+    pub(super) fn snapshot_source(&self) -> Option<&Arc<SnapshotSource>> {
+        self.source.as_ref()
+    }
+
     /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
@@ -520,6 +605,16 @@ impl TableProvider for IcebergTableProvider {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
     }
 
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.scan.snapshot;
+        let mut id = TableIdentity::of_format("iceberg");
+        id.table_uuid = Some(snapshot.table_uuid.clone());
+        id.snapshot_id = snapshot.snapshot_id.map(|s| s.to_string());
+        id.reference.clone_from(&self.reference);
+        id.location = Some(self.location.clone());
+        Some(id)
+    }
+
     /// From the manifests (`stats.rs`), worked out once.
     fn statistics(&self) -> Option<TableStats> {
         let s = &self.scan;
@@ -590,6 +685,19 @@ impl TableProvider for IcebergTableProvider {
             self.clone(),
             op,
         )))
+    }
+
+    fn write_clustering(
+        &self,
+        request: &WriteRequest,
+    ) -> krishiv_exec::Result<Option<Arc<dyn WriteClustering>>> {
+        let Some(target) = &self.write else {
+            return Ok(None);
+        };
+        if !hash_distribution(&request.options, target.base.properties())? {
+            return Ok(None);
+        }
+        Ok(IcebergClustering::new(&target.base)?.map(|c| Arc::new(c) as Arc<dyn WriteClustering>))
     }
 
     /// The append sink (`sink.rs`) or an overwrite's (`overwrite.rs`),
@@ -1192,6 +1300,11 @@ impl ScanPushdown for IcebergScan {
         Ok(Arc::new(scan))
     }
 
+    /// The snapshot's data files; a task finds each one's deletes by its path.
+    fn deal(&self) -> Option<krishiv_exec::physical::ScanDeal> {
+        self.base.deal()
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
         if !self.parts.lineage {
             return self.inner_output_schema(pushdowns);
@@ -1326,4 +1439,24 @@ fn constants(
         out.insert(f.store.clone(), f.path.clone(), values);
     }
     Ok((fields, out))
+}
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::*;
+
+    #[test]
+    fn the_write_option_wins_over_the_table_property() {
+        let option = |v: &str| BTreeMap::from([("Distribution-Mode".to_owned(), v.to_owned())]);
+        let property =
+            |v: &str| HashMap::from([("write.distribution-mode".to_owned(), v.to_owned())]);
+        let mode = |o: &BTreeMap<_, _>, p: &HashMap<_, _>| hash_distribution(o, p);
+        let (none, unset) = (BTreeMap::new(), HashMap::new());
+        assert!(mode(&none, &unset).unwrap());
+        assert!(!mode(&none, &property("none")).unwrap());
+        assert!(mode(&none, &property("range")).unwrap());
+        assert!(mode(&option("HASH"), &property("none")).unwrap());
+        assert!(!mode(&option("none"), &property("hash")).unwrap());
+        assert!(mode(&option("spread"), &unset).is_err());
+    }
 }

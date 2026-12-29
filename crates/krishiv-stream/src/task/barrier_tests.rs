@@ -27,6 +27,12 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
+mod bad;
+mod future;
+mod key_load;
+mod kill;
+mod late;
+
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn exec(q: &Arc<QueryContext>, op: u32) -> Arc<TaskContext> {
@@ -47,6 +53,7 @@ fn task(q: &Arc<QueryContext>) -> StreamTaskContext {
             partition: 3,
         },
         generation: 4,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
         released: crate::ReleasedThrough::default(),
@@ -93,6 +100,7 @@ fn watermark(us: i64) -> StreamFrame {
 const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
+    source_gaps: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -170,12 +178,12 @@ struct Recorder {
     log: Log,
     steps: i64,
     snapshots: usize,
-    /// How many times `prefetch` answers `More` before `Ready`.
+    /// How often `prefetch` says it prepared only a slice.
     slices: usize,
 }
 
 struct RecorderState {
-    sliced: usize,
+    prefetches: usize,
     left: i64,
     asked_memory: bool,
 }
@@ -218,8 +226,8 @@ impl StreamStateOp for Recorder {
         self.note("open");
         Box::pin(async {
             Ok(Box::new(RecorderState {
+                prefetches: 0,
                 left: 0,
-                sliced: 0,
                 asked_memory: false,
             }) as LocalState)
         })
@@ -233,12 +241,12 @@ impl StreamStateOp for Recorder {
     ) -> BoxFuture<'a, Result<PrefetchStep>> {
         self.note("prefetch");
         let s = local.downcast_mut::<RecorderState>().unwrap();
-        let step = if s.sliced < self.slices {
-            assert!(budget > 0, "a free pool gives a slice a budget");
-            s.sliced += 1;
-            PrefetchStep::More
-        } else {
+        s.prefetches += 1;
+        let step = if s.prefetches > self.slices {
             PrefetchStep::Ready
+        } else {
+            assert!(budget > 0, "a free pool gives a slice a budget");
+            PrefetchStep::More
         };
         Box::pin(async move { Ok(step) })
     }
@@ -317,6 +325,11 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         descriptor: Arc::from(&b"p0"[..]),
     };
     let ended = [split.clone()];
+    let gaps = [crate::SourceGap {
+        split: split.clone(),
+        from: SourceOffset::new(1, b"3"),
+        missing: Some(2),
+    }];
     let at = [(split, unit, SourceOffset::new(1, b"9"))];
     s.accept(
         0,
@@ -324,6 +337,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         &StepInput {
             source_positions: &at,
             ended_splits: &ended,
+            source_gaps: &gaps,
         },
     )
     .await
@@ -344,6 +358,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
     );
     assert_eq!(ack.source_positions, at.to_vec());
     assert_eq!(ack.ended_splits, ended.to_vec());
+    assert_eq!(ack.source_gaps, gaps.to_vec());
     assert!(ack.state.is_empty() && s.take_ack().is_none());
     out.extend(feed(&mut s, start(2, 0, 0)).await.unwrap());
     out.extend(feed(&mut s, StreamFrame::Data(batch(2))).await.unwrap());
@@ -891,7 +906,40 @@ async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
             "0:need",
             "0:process0",
             "0:prefetch",
-            "0:process0"
+            "0:process0",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_sliced_batch_is_prefetched_and_processed_until_ready() {
+    let log = Log::default();
+    let op = Arc::new(Recorder {
+        id: 0,
+        log: Arc::clone(&log),
+        steps: 0,
+        snapshots: 0,
+        slices: 2,
+    });
+    let mut s = step(vec![Stage::Stateful(op)], WatermarkFrom::Record);
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    log.lock().unwrap().clear();
+    let out = feed(&mut s, StreamFrame::Data(one(1))).await.unwrap();
+    assert_eq!(describe(&out), ["data[1]"; 3]);
+    let mut calls = log.lock().unwrap().clone();
+    calls.retain(|call| !call.starts_with("0:spill"));
+    // The retry for memory keeps the prefetched slice; each processed slice is followed by the
+    // next prefetch.
+    assert_eq!(
+        calls,
+        [
+            "0:prefetch",
+            "0:need",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
         ]
     );
 }
