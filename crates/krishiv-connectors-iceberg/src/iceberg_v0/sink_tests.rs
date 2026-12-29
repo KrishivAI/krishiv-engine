@@ -222,6 +222,18 @@ impl ExecNode for Write {
 /// drivers.
 const DRIVERS: usize = 4;
 
+/// `batches` joined in order into at most [`DRIVERS`], for a [`PerDriver`] over a scan that may
+/// return a batch for each of more files.
+pub(super) fn for_drivers(batches: Vec<RecordBatch>) -> Vec<RecordBatch> {
+    if batches.len() <= DRIVERS {
+        return batches;
+    }
+    batches
+        .chunks(batches.len().div_ceil(DRIVERS))
+        .map(|c| arrow_select::concat::concat_batches(&c[0].schema(), c).unwrap())
+        .collect()
+}
+
 /// A source of `batches`, one per driver (so as many drivers as batches, at most [`DRIVERS`]),
 /// that never ends after them when `stall`.
 pub(super) struct PerDriver {

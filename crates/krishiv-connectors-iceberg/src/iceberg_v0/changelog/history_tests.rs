@@ -248,6 +248,17 @@ fn a_compaction_is_no_change() {
     }
 }
 
+/// More files than the write has drivers, in one statement of each mode.
+#[test]
+fn a_statement_over_many_files() {
+    for merge_on_read in [false, true] {
+        let mut ops = vec![Op::Append(4); 6];
+        ops.push(Op::Delete(merge_on_read, 0));
+        ops.push(Op::Update(merge_on_read, 1));
+        check(2, &ops);
+    }
+}
+
 #[test]
 fn equality_deletes_between_other_commits() {
     check(
