@@ -153,26 +153,42 @@ fn declared(connector: &dyn Connector, key: &str) -> Option<bool> {
     Some(spec.sensitive)
 }
 
-/// Whether `key` is an engine option, which no connector's table describes: the paths of a read
-/// and the `krishiv.internal.*` keys.
-fn is_engine_option(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    key == "path" || key == "paths" || key.starts_with("krishiv.internal.")
+/// Whether `value`, the `paths` option, may hide credentials: a path in it carries them, or it
+/// is no JSON array of strings and nothing can tell.
+fn paths_hide_credentials(value: &str) -> bool {
+    serde_json::from_str::<Vec<String>>(value).map_or(true, |paths| {
+        paths
+            .into_iter()
+            .any(|p| !matches!(OptionValue::from_user("path", p), OptionValue::Plain(_)))
+    })
 }
 
-/// `options` as a plan carries them: every value that `connector`'s option table does not declare
-/// harmless is an inline secret, so `EXPLAIN`, the plan's bytes and messages never show it. A
-/// connector without a table has every value treated so. An engine option (`path`, `paths`,
-/// `krishiv.internal.*`) keeps its own class, and a secret reference stays one.
+/// Whether the plain `value` of `key` may be shown in a plan of `connector`. The engine's own
+/// `krishiv.internal.*` keys may, and so may the paths of a connector that has an option table,
+/// unless they carry credentials. Every other key is the table's to decide, and a connector
+/// without a table has none shown.
+fn may_show(connector: &dyn Connector, key: &str, value: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    if key.starts_with("krishiv.internal.") {
+        return true;
+    }
+    if connector.options().is_some() && (key == "path" || key == "paths") {
+        return declared(connector, &key) != Some(true)
+            && (key == "path" || !paths_hide_credentials(value));
+    }
+    declared(connector, &key) == Some(false)
+}
+
+/// `options` as a plan carries them: every value that may not be shown is an inline secret, so
+/// `EXPLAIN`, the plan's bytes and messages never show it. A secret reference stays one.
 #[must_use]
 pub fn mark_sensitive(
     connector: &dyn Connector,
     options: &BTreeMap<String, OptionValue>,
 ) -> BTreeMap<String, OptionValue> {
     let mark = |(key, value): (&String, &OptionValue)| {
-        let harmless = is_engine_option(key) || declared(connector, key) == Some(false);
         let value = match value {
-            OptionValue::Plain(s) if !harmless => {
+            OptionValue::Plain(s) if !may_show(connector, key, s) => {
                 OptionValue::Secret(SecretValue::Inline(SecretString::new(s.clone())))
             }
             other => other.clone(),

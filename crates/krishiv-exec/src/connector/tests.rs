@@ -493,9 +493,38 @@ fn the_option_table_decides_what_a_plan_hides() {
     assert!(!format!("{marked:?}").contains("v-other"));
     // The connector reads what no table describes as the ordinary option it is.
     assert_eq!(hidden(&super::handed_options(&Tabled, &marked)), ["code"]);
-    // Without a table every option but the paths is hidden.
+    // Without a table every option is hidden, the paths too.
     assert_eq!(
         hidden(&super::mark_sensitive(&Named("x"), &options)),
-        ["N", "code", "other"]
+        ["N", "code", "other", "path"]
     );
+}
+
+#[test]
+fn several_paths_with_credentials_are_never_shown() {
+    let url = "https://user:CANARY@host/a";
+    let escaped = r#"["https:\/\/user:CANARY\u0040host/a"]"#;
+    for value in [
+        format!(r#"["{url}","https://host/b"]"#),
+        format!(r#"["/data/t","{url}"]"#),
+        escaped.to_owned(),
+        url.to_owned(),
+    ] {
+        // As `from_user` classifies it, and as analysis does a value that reached it plain.
+        for given in [
+            OptionValue::from_user("paths", value.clone()),
+            OptionValue::Plain(value.clone()),
+        ] {
+            let options = BTreeMap::from([("paths".to_owned(), given)]);
+            let marked = super::mark_sensitive(&Tabled, &options);
+            assert!(!format!("{marked:?}").contains("CANARY"), "{value}");
+        }
+    }
+    let two = OptionValue::from_user("paths", format!(r#"["/t","{url}"]"#));
+    assert!(!format!("{two:?}").contains("CANARY"));
+    let harmless = BTreeMap::from([(
+        "paths".to_owned(),
+        OptionValue::from_user("paths", r#"["https://host/a","/data/b"]"#),
+    )]);
+    assert_eq!(super::mark_sensitive(&Tabled, &harmless), harmless);
 }
