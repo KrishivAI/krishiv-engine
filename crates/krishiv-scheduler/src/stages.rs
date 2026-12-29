@@ -44,6 +44,7 @@ use krishiv_exec::{
 };
 use krishiv_io::{FilterId, FilterSnapshot, KeyFilter};
 use krishiv_shuffle::LocalShuffle;
+use krishiv_types::bad_record::BadRecords;
 use krishiv_types::batch::Batch;
 
 use crate::connectors::ConnectorDealer;
@@ -249,15 +250,14 @@ fn plans(stages: &[Stage], partitions: u32, splits: Option<&dyn StageSplits>) ->
                         stage.id, scan.0
                     )));
                 }
-                // Each of several tasks reading a dealt scan whole would
-                // repeat its rows.
-                if dealt.len() > 1
-                    && let Some(scan) = whole.keys().find(|id| {
-                        stage.dealable.contains(id) && dealt.iter().any(|t| !t.contains_key(id))
-                    })
-                {
+                // A task without an entry would read the scan whole, so its rows
+                // would come back more than once.
+                if let Some((task, scan)) = dealt.iter().enumerate().find_map(|(t, scans)| {
+                    let missing = stage.dealable.iter().find(|id| !scans.contains_key(id))?;
+                    Some((t, missing))
+                }) {
                     return Err(internal(format!(
-                        "stage {}: a task has no splits of scan {}",
+                        "stage {}: no splits dealt to task {task} for scan {}",
                         stage.id, scan.0
                     )));
                 }
@@ -393,6 +393,14 @@ impl StageRunner {
             task.set_read_budget(Arc::clone(budget));
         }
         task.set_task(&spec);
+        // The task keeps its own bad records: the query gets those of the attempt that succeeds.
+        if let Some(kept) = query.bad_records() {
+            task.set_bad_records(Arc::new(if kept.keeps() {
+                BadRecords::default()
+            } else {
+                BadRecords::counting_only()
+            }));
+        }
         // Registered before anything runs: a cancel from here on reaches it.
         self.running
             .lock()
@@ -430,6 +438,7 @@ impl StageRunner {
         task.error().map_or(Ok(()), Err)?;
         // Its `CollectMetrics` partials belong to the query, which outlives the task.
         task.forward_observed_to(query)?;
+        task.forward_bad_records_to(query)?;
         Ok(produced(&stage.plan, values.as_ref()))
     }
 

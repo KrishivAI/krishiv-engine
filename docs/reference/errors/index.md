@@ -1793,6 +1793,7 @@ Krishiv raises.
 | [`KRISHIV_ADMIN_UNAVAILABLE`](krishiv.md#krishiv_admin_unavailable) | `08004` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
+| [`KRISHIV_BAD_RECORDS_LIMIT`](krishiv.md#krishiv_bad_records_limit) | `54000` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |
 | [`KRISHIV_CATALOG_FAILURE`](krishiv.md#krishiv_catalog_failure) | `58030` |
 | [`KRISHIV_CATALOG_LIMIT_EXCEEDED`](krishiv.md#krishiv_catalog_limit_exceeded) | `54000` |
@@ -1947,6 +1948,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
+| [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |

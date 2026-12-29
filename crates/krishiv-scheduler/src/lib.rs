@@ -14,7 +14,7 @@ mod split;
 mod stages;
 
 pub use connectors::ConnectorDealer;
-pub use deal::TableDealer;
+pub use deal::{ScanDealer, TableDealer};
 pub use fragment::{FragmentOptions, Stage, StageInput, fragment, fragment_with, streaming_scans};
 pub use split::{plan_data_schemas, published_marks, split_nested_loops};
 pub use stages::{
