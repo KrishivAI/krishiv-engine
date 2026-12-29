@@ -748,3 +748,46 @@ fn overwrite_schema_drops_a_char_length_limit() {
     .unwrap();
     run(&s, "INSERT INTO t VALUES (2, 'longer than three')").unwrap();
 }
+
+#[test]
+fn an_evolving_insert_by_path_updates_the_table_at_that_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").display().to_string();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE t (id INT) USING delta LOCATION '{path}'"),
+    )
+    .unwrap();
+    run(
+        &s,
+        &format!(
+            "INSERT WITH SCHEMA EVOLUTION INTO delta.`{path}` BY NAME SELECT 1 AS id, 2 AS extra"
+        ),
+    )
+    .unwrap();
+    let rows = rows_of(&run(&s, "SELECT id, extra FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, 2])]);
+}
+
+#[test]
+fn an_insert_only_merge_adds_a_column_named_like_a_row_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE t (id INT) USING delta").unwrap();
+    run(
+        &s,
+        "MERGE WITH SCHEMA EVOLUTION INTO t \
+         USING (SELECT 1 AS id, 2 AS __krishiv_row_write) src \
+         ON t.id = src.id WHEN NOT MATCHED THEN INSERT *",
+    )
+    .unwrap();
+    let rows = rows_of(&run(&s, "SELECT id, __krishiv_row_write FROM t").unwrap());
+    assert_eq!(rows, vec![serde_json::json!([1, 2])]);
+}

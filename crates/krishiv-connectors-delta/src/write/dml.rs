@@ -373,18 +373,11 @@ impl RowLevelTable for DeltaRowLevel {
             return Err(cdf_refusal(&request.table_name, what).into());
         }
         let evolution = if option("mergeSchema").is_some_and(|v| v == "true") {
-            let row_columns = [
-                krishiv_exec::ROW_FILE_COLUMN,
-                krishiv_exec::ROW_POSITION_COLUMN,
-                krishiv_exec::planner::ROW_WRITE_COLUMN,
-            ];
-            let fields: Vec<_> = request
-                .input_schema
-                .fields()
-                .iter()
-                .filter(|f| !row_columns.contains(&f.name().as_str()))
-                .cloned()
-                .collect();
+            // A merge-on-read rewrite ends with its three row columns, which are not the table's.
+            // They are dropped by position: a user column may have one of their names.
+            let fields = request.input_schema.fields();
+            let kept = fields.len() - if merge_on_read { 3 } else { 0 };
+            let fields: Vec<_> = fields.iter().take(kept).cloned().collect();
             super::evolve::Evolution::of(
                 self.table.snapshot(),
                 &request.table_name,

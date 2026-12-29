@@ -805,14 +805,20 @@ impl Session {
             if dry {
                 return Ok(());
             }
+            // A write by path has no entry of its own to follow the log.
+            let path = match target.delta_name {
+                Some(_) => Some(self.qualify_path(&table.location.display().to_string())?),
+                None => None,
+            };
             let written = self
                 .insert_delta(name, table, &df, target, reads_target, merges)
                 .await;
-            // The log has the new columns; the entry of a catalog table follows it.
+            // The log has the new columns; the catalog entries that read it follow.
             let written = match written {
-                Ok(()) if evolved.is_some() && target.delta_name.is_none() => {
-                    self.follow_logged_columns(entry).await
-                }
+                Ok(()) if evolved.is_some() => match &path {
+                    Some(path) => self.follow_path_write(path).await,
+                    None => self.follow_logged_columns(entry).await,
+                },
                 written => written,
             };
             self.state.catalog.store.bump();
