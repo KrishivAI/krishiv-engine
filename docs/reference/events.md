@@ -18,13 +18,13 @@ of any other sink.
 | `queued` | admission holds the query in its queue | |
 | `started` | admission let it run | `resource_group`, `queued_ns` |
 | `progress` | it is running: sent every `krishiv.events.progressInterval` (default `10s`; `0` sends none; otherwise at least `1s`) | `usage` so far |
-| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 4, their identity members minor 5, `outcome` minor 6), `result_cache_hit` |
+| `finished` | it ended: `state` is `finished`, `failed` or `denied` | `state`, `usage`, `error_class`, `statement_class`, `reads`, `writes` (minor 4, their identity members minor 5, `outcome` minor 6), `result_cache_hit`, `plan_shape` (minor 8) |
 | `cancelled` | it was cancelled | `reason`, `usage`, `reads`, `writes`, `started` (whether it ran before that; the last three minor 7) |
 
 A write whose commit fails after its result stream ended gets a second `finished` (state `failed`) with a higher
 `seq`, and a write of files gets a second one when its files are committed (see `outcome` below): keep the highest. Error messages are never carried, only the error class; no credential is.
 Every event has `schema` (`krishiv.event.v1`), `minor`, `seq` (bus-wide: one counter per runtime, so interleaved queries see gaps and a reused operation id never repeats a `seq`; order the events of a query by `seq`), `emitted_at_ms`, `kind` and
-`query` (`query_id`, `session_id`, `principal`, `delegated_by`, `actor`, `compute_id`, `trace_id`, `tags`, and `stage_id`, `task_id`,
+`query` (`query_id`, `session_id`, `principal`, `delegated_by`, `actor`, `compute_id`, `trace_id`, `client_trace_id`, `client_span_id`, `tags`, and `stage_id`, `task_id`,
 `attempt`, `worker_id`: always null in 0.3, where every event is about the whole query and comes from one process).
 Consumers ignore unknown members and unknown kinds: minor versions only add (minor 1: `usage.planning_ns`;
 minor 2: `actor` in `query` and `usage`, the agent that runs the query for the principal, null without one;
@@ -32,7 +32,8 @@ minor 3: `progress` events and `usage.bytes_by_location`;
 minor 4: `reads`, `writes` and the audit kinds;
 minor 5: `catalog`, `schema`, `table`, `format`, `table_uuid`, `snapshot_id` and `ref` in `reads` and `writes`;
 minor 6: `outcome` in `writes`, with the version the write committed;
-minor 7: `reads`, `writes` and `started` in `cancelled`).
+minor 7: `reads`, `writes` and `started` in `cancelled`;
+minor 8: `plan_shape` in `finished`, and `client_trace_id` and `client_span_id` in `query`).
 
 `reads` and `writes` list securables as `{kind, name, privilege, columns}`: `kind` is `table`, `view`, `path`,
 `namespace`, `function`, ...; `name` is quoted as a denial names it (a path with its credentials redacted);
@@ -95,6 +96,16 @@ Events of no one query, on the same sinks, with `schema`, `minor`, `seq` (the sa
 emits `access_denied` only.
 
 ## Usage record
+
+`plan_shape` is a fingerprint of the plan the query ran, 32 hex digits, for grouping repeated queries. Literals in
+expressions count by their type only, so one statement run with other constants has one fingerprint. Everything
+else in the plan still counts and is hashed: table and column names, subquery aliases, CTE names, file paths, read
+options that are not secrets (a JDBC `query` option holds SQL text), `VERSION AS OF` and `TIMESTAMP AS OF` values,
+sample fractions and decimal precision and scale. The hash has no key: someone who can guess such a value can check
+the guess against it, so give events the access you give query metadata. It is `null` when no plan was made to
+run (a refused statement, a command that runs no query); a command that reads rows to write them (`DELETE`, `UPDATE`,
+`MERGE`) reports the fingerprint of a query it planned for that. It is a grouping key within one engine version:
+another version may compute another value for the same statement.
 
 `usage` is cumulative since the query started and keyed by `record_id`, an object with `session_id`, `query_id`,
 `worker_id` (null in 0.3) and `seq` (a caller's operation id is unique only per session). To fold records: per
