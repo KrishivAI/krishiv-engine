@@ -170,7 +170,11 @@ impl Session {
                 ..Target::table(table)
             });
         }
-        #[cfg(not(feature = "delta"))]
+        #[cfg(feature = "hudi")]
+        if let Some(table) = self.hudi_path_table(written, name, env).await? {
+            return Ok(Target::table(table));
+        }
+        #[cfg(not(any(feature = "delta", feature = "hudi")))]
         let _ = written;
         if let Some(view) = self.file_view_target(name, env).await? {
             return Ok(view);

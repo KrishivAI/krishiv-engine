@@ -94,7 +94,8 @@ fn step(
 
 /// Whether this is a MERGE that we refuse because Spark with Hudi 1.2.1 can leave or update the rows its DELETE
 /// clause matched. It deletes them when that clause is the only MATCHED one and has no condition, on a
-/// copy-on-write table with an ordering column.
+/// copy-on-write table with an ordering column, and `ON` equates only record keys: Spark deletes by key, also a
+/// row the rest of `ON` excludes.
 fn delete_is_refused(step: &Value, case: &Value) -> bool {
     let sql = step["sql"].as_str().unwrap_or_default();
     let alone =
@@ -105,7 +106,9 @@ fn delete_is_refused(step: &Value, case: &Value) -> bool {
         options.get("hoodie.table.ordering.fields").is_some() || create.contains("orderingFields");
     let mor = options["hoodie.datasource.write.table.type"] == "MERGE_ON_READ"
         || create.contains("'mor'");
-    sql.starts_with("MERGE") && sql.contains("THEN DELETE") && !(alone && ordered && !mor)
+    sql.starts_with("MERGE")
+        && sql.contains("THEN DELETE")
+        && !(alone && ordered && !mor && !sql.contains("AND t.ts"))
 }
 
 /// The rows we must have after a MERGE that Hudi 1.2.1 has not built for merge-on-read tables, new values made

@@ -189,6 +189,18 @@ impl HudiReads {
         })
     }
 
+    /// Opens the table that `part`, one of the two reads of a table with log files, is a part of.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn open_part(&self, part: &ReadSource) -> Result<(), KrishivError> {
+        let mut table = part.clone();
+        if let ReadSource::Files { options, .. } = &mut table {
+            *options = HudiTable::user_options(options);
+        }
+        self.open(&table).await.map(drop)
+    }
+
     /// The provider of the scan of `source`, whose table was opened before planning.
     ///
     /// # Errors

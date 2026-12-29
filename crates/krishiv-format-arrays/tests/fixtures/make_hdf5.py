@@ -166,7 +166,8 @@ def column(dtype: np.dtype, values: np.ndarray) -> dict:
         return {"variable": [(v.encode() if isinstance(v, str) else bytes(v)).hex() for v in values.reshape(-1)]}
     base = h5py.check_vlen_dtype(dtype)
     if base is not None:
-        return {"variable": [packed(base, np.asarray(v, base)).hex() for v in values.reshape(-1)]}
+        # h5py hands back the stored bytes of a big-endian sequence under a native dtype: read them as `base`.
+        return {"variable": [packed(base, np.frombuffer(np.asarray(v).tobytes(), base)).hex() for v in values.reshape(-1)]}
     return {"fixed": packed(dtype, values).hex()}
 
 

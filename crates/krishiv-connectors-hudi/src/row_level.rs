@@ -82,6 +82,15 @@ impl RowLevelTable for HudiRowLevel {
         named.chain(META.map(str::to_owned)).collect()
     }
 
+    fn match_columns(&self) -> Vec<String> {
+        let options = self.target.table.inner.table.hudi_options();
+        let keys = options.get("hoodie.table.recordkey.fields");
+        let keys = keys.into_iter().flat_map(|names| names.split(','));
+        keys.map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
     fn own_columns(&self) -> Vec<String> {
         META.map(str::to_owned).to_vec()
     }

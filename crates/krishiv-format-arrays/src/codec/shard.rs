@@ -167,7 +167,9 @@ impl Sharding {
             if offset == MISSING && len == MISSING {
                 return Ok(None);
             }
-            let end = offset.checked_add(len).filter(|end| *end <= shard_len);
+            // A chunk lies inside the shard and outside its index.
+            let end = (offset.checked_add(len))
+                .filter(|&end| end <= shard_len && (end <= range.start || offset >= range.end));
             Ok(Some(offset..end.ok_or_else(bad)?))
         });
         Ok(ShardIndex {

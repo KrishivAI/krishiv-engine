@@ -101,7 +101,7 @@ for that.
 Spark with Hudi 1.2.1 loses changes in some statements without an error. Krishiv refuses these and changes nothing:
 
 - `MERGE INTO` with a `DELETE` clause: Spark can keep or update the matched rows. It works on a copy-on-write table with an
-  ordering column when the clause is the only `MATCHED` one and has no condition. Otherwise use `DELETE`.
+  ordering column when the clause is the only `MATCHED` one and has no condition. Otherwise use `DELETE`. A `MERGE INTO` that deletes must also have an `ON` condition made only of `target.key = source.column` equalities of record key columns: Spark deletes by key and ignores the rest of the condition.
 - `MERGE INTO` that changes the record key or the partition of a row: Spark keeps the old row.
 - `MERGE INTO` with `NOT MATCHED BY SOURCE`.
 

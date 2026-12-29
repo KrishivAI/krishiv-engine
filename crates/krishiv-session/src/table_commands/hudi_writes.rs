@@ -541,6 +541,50 @@ impl Session {
         Ok(())
     }
 
+    /// The table an `INSERT` into `` hudi.`/path` `` writes, `None` when `written` is not such a
+    /// name, a table or temporary view has it, or no Hudi table is at the path.
+    ///
+    /// # Errors
+    /// The access refusal and what opening the table fails with.
+    pub(super) async fn hudi_path_table(
+        &self,
+        written: &krishiv_sql::ast::DdlName,
+        name: &super::TableName,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Option<Arc<CatalogTable>>, KrishivError> {
+        use crate::store::CatalogStore as _;
+        let parts = crate::access::ddl_parts(written, env)?;
+        let [format, path] = parts.as_slice() else {
+            return Ok(None);
+        };
+        if !format.eq_ignore_ascii_case(HUDI)
+            || !super::by_path::is_table_path(path)
+            || self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some()
+            || self.temp_entry_of(name, env)
+        {
+            return Ok(None);
+        }
+        let qualified = self.qualify_path(path)?;
+        self.authorize_qualified_root(
+            &qualified,
+            &[Privilege::Modify],
+            krishiv_sql::StatementClass::Write,
+        )
+        .await?;
+        let columns = path_columns(&qualified, env).await?;
+        Ok(columns.map(|columns| {
+            let mut table = entry(&qualified, &[]);
+            path.clone_into(&mut table.name);
+            table.columns = columns;
+            Arc::new(table)
+        }))
+    }
+
     /// Writes the rows of `df`, which are of the columns of the catalog table `table`, into it.
     pub(super) async fn insert_hudi(
         &self,

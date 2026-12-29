@@ -66,7 +66,7 @@ use futures::StreamExt;
 use krishiv_common::error::{
     KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
 };
-use krishiv_exec::physical::{PhysNode, TableWriteRequest};
+use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
     CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext,
     ReadFiles, RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
@@ -76,12 +76,15 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::{
-    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, first_scan, ident,
+    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident, logical_scan,
 };
 use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
 use crate::session::{Session, internal};
+
+/// The position of a source row, carried so that the rows are written in the source's order.
+const SOURCE_ORDINAL: &str = "__krishiv_source_ordinal";
 
 /// The rewrite's option holding the statement's counts, a JSON object: `source_rows`,
 /// `matched_updated`, `matched_deleted`, `not_matched_by_source_updated`,
@@ -355,13 +358,14 @@ impl Session {
         else {
             return Ok(None);
         };
-        let physical = match plain.physical(&probe.analyzed, &probe.env).await {
-            Ok((_, physical)) => physical,
+        match plain.physical(&probe.analyzed, &probe.env).await {
+            Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
             Err(_) => return Ok(None),
-        };
-        let Some(scan) = first_scan(physical.root()) else {
+        }
+        // The logical scan: a physical plan may read one table in parts, which take no writes.
+        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
             return Ok(None);
         };
         let Ok(provider) = probe.env.catalog.provider(&scan) else {
@@ -510,6 +514,12 @@ impl Session {
             )
         };
         if let CardinalityRule::TableCombines { deletes } = rule {
+            // Spark with Hudi 1.2.1 deletes by key, also a row the rest of `ON` excludes.
+            let by_key = || {
+                let on = on_of(&m.on, &probe.env.parser)?;
+                let keys = table.match_columns();
+                Ok::<_, KrishivError>(equates_only(&on, &m.target_alias, &m.source_alias, &keys))
+            };
             let refused = if by_source {
                 Some("a NOT MATCHED BY SOURCE clause")
             } else if resolved.iter().any(|c| c.delete) && !(exempt && deletes) {
@@ -518,6 +528,8 @@ impl Session {
                     "a DELETE clause, unless it is the only MATCHED clause, has no condition and the \
                      table is copy-on-write with an ordering column",
                 )
+            } else if resolved.iter().any(|c| c.delete) && !by_key()? {
+                Some("a DELETE clause and an ON condition other than equalities of its key columns")
             } else {
                 None
             };
@@ -729,7 +741,17 @@ impl Session {
             } else {
                 JoinType::LeftOuter
             };
-            let rows = touched.join(&s, on, how);
+            // A table that combines the rows of one key itself keeps the last one it is given (with
+            // no ordering column), as Spark's write does: the join does not keep the source's order.
+            let rows = if combines && (found.multiple > 0 || inserts) {
+                let numbered = source_frame(&held.frame.with_column(
+                    SOURCE_ORDINAL,
+                    call_function("monotonically_increasing_id", Vec::<Column>::new()),
+                ));
+                touched.join(&numbered, on, how).sort([col(SOURCE_ORDINAL)])
+            } else {
+                touched.join(&s, on, how)
+            };
             if merge_on_read {
                 let fires = first_of(
                     guards.iter().map(|g| (g.clone(), lit(true))).collect(),
@@ -783,7 +805,7 @@ impl Session {
         let analysis = rewrite.action_analysis().await?;
         crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = find_scan(physical.root(), &target_name)
+        let target = find_scan(analysis.analyzed.plan.root(), &target_name)
             .ok_or_else(|| internal("a MERGE rewrite that reads no target".to_owned()))?;
         // The rewrite's own read of the target is the hidden provider: a scan of the target in it
         // is an assignment subquery's read of the table. The source is read before the rewrite (a
@@ -986,19 +1008,51 @@ impl Session {
     }
 }
 
-/// The scan of the hidden table `name` in `node`.
-fn find_scan(node: &PhysNode, name: &str) -> Option<krishiv_plan::Scan> {
-    match node {
-        PhysNode::Scan(s) => match &s.scan.source {
-            krishiv_plan::ReadSource::Table { name: parts, .. }
-                if parts.last().is_some_and(|p| p == name) =>
-            {
-                Some(s.scan.clone())
-            }
+/// The scan of the table `name`, depth first. Looked up in the logical plan: a physical plan may
+/// read one table in parts, which take no writes.
+fn find_scan(plan: &krishiv_plan::LogicalPlan, name: &str) -> Option<krishiv_plan::Scan> {
+    if let krishiv_plan::PlanNode::Scan(s) = &plan.node
+        && let krishiv_plan::ReadSource::Table { name: parts, .. } = &s.source
+        && parts.last().is_some_and(|p| p == name)
+    {
+        return Some(s.clone());
+    }
+    let mut found = None;
+    plan.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = find_scan(c, name);
+        }
+    });
+    found
+}
+
+/// Whether every conjunct of `on` is `target.key = source.column` for a column of `keys`.
+fn equates_only(on: &krishiv_plan::Expr, target: &str, source: &str, keys: &[String]) -> bool {
+    use krishiv_plan::ExprNode;
+    let ExprNode::Function(f) = &on.node else {
+        return false;
+    };
+    let [left, right] = f.args.as_slice() else {
+        return false;
+    };
+    if f.name.eq_ignore_ascii_case("and") {
+        return [left, right]
+            .iter()
+            .all(|e| equates_only(e, target, source, keys));
+    }
+    let qualified = |e: &krishiv_plan::Expr, alias: &str| match &e.node {
+        ExprNode::Column(c) => match c.name.as_slice() {
+            [.., a, column] if a.eq_ignore_ascii_case(alias) => Some(column.clone()),
             _ => None,
         },
-        _ => node.children().into_iter().find_map(|c| find_scan(c, name)),
-    }
+        _ => None,
+    };
+    let key_of = |t: &krishiv_plan::Expr, s: &krishiv_plan::Expr| {
+        let column = qualified(t, target);
+        column.is_some_and(|c| keys.iter().any(|k| k.eq_ignore_ascii_case(&c)))
+            && qualified(s, source).is_some()
+    };
+    f.name == "==" && (key_of(left, right) || key_of(right, left))
 }
 
 /// The `ON` condition as the table's conflict check takes it (parsed, unresolved).

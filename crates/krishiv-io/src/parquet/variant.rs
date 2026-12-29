@@ -50,7 +50,8 @@ use arrow_array::types::{
     Int16Type, Int32Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
 };
 use arrow_array::{Array, ArrayRef, StructArray};
-use arrow_schema::{DataType, FieldRef, TimeUnit};
+use arrow_schema::extension::{EXTENSION_TYPE_METADATA_KEY, EXTENSION_TYPE_NAME_KEY};
+use arrow_schema::{DataType, FieldRef, Schema, TimeUnit};
 use krishiv_common::error::KrishivError;
 use krishiv_kernels::variant::VariantColumnBuilder;
 use krishiv_types::DataType as SparkType;
@@ -150,7 +151,8 @@ impl Variants {
         let mut roots = HashSet::new();
         let out = fields
             .iter()
-            .map(|f| {
+            .map(|decoded| {
+                let f = &without_extension_metadata(decoded);
                 let declared = match &spark {
                     _ if annotated.contains(f.name().as_str()) => Some(SparkType::Variant),
                     Some(SparkType::Struct(s)) => s
@@ -169,7 +171,7 @@ impl Variants {
                         .map(|t| parquet_declared(f.data_type(), t)),
                 };
                 let engine = engine_field(f, declared.as_ref());
-                if engine.data_type() != f.data_type() {
+                if engine.data_type() != decoded.data_type() {
                     roots.insert(f.name().clone());
                 }
                 engine
@@ -270,6 +272,59 @@ fn has_children(t: &TypePtr) -> bool {
 fn variant_shaped(children: &arrow_schema::Fields) -> bool {
     let has = |n: &str| children.iter().any(|c| c.name() == n);
     has("metadata") && (has("value") || has("typed_value"))
+}
+
+/// `field` without the empty extension metadata that arrow-rs adds to a decoded variant when
+/// parquet's `variant_experimental` is linked (`hudi-core` enables it), at any depth.
+fn without_extension_metadata(field: &FieldRef) -> FieldRef {
+    let data_type = map_children(field.data_type(), &without_extension_metadata);
+    let mut metadata = field.metadata().clone();
+    if metadata
+        .get(EXTENSION_TYPE_METADATA_KEY)
+        .is_some_and(String::is_empty)
+    {
+        metadata.remove(EXTENSION_TYPE_METADATA_KEY);
+    }
+    Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(data_type)
+            .with_metadata(metadata),
+    )
+}
+
+/// `schema` without the variant extension type, at any depth, for the Parquet schema conversion:
+/// with `variant_experimental` linked the converter would annotate on its own, and
+/// [`annotate`] alone says which variant groups are annotated.
+pub(super) fn unmarked(schema: &Schema) -> Schema {
+    Schema::new(schema.fields().iter().map(unmark).collect::<Vec<_>>())
+}
+
+fn unmark(field: &FieldRef) -> FieldRef {
+    let data_type = map_children(field.data_type(), &unmark);
+    let mut metadata = field.metadata().clone();
+    metadata.remove(EXTENSION_TYPE_NAME_KEY);
+    metadata.remove(EXTENSION_TYPE_METADATA_KEY);
+    Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(data_type)
+            .with_metadata(metadata),
+    )
+}
+
+/// `t` with `f` applied to its child fields.
+fn map_children(t: &DataType, f: &impl Fn(&FieldRef) -> FieldRef) -> DataType {
+    match t {
+        DataType::Struct(c) => DataType::Struct(c.iter().map(f).collect()),
+        DataType::List(e) => DataType::List(f(e)),
+        DataType::LargeList(e) => DataType::LargeList(f(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(f(e), *n),
+        DataType::Map(e, sorted) => DataType::Map(f(e), *sorted),
+        t => t.clone(),
+    }
 }
 
 /// `field` with its variants (as `spark` declares them) in the in-memory form.

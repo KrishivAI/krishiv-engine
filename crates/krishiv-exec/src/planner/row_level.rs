@@ -489,6 +489,12 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         Vec::new()
     }
 
+    /// The top-level columns that name a row under [`CardinalityRule::TableCombines`], where a `MERGE`
+    /// deletes by these alone. Default: none.
+    fn match_columns(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The top-level columns the table writes itself. The `*` of a `MERGE` clause leaves them out. Default: none.
     fn own_columns(&self) -> Vec<String> {
         Vec::new()

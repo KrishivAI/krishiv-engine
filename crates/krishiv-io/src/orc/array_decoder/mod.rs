@@ -940,19 +940,16 @@ mod stripe_tests {
         let want = rows(decoder(TURNS, 1, None));
         let mut d = limited(TURNS, 1024, 256 << 10);
         let mut got = 0;
-        // The rows of the first batch that was cut, and whether a later one was larger.
-        let (mut cut, mut rose) = (None, false);
+        // The lowest the ceiling was cut to, and whether it rose again afterwards. A batch is
+        // no evidence: the first cut leaves the largest one this stripe returns.
+        let (mut low, mut rose) = (1024, false);
         while let Some(batch) = d.next() {
-            let rows = batch.unwrap().num_rows();
-            got += rows;
-            match cut {
-                None if d.rereads() > 0 => cut = Some(rows),
-                Some(cut) => rose |= rows > cut,
-                None => {}
-            }
+            got += batch.unwrap().num_rows();
+            low = low.min(d.ceiling.rows());
+            rose |= d.ceiling.rows() > low;
         }
         assert_eq!(got, want.len());
-        assert!(rose, "no batch grew past the {cut:?} rows of the first cut");
+        assert!(rose, "the ceiling stayed at {low} rows");
         assert!((1..=40).contains(&d.rereads()), "{} re-reads", d.rereads());
     }
 

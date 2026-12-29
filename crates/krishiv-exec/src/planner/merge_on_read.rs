@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use arrow_schema::Schema;
 use krishiv_plan::{AttrId, BoundColumn, Expr, ReadSource, Scan};
 use krishiv_types::StructField;
 
@@ -90,6 +91,7 @@ impl Planner<'_> {
             ..scan.clone()
         };
         let settled = self.scan_reading(plan, &settled, filter, false, None)?;
+        let settled = self.widened(settled, &merged.schema, &scan.output)?;
         if settled.layout != merged.layout
             || !crate::physical::same_columns(&settled.schema, &merged.schema)
         {
@@ -114,6 +116,46 @@ impl Planner<'_> {
             sites: settled.sites,
             placement: Placement::Unknown,
         })
+    }
+
+    /// `settled` with a column nullable where the merged side's is: a union's inputs meet at the
+    /// nullability of either (a row address column is one, not null in the settled files).
+    fn widened(
+        &mut self,
+        settled: Planned,
+        merged: &Schema,
+        output: &[BoundColumn],
+    ) -> Result<Planned> {
+        let nullable: Vec<bool> = merged.fields().iter().map(|f| f.is_nullable()).collect();
+        let widens = (settled.schema.fields().iter())
+            .zip(&nullable)
+            .any(|(f, n)| *n && !f.is_nullable());
+        if !widens {
+            return Ok(settled);
+        }
+        let items: Vec<ProjectItemPlan> = (0..nullable.len())
+            .map(|index| ProjectItemPlan::Column { index, name: None })
+            .collect();
+        let layout = settled.layout.clone();
+        let project = project_op(
+            &settled.schema,
+            &layout,
+            &items,
+            Some(&nullable),
+            &self.no_values(),
+        )?;
+        Ok(settled.wrap(
+            |input| PhysNode::Project {
+                input,
+                layout: layout.clone(),
+                items,
+                nullable: Some(nullable),
+                subqueries: Vec::new(),
+            },
+            project.schema(),
+            layout.clone(),
+            ("Project", columns(output)),
+        ))
     }
 
     /// The rows of `scan` that the versions of `read` leave.

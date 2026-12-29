@@ -164,13 +164,13 @@ pub(crate) fn unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
 }
 
 /// Puts the bits back: bit `j` of byte `b` of every element is a row of
-/// `elements / 8` bytes, the first element in the lowest bit. The number of
-/// elements is a multiple of 8.
+/// `elements / 8` bytes, the first element in the lowest bit. Whole groups of 8
+/// elements are unshuffled; the bytes after them are copied.
 fn bit_unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
-    let elements = out.len() / size;
+    let elements = out.len() / size / 8 * 8;
     let whole = elements * size;
     out[..whole].fill(0);
-    for (row, bits) in src[..whole].chunks_exact(elements / 8).enumerate() {
+    for (row, bits) in src[..whole].chunks_exact((elements / 8).max(1)).enumerate() {
         let (b, j) = (row / 8, row % 8);
         for (byte, group) in bits.iter().zip(out.chunks_exact_mut(8 * size)) {
             for (i, element) in group.chunks_exact_mut(size).enumerate() {

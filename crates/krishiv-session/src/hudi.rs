@@ -87,6 +87,13 @@ mod disabled {
             std::future::ready(Err(not_built()))
         }
 
+        pub(crate) fn open_part(
+            &self,
+            _: &ReadSource,
+        ) -> std::future::Ready<Result<(), KrishivError>> {
+            std::future::ready(Err(not_built()))
+        }
+
         pub(crate) fn provider(
             &self,
             _: &ReadSource,

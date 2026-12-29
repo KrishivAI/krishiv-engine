@@ -608,18 +608,18 @@ fn writer(
     // which arrow-rs does not write on its own, unless the write is for
     // Spark 4.0 readers ([`ANNOTATE_VARIANT`]); the footer's Spark schema
     // types it `variant` either way.
-    let annotate_variant = settings.annotate_variant
-        && logical
-            .fields()
-            .iter()
-            .any(|f| super::variant::holds_variant(f.data_type()));
+    let has_variant = logical
+        .fields()
+        .iter()
+        .any(|f| super::variant::holds_variant(f.data_type()));
+    let annotate_variant = settings.annotate_variant && has_variant;
     let int96 = settings.timestamps == StoredTimestamp::Int96;
     let mut marked = BTreeSet::new();
     let mut properties = properties.clone();
-    if !spatial.is_empty() || annotate_variant || int96 {
+    if !spatial.is_empty() || has_variant || int96 {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
-            .convert(schema)
+            .convert(&super::variant::unmarked(schema))
             .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
         let descr = if annotate_variant {
             super::variant::annotate(descr, logical.fields())?

@@ -130,6 +130,19 @@ pub trait FormatFixture: Send + Sync {
     fn footerless(&self) -> bool {
         false
     }
+    /// Whether a read keeps the file's footer in the metadata cache, so a
+    /// second scan does not read the tail again.
+    fn caches_footer(&self) -> bool {
+        !self.footerless()
+    }
+    /// Whether `read_metadata` returns the schema of the file.
+    fn metadata_has_schema(&self) -> bool {
+        !self.footerless()
+    }
+    /// Whether an Arrow extension tag on a column is read back.
+    fn keeps_extension_tags(&self) -> bool {
+        true
+    }
     /// Whether the format preserves field ids for [`FieldMapping::FieldId`]
     /// (Avro has no field ids, so the field-id check does not apply to it).
     fn supports_field_ids(&self) -> bool {
@@ -139,6 +152,12 @@ pub trait FormatFixture: Send + Sync {
     /// generated strings carry `\t` in its place when not.
     fn holds_nul(&self) -> bool {
         true
+    }
+    /// Whether the format sends no byte of a file before the writer's last
+    /// call (ORC under one stripe, Excel): a cancelled write may then complete
+    /// the upload and delete the file, not abort it.
+    fn writes_on_close(&self) -> bool {
+        false
     }
     /// How scans and writes run: the framework's loops ([`drive::Direct`],
     /// the default) or the executor ([`drive::ThroughExecutor`]).
@@ -531,7 +550,7 @@ pub fn round_trip(fx: &dyn FormatFixture) -> SuiteResult {
         ))
         .map_err(|e| e.to_string())?;
     ensure!(
-        fx.footerless() || md.schema().fields().len() == schema.fields().len(),
+        !fx.metadata_has_schema() || md.schema().fields().len() == schema.fields().len(),
         "metadata schema has other fields"
     );
     let variant = md
@@ -540,8 +559,8 @@ pub fn round_trip(fx: &dyn FormatFixture) -> SuiteResult {
         .map(|f| f.metadata().clone())
         .ok();
     ensure!(
-        variant
-            .is_none_or(|m| m.get("ARROW:extension:name").map(String::as_str)
+        !fx.keeps_extension_tags()
+            || variant.is_none_or(|m| m.get("ARROW:extension:name").map(String::as_str)
                 == Some("arrow.parquet.variant")),
         "the Variant extension tag was lost"
     );
@@ -746,6 +765,10 @@ pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
     .map_err(|e| e.to_string())?;
     let mut r = Rng::new(7);
     let mut returned_rows = 0;
+    let capabilities = fx
+        .format()
+        .capabilities(&FormatOptions::defaults(fx.format().options()));
+    let has_row_index = capabilities.row_index;
     for (vi, (name, opts)) in variants.iter().enumerate() {
         let file = env.write(
             fx,
@@ -763,13 +786,27 @@ pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
             let expr = data::predicate(oracle, &["i", "l", "d", "s", "dt"], &mut r, 2);
             let mut req = ScanRequest::all(Arc::clone(table));
             req.predicate = Some(expr.clone());
-            req.metadata_cols.row_index = true;
+            req.metadata_cols.row_index = has_row_index;
             let got = env
                 .scan(fx, &file, &req, None, ScanOptions::default())
                 .map_err(|e| e.to_string())?;
             let mut returned = std::collections::HashSet::new();
             if vi == 0 {
                 returned_rows += rows(&got);
+            }
+            if !has_row_index {
+                // Without row numbers: every matching row comes back, so
+                // the returned rows hold as many matches as the input.
+                let matches = |b: &RecordBatch| {
+                    (0..b.num_rows())
+                        .filter(|&row| data::eval(&expr, b, row) == Some(true))
+                        .count()
+                };
+                ensure!(
+                    got.iter().map(matches).sum::<usize>() == matches(oracle),
+                    "{name}: pushed {expr:?} dropped a matching row"
+                );
+                continue;
             }
             for b in &got {
                 let idx = b.column_by_name(ROW_INDEX_COLUMN).ok_or("no row index")?;
@@ -789,10 +826,10 @@ pub fn pruning_soundness(fx: &dyn FormatFixture) -> SuiteResult {
             }
         }
     }
-    // Not vacuous: statistics pruned some units (footerless formats
-    // store none and skip this).
+    // Not vacuous: statistics pruned some units (formats that keep none
+    // skip this).
     ensure!(
-        fx.footerless() || returned_rows < 150 * input.num_rows(),
+        fx.footerless() || !capabilities.statistics || returned_rows < 150 * input.num_rows(),
         "no predicate pruned anything"
     );
     nan_behind_float_bounds(&env, fx)
@@ -931,7 +968,11 @@ pub fn split_invariance(fx: &dyn FormatFixture) -> SuiteResult {
     )?;
     let mut r = Rng::new(99);
     let mut req = ScanRequest::all(Arc::clone(&schema));
-    req.metadata_cols.row_index = true;
+    let has_row_index = fx
+        .format()
+        .capabilities(&FormatOptions::defaults(fx.format().options()))
+        .row_index;
+    req.metadata_cols.row_index = has_row_index;
     for _ in 0..20 {
         let mut cuts: Vec<u64> = (0..r.index(8)).map(|_| r.below(file.size)).collect();
         cuts.push(0);
@@ -939,6 +980,7 @@ pub fn split_invariance(fx: &dyn FormatFixture) -> SuiteResult {
         cuts.sort_unstable();
         cuts.dedup();
         let mut seen = Vec::new();
+        let mut read = Vec::new();
         for w in cuts.windows(2) {
             let got = env
                 .scan(
@@ -949,6 +991,10 @@ pub fn split_invariance(fx: &dyn FormatFixture) -> SuiteResult {
                     ScanOptions::default(),
                 )
                 .map_err(|e| e.to_string())?;
+            if !has_row_index {
+                read.extend(got);
+                continue;
+            }
             for b in &got {
                 let idx = b.column_by_name(ROW_INDEX_COLUMN).ok_or("no row index")?;
                 let idx = arrow_array::cast::AsArray::as_primitive::<arrow_array::types::Int64Type>(
@@ -956,6 +1002,13 @@ pub fn split_invariance(fx: &dyn FormatFixture) -> SuiteResult {
                 );
                 seen.extend(idx.values().iter().copied());
             }
+        }
+        if !has_row_index {
+            ensure!(
+                same_rows(&concat(&schema, &read)?, &input),
+                "splits {cuts:?} did not read each row once, in order"
+            );
+            continue;
         }
         seen.sort_unstable();
         ensure!(
