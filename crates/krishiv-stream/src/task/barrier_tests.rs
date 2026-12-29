@@ -903,10 +903,11 @@ async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
     );
     let seen = log.lock().unwrap().clone();
     assert_eq!(
-        &seen[..5],
+        &seen[..6],
         [
             "0:prefetch",
             "0:need",
+            "0:spill64",
             "0:process0",
             "0:prefetch",
             "0:process0",
