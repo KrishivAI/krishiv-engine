@@ -17,6 +17,7 @@ fn linear() -> Linear {
         finished: false,
         next_record: Some(8),
         plain_checked: None,
+        copies: 0,
     }
 }
 

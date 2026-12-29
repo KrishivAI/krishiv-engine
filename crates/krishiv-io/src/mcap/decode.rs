@@ -403,6 +403,22 @@ fn schema_row_bytes(s: &SchemaInfo) -> usize {
     s.name.len() + s.encoding.len() + s.data.len()
 }
 
+/// As [`schema_copies`], for a chunk of a linear read: any schema met so far,
+/// or in the chunk, may be its messages'.
+fn linear_copies(catalog: &Catalog, chunk: &Checked) -> usize {
+    let largest = catalog
+        .schemas
+        .values()
+        .map(|s| s.data.len())
+        .max()
+        .unwrap_or(0)
+        .max(chunk.schema);
+    chunk
+        .messages
+        .saturating_mul(largest)
+        .min(BATCH_BYTES.saturating_add(largest))
+}
+
 /// The value bytes of a channels-table row.
 fn channel_row_bytes(catalog: &Catalog, c: &ChannelInfo) -> usize {
     c.topic.len()
@@ -604,6 +620,8 @@ struct Linear {
     /// The uncompressed chunk at this offset has had its records checked to
     /// fit in it (the mcap crate trusts their lengths).
     plain_checked: Option<u64>,
+    /// The schema data that chunk's messages copy into rows.
+    copies: usize,
 }
 
 /// A compressed chunk inflated for the linear reader, which is fed it in
@@ -805,6 +823,7 @@ impl McapDecoder {
                         finished: false,
                         next_record: Some(mcap::MAGIC.len() as u64),
                         plain_checked: None,
+                        copies: 0,
                     }))
                 }
             }
@@ -1354,12 +1373,20 @@ impl McapDecoder {
                                     };
                                     // Payloads or schema data copied out of
                                     // the reader: at most the chunk's records.
+                                    // A checked chunk's schema data in rows
+                                    // is added to it.
                                     if self.granted != Some(at) {
-                                        self.payload = if copied.is_some_and(|o| o != 0x09) {
+                                        let records = if copied.is_some_and(|o| o != 0x09) {
                                             usize::try_from(chunk).unwrap_or(usize::MAX)
                                         } else {
                                             0
                                         };
+                                        let rows = if lin.plain_checked == Some(at) {
+                                            lin.copies
+                                        } else {
+                                            0
+                                        };
+                                        self.payload = records.saturating_add(rows);
                                     }
                                     if !self.reserved(at, chunk, &codec, extra)? {
                                         return Ok(Step::NeedData(Vec::new()));
@@ -1425,6 +1452,11 @@ impl McapDecoder {
                                             // reader buffers whole to skip.
                                             let extension = len_after_records(&head);
                                             lin.plain_checked = Some(at);
+                                            lin.copies = if self.messages.with_schema_data {
+                                                linear_copies(&lin.catalog, &checked)
+                                            } else {
+                                                0
+                                            };
                                             // The reader's buffer grows with
                                             // the largest record or the
                                             // extension: announced again if
@@ -1438,7 +1470,7 @@ impl McapDecoder {
                                             // parsed: likewise.
                                             let maps = checked.maps > self.maps;
                                             self.maps = self.maps.max(checked.maps);
-                                            if reader > share || maps {
+                                            if reader > share || maps || lin.copies > 0 {
                                                 self.granted = None;
                                                 continue;
                                             }
@@ -1460,6 +1492,11 @@ impl McapDecoder {
                                             let checked = check_records(&records, None, None, None)
                                                 .map_err(corrupt)?;
                                             let most = checked.most;
+                                            let copies = if self.messages.with_schema_data {
+                                                linear_copies(&lin.catalog, &checked)
+                                            } else {
+                                                0
+                                            };
                                             let end = start + record.end as u64;
                                             let inflated = Inflated {
                                                 end,
@@ -1489,7 +1526,8 @@ impl McapDecoder {
                                             // parsed, are reserved too.
                                             let maps = checked.maps > self.maps;
                                             self.maps = self.maps.max(checked.maps);
-                                            if need > self.chunk_bytes || maps {
+                                            self.payload = self.payload.saturating_add(copies);
+                                            if need > self.chunk_bytes || maps || copies > 0 {
                                                 self.chunk_bytes = self.chunk_bytes.max(need);
                                                 self.granted = None;
                                                 return Ok(Step::NeedData(Vec::new()));
