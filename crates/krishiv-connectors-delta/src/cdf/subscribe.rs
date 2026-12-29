@@ -285,6 +285,16 @@ impl Subscription {
         Ok(None)
     }
 
+    /// Checks that the path still holds the table of this subscription. For a caller that reads
+    /// the table itself, as the current state is: the read resolves the path again.
+    ///
+    /// # Errors
+    /// `KRISHIV_SUBSCRIPTION_EXPIRED` when the table was replaced or rolled back, and the errors
+    /// of reading the log.
+    pub async fn check_current(&self) -> Result<(), KrishivError> {
+        self.check(&head(&self.engine).await?)
+    }
+
     fn check(&self, head: &Head) -> Result<(), KrishivError> {
         if head.table_id != self.at.table_id {
             return Err(refused(
@@ -322,7 +332,7 @@ impl Subscription {
             }
         };
         // The read resolves the path again: the table may have been replaced meanwhile.
-        self.check(&head(&self.engine).await?)?;
+        self.check_current().await?;
         Ok(batch)
     }
 

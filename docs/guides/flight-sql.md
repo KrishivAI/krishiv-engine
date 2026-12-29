@@ -153,8 +153,8 @@ message ChangeMetadata {            // the app_metadata of each data message
   subscription has none; its position arrives with the last of the current rows.
 - The stream stays open and the server looks for new commits every 500 ms. A schema change sends a new schema message.
 - The stream ends with an error when the session is closed, the token expires, the server drains, `SELECT` is revoked,
-  or the position can no longer be served (`KRISHIV_SUBSCRIPTION_EXPIRED`: read the table again, then subscribe from
-  `latest`).
+  or the position can no longer be served (`KRISHIV_SUBSCRIPTION_EXPIRED`: subscribe again without a position, so
+  `full` sends the current rows and then each later commit; a separate read followed by `latest` can miss changes).
 - A table with a row filter or a column mask is refused.
 
 ## Not supported yet

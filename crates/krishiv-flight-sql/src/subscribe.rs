@@ -123,6 +123,8 @@ impl FlightSqlServer {
             .map(|p| p.parse())
             .transpose()
             .map_err(|_| Status::internal("a position that is not a header value"))?;
+        let mut headers = Response::new(());
+        call.cookie_on(&mut headers);
         let mut acks = JoinSet::new();
         acks.spawn(async move {
             let mut stream = stream;
@@ -142,6 +144,7 @@ impl FlightSqlServer {
             _acks: acks,
         };
         let mut response = Response::new(futures::stream::unfold(cursor, next_message).boxed());
+        *response.metadata_mut() = std::mem::take(headers.metadata_mut());
         if let Some(position) = position {
             response.metadata_mut().insert(POSITION_HEADER, position);
         }
@@ -152,9 +155,6 @@ impl FlightSqlServer {
 /// The next message of the stream; an error ends it.
 async fn next_message(mut cursor: Cursor) -> Option<(Result<FlightData, Status>, Cursor)> {
     loop {
-        if let Some(data) = cursor.queue.pop_front() {
-            return Some((Ok(data), cursor));
-        }
         if cursor.ended {
             return None;
         }
@@ -162,6 +162,8 @@ async fn next_message(mut cursor: Cursor) -> Option<(Result<FlightData, Status>,
             draining()
         } else if cursor.expires_at.is_some_and(|t| t <= SystemTime::now()) {
             Status::unauthenticated("the token of this subscription expired")
+        } else if let Some(data) = cursor.queue.pop_front() {
+            return Some((Ok(data), cursor));
         } else {
             match cursor.subscription.next_commit().await {
                 Ok(Some(commit)) => match encode(commit, &mut cursor.schema).await {

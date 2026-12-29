@@ -32,6 +32,19 @@ fn create_with_feed(path: &str) -> String {
     )
 }
 
+/// The `id` values of a stream's messages, the first of which is the schema.
+fn ids(messages: &[FlightData]) -> Vec<i32> {
+    arrow_flight::utils::flight_data_to_batches(messages)
+        .expect("decode")
+        .iter()
+        .flat_map(|b| {
+            let column = b.column_by_name("id").expect("id");
+            let column = column.as_any().downcast_ref::<arrow_array::Int32Array>();
+            column.expect("int").values().to_vec()
+        })
+        .collect()
+}
+
 /// The first message of a subscription to `relation` from the latest commit.
 pub(super) fn subscribe_to(relation: String) -> FlightData {
     subscribe_since(relation, "latest")
@@ -92,6 +105,7 @@ async fn a_commit_is_delivered_with_its_position() {
     let change = ChangeMetadata::decode(data.app_metadata.as_ref()).expect("metadata");
     assert!(change.last_in_commit);
     assert_ne!(change.position, start);
+    assert_eq!(ids(&[schema, data]), [7]);
 }
 
 /// No token: refused before any session work.
@@ -179,6 +193,8 @@ async fn the_current_rows_come_before_later_commits() {
             .expect("a message")
     };
     let mut positions = Vec::new();
+    let mut received = Vec::new();
+    let mut current = 0;
     // Each commit is a schema once, then rows until the message that completes it.
     for sql in [None, Some(format!("INSERT INTO delta.`{path}` VALUES (3)"))] {
         if let Some(sql) = sql {
@@ -186,6 +202,7 @@ async fn the_current_rows_come_before_later_commits() {
         }
         loop {
             let message = next().await;
+            received.push(message.clone());
             if message.app_metadata.is_empty() {
                 continue;
             }
@@ -195,8 +212,15 @@ async fn the_current_rows_come_before_later_commits() {
                 break;
             }
         }
+        if positions.len() == 1 {
+            current = received.len();
+        }
     }
     assert_ne!(positions[0], positions[1]);
+    let mut rows = ids(&received[..current]);
+    rows.sort_unstable();
+    assert_eq!(rows, [1, 2], "the current rows");
+    assert_eq!(ids(&received)[rows.len()..], [3], "then the later commit");
 }
 
 /// `krishiv.subscribe.retention`, set on the session, refuses a position whose next commit is

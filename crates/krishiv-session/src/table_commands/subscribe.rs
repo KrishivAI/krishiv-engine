@@ -132,7 +132,9 @@ impl TableSubscription {
                 }
                 .into());
             };
-            snapshot.next = snapshot.read().await?;
+            let next = snapshot.read().await?;
+            self.inner.check_current().await?;
+            snapshot.next = next;
             let complete = snapshot.next.is_none();
             if complete {
                 self.snapshot = None;
@@ -292,6 +294,8 @@ impl Session {
             };
             // An empty table has no current state to deliver: its position stands at once.
             snapshot.next = snapshot.read().await?;
+            // The scan opened the path again: a table replaced meanwhile is not delivered.
+            inner.check_current().await?;
             snapshot.next.is_some().then_some(snapshot)
         } else {
             None
