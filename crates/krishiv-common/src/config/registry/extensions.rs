@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// `krishiv.extensions.allowed`.
 pub static EXTENSIONS_ALLOWED: ConfigEntry = ConfigEntry {
@@ -16,6 +16,7 @@ pub static EXTENSIONS_ALLOWED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Security,
 };
 
 /// `krishiv.extensions.blocked`.
@@ -28,6 +29,7 @@ pub static EXTENSIONS_BLOCKED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Security,
 };
 
 /// `krishiv.extensions.directory`.
@@ -40,6 +42,7 @@ pub static EXTENSIONS_DIRECTORY: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Security,
 };
 
 /// `krishiv.extensions.trustRoot`.
@@ -52,6 +55,7 @@ pub static EXTENSIONS_TRUST_ROOT: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Security,
 };
 
 /// `krishiv.extensions.allowUnsigned`.
@@ -64,6 +68,7 @@ pub static EXTENSIONS_ALLOW_UNSIGNED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Security,
 };
 
 /// `krishiv.extensions.maxPackageBytes`.
@@ -76,4 +81,5 @@ pub static EXTENSIONS_MAX_PACKAGE_BYTES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::Sandbox,
 };

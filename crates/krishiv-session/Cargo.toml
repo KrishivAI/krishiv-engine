@@ -36,9 +36,8 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
-# The stored view records (`mv/store.rs`).
-serde = { workspace = true, features = ["std"] }
-# The `EXPLAIN VERBOSE` JSON document.
+# The pipeline deployment record (`pipelines/record.rs`); the stored view records (`mv/store.rs`); the `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 # The token verifier (ADR 0050): JWS/JWK parsing always, signatures (`verify`) with feature `oidc`.
 krishiv-jose = { path = "../krishiv-jose", version = "=0.3.0" }

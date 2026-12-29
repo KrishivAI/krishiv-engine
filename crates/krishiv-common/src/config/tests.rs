@@ -7,6 +7,7 @@ use super::*;
 use crate::error::ErrorClass;
 
 mod extensions;
+mod groups;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;

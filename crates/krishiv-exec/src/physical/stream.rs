@@ -8,12 +8,18 @@
 //! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
 //!
 //! [`StreamSymmetricJoinPlan`] is the join of two append-only streams (S13), under the `stream_join_v1` feature.
+//! [`StreamDedupPlan`] is the deduplication of one (P4-T032), under the `stream_dedup_v1` feature.
+//! [`StreamLimitPlan`] is the `LIMIT` of one (P4-T034), under `stream_limit_v1`, and [`StreamTopNPlan`] the top rows of
+//! each partition of a stream, which may take rows back, under `stream_topn_v1`. [`StreamWindowPlan`] is every other
+//! window function over the partitions of a stream (P4-T034), under `stream_window_v1`.
 
 use krishiv_plan::TableVersion;
 use krishiv_types::DataType;
 
 use super::data::plan_data;
 use super::{AggregatePlan, PhysNode, Residual, ScanNode};
+use crate::SortKey;
+use crate::window::{RankLike, WindowFunction, WindowFunctionPlan};
 
 /// The stable id of a stateful stream operator in its query (S0 §4), assigned by the incrementalization pass
 /// (`krishiv_plan::ivm` numbers operators from 1; 0 is the serving-index slot).
@@ -226,6 +232,233 @@ impl StreamSymmetricJoinPlan {
     }
 }
 
+/// One column of a stream deduplication's key. A window key is two of them, its start and its end, as the exchange in
+/// front of the operator is keyed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamDedupKey {
+    /// The input column.
+    pub column: usize,
+    /// The field of the struct column, if the key is one.
+    pub field: Option<usize>,
+    /// The key's Spark type (the field's, if the key is one).
+    pub data_type: DataType,
+}
+
+/// The event time of a stream deduplication's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamDedupTime {
+    /// The input column.
+    pub column: usize,
+    /// Whether the column is a window (`struct<start, end>`), whose end is the event time.
+    pub window: bool,
+}
+
+/// How long a stream deduplication remembers a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamDedupKind {
+    /// `dropDuplicates`: until the watermark reaches the event time in the key, or for ever if the key has none.
+    Keys,
+    /// `dropDuplicatesWithinWatermark`: until the watermark reaches the first row's event time plus the delay.
+    WithinWatermark {
+        /// The watermark's delay in microseconds.
+        delay_us: i64,
+    },
+}
+
+/// The first row of each key of an append-only stream (P4-T032). The output is the input's columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamDedupPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream: append-only, exchanged by the key.
+    pub input: Box<PhysNode>,
+    /// The key, at least one column. NULL equals NULL.
+    pub keys: Vec<StreamDedupKey>,
+    /// The input's event time, if it has a watermark.
+    pub time: Option<StreamDedupTime>,
+    /// How long a key is remembered.
+    pub kind: StreamDedupKind,
+}
+
+impl StreamDedupPlan {
+    /// Why the plan is no deduplication an operator can run, if it is not: it has no key, or it is within the
+    /// watermark and has no event time or a negative delay. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.keys.is_empty() {
+            return Some("a stream deduplication without a key");
+        }
+        match self.kind {
+            StreamDedupKind::WithinWatermark { .. } if self.time.is_none() => {
+                Some("a deduplication within the watermark without an event time")
+            }
+            StreamDedupKind::WithinWatermark { delay_us } if delay_us < 0 => {
+                Some("a deduplication within the watermark with a negative delay")
+            }
+            StreamDedupKind::Keys | StreamDedupKind::WithinWatermark { .. } => None,
+        }
+    }
+}
+
+/// The first `limit` rows of an append-only stream to arrive over the query's life (P4-T034). The output is the
+/// input's columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamLimitPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream: append-only, all of it on one task.
+    pub input: Box<PhysNode>,
+    /// How many rows pass.
+    pub limit: u64,
+}
+
+/// What a stream top-N emits at a barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamTopNOutput {
+    /// The changes since the last barrier, as weighted rows.
+    Changelog,
+    /// Every partition's rows, whole.
+    Complete,
+    /// A partition's rows once, when the watermark closes it.
+    Append,
+}
+
+/// The rows of each partition of a stream whose rank is at most `limit` (P4-T034): `ORDER BY … LIMIT n`, and a filter
+/// on `row_number`, `rank` or `dense_rank`. The output is the input's columns.
+///
+/// `limit` bounds the rows of a partition for `row_number` only. `rank` and `dense_rank` keep every tie, in the output
+/// and in the state, so a partition that never closes can grow without limit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamTopNPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream, exchanged by the partition.
+    pub input: Box<PhysNode>,
+    /// The partition's columns; empty for one partition of the whole input. NULL equals NULL.
+    pub partition_by: Vec<StreamDedupKey>,
+    /// The order within a partition, at least one column.
+    pub order_by: Vec<SortKey>,
+    /// How a row is ranked.
+    pub function: RankLike,
+    /// The highest rank that is kept, at least 1: a number of rows for `row_number`, not for the other two.
+    pub limit: u64,
+    /// Whether the input takes rows back.
+    pub retracts: bool,
+    /// The partition column whose event time closes a partition; `None` if none does.
+    pub time: Option<StreamDedupTime>,
+    /// What is emitted.
+    pub output: StreamTopNOutput,
+}
+
+impl StreamTopNPlan {
+    /// Why the plan is no top-N an operator can run, if it is not. The plan codec refuses such a plan both ways.
+    /// Input that takes rows back keeps every row in state, so its partitions must close.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.limit == 0 {
+            return Some("a stream top-N of no rows");
+        }
+        if self.order_by.is_empty() {
+            return Some("a stream top-N without an order");
+        }
+        match self.time {
+            None if self.retracts => {
+                Some("a stream top-N over input that takes rows back, without an event time")
+            }
+            None if self.output == StreamTopNOutput::Append => {
+                Some("a stream top-N in append mode without an event time")
+            }
+            Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
+                Some("a stream top-N whose event time is not a partition column")
+            }
+            Some(time)
+                if time.window
+                    && !self
+                        .partition_by
+                        .iter()
+                        .any(|k| k.column == time.column && matches!(k.field, None | Some(1))) =>
+            {
+                Some("a stream top-N keyed by its window without the window end")
+            }
+            None | Some(_) => None,
+        }
+    }
+}
+
+/// What a stream window emits at a barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamWindowOutput {
+    /// The changes since the last barrier, as weighted rows.
+    Changelog,
+    /// A partition's rows once, when the watermark closes it.
+    Append,
+}
+
+/// Window functions over the partitions of a stream (P4-T034): each partition a barrier finds changed is computed again
+/// from its rows in state. The output is the input's columns, then one column per function.
+///
+/// Every row of a partition stays in state until the watermark closes the partition, so `time` is required.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamWindowPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The input stream, exchanged by the partition.
+    pub input: Box<PhysNode>,
+    /// The partition's columns. NULL equals NULL.
+    pub partition_by: Vec<StreamDedupKey>,
+    /// The order within a partition; empty if the functions need none.
+    pub order_by: Vec<SortKey>,
+    /// The functions and their frames, at least one.
+    pub functions: Vec<WindowFunctionPlan>,
+    /// Whether the input takes rows back.
+    pub retracts: bool,
+    /// The partition column whose event time closes a partition; [`Self::fault`] refuses a plan without one.
+    pub time: Option<StreamDedupTime>,
+    /// What is emitted.
+    pub output: StreamWindowOutput,
+}
+
+impl StreamWindowPlan {
+    /// Why the plan is no window an operator can run, if it is not. The plan codec refuses such a plan both ways.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        if self.functions.is_empty() {
+            return Some("a stream window without a function");
+        }
+        for f in &self.functions {
+            match f.function {
+                WindowFunction::Ntile(n) if n <= 0 => {
+                    return Some("a stream window with ntile of no buckets");
+                }
+                WindowFunction::NthValue { n, .. } if n <= 0 => {
+                    return Some("a stream window with nth_value of a row before the first");
+                }
+                _ => {}
+            }
+        }
+        match self.time {
+            None => Some("a stream window without an event time"),
+            Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
+                Some("a stream window whose event time is not a partition column")
+            }
+            // The window operator partitions by whole columns, so the state key must too.
+            Some(_)
+                if self.partition_by.iter().any(|k| {
+                    k.field.is_some()
+                        && ![0, 1].iter().all(|&part| {
+                            self.partition_by
+                                .iter()
+                                .any(|o| o.column == k.column && o.field.is_none_or(|f| f == part))
+                        })
+                }) =>
+            {
+                Some("a stream window partitioned by a part of a window column")
+            }
+            Some(_) => None,
+        }
+    }
+}
+
 plan_data!(tuple OperatorId(id));
 plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
@@ -249,3 +482,27 @@ plan_data!(struct StreamJoinRange { lower, upper });
 plan_data!(enum StreamJoinBound { Key(key), Time { left, right } });
 plan_data!(struct StreamJoinSide { input, time, predicate });
 plan_data!(struct StreamSymmetricJoinPlan { operator_id, join_type, left, right, keys, bound, residual });
+plan_data!(struct StreamDedupKey { column, field, data_type });
+plan_data!(struct StreamDedupTime { column, window });
+plan_data!(enum StreamDedupKind { Keys, WithinWatermark { delay_us } });
+plan_data!(struct StreamDedupPlan { operator_id, input, keys, time, kind });
+plan_data!(struct StreamLimitPlan { operator_id, input, limit });
+plan_data!(
+    enum StreamTopNOutput {
+        Changelog,
+        Complete,
+        Append,
+    }
+);
+plan_data!(struct StreamTopNPlan {
+    operator_id, input, partition_by, order_by, function, limit, retracts, time, output
+});
+plan_data!(
+    enum StreamWindowOutput {
+        Changelog,
+        Append,
+    }
+);
+plan_data!(struct StreamWindowPlan {
+    operator_id, input, partition_by, order_by, functions, retracts, time, output
+});

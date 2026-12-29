@@ -16,6 +16,7 @@
 //! stack fits that depth.
 
 mod access;
+mod auto_cdc;
 mod case;
 mod ddl;
 mod expr;
