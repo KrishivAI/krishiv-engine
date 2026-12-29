@@ -316,6 +316,19 @@ fn analyzes(s: &Session, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
+/// Views that read one another in a catalog that is no metastore are refused as a view that reads itself.
+#[test]
+fn views_that_read_one_another_are_refused() {
+    let state = Arc::new(State::with(&[
+        ("a", "SELECT n FROM b"),
+        ("b", "SELECT n FROM a"),
+    ]));
+    assert_eq!(
+        class(&admin(&state), "SELECT n FROM lake.db.a"),
+        "_LEGACY_ERROR_TEMP_1321"
+    );
+}
+
 /// Denies the securables of these names (their last part) and records what it was asked.
 #[derive(Debug, Default)]
 struct Deny {
@@ -493,7 +506,7 @@ fn a_table_under_a_view_is_checked_as_the_reader() {
             .position(|a| a.contains(name))
             .unwrap_or_else(|| panic!("{name} not in {asked:?}"))
     };
-    assert!(position("db.v") < position("db.t"), "{asked:?}");
+    assert!(position("`db`.`v`") < position("`db`.`t`"), "{asked:?}");
 }
 
 #[test]

@@ -21,7 +21,8 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `CREATE TABLE` (columns), `DROP TABLE`, schema DDL | yes, with `option.write = true`: see [Schemas and tables](iceberg-rest-catalog.md#schemas-and-tables) |
+| `REPLACE TABLE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | yes, with `option.write = true`: copy-on-write, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A table with `write.merge.mode = merge-on-read` and a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes deletion vectors and row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
@@ -32,6 +33,13 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | Time travel on a view | no |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
 | Streaming | no |
+
+**Safe writes.** A table file the engine writes is created only if no object has its name (`If-None-Match: *`): a manifest, a
+manifest list and a statistics file always, a data file when it is small enough to be sent in one request. A data file sent as a
+multipart upload, and every file on a store without conditional creation, is written without that condition. A file that
+was written but not committed and then could not be deleted is logged as a warning and does not fail the statement.
+On a catalog with `storage = vended`, a write outside the prefixes the catalog vended is refused with
+`KRISHIV_CATALOG_LOCATION_REFUSED`.
 
 **Auth and options.** All of it is on the catalog declaration: see [Iceberg REST catalog](iceberg-rest-catalog.md). Storage credentials
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
@@ -64,5 +72,5 @@ when another writer deleted rows from a file it rewrites, including rows its con
 merge-on-read statement also fails when the table was upgraded from format version 2 to 3 meanwhile; an upgrade in
 the moment between that check and the commit is not seen. Run a failed statement again.
 
-**Limits.** Krishiv does not create Iceberg tables or replace part of one: use Spark for the forms the table above
-marks as refused.
+**Limits.** Krishiv does not replace part of an Iceberg table: use Spark for the forms the table above marks as
+refused.

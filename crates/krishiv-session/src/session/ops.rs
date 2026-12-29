@@ -222,6 +222,7 @@ impl Session {
                 parsed.get().copied(),
                 error,
                 self.operation_id(),
+                self.trace_now(),
             );
             self.stamp_row(&id);
             // Ended by `cancel`/`interrupt_all` while it was analyzed (`action.rs`).
@@ -539,6 +540,7 @@ impl Session {
             skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
+            bad_records,
             table,
         } = target;
         let mode = SaveMode::parse(&mode)?;
@@ -667,6 +669,9 @@ impl Session {
         let held_env = QueryEnv {
             history_hold: Some(Arc::clone(&hold)),
             used,
+            bad_records: bad_records
+                .as_ref()
+                .map(crate::dead_letters::DeadLetters::kept),
             ..env.clone()
         };
         // The admission permit before anything is replaced: `DirectoryWrite::begin` deletes what
@@ -811,6 +816,16 @@ impl Session {
                         drop(io.delete(&store, &f.path).await);
                     }
                     return Err(denied);
+                }
+                // Stored before the target's commit: a failure between the two leaves records in the
+                // dead-letter table that a retry stores again, never a record that is in neither.
+                if let Some(dead) = &bad_records
+                    && let Err(error) = self.store_dead_letters(dead).await
+                {
+                    for f in &files {
+                        drop(io.delete(&store, &f.path).await);
+                    }
+                    return Err(error);
                 }
                 if let Some(pending) = pending.as_mut() {
                     pending.disarm();
@@ -1205,6 +1220,7 @@ impl Session {
             text,
             class,
             self.operation_id(),
+            self.trace_now(),
         )?;
         crate::action::note_row(&log_id);
         // The request tags join the row's tags at once, so a queued query shows them too.

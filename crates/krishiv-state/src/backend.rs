@@ -24,7 +24,8 @@ pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
 pub trait StateBackend: Send + Sync + fmt::Debug {
     /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when
     /// `from` is empty, else as the snapshots `from` left it. This is the only restore path.
-    /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes by it.
+    /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes
+    /// by it.
     ///
     /// A rescale passes several snapshots. They must be of one epoch, own disjoint key groups and
     /// together cover `groups`; each gives its part of `groups`, and one that owns none of them

@@ -373,6 +373,16 @@ impl Session {
             {
                 return None;
             }
+            // A global temporary view is found before the current catalog's namespace.
+            [db, view]
+                if db.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+                    && self.state.catalog.exists(
+                        &crate::catalog::global_key(view),
+                        env.analysis.conf.case_sensitive,
+                    ) =>
+            {
+                return None;
+            }
             [view]
                 if self
                     .state

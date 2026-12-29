@@ -55,8 +55,10 @@ use crate::catalog_decl::{
 };
 
 mod deps;
+mod server_identity;
 
 pub use deps::CatalogDeps;
+pub use server_identity::ServerIdentity;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -627,93 +629,6 @@ fn unlisted() -> KrishivError {
     .into()
 }
 
-/// A catalog that answers every caller as the server: any analyzer `Catalog` as a
-/// [`CallerCatalog`] (a factory of a mode without delegation, a test).
-pub struct ServerIdentity(pub Arc<dyn Catalog>);
-
-impl fmt::Debug for ServerIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ServerIdentity")
-            .field(&self.0.name())
-            .finish()
-    }
-}
-
-impl ServerIdentity {
-    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
-    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
-    fn unsupported(&self, statement: &str) -> KrishivError {
-        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
-            statement: statement.to_owned(),
-            catalog: self.0.name().to_owned(),
-        }
-        .into()
-    }
-}
-
-impl CallerSoftDelete for ServerIdentity {
-    fn list_dropped<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        scope: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.list_dropped(kind, scope),
-            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
-        }
-    }
-
-    fn undrop<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        name: &'a [String],
-        id: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.undrop(kind, name, id),
-            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
-        }
-    }
-}
-
-impl CallerCatalog for ServerIdentity {
-    fn as_view_catalog(&self) -> Option<&dyn CallerViewCatalog> {
-        self.0
-            .as_view_catalog()
-            .map(|_| self as &dyn CallerViewCatalog)
-    }
-
-    fn writes_views(&self) -> bool {
-        self.0.as_write().is_some()
-    }
-
-    fn epoch(&self) -> u64 {
-        self.0.epoch()
-    }
-
-    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
-        self.0
-            .as_soft_delete()
-            .map(|_| self as &dyn CallerSoftDelete)
-    }
-
-    fn as_views(&self) -> Option<&dyn CallerViews> {
-        self.0.as_views().map(|_| self as &dyn CallerViews)
-    }
-
-    fn load_table<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        version: Option<TableVersion>,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
-    }
-}
-
 /// How a session's latest RPC authenticated, and the user token it carried.
 #[derive(Debug, Clone)]
 pub(crate) struct Inbound {
@@ -941,6 +856,8 @@ pub(crate) struct DeclaredLoads {
     opened: Mutex<BTreeMap<DeclaredKey, Arc<dyn TableProvider>>>,
     /// The names that are no table, with the metric view each is (`None`: neither).
     views: Mutex<views::RecordedViews>,
+    /// Builds that failed in a probe, by catalog name, for the call that reports them.
+    unbuilt: Mutex<BTreeMap<String, KrishivError>>,
 }
 
 /// A query's scan inputs, before the server-mode confinement is applied (it is built on the
@@ -1062,7 +979,7 @@ impl Catalog for DeclaredCatalog {
             if self.0.by_path && self.path_of(id).is_none() {
                 return Ok(None);
             }
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let inputs = self.inputs_of(id)?;
             let Some(loaded) = catalog
                 .load_declared_with(&self.1, id, version, form, inputs)
@@ -1091,7 +1008,7 @@ impl Catalog for DeclaredCatalog {
     fn as_write(&self) -> Option<&dyn CatalogWrite> {
         // A build that fails is not "no write half": the forwarding call raises the real failure
         // (a secret that does not resolve) instead of a refusal naming `option.write`.
-        match self.0.catalog() {
+        match self.real() {
             Ok(c) => c.as_write().is_some().then_some(self),
             Err(_) => Some(self),
         }
@@ -1104,10 +1021,15 @@ impl Catalog for DeclaredCatalog {
     }
 
     fn as_view_catalog(&self) -> Option<&dyn ViewCatalog> {
-        // As `as_write`: the forwarding call raises a build's real failure.
-        match self.0.catalog() {
+        // A build's failure is kept for the forwarding call: a second build would hide it.
+        match self.real() {
             Ok(c) => c.as_view_catalog().is_some().then_some(self),
-            Err(_) => Some(self),
+            Err(e) => {
+                (self.2.unbuilt.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(self.0.decl.name.clone(), e);
+                Some(self)
+            }
         }
     }
 
@@ -1117,6 +1039,17 @@ impl Catalog for DeclaredCatalog {
 }
 
 impl DeclaredCatalog {
+    /// [`Declared::catalog`], after the failure a probe of this query kept.
+    fn real(&self) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        let kept = (self.2.unbuilt.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0.decl.name);
+        match kept {
+            Some(e) => Err(e),
+            None => self.0.catalog(),
+        }
+    }
+
     /// What the current query reads the relation `id` with; `None` outside a query.
     fn inputs_of(&self, id: &TableIdent) -> Result<Option<ScanInputs>, KrishivError> {
         let Some(query) = self.2.inputs() else {
@@ -1131,7 +1064,7 @@ impl DeclaredCatalog {
     /// The built catalog when it has a write half. Building connects to nothing; a build that fails
     /// is no write half here, and the call that follows raises the failure.
     fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {
-        self.0.catalog().ok().filter(|c| c.as_write().is_some())
+        self.real().ok().filter(|c| c.as_write().is_some())
     }
 
     fn refuse(&self, operation: &str) -> KrishivError {
@@ -1152,12 +1085,12 @@ impl CatalogWrite for DeclaredCatalog {
             .unwrap_or(false)
     }
 
-    fn creates_iceberg(&self) -> bool {
-        self.0
-            .catalog()
-            .ok()
-            .and_then(|c| c.as_write().map(CallerWrite::creates_iceberg))
-            .unwrap_or(false)
+    fn creates_iceberg(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::creates_iceberg))
     }
 
     fn create_namespace<'a>(
@@ -1166,7 +1099,7 @@ impl CatalogWrite for DeclaredCatalog {
         info: NamespaceInfo,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("CREATE SCHEMA"));
             };
@@ -1180,7 +1113,7 @@ impl CatalogWrite for DeclaredCatalog {
         changes: &'a [NamespaceChange],
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("ALTER SCHEMA"));
             };
@@ -1197,7 +1130,7 @@ impl CatalogWrite for DeclaredCatalog {
         cascade: bool,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("DROP SCHEMA"));
             };
@@ -1211,7 +1144,7 @@ impl CatalogWrite for DeclaredCatalog {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("CREATE TABLE"));
             };
@@ -1243,7 +1176,7 @@ impl CatalogWrite for DeclaredCatalog {
         purge: bool,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("DROP TABLE"));
             };
@@ -1257,7 +1190,7 @@ impl CatalogWrite for DeclaredCatalog {
         to: &'a TableIdent,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             let Some(w) = catalog.as_write() else {
                 return Err(self.refuse("ALTER TABLE .. RENAME"));
             };
@@ -1282,7 +1215,7 @@ impl CatalogSoftDelete for DeclaredCatalog {
         scope: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             match catalog.as_soft_delete() {
                 Some(sd) => sd.list_dropped(&self.1, kind, scope).await,
                 None => Err(no_soft_delete(
@@ -1300,7 +1233,7 @@ impl CatalogSoftDelete for DeclaredCatalog {
         id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            let catalog = self.0.catalog()?;
+            let catalog = self.real()?;
             match catalog.as_soft_delete() {
                 Some(sd) => sd.undrop(&self.1, kind, name, id).await,
                 None => Err(no_soft_delete(
@@ -1612,6 +1545,8 @@ pub(crate) struct DeclaredView {
     inbound: Option<Inbound>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
+    /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
+    records: Option<String>,
 }
 
 impl Default for DeclaredView {
@@ -1622,6 +1557,7 @@ impl Default for DeclaredView {
             principal: None,
             inbound: None,
             loads: Arc::default(),
+            records: None,
         }
     }
 }
@@ -1649,7 +1585,20 @@ impl DeclaredView {
             principal: Some(principal),
             inbound,
             loads: Arc::default(),
+            records: None,
         }
+    }
+
+    /// This view with `name` as the catalog behind the `system.jobs` names (E10).
+    pub(crate) fn with_records(mut self, name: Option<String>) -> Self {
+        self.records = name;
+        self
+    }
+
+    /// That catalog as this view's principal sees it: `None` when the setting is unset, or names
+    /// a catalog that is not declared or is hidden.
+    pub(crate) fn records(&self) -> Option<Arc<dyn Catalog>> {
+        self.catalog(self.records.as_deref()?)
     }
 
     /// Whether what a declared catalog's tables read is confined to the server's roots and
@@ -1795,6 +1744,13 @@ impl crate::Session {
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),
             inbound,
+        )
+        .with_records(
+            self.state
+                .runtime
+                .config
+                .get(&krishiv_common::config::SYSTEM_CATALOG)
+                .and_then(|v| v.as_str().map(str::to_owned)),
         )
     }
 

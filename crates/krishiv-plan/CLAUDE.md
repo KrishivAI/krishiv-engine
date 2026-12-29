@@ -48,6 +48,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
+- `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
 - `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
 - `src/tests/inventory.rs` node inventory checked by the tests
 

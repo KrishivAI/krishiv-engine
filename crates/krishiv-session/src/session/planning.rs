@@ -33,6 +33,8 @@ struct PlanFor {
     decisions: bool,
     /// Aggregates may be answered from table metadata (`krishiv.optimizer.metadataAnswers`).
     answers: bool,
+    /// A sort under a limit also orders by its remaining columns (`krishiv_optimizer::ivm::total_order`).
+    total_order: bool,
 }
 
 impl Session {
@@ -71,6 +73,28 @@ impl Session {
                 PlanFor {
                     decisions: true,
                     answers: true,
+                    ..PlanFor::default()
+                },
+            )
+            .await?;
+        Ok((optimized, physical))
+    }
+
+    /// As [`Self::physical_read`] for a materialized view's recompute: which of the rows tied at a
+    /// limit it keeps depends on the rows alone, as in a refresh from changes.
+    pub(crate) async fn physical_refresh(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<(Plan, Planned), KrishivError> {
+        let (optimized, physical, _) = self
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    answers: true,
+                    total_order: true,
                     ..PlanFor::default()
                 },
             )
@@ -198,10 +222,16 @@ impl Session {
             inspected,
             decisions,
             answers,
+            total_order,
         }: PlanFor,
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
+        if !inspected && !env.command_rows {
+            env.planning
+                .set_shape(krishiv_plan::plan_shape_hash(&analyzed.plan));
+        }
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
@@ -314,6 +344,10 @@ impl Session {
                 break;
             }
             (optimized, steps) = optimize()?;
+        }
+        if total_order {
+            // Last: the columns left to order by are those of the optimized sort's input.
+            optimized = Plan::try_new(krishiv_optimizer::ivm::total_order(optimized.root())?)?;
         }
         let cx = PlanningContext::new(tables, Arc::clone(&env.config))
             .with_query_start(start)

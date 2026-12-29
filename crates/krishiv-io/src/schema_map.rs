@@ -73,8 +73,8 @@ pub const FIELD_ID_KEY: &str = "PARQUET:field_id";
 /// of their own: a table read by name takes them by position (see the module
 /// docs). The mapper drops the key.
 pub(crate) const BY_POSITION_KEY: &str = "krishiv.by_position";
-const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
-const DELTA_ID: &str = "delta.columnMapping.id";
+pub(crate) const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
+pub(crate) const DELTA_ID: &str = "delta.columnMapping.id";
 
 /// How one value is converted from its file type to its table type.
 #[derive(Debug, Clone)]
@@ -301,6 +301,7 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            name_case: Some(req.names_case_sensitive()),
             // In the file's names; a column the file lacks (or that does not
             // resolve) is read as NULL by the mapper, so it has nothing to
             // extract.
