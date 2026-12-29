@@ -78,7 +78,7 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     );
     let df =
         analysis::prepare_definition(&session, &request.graph.members, &graph, definition).await?;
-    let df = df.uncached().internal();
+    let df = df.refreshing().internal();
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
     // Opened before the query runs, so a table that takes no writes fails at once.
