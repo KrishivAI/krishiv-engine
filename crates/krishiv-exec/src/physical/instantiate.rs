@@ -101,6 +101,8 @@ pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod compile;
 mod observe;
+mod stream_join;
+pub use stream_join::{StreamJoinPredicates, stream_join_predicates};
 
 use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
@@ -1065,10 +1067,11 @@ impl Instantiation<'_> {
         match n {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(
-                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+                "a stream plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }

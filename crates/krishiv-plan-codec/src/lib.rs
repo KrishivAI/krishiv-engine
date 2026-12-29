@@ -70,6 +70,7 @@ mod decode_aggregate;
 mod decode_asof;
 mod decode_bucket;
 mod decode_counts;
+mod decode_join;
 mod decode_python;
 mod decode_scan;
 mod decode_sketch;
@@ -88,6 +89,7 @@ mod encode_stream;
 mod encode_units;
 mod encode_variant;
 mod encode_vector_topk;
+mod encode_window;
 mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.

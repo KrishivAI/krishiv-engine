@@ -33,12 +33,12 @@ The rules below were written from the 4.2.0 run.
   `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, and the rows emitted (`emitted`, sorted; a
   window is `start/end`). After each step, `join_plan` holds the join node of the executed plan; its
   `state cleanup [...]` part is the state watermark predicate Spark derived per side (golden 3). Checkpoint paths,
-  run ids and expression ids (`#N`) are scrubbed. `observed.schema` is the query's output: each column's name, type
-  and nullability. A run that fails holds the error instead.
+  run ids and expression ids (`#N`) are scrubbed. `schema` holds the output columns (name, `simpleString` type,
+  nullable), the same for every batch, also one without rows. A run that fails holds the error instead.
 - `support_matrix` (goldens 1-2): join type x condition x which side has a watermark x output mode, both sides
   streaming; and join type x which side is static x output mode. `started`, or the error from `start()`.
 - `static_refresh` (golden 7): one running query (`processAllAvailable` per step) joining a stream to a static JSON
-  path whose files change between batches; it holds the output `schema` too.
+  path whose files change between batches.
 
 Event times are seconds after 2026-01-01 00:00:00 UTC; the predicates in `join_plan` are microseconds since the
 epoch (1767225600000000 is 2026-01-01 00:00:00).
@@ -109,7 +109,18 @@ Per-batch behaviour (goldens 4-6, `runs`):
     while the first join's output keeps both `lt` and `rt` (`STREAM_FAILED`, "More than one event time columns",
     `chain-join-join`) and runs when one is dropped (`chain-join-join-one-time`).
 
+Old rows on `lt = rt` when only one side has a watermark (runs `*-old-rows-wm-{left,right}`), and rows that arrive at the
+watermark that evicts them (`*-held-back-wm-{both,left,right}`; their `wm` key names the sides with a watermark):
+19. **A row of the side without a watermark finds no row that an earlier batch evicted**: Spark evicts row by row, at
+    exactly the key predicate. Krishiv evicts whole buckets, so it skips the evicted rows that are still in a kept bucket.
+20. A row that arrives already below its state predicate still matches the rows of its own batch and those not yet
+    evicted, but is not stored, unless it is an unmatched row of a right or full outer join's right side.
+21. **A left semi join does not return a left row whose only match expires in the batch both arrive in**
+    (`left_semi-held-back-*`, left row `c`). Left semi reads the right side first; as rule 20 does not store its
+    expiring row, the left row that arrives in the same batch finds no match, though it would in Spark's own inner join
+    and in a batch query. Krishiv does the same, whichever side's rows it reads first.
+
 Stream-static (golden 7, `static_refresh`):
-19. **A file added to the static path after the query started is not seen** (step 2: `b` still null-extended); a
+22. **A file added to the static path after the query started is not seen** (step 2: `b` still null-extended); a
     file rewritten in place **is** read with its new content (step 3: `v2`). The file listing is fixed at the start;
     the contents are read every batch.
