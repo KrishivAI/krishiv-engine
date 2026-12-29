@@ -10,7 +10,7 @@
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
 //! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
-//! (`glue-session`) build the other declared types.
+//! (`glue-session`) build the other declared types, and `LanceFactory` (`lance-namespace-session`) Lance Namespaces.
 
 use std::sync::Arc;
 
@@ -40,6 +40,44 @@ fn key_of(decl: &CatalogDecl, field: &str) -> String {
 
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
+}
+
+/// `option.metricViewsUrl` of `decl`: where the catalog keeps metric views. The catalog's token is sent
+/// there, so it is `https` except on this machine, and an error never shows the value.
+fn metric_views_url(decl: &CatalogDecl) -> Result<Option<Url>, KrishivError> {
+    let Some(value) = decl.options.get("metricViewsUrl") else {
+        return Ok(None);
+    };
+    let refuse = |reason: &str| -> KrishivError {
+        KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.metricViewsUrl")),
+            reason: reason.to_owned(),
+        }
+        .into()
+    };
+    let url = Url::parse(value).map_err(|_| refuse("it is not a URL"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => return Err(refuse("it has no host")),
+    };
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        return Err(refuse(
+            "it must be an https URL (http only to a loopback address)",
+        ));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refuse(
+            "it must not have a user, a password, a query or a fragment",
+        ));
+    }
+    Ok(Some(url))
 }
 
 /// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
@@ -199,6 +237,7 @@ impl IcebergRestFactory {
         config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;
+        config.metric_views = metric_views_url(decl)?;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
         config.allow_http = decl.allow_insecure || uri.to_ascii_lowercase().starts_with("http://");
         config.limits.request_timeout = deps.request_timeout;
@@ -347,8 +386,13 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+#[cfg(feature = "lance-namespace-session")]
+mod lance;
+#[cfg(all(test, unix, feature = "lance-namespace-session"))]
+mod lance_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+mod metric_views;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -366,6 +410,8 @@ mod vended;
 pub use glue::GlueFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
+#[cfg(feature = "lance-namespace-session")]
+pub use lance::LanceFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
@@ -378,6 +424,16 @@ mod act_as_tests;
 mod ai_index_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod commit_events_tests;
+#[cfg(test)]
+mod compute_table_stats_tests;
+#[cfg(test)]
+mod conflict_tests;
+#[cfg(test)]
+mod convert_equality_deletes_tests;
+#[cfg(test)]
+mod ddl_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -386,10 +442,20 @@ mod dml_tests;
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
+#[cfg(all(test, unix))]
+mod metric_views_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod rewrite_curve_tests;
+#[cfg(test)]
+mod rewrite_partial_tests;
+#[cfg(test)]
+mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]

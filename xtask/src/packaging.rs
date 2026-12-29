@@ -243,6 +243,15 @@ const ROWS: &[Row] = &[
         reasons: &[],
     },
     Row {
+        key: "lance-namespace",
+        name: "Lance Namespace catalogs",
+        source: Source::Feature("krishiv-catalogs", "lance-namespace"),
+        everywhere: Some(
+            "no artifact enables `krishiv-catalogs/lance-namespace` until Krishiv reads Lance tables; `cargo install krishiv-cli --features catalog-lance` lists and registers them",
+        ),
+        reasons: &[],
+    },
+    Row {
         key: "kafka",
         name: "Kafka sources and sinks",
         source: Source::Crate("krishiv-connectors-kafka"),
@@ -302,14 +311,6 @@ const ROWS: &[Row] = &[
         source: Source::Crate("krishiv-mcp"),
         everywhere: None,
         reasons: &[
-            (
-                "cli-release",
-                "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",
-            ),
-            (
-                "docker",
-                "`mcp` is not in the image's `KRISHIV_FEATURES` yet",
-            ),
             (
                 "cargo-install",
                 "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
@@ -416,14 +417,6 @@ const ROWS: &[Row] = &[
             (
                 "wheel-cp314t",
                 "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
-            ),
-            (
-                "cli-release",
-                "`telemetry-logs` is not in `RELEASE_FEATURES` yet",
-            ),
-            (
-                "docker",
-                "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet",
             ),
             ("cargo-install", "opt-in feature `telemetry-logs`"),
             ("crate", "opt-in feature `telemetry-logs`"),

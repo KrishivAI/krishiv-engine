@@ -247,10 +247,14 @@ impl Tokens {
                     pairs.push(("client_id", id));
                 }
                 pairs.push(("client_secret", client_secret.expose_secret()));
-                pairs.push(("scope", scope));
+                // Empty: the catalog defines no scope and the declaration names none.
+                if !scope.is_empty() {
+                    pairs.push(("scope", scope));
+                }
                 pairs.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 let request = Request {
                     post: true,
+                    put: false,
                     delete: false,
                     url: endpoint.clone(),
                     bearer: None,

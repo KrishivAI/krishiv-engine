@@ -3,6 +3,8 @@
 //! way never survives redaction, and never reaches a lowered plan's
 //! `Display`, `Debug` or canonical encoding.
 
+#![cfg(feature = "lower")]
+
 use krishiv_plan::{Plan, SourceId};
 use krishiv_sql::{ParserOptions, parse_and_lower, redact_sql};
 

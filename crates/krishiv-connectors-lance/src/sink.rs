@@ -27,7 +27,7 @@ use lance_io::object_store::{ObjectStore, ObjectStoreParams};
 use lance_io::stream::RecordBatchStreamAdapter;
 use lance_select::RowAddrTreeMap;
 use lance_table::format::Fragment;
-use lance_table::io::commit::ConditionalPutCommitHandler;
+use lance_table::io::commit::{CommitHandler, ConditionalPutCommitHandler};
 use lance_table::transaction::{Operation, TransactionBuilder};
 use lance_table_runtime::commit::CommitDestination;
 use lance_table_runtime::write::{
@@ -39,6 +39,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::error::{from_lance, internal};
+use crate::keyed::{self, OnlyVersion};
 use crate::options::LanceWriteOptions;
 use crate::row_level::{self, Changes, split};
 use crate::stored::to_stored;
@@ -51,6 +52,8 @@ const UPLOAD_BYTES: usize = 55 << 20;
 const WRITER_BYTES: usize = PAGE_CACHE_BYTES + UPLOAD_BYTES;
 /// The transaction property that holds a write's idempotency key.
 pub(crate) const IDEMPOTENCY_PROPERTY: &str = "krishiv.write.idempotencyKey";
+/// How often a row-level write with a key looks at newer versions before it gives up.
+const KEYED_ATTEMPTS: u32 = 20;
 
 /// What the write does to the table.
 #[derive(Clone, Debug)]
@@ -190,7 +193,7 @@ impl Job {
     }
 
     /// Deletes the files of `fragments`. Never call it once a commit may have landed.
-    async fn delete(&self, fragments: &[Fragment]) {
+    pub(crate) async fn delete(&self, fragments: &[Fragment]) {
         if fragments.is_empty() {
             return;
         }
@@ -232,7 +235,7 @@ struct Written {
 }
 
 /// One driver's part of the write.
-struct DriverWriter {
+pub(crate) struct DriverWriter {
     job: Arc<Job>,
     running: Option<Running>,
     /// A second write, for the rows that keep the row ids of the rows they replace.
@@ -248,9 +251,55 @@ struct DriverWriter {
 }
 
 impl DriverWriter {
-    async fn write(&mut self, batch: arrow_array::RecordBatch) -> Result<(), KrishivError> {
+    /// A writer that has written nothing. `memory` holds what is in flight, `kept` what stays
+    /// until the commit.
+    pub(crate) fn new(job: Arc<Job>, memory: Reservation, kept: Reservation) -> Self {
+        Self {
+            job,
+            running: None,
+            moving: None,
+            done: Vec::new(),
+            deleted: RowAddrTreeMap::new(),
+            memory,
+            kept,
+            failed: None,
+        }
+    }
+
+    /// Reserves the memory [`write`](Self::write) needs for `batch`, and its copy in the types of
+    /// the table. When there is not enough, ends the running write first, which frees what it holds.
+    pub(crate) async fn reserve(
+        &mut self,
+        batch: &arrow_array::RecordBatch,
+    ) -> Result<(), KrishivError> {
+        let bytes = 2 * batch.get_array_memory_size();
+        if self.memory.try_grow(bytes).is_ok() {
+            return Ok(());
+        }
+        self.finish().await?;
+        Ok(self.memory.try_grow(bytes)?)
+    }
+
+    /// The fragments of a finished append and the version they were written on, `None` without
+    /// rows. The caller owns their files from here on.
+    pub(crate) fn take_fragments(&mut self) -> Option<(u64, Vec<Fragment>)> {
+        let done = std::mem::take(&mut self.done);
+        let version = done.iter().map(|w| w.read_version).min()?;
+        let all: Vec<Fragment> = done
+            .iter()
+            .flat_map(|w| fragments(&w.operation))
+            .cloned()
+            .collect();
+        (!all.is_empty()).then_some((version, all))
+    }
+
+    pub(crate) async fn write(
+        &mut self,
+        batch: arrow_array::RecordBatch,
+    ) -> Result<(), KrishivError> {
         let mut bytes = 0;
         if let Target::RowLevel(changes) = &self.job.target {
+            row_level::check_rewritten(&batch, &self.job.stored)?;
             let rows = split(&batch, changes.keeps_row_ids())?;
             drop(batch);
             for address in rows.deleted {
@@ -336,7 +385,7 @@ impl DriverWriter {
     }
 
     /// Ends the running writes, if there are any, and keeps their fragments.
-    async fn finish(&mut self) -> Result<(), KrishivError> {
+    pub(crate) async fn finish(&mut self) -> Result<(), KrishivError> {
         for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
             if let Some(tx) = running.tx.take() {
                 // Not delivered when the task has failed; its result says why.
@@ -347,7 +396,7 @@ impl DriverWriter {
     }
 
     /// Stops the running writes and deletes everything written.
-    async fn abort(&mut self) {
+    pub(crate) async fn abort(&mut self) {
         for running in [&mut self.running, &mut self.moving].into_iter().flatten() {
             running.tx = None;
         }
@@ -464,16 +513,11 @@ impl Sink for LanceWrite {
         let memory = ctx.consumer();
         Ok(Box::new(WriteLocal {
             handle: self.job.handle.clone(),
-            writer: Arc::new(AsyncMutex::new(DriverWriter {
-                job: Arc::clone(&self.job),
-                running: None,
-                moving: None,
-                done: Vec::new(),
-                deleted: RowAddrTreeMap::new(),
-                memory: memory.reservation(),
-                kept: memory.reservation(),
-                failed: None,
-            })),
+            writer: Arc::new(AsyncMutex::new(DriverWriter::new(
+                Arc::clone(&self.job),
+                memory.reservation(),
+                memory.reservation(),
+            ))),
             signal: Arc::clone(memory.signal()),
             seat: Arc::new(Mutex::new(memory.join_cohort("lance write"))),
             flush_wanted: Arc::new(AtomicBool::new(false)),
@@ -699,7 +743,8 @@ impl Job {
             });
         }
         let operation = match &self.idempotency_key {
-            // Lance looks for the key of an append only.
+            // Lance looks for the key of an append only: see `publish_once` for the other copies
+            // that run at the same time.
             Some(key) => match changes.planned.has_idempotency_key(key).await {
                 Ok(true) => {
                     self.delete(&all).await;
@@ -735,16 +780,91 @@ impl Job {
         all: &[Fragment],
         changed: Option<RowAddrTreeMap>,
     ) -> Result<(), KrishivError> {
-        let append = matches!(self.target, Target::Append(_));
+        if let (Some(key), Target::RowLevel(changes)) = (&self.idempotency_key, &self.target) {
+            return self
+                .publish_once(changes, key, read_version, operation, all, changed)
+                .await;
+        }
+        let handler = Arc::new(ConditionalPutCommitHandler);
+        let result = self
+            .execute(
+                self.commit_builder(handler, changed),
+                read_version,
+                operation,
+            )
+            .await;
+        self.settle(result, read_version, all).await
+    }
+
+    /// Commits a row-level statement with an idempotency key, unless a copy of it that ran at the
+    /// same time has done so.
+    async fn publish_once(
+        &self,
+        changes: &Changes,
+        key: &str,
+        read_version: u64,
+        operation: Operation,
+        all: &[Fragment],
+        changed: Option<RowAddrTreeMap>,
+    ) -> Result<(), KrishivError> {
+        // `change` looked through the versions up to the planned one.
+        let mut checked = changes.planned.version();
+        for _ in 0..KEYED_ATTEMPTS {
+            let newest = match keyed::landed_after(&changes.table, checked, key).await {
+                Ok((newest, false)) => newest,
+                Ok((_, true)) => {
+                    self.delete(all).await;
+                    return Ok(());
+                }
+                Err(e) => {
+                    // Nothing was committed yet.
+                    self.delete(all).await;
+                    return Err(from_lance(&e, &self.name));
+                }
+            };
+            let handler = Arc::new(OnlyVersion::new(newest + 1));
+            // Two: a write that finds the version taken asks once more, and is refused.
+            let commit = self
+                .commit_builder(Arc::<OnlyVersion>::clone(&handler), changed.clone())
+                .with_max_retries(2);
+            let result = self.execute(commit, read_version, operation.clone()).await;
+            if result.is_err() && handler.refused() {
+                checked = newest;
+                continue;
+            }
+            return self.settle(result, read_version, all).await;
+        }
+        self.delete(all).await;
+        Err(KrishivConcurrentCommit {
+            root: self.name.clone(),
+            version: (checked + 1).to_string(),
+        }
+        .into())
+    }
+
+    fn commit_builder(
+        &self,
+        handler: Arc<dyn CommitHandler>,
+        changed: Option<RowAddrTreeMap>,
+    ) -> CommitBuilder<'_> {
         let mut commit = CommitBuilder::new(self.destination())
             .with_session(Arc::clone(&self.session))
-            .with_commit_handler(Arc::new(ConditionalPutCommitHandler));
+            .with_commit_handler(handler);
         if let Some(changed) = changed {
             commit = commit.with_affected_rows(changed);
         }
         if let Some(stable) = self.options.stable_row_ids {
             commit = commit.use_stable_row_ids(stable);
         }
+        commit
+    }
+
+    async fn execute(
+        &self,
+        mut commit: CommitBuilder<'_>,
+        read_version: u64,
+        operation: Operation,
+    ) -> Result<(), Error> {
         let mut transaction = TransactionBuilder::new(read_version, operation);
         if let Some(key) = &self.idempotency_key {
             let property = (IDEMPOTENCY_PROPERTY.to_owned(), key.clone());
@@ -753,11 +873,21 @@ impl Job {
                 transaction.transaction_properties(Some(Arc::new(HashMap::from([property]))));
             // Lance looks only at the versions after the one this write was planned on: that finds a
             // copy that ran at the same time. `LanceTable::has_idempotency_key` finds earlier ones.
-            if append {
+            if matches!(self.target, Target::Append(_)) {
                 commit = commit.with_append_idempotency_property(IDEMPOTENCY_PROPERTY);
             }
         }
-        let Err(e) = commit.execute(transaction.build()).await else {
+        commit.execute(transaction.build()).await.map(drop)
+    }
+
+    /// The outcome of a commit, and the end of the files it did not take.
+    async fn settle(
+        &self,
+        result: Result<(), Error>,
+        read_version: u64,
+        all: &[Fragment],
+    ) -> Result<(), KrishivError> {
+        let Err(e) = result else {
             return Ok(());
         };
         // The same write landed before: these files are a second copy of its rows.

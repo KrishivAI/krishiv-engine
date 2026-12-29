@@ -23,7 +23,7 @@ use crate::ast::{
     PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
     RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
     SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
-    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    SqlSecurity, Statement, TableAlias, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -338,6 +338,9 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_add_columns();
             }
+            if self.at_constraint() {
+                return self.table_constraint().map(AlterTableAction::AddConstraint);
+            }
             let if_not_exists = self.eat_if_not_exists();
             let mut parts = Vec::new();
             loop {
@@ -363,6 +366,15 @@ impl<'s> Parser<'s> {
                 parts,
                 span: self.span_from(start),
             });
+        }
+        if self.kw_at(0, "CLUSTER") && self.kw_at(1, "BY") {
+            self.pos += 2;
+            if self.eat_kw("NONE") {
+                return Ok(AlterTableAction::ClusterBy(Vec::new()));
+            }
+            return Ok(AlterTableAction::ClusterBy(
+                self.paren_list(Self::column_path)?,
+            ));
         }
         if self.at_index_action() {
             return self.index_action();
@@ -391,6 +403,17 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_drop_columns();
             }
+            if self.opts.table_constraints && self.eat_kw("CONSTRAINT") {
+                let if_exists = self.eat_if_exists();
+                let name = self.name_part(true)?;
+                // No constraint depends on another here, so both words mean the same.
+                let _ = self.eat_kw("RESTRICT") || self.eat_kw("CASCADE");
+                return Ok(AlterTableAction::DropConstraint {
+                    name,
+                    if_exists,
+                    span: self.span_from(start),
+                });
+            }
             let if_exists = self.eat_if_exists();
             let specs = self.comma_sep(Self::partition_spec)?;
             let purge = self.eat_kw("PURGE");
@@ -411,7 +434,7 @@ impl<'s> Parser<'s> {
                 });
             }
             self.expect_kw("COLUMN")?;
-            let from = self.column_name()?;
+            let from = self.column_path()?;
             self.expect_kw("TO")?;
             let to = self.column_name()?;
             return Ok(AlterTableAction::RenameColumn {
@@ -523,7 +546,21 @@ impl<'s> Parser<'s> {
                     span: self.span_from(start),
                 });
             }
-            return self.fail();
+            // The type and the position change as with `CHANGE`.
+            let action = if self.eat_kw("TYPE") {
+                ChangeColumnAction::Type(self.data_type()?)
+            } else if self.eat_kw("FIRST") {
+                ChangeColumnAction::First
+            } else if self.eat_kw("AFTER") {
+                ChangeColumnAction::After(self.column_name()?)
+            } else {
+                return self.fail();
+            };
+            return Ok(AlterTableAction::ChangeColumn {
+                name,
+                action,
+                span: self.span_from(start),
+            });
         }
         if self.eat_kw("SET") {
             if self.eat_kw("TBLPROPERTIES") {
@@ -703,12 +740,17 @@ impl<'s> Parser<'s> {
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
     /// list.
     fn alter_drop_columns(&mut self) -> PR<AlterTableAction> {
+        let if_exists = self.eat_if_exists();
         if self.sym_at(0, Sym::LParen) {
             Ok(AlterTableAction::DropColumns(
-                self.paren_list(Self::column_name)?,
+                self.paren_list(Self::column_path)?,
+                if_exists,
             ))
         } else {
-            Ok(AlterTableAction::DropColumns(vec![self.column_name()?]))
+            Ok(AlterTableAction::DropColumns(
+                vec![self.column_path()?],
+                if_exists,
+            ))
         }
     }
 

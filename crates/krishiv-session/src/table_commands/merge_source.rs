@@ -78,6 +78,7 @@ impl Session {
             });
         }
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let columns: Vec<TableColumn> = analysis
             .analyzed
             .output
@@ -262,6 +263,8 @@ fn open_writer(
 /// Whether `s` reads its whole table as the source's columns: every column, in table order,
 /// no pushed filter (an exact one has no `Filter` above it), no row id and no runtime filter.
 /// Only such a scan can stand in for the source as its provider: anything else is copied.
+///
+/// The table's hidden columns, which follow its own, are not among `columns`.
 fn bare_scan(
     s: &krishiv_exec::physical::ScanNode,
     table: &arrow_schema::SchemaRef,
@@ -271,9 +274,9 @@ fn bare_scan(
     s.filter.is_none()
         && !s.row_id
         && s.runtime_filters.is_empty()
-        && names.len() == columns.len()
+        && names.len() >= columns.len()
         && names.iter().zip(columns).all(|(n, c)| *n == c.name)
-        && s.projection.len() == names.len()
+        && s.projection.len() == columns.len()
         && s.projection
             .iter()
             .zip(&names)

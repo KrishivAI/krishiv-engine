@@ -271,17 +271,16 @@ impl<'a> Walk<'a> {
     }
 
     /// The `norm()` part of a stateful operator's state key, `keys`: its routing key and, for a `DISTINCT`
-    /// call, the call's arguments. `unroutable_key_type` when `H_kg` v1 does not route one of its types or
-    /// `norm v1` reserves its code (nested, `time`, calendar interval; design §2 r8 F2, §3), or the type is
-    /// unknown. For a distinct argument the exchange routes by the group key alone; the plan is refused
-    /// for the reserved code, not for routing (review 8080f7355 nit 1).
+    /// call, the call's arguments. `unroutable_key_type` when no version of `H_kg` routes one of its types
+    /// (a variant, a geometry or geography, alone or nested), or the type is unknown.
     fn route<'e>(&mut self, keys: impl IntoIterator<Item = &'e Expr>) {
         let types: Vec<Option<DataType>> = keys.into_iter().map(Expr::resolved_type).collect();
         self.route_types(types.iter().map(Option::as_ref));
     }
 
     fn route_types<'t>(&mut self, mut types: impl Iterator<Item = Option<&'t DataType>>) {
-        if !types.all(|t| t.is_some_and(|t| routing::routable(&t.to_arrow()))) {
+        if !types.all(|t| t.is_some_and(|t| routing::key_group_version([&t.to_arrow()]).is_some()))
+        {
             self.operator(NonIncrementalOp::UnroutableKeyType);
         }
     }
@@ -620,8 +619,8 @@ enum Rule {
     NonLinear,
 }
 
-/// Design §2's aggregate rows. Anything not named (MIN, MAX, percentiles, sketches, UDAFs, ...)
-/// has no retractable accumulator.
+/// Design §2's aggregate rows, plus MIN and MAX (ADR 0017 update 2026-12-23), which recompute the
+/// touched groups. Anything not named (percentiles, sketches, UDAFs, ...) is non-linear.
 fn aggregate_rule(f: &ResolvedFunction) -> Rule {
     // An argument of unknown type counts as a float: recomputing is always exact.
     let float_arg = || {
@@ -664,7 +663,7 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 "var_pop" | "var_samp" | "variance" | "stddev" | "stddev_pop" | "stddev_samp"
                 | "std" | "covar_pop" | "covar_samp" | "corr" | "skewness" | "kurtosis"
                 | "regr_avgx" | "regr_avgy" | "regr_intercept" | "regr_r2" | "regr_slope"
-                | "regr_sxx" | "regr_sxy" | "regr_syy" => {
+                | "regr_sxx" | "regr_sxy" | "regr_syy" | "__product" => {
                     Rule::Recompute(RecomputeCause::FloatAggregate)
                 }
                 "first" | "first_value" | "last" | "last_value" | "any_value" | "collect_list"
@@ -673,6 +672,7 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                 {
                     Rule::Recompute(RecomputeCause::OrderDependentAggregate)
                 }
+                "min" | "max" => Rule::Recompute(RecomputeCause::NonLinearAggregate),
                 _ => Rule::NonLinear,
             }
         }

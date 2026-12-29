@@ -579,8 +579,11 @@ fn a_predicate_that_cannot_be_answered_is_refused() {
         let sql = format!("SELECT id FROM n WHERE lance.{call}");
         refused(&sql, ErrorClass::KrishivUnsupportedFeature);
     }
-    let column_as_query = "SELECT id FROM n WHERE lance.lance_match(body, title)";
-    refused(column_as_query, ErrorClass::InvalidParameterValueString);
+    // The query is a constant: a column there is refused as any other non-string is.
+    refused(
+        "SELECT id FROM n WHERE lance.lance_match(body, title)",
+        ErrorClass::InvalidParameterValueString,
+    );
     for call in [
         "lance_match(body)",
         "lance_match(body, 'fox', '', '')",

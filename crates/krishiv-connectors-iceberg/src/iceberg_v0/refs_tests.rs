@@ -39,6 +39,8 @@ pub(super) enum Before {
     Unknown,
     /// A conflict with a commit the table no longer shows.
     Refused,
+    /// Another writer's updates land, then a conflict with them.
+    RefusedAfter(Vec<TableUpdate>),
     /// The request applies, but its duplicate answers a conflict.
     Duplicated,
     /// Another table takes the name.
@@ -121,6 +123,10 @@ impl CommitTable for Memory {
             Some(Before::Other(other)) => *meta = updated(&meta, other),
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
             Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
+            Some(Before::RefusedAfter(other)) => {
+                *meta = updated(&meta, other);
+                return CommitOutcome::Conflict { stale: false };
+            }
             Some(Before::Duplicated) => {
                 *meta = updated(&meta, updates);
                 return CommitOutcome::Conflict { stale: false };
@@ -144,7 +150,7 @@ impl CommitTable for Memory {
 }
 
 /// A table with snapshots `(id, parent)`, snapshot `n` made at `n * 1000` ms, and `refs`.
-fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
+pub(super) fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
     let list: Vec<Value> = snapshots
         .iter()
         .map(|(id, parent)| {
@@ -187,11 +193,13 @@ fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
     meta["refs"] = refs;
     if let Some(id) = meta["refs"]["main"]["snapshot-id"].as_i64() {
         meta["current-snapshot-id"] = json!(id);
+        // A real table's log ends at its current snapshot; removing a snapshot checks that.
+        meta["snapshot-log"] = json!([{"snapshot-id": id, "timestamp-ms": id * 1000}]);
     }
     serde_json::from_value(meta).unwrap()
 }
 
-fn branch(id: i64) -> Value {
+pub(super) fn branch(id: i64) -> Value {
     json!({"snapshot-id": id, "type": "branch"})
 }
 

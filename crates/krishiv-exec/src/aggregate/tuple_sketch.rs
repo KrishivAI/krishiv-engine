@@ -12,8 +12,18 @@
 //!   state is the empty byte string (a merge skips it) and its final result is the empty sketch.
 //!
 //! A row whose key or summary is NULL is skipped, as are empty strings, binaries and arrays. A group is charged by the
-//! library's `estimated_size` plus a header, recomputed for each group a batch touched; an updatable sketch is not cut
-//! (Spark's `compact` keeps every retained entry; the library rebuilds it at its own threshold). The partial state is the compact sketch's bytes.
+//! library's `estimated_size` plus a header, recomputed for each group a batch touched. The partial state is the compact
+//! sketch's bytes.
+//!
+//! # How many entries a result keeps
+//! An updatable sketch holds up to `2^(lgNomEntries + 1) * 15/16` entries between two rebuilds, and Spark's `compact`
+//! keeps them all; merging cuts to `2^lgNomEntries`. So Spark's result depends on whether its plan merged:
+//! - a window never merges: every entry stays;
+//! - an aggregation merges in its final phase, also over one partition: the result is cut ([`TupleSketchAcc::in_phases`]).
+//!
+//! Spark 4.3 drops the partial phase where the plan needs no exchange (`CombineAdjacentAggregation`), and then does not
+//! cut either; the plan here does not know Spark's partitions, so the result is Spark 4.2's (and 4.3's with an exchange
+//! or with `spark.sql.execution.combineAdjacentAggregation` off).
 
 use std::sync::Arc;
 
@@ -103,6 +113,8 @@ pub(crate) struct Acc<V: Value> {
     integer: bool,
     lg: u8,
     mode: Mode,
+    /// An aggregation's accumulator, whose result Spark merged (so it is cut), not a window's.
+    phases: bool,
     slots: Vec<Slot<V>>,
     charges: Vec<usize>,
     total: usize,
@@ -125,6 +137,7 @@ impl<V: Value> Acc<V> {
             integer,
             lg,
             mode,
+            phases: false,
             slots: Vec::new(),
             charges: Vec::new(),
             total: 0,
@@ -291,7 +304,7 @@ impl<V: Value> Acc<V> {
             let (Some(s), Some(c)) = (self.slots.get_mut(g), self.charges.get_mut(g)) else {
                 continue;
             };
-            // An updatable sketch is never cut: Spark's `compact` keeps every retained entry (the library
+            // An updatable sketch is not cut here: a window's result keeps every retained entry (the library
             // rebuilds it at its own threshold, so memory stays bounded). Only a pending sketch, whose union
             // result is the same either way, is trimmed.
             if let Slot::Union(_, Some(sketch)) = s {
@@ -538,13 +551,11 @@ impl<V: Value> Acc<V> {
         let updatable = matches!(self.slots.get(g as usize), Some(Slot::Updatable(_)));
         Ok(self
             .compact(g)?
-            .map(|c| {
-                if updatable {
-                    // Spark's `compact` of a never-merged sketch keeps every entry.
-                    tuple::to_bytes(&c)
-                } else {
-                    tuple::to_bytes_at(&c, i32::from(self.lg))
-                }
+            .map(|c| match (updatable, self.phases) {
+                // A partial state is cut too: a merge of it gives the same sketch either way.
+                (true, true) => tuple::to_bytes_cut(&c, self.lg),
+                (true, false) => tuple::to_bytes(&c),
+                (false, _) => tuple::to_bytes_at(&c, i32::from(self.lg)),
             })
             .unwrap_or_default())
     }
@@ -614,6 +625,11 @@ impl TupleSketchAcc {
         } else {
             Self::Double(Acc::new(op, false, lg_nom, mode)?)
         })
+    }
+
+    /// Marks the accumulator as an aggregation's: Spark merges its sketches, which cuts them to `2^lgNomEntries`.
+    pub(crate) fn in_phases(&mut self) {
+        each_acc!(self, a => a.phases = true);
     }
 
     pub(crate) fn takes_sketches(&self) -> bool {

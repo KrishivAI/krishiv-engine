@@ -200,7 +200,7 @@ impl Session {
         #[cfg(feature = "delta")]
         if let [format, path] = crate::access::ddl_parts(table, env)?.as_slice()
             && format.eq_ignore_ascii_case("delta")
-            && crate::table_commands::is_delta_path(path)
+            && crate::table_commands::is_absolute_path(path)
             && self
                 .state
                 .catalog

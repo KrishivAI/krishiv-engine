@@ -46,9 +46,37 @@ pub(super) struct Lake {
     root: String,
     version: u32,
     script: VecDeque<Fault>,
+    /// Where another writer moves the table (metadata, its location) before the next commit.
+    overtaking: Option<(serde_json::Value, String)>,
+    pub(super) rival: Option<Version>,
 }
 
+/// A version of the table: its metadata and the metadata file's location.
+pub(super) type Version = (serde_json::Value, String);
+
 impl Lake {
+    /// The table moves to `other`'s state just before the next commit is checked.
+    pub(super) fn overtake(&mut self, other: &Lake) {
+        self.overtaking = Some((other.metadata.clone(), other.location.clone()));
+    }
+
+    /// Whether a commit has arrived since [`Lake::overtake`].
+    pub(super) fn overtaken(&self) -> bool {
+        self.overtaking.is_none()
+    }
+
+    pub(super) fn version(&self) -> Version {
+        (self.metadata.clone(), self.location.clone())
+    }
+
+    /// Serves `before` again until the next commit arrives, and puts the current version back
+    /// just before that commit is applied: whatever moved the table from `before` to here commits
+    /// between the next statement's read and its commit.
+    pub(super) fn race_from(&mut self, before: Version) {
+        self.rival = Some(self.version());
+        (self.metadata, self.location) = before;
+    }
+
     fn load_body(&self) -> String {
         serde_json::json!({
             "metadata-location": self.location,
@@ -59,6 +87,13 @@ impl Lake {
     }
 
     fn commit(&mut self, body: &[u8]) -> Reply {
+        if let Some((metadata, location)) = self.overtaking.take() {
+            self.metadata = metadata;
+            self.location = location;
+        }
+        if let Some(rival) = self.rival.take() {
+            (self.metadata, self.location) = rival;
+        }
         let fault = self.script.pop_front().unwrap_or(Fault::Answer);
         self.version += 1;
         let next = format!(
@@ -81,13 +116,34 @@ impl Lake {
 
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
-    let lake = Arc::new(Mutex::new(Lake {
+    serve_lake(Lake {
         metadata: table.metadata.clone(),
         location: table.metadata_location.clone(),
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
-    }));
+        overtaking: None,
+        rival: None,
+    })
+}
+
+/// A second catalog that starts from the state of `lake` and commits on its own, over the same
+/// files: what it holds later is what another writer made of the table.
+pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = lake.lock().unwrap();
+    serve_lake(Lake {
+        metadata: lake.metadata.clone(),
+        location: lake.location.clone(),
+        root: lake.root.clone(),
+        version: lake.version + 1000,
+        script: VecDeque::new(),
+        overtaking: None,
+        rival: None,
+    })
+}
+
+fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
+    let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
@@ -300,4 +356,53 @@ fn declared_tables_are_read_only_by_default() {
     let e = built(&server, Some("maybe")).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
     assert!(e.to_string().contains("option.write"), "{e}");
+}
+
+#[test]
+fn create_table_sends_not_null_as_required_iceberg_fields() {
+    // The catalog is an Iceberg one, so `NOT NULL` is kept with or without `USING iceberg`.
+    for using in [" USING iceberg", ""] {
+        let server = serve(|seen| {
+            if seen.target.starts_with("/v1/config") {
+                Reply::Json(200, r#"{"defaults":{},"overrides":{}}"#.to_owned())
+            } else if seen.method == "POST" {
+                Reply::Json(400, "{}".to_owned())
+            } else {
+                Reply::Json(404, "{}".to_owned())
+            }
+        });
+        let s = super::read_tests::session_with(
+            DeclMode::Embedded,
+            &[
+                ("krishiv.catalog.lake.type", "iceberg-rest"),
+                ("krishiv.catalog.lake.uri", server.base.as_str()),
+                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                ("krishiv.catalog.lake.option.write", "true"),
+            ],
+            &[],
+        );
+        let sql = format!(
+            "CREATE TABLE lake.db.t (a INT NOT NULL, b INT, s STRUCT<y: INT NOT NULL, z: INT>){using}"
+        );
+        let outcome = futures::executor::block_on(async { s.sql(&sql).await?.collect().await });
+        assert!(outcome.is_err(), "the server refuses the create");
+        let body = server
+            .seen()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.target.ends_with("/tables"))
+            .map(|r| r.body)
+            .expect("a createTable request");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let required = |fields: &serde_json::Value| -> Vec<serde_json::Value> {
+            let fields = fields.as_array().unwrap();
+            fields.iter().map(|f| f["required"].clone()).collect()
+        };
+        let fields = &body["schema"]["fields"];
+        assert_eq!(required(fields), [true, false, false], "{sql}");
+        assert_eq!(
+            required(&fields[2]["type"]["fields"]),
+            [true, false],
+            "{sql}"
+        );
+    }
 }

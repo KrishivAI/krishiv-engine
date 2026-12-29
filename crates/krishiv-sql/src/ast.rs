@@ -216,6 +216,10 @@ pub enum Statement {
     ShowDropped(ShowDropped),
     /// `CREATE | REFRESH | DROP AI INDEX`, `SHOW AI INDEXES` (ADR 0083; a Krishiv extension).
     AiIndex(Box<AiIndex>),
+    /// `OPTIMIZE table ...` (Delta Lake).
+    Optimize(Box<Optimize>),
+    /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
+    Reorg(Box<Reorg>),
     /// `SHOW INDEXES FROM|IN table` (a Krishiv extension, as the Lance connector for Spark has it).
     ShowIndexes(ShowIndexes),
 }
@@ -274,6 +278,8 @@ impl Statement {
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
             Self::AiIndex(a) => a.span,
+            Self::Optimize(o) => o.span,
+            Self::Reorg(r) => r.span,
             Self::ShowIndexes(s) => s.span,
         }
     }
@@ -283,7 +289,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessControl {
     /// The command, names as written.
-    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    pub command: krishiv_common::access_control::AccessCommand,
     /// Source text.
     pub span: Span,
 }

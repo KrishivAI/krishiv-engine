@@ -19,18 +19,13 @@ use super::*;
 /// The table property and config key of a table's comment.
 const COMMENT: &str = "comment";
 
-/// Whether `table` is a Lance table.
-pub(super) fn is_lance_table(table: &CatalogTable) -> bool {
-    table.provider.eq_ignore_ascii_case(crate::lance::LANCE)
-}
-
 /// Whether `action` changes only what the table's own metadata holds: every other `ALTER` on a
 /// Lance table keeps its ordinary refusal.
 fn lance_alter_action(action: &AlterTableAction) -> bool {
     matches!(
         action,
         AlterTableAction::AddColumns(..)
-            | AlterTableAction::DropColumns(_)
+            | AlterTableAction::DropColumns(..)
             | AlterTableAction::RenameColumn { .. }
             | AlterTableAction::ChangeColumn { .. }
             | AlterTableAction::AlterColumn { .. }
@@ -123,8 +118,8 @@ fn moved(action: &ChangeColumnAction) -> Result<Option<Position>, KrishivError> 
     })
 }
 
-/// Field paths, each with its new comment, or `None` to remove it.
-type ColumnComments = Vec<(Vec<String>, Option<String>)>;
+/// A column's path and its new comment (`None` drops it).
+type ColumnComment = (Vec<String>, Option<String>);
 
 /// The comments of a `COMMENT ON COLUMN` or an `ALTER COLUMN` list; a column named twice is
 /// Spark's `NOT_SUPPORTED_CHANGE_SAME_COLUMN`.
@@ -132,8 +127,8 @@ fn column_comments(
     columns: &[(ColumnName, Option<String>)],
     name: &TableName,
     case_sensitive: bool,
-) -> Result<ColumnComments, KrishivError> {
-    let mut comments: ColumnComments = Vec::with_capacity(columns.len());
+) -> Result<Vec<ColumnComment>, KrishivError> {
+    let mut comments: Vec<ColumnComment> = Vec::with_capacity(columns.len());
     for (column, comment) in columns {
         let path = path_of(column)?;
         let same = |seen: &[String]| {
@@ -180,9 +175,9 @@ fn asked(
         AlterTableAction::AddColumns(defs, positions) => {
             AlterAction::AddColumns(new_columns(defs, positions, table, name)?)
         }
-        AlterTableAction::DropColumns(columns) => AlterAction::DropColumns {
+        AlterTableAction::DropColumns(columns, if_exists) => AlterAction::DropColumns {
             paths: columns.iter().map(path_of).collect::<Result<_, _>>()?,
-            if_exists: false,
+            if_exists: *if_exists,
         },
         AlterTableAction::RenameColumn { from, to, .. } => AlterAction::RenameColumn {
             path: path_of(from)?,

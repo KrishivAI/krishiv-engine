@@ -22,7 +22,10 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::planner::{RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider};
+use krishiv_exec::planner::{
+    INSERT_ONLY_OPTION, ReadContext, ReadFiles, RowLevelOperation, RowLevelTable, RowLevelWrite,
+    TableProvider,
+};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown, Sink};
 use krishiv_types::batch::Batch;
 use krishiv_types::{DataType, StructField, StructType};
@@ -222,7 +225,9 @@ impl<'a> Dml<'a> {
         if batches.is_empty() {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None);
+        // As the session builds it: every statement here scanned its target.
+        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
+            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
@@ -284,7 +289,12 @@ impl<'a> Dml<'a> {
         SchemaRef,
         Vec<RecordBatch>,
     ) {
-        let mut batches = self.query(self.table.scan().unwrap(), select);
+        // A scan that refuses the statement (a v3 merge-on-read UPDATE) is the statement's error.
+        let scan = match self.table.scan() {
+            Ok(scan) => scan,
+            Err(e) => return (Err(e), Arc::new(arrow_schema::Schema::empty()), Vec::new()),
+        };
+        let mut batches = self.query(scan, select);
         let schema = batches.first().map_or_else(
             || {
                 let mut f: Vec<_> = input_schema().fields().iter().cloned().collect();
@@ -484,7 +494,14 @@ fn a_retry_with_the_same_idempotency_key_commits_no_snapshot() {
     append(&env, &catalog, range(0, 10));
     let first = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(first.table.capabilities().idempotent_commit);
+    let recorded = |t: &Dml<'_>, key: &str| {
+        futures::executor::block_on(t.table.has_idempotency_key(key)).unwrap()
+    };
+    assert!(!recorded(&first, "job-1"));
     first.with_key("job-1").delete("id < 3").unwrap();
+    let reopened = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+    assert!(recorded(&reopened, "job-1"));
+    assert!(!recorded(&reopened, "job-2"));
     let snapshots = catalog.metadata().snapshots().count();
     let mut files = super::mor_tests::files_ending(&env, "");
     files.sort();
@@ -557,6 +574,60 @@ fn merge_updates_deletes_and_inserts() {
     want[2] = "2|2|m".to_owned();
     assert_eq!(read_back(&env, &catalog), want);
     assert_eq!(summary(&catalog.metadata()).0, Operation::Overwrite);
+}
+
+/// Only the mark of an insert-only `MERGE` selects the unchecked append: over a foreign append it
+/// commits. The same request without the mark is checked and conflicts, with no read context too,
+/// and a marked request that replaces files is refused.
+#[test]
+fn only_a_marked_merge_appends_without_a_conflict_check() {
+    for marked in [true, false] {
+        let env = env();
+        let t = create(&env, 2, false, &[]);
+        let catalog = Catalog::new(&t);
+        append(&env, &catalog, range(0, 5));
+        let dml = Dml::open(&env, &catalog, RowLevelOperation::Merge);
+        let touched = dml.find("id = 1");
+        append(&env, &catalog, range(100, 102));
+        let mut request = RowLevelWrite::new(
+            RowLevelOperation::Merge,
+            "`db`.`t`",
+            dml.input(),
+            Vec::new(),
+            None,
+        );
+        request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
+        if marked {
+            request
+                .options
+                .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());
+            let mut replaces = request.clone();
+            replaces.touched = touched;
+            let e = dml.table.rewriter(&replaces).err().expect("refused");
+            assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+        }
+        let input = Arc::new(PerDriver {
+            schema: dml.input(),
+            batches: vec![range(40, 41)],
+            stall: false,
+        });
+        let out = run(&env, dml.table.rewriter(&request).unwrap(), input, None).0;
+        let mut want = expected(0..5);
+        if marked {
+            out.unwrap();
+            want.extend(expected(40..41));
+            assert_eq!(summary(&catalog.metadata()).0, Operation::Append);
+        } else {
+            let e = out.unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitConflict,
+                "{e}"
+            );
+        }
+        want.extend(expected(100..102));
+        assert_eq!(read_back(&env, &catalog), want, "marked: {marked}");
+    }
 }
 
 /// v3: a moved row keeps `_row_id` and `_last_updated_sequence_number`, an
@@ -659,7 +730,7 @@ fn an_empty_delete_commits_an_overwrite_snapshot() {
 
 /// Commits a snapshot adding `deletes` (built by `make` from the data file
 /// paths of the current snapshot) on top of the current one, as a foreign
-/// `RowDelta` would.
+/// `RowDelta` would. Data files among them are added by the same snapshot.
 pub(super) fn add_deletes(
     env: &Env,
     catalog: &Arc<Catalog>,
@@ -685,7 +756,9 @@ fn foreign_deletes(
     let io = env.reg.file_io();
     let parent = m.current_snapshot().unwrap();
     let files: Vec<String> = iceberg_rust_files(env, &m, &catalog.location());
-    let deletes = make(&files);
+    let (data, deletes): (Vec<_>, Vec<_>) = make(&files)
+        .into_iter()
+        .partition(|f| f.content_type() == iceberg::spec::DataContentType::Data);
     let seq = m.last_sequence_number() + 1;
     // Unique per commit, so one history may hold several of them.
     let id = 555 + seq;
@@ -733,6 +806,14 @@ fn foreign_deletes(
             base = kept;
         }
         base.push(w.write_manifest_file().await.unwrap());
+        if !data.is_empty() {
+            let path = env.at(&format!("rowdelta-d0-{seq}.avro"));
+            let mut w = manifest_writer(&io, &path, &m, id, 0, ManifestContentType::Data).unwrap();
+            for d in data {
+                w.add_file(d, UNASSIGNED_SEQUENCE_NUMBER).unwrap();
+            }
+            base.push(w.write_manifest_file().await.unwrap());
+        }
         let list = env.at(&format!("snap-rowdelta-{seq}.avro"));
         let out = io.new_output(&list).unwrap().writer().await.unwrap();
         let mut lw = if m.format_version() == FormatVersion::V3 {

@@ -67,7 +67,7 @@ impl Session {
     /// fails before it has one (closed session, refused admission, failed submit) with its
     /// error, and a run dropped during the setup with the reason it was dropped for (the action's
     /// cancellation, a panic, else the caller giving up: `OPERATION_CANCELED`).
-    pub(super) async fn run_on_query_logged(
+    pub(crate) async fn run_on_query_logged(
         &self,
         physical: &PhysicalPlan,
         worker: WorkerContext,
@@ -114,7 +114,7 @@ impl Session {
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
-            .set_planning_ns(&log_id, env.planning.take());
+            .set_planning(&log_id, env.planning.take(), env.planning.shape());
         self.state.activity.query_started();
         let id = QueryId(self.state.runtime.reserve_tagged(
             self.state.number,
@@ -138,6 +138,9 @@ impl Session {
             },
             pool,
         );
+        if let Some(kept) = &env.bad_records {
+            query.set_bad_records(Arc::clone(kept));
+        }
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
@@ -146,17 +149,21 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
-        // A definer's plan the principal may not see stays out of its profile (review M2).
+        // A definer's plan the principal may not see stays out of its profile (review M2), and so
+        // does a read through a row filter or column mask (E14): its counters and totals count
+        // the rows the policy hides.
         let withheld = env
             .withhold_profile
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !physical.guarded().is_empty();
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io, &env.planning),
+                start: QueryStart::capture(&self.state, env, physical),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
+                _running: self.state.runtime.work.run(query.class()),
                 log_id,
                 _permit: permit,
                 _operation: self.operation.clone(),
@@ -174,14 +181,17 @@ impl Session {
             }),
             None,
         );
+        if let Some(fold) = &pending.0 {
+            let probe = fold.start.live_probe(&query, withheld);
+            self.state.queries.set_live(&row_id, probe);
+        }
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
-        // A plan the wire format cannot carry fails as a submit failure does:
-        // its row records the error.
+        // A plan the wire format cannot carry fails as a submit failure: its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
             Ok(decoded) => {
                 let physical = decoded.as_ref().unwrap_or(physical);

@@ -124,24 +124,24 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
         "full: non_incremental_operator(multi_distinct_aggregate)",
     ),
-    // A routing key `H_kg` v1 cannot route (design §2 r8 F2): a whole-row DISTINCT over an array, a
-    // struct group key, a struct join key, a distinct call over an array.
+    // Nested routing keys, which `H_kg` version 2 routes (0.4 gap 5): a whole-row DISTINCT over an
+    // array, a struct group key, a struct join key, a distinct call over an array.
     (
         "SELECT DISTINCT * FROM (SELECT a, array(a, a) AS arr FROM t)",
-        "full: non_incremental_operator(unroutable_key_type)",
+        INCREMENTAL,
     ),
     (
         "SELECT s, count(*) FROM (SELECT named_struct('x', a) AS s FROM t) GROUP BY s",
-        "full: non_incremental_operator(unroutable_key_type)",
+        INCREMENTAL,
     ),
     (
         "SELECT x.a FROM (SELECT a, named_struct('x', a) AS s FROM t) x \
          JOIN (SELECT named_struct('x', a) AS s FROM u) y ON x.s = y.s",
-        "full: non_incremental_operator(unroutable_key_type)",
+        INCREMENTAL,
     ),
     (
         "SELECT a, count(DISTINCT array(c)) FROM t GROUP BY a",
-        "full: non_incremental_operator(unroutable_key_type)",
+        INCREMENTAL,
     ),
     // An aggregate over a ROLLUP with an unfiltered call stays incremental.
     (
@@ -221,29 +221,84 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
     (
-        "SELECT i, sum(d), min(l) FROM n GROUP BY i",
+        "SELECT i, sum(d), median(l) FROM n GROUP BY i",
         "full: non_incremental_operator(non_linear_aggregate)",
     ),
     (
         "SELECT i, count(DISTINCT s), min(l) FROM n GROUP BY i",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    (
+        "SELECT i, sum(d), min(l) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate), \
+         recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT i, sum(l) FILTER (WHERE l > 0) FROM n GROUP BY i",
         INCREMENTAL,
     ),
-    // Non-linear aggregates.
+    // MIN and MAX have no retractable accumulator: the touched groups are recomputed.
     (
         "SELECT a, min(c) FROM t GROUP BY a",
-        "full: non_incremental_operator(non_linear_aggregate)",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
     ),
     (
         "SELECT a, max(c), sum(c) FROM t GROUP BY a",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    (
+        "SELECT min(c), max(c) FILTER (WHERE c > 0) FROM t",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    (
+        "SELECT i, max(s COLLATE UTF8_LCASE) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(non_linear_aggregate)]",
+    ),
+    // Non-linear aggregates.
+    (
+        "SELECT a, min_by(b, c) FROM t GROUP BY a",
         "full: non_incremental_operator(non_linear_aggregate)",
     ),
     (
         "SELECT percentile(c, 0.5) FROM t",
         "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT median(c), approx_count_distinct(a) FROM t",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT a, listagg(s) WITHIN GROUP (ORDER BY s) FROM (SELECT i AS a, s FROM n) GROUP BY a",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT i, string_agg(s, ',') FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT i, corr(l, i), covar_pop(l, i), regr_slope(l, i) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    ("SELECT i, regr_count(l, i) FROM n GROUP BY i", INCREMENTAL),
+    (
+        "SELECT a, b, sum(c) FROM t GROUP BY CUBE (a, b)",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, b, sum(c) FROM t GROUP BY GROUPING SETS ((a), (b))",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a FROM t TABLESAMPLE (50 PERCENT)",
+        "full: non_incremental_operator(sample)",
+    ),
+    (
+        "SELECT a, uuid() FROM t",
+        "full: non_deterministic_expression",
+    ),
+    (
+        "SELECT a, monotonically_increasing_id() FROM t",
+        "full: non_deterministic_expression",
     ),
     // Joins with no incremental rule.
     (

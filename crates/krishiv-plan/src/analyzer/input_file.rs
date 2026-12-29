@@ -371,7 +371,8 @@ impl Checker<'_> {
         }
         match self.b.tables.get(name) {
             Some(BoundTable::Found { meta, .. }) => {
-                u32::from(meta.file_metadata != FileMetadata::None || meta.version.is_some())
+                let file = !matches!(meta.file_metadata, FileMetadata::None | FileMetadata::Lance);
+                u32::from(file || meta.version.is_some())
             }
             Some(BoundTable::Files(_)) => 1,
             Some(BoundTable::Missing) | None => 0,
@@ -720,7 +721,6 @@ impl Binder<'_> {
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::Window { .. }
             | PlanNode::Generate { .. }
-            | PlanNode::SecurityBarrier { .. }
             | PlanNode::JoinHint { .. }
             | PlanNode::Sample { .. }
             | PlanNode::CollectMetrics { .. } => self.widen_input(p),
@@ -748,6 +748,8 @@ impl Binder<'_> {
             }
             PlanNode::CteRef(r) => self.cte_instance(r),
             // Pipeline breaks (aggregates, sorts, limits, exchanges, set operations) and leaves with no file.
+            // A file path names the partition values, which the policy may mask, and the byte range tells of
+            // hidden rows: nothing of the files leaves a `SecurityBarrier`.
             _ => None,
         }
     }
@@ -895,7 +897,7 @@ impl Binder<'_> {
     /// A file scan with its `_metadata` column, under a projection computing the three values.
     fn scan(&mut self, p: &Arc<LogicalPlan>, s: &Scan) -> Option<(Arc<LogicalPlan>, Provided)> {
         let kind = (self.metadata)(s);
-        if kind == FileMetadata::None {
+        if matches!(kind, FileMetadata::None | FileMetadata::Lance) {
             return None;
         }
         let mut scan = s.clone();

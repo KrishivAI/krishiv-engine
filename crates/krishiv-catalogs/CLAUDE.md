@@ -17,6 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - HMS egress: `HmsConfig::egress` makes `HmsClient` dial only the resolved addresses the rule allows for the declared host
 - `src/hive/` the Hive metastore: `types.rs` the structs of `hive_metastore.thrift` by field id, `limits.rs` the budget of one call
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
+- `src/iceberg_rest/metric_views.rs`, `src/declared/metric_views.rs` metric views kept by the platform (`option.metricViewsUrl`)
 - `src/http/` and `src/auth/` the layer the REST catalogs share
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
 - `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
@@ -25,6 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/unity.rs` `UnityFactory`, the registry's `unity` factory
+- `src/lance_namespace/` (feature `lance-namespace`) the Lance Namespace client: REST and directory form, no Lance code
+- `src/declared/lance.rs` `LanceFactory`, the registry's `lance` factory (feature `lance-namespace-session`)
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`

@@ -37,7 +37,9 @@ use tokio::sync::OnceCell;
 
 use crate::blobs::rows_within;
 use crate::error::{from_lance, internal};
+use crate::extension;
 use crate::matching::FilterFirst;
+use crate::metadata::{MetadataColumn, extended, joined, reading, stored_only, taken};
 use crate::row_level::fragment_name;
 use crate::table::{Inner, ScanUnit};
 use crate::types::{engine_schema, to_engine};
@@ -46,24 +48,45 @@ use crate::types::{engine_schema, to_engine};
 const IO_BUFFER: u64 = 64 << 20;
 
 /// Bytes of blobs loaded for one batch. A larger blob is a batch of its own.
-const BLOB_BATCH_BYTES: u64 = if cfg!(test) { 100 } else { 64 << 20 };
+pub(crate) const BLOB_BATCH_BYTES: u64 = if cfg!(test) { 100 } else { 64 << 20 };
 
 /// The schemas one read goes through.
 pub(crate) struct ReadSchemas {
     /// The columns read, blobs as bytes.
-    view: LanceSchema,
+    pub(crate) view: LanceSchema,
     /// What the fragment reader is asked for: `view`, or blob descriptions in place of bytes.
     pub(crate) read: LanceSchema,
     /// The bytes of `view`'s blobs are fetched in a second step.
     pub(crate) blobs: bool,
+    /// The hidden columns read after those of `view`.
+    metadata: Vec<MetadataColumn>,
+    /// `view` as the table stores it.
+    stored_types: Schema,
     /// `view` in engine types.
     pub(crate) pruned: SchemaRef,
-    /// `pruned` in the order asked for.
+    /// `pruned` and then `metadata`.
+    whole: SchemaRef,
+    /// `whole` in the order asked for.
     pub(crate) output: SchemaRef,
 }
 
 impl ReadSchemas {
-    /// The schemas that read `projection` (`None`: every column) of `stored`.
+    /// An upper bound of the memory that converting the extension columns of `batch` adds: JSONB
+    /// written as text is at most six times its stored size.
+    pub(crate) fn conversion_bound(&self, batch: &arrow_array_59::RecordBatch) -> usize {
+        let columns = self.stored_types.fields().iter().zip(batch.columns());
+        columns
+            .filter(|(field, _)| extension::holds(field))
+            .map(|(_, column)| column.get_array_memory_size().saturating_mul(6))
+            .fold(0, usize::saturating_add)
+    }
+
+    /// `batch`, which has the columns of `view`, in engine types.
+    pub(crate) fn engine_batch(&self, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+        to_engine(batch, &self.stored_types, &self.pruned)
+    }
+
+    /// The schemas that read `projection` (`None`: every stored column) of `stored`.
     pub(crate) fn new(
         stored: &LanceSchema,
         projection: Option<&[ColumnPath]>,
@@ -86,16 +109,30 @@ impl ReadSchemas {
             view.clone()
         };
         let returned = public_blob_v2_binary_output_schema(&view);
-        let pruned = engine_schema(&schema_59_to_60(&(&returned).into())?, table)?;
+        let stored_types = schema_59_to_60(&(&returned).into())?;
+        let pruned = engine_schema(&stored_types, table)?;
+        // A stored column of the name hides the metadata column.
+        let metadata: Vec<MetadataColumn> = MetadataColumn::ALL
+            .into_iter()
+            .filter(|m| {
+                let named = |c: &ColumnPath| c.0.first().is_some_and(|root| root == m.name());
+                projection.is_some_and(|columns| columns.iter().any(named))
+                    && stored.fields.iter().all(|f| f.name != m.name())
+            })
+            .collect();
+        let whole = extended(&pruned, &metadata);
         let output = match projection {
-            None => Arc::clone(&pruned),
-            Some(columns) => project_schema(&pruned, columns)?,
+            None => Arc::clone(&whole),
+            Some(columns) => project_schema(&whole, columns)?,
         };
         Ok(Self {
             view,
             read,
             blobs,
+            metadata,
+            stored_types,
             pruned,
+            whole,
             output,
         })
     }
@@ -145,17 +182,6 @@ fn row_ids(batch: &arrow_array_59::RecordBatch) -> Result<[ArrayRef; 2], Krishiv
     Ok([Arc::new(fragments), Arc::new(Int64Array::from(offsets))])
 }
 
-/// `batch` without the row addresses.
-fn without_addresses(
-    batch: &arrow_array_59::RecordBatch,
-) -> Result<arrow_array_59::RecordBatch, KrishivError> {
-    let schema = batch.schema();
-    let kept = (0..batch.num_columns()).filter(|i| schema.field(*i).name() != ROW_ADDR);
-    batch
-        .project(&kept.collect::<Vec<_>>())
-        .map_err(|e| internal(&e.to_string()))
-}
-
 /// The scan the planner pushes columns into.
 pub(crate) struct LanceScan {
     table: Arc<Inner>,
@@ -167,8 +193,9 @@ pub(crate) struct LanceScan {
 }
 
 impl LanceScan {
-    pub(crate) fn new(table: Arc<Inner>, schema: SchemaRef) -> Self {
+    pub(crate) fn new(table: Arc<Inner>, schema: &SchemaRef) -> Self {
         let units = table.units.iter().cloned().collect();
+        let schema = extended(schema, &MetadataColumn::hidden_in(schema));
         Self {
             table,
             schema,
@@ -180,11 +207,12 @@ impl LanceScan {
     /// The scan of a row-level statement: every row, or those of `fragments`, with row ids.
     pub(crate) fn for_row_level(
         table: Arc<Inner>,
-        schema: SchemaRef,
+        schema: &SchemaRef,
         fragments: Option<&BTreeSet<u64>>,
     ) -> Self {
         let read = |unit: &&ScanUnit| fragments.is_none_or(|ids| ids.contains(&unit.fragment));
         let units = table.units.iter().filter(read).cloned().collect();
+        let schema = extended(schema, &MetadataColumn::hidden_in(schema));
         Self {
             table,
             schema,
@@ -221,9 +249,14 @@ impl ScanPushdown for LanceScan {
                 "a Lance scan was asked for what it does not offer",
             ));
         }
+        // Every column of `table_schema` when none are named, so the hidden ones too.
+        let projection = pushdowns.projection.unwrap_or_else(|| {
+            let names = self.schema.fields().iter().map(|f| f.name().clone());
+            names.map(ColumnPath::new).collect()
+        });
         let schemas = ReadSchemas::new(
             &self.table.stored,
-            pushdowns.projection.as_deref(),
+            Some(&projection),
             &self.table.opener.name,
         )?;
         let first = FilterFirst::new(
@@ -243,7 +276,7 @@ impl ScanPushdown for LanceScan {
             schemas,
             row_ids: pushdowns.row_id,
             units: Arc::clone(&self.units),
-            projection: pushdowns.projection,
+            projection,
             runtime: pushdowns.dynamic,
         }))
     }
@@ -258,7 +291,7 @@ struct LanceSource {
     output: SchemaRef,
     row_ids: bool,
     units: Arc<[ScanUnit]>,
-    projection: Option<Vec<ColumnPath>>,
+    projection: Vec<ColumnPath>,
     runtime: RuntimeFilters,
 }
 
@@ -381,6 +414,8 @@ impl LanceSource {
             )
             .with_base_schedulers(global.schedulers.clone())
             .with_reader_priority(u32::try_from(index).unwrap_or(u32::MAX));
+        let stable = table.manifest().uses_stable_row_ids();
+        let whole = reading(config.clone(), &self.schemas.metadata, stable);
         let batch_size = self
             .table
             .batch_size
@@ -404,7 +439,7 @@ impl LanceSource {
             }
         }
         let reader = fragment
-            .open(&self.schemas.read, config)
+            .open(&self.schemas.read, whole)
             .await
             .map_err(|e| self.lance(&e))?;
         let batches = reader
@@ -432,9 +467,12 @@ impl LanceSource {
                 None => return Ok(None),
             },
         };
-        if self.schemas.view.fields.is_empty() {
+        if self.schemas.view.fields.is_empty() && self.schemas.metadata.is_empty() {
             let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
             let ids = ids.map_or_else(Vec::new, Vec::from);
+            // The row ids are all this batch holds, and they are charged too.
+            let held = array_bytes(&ids);
+            share.resize(open.ahead.saturating_add(held)).await?;
             let rows = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
             return RecordBatch::try_new_with_options(Arc::clone(&self.output), ids, &rows)
                 .map(Some)
@@ -454,21 +492,31 @@ impl LanceSource {
         }
         // Taken here: loading the blobs ends the addresses they are found by.
         let ids = self.row_ids.then(|| row_ids(&batch)).transpose()?;
+        let metadata = taken(&batch, &self.schemas.metadata)?;
         if self.schemas.blobs {
             batch = materialize_blob_v2_binary_batch(table, &self.schemas.view, batch)
                 .await
                 .map_err(|e| self.lance(&e))?;
-        } else if self.row_ids {
-            batch = without_addresses(&batch)?;
+        }
+        if self.row_ids || !metadata.is_empty() {
+            batch = stored_only(&batch)?;
         }
         // Measured here: past the bridge a slice hides the page it keeps alive.
+        // The metadata columns and row ids are not in `batch`, so they are added.
+        let row_ids_bytes = ids.as_ref().map_or(0, |ids| array_bytes(ids));
+        let hidden = array_bytes(&metadata).saturating_add(row_ids_bytes);
         let held = open.ahead.saturating_add(batch.get_array_memory_size());
-        share.resize(held).await?;
-        let batch = to_engine(&record_batch_59_to_60(&batch)?, &self.schemas.pruned)?;
-        let batch = match &self.projection {
-            None => batch,
-            Some(columns) => project_batch(&batch, columns)?,
+        let held = held.saturating_add(hidden);
+        // Converting extension values builds new arrays: that memory is waited for first.
+        let converted = self.schemas.conversion_bound(&batch);
+        share.resize(held.saturating_add(converted)).await?;
+        let batch = self.schemas.engine_batch(&record_batch_59_to_60(&batch)?)?;
+        let batch = if metadata.is_empty() {
+            batch
+        } else {
+            joined(&batch, metadata, &self.schemas.whole)?
         };
+        let batch = project_batch(&batch, &self.projection)?;
         let Some(ids) = ids else {
             return Ok(Some(batch));
         };
@@ -477,6 +525,13 @@ impl LanceSource {
             .map(Some)
             .map_err(|e| internal(&e.to_string()))
     }
+}
+
+fn array_bytes(arrays: &[ArrayRef]) -> usize {
+    arrays
+        .iter()
+        .map(arrow_array::Array::get_array_memory_size)
+        .sum()
 }
 
 impl Source for LanceSource {

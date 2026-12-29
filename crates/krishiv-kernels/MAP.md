@@ -3,7 +3,7 @@
 Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per entry. Find an entry by file name.
 
 ## Layout (kernel specialization framework, P2-T020)
-- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.0/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
+- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.1's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.1/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
 - `kmeans` (ai-index-1): `train` (k-means++ over the first `16 * k` rows, then rounds of assign and average) and `assign` (nearest
   centroid), for the lists of an IVF-flat AI index. Not Spark-observable, so `squared_l2` sums 16 lanes and is **not** `vector`'s
   order; a score shown to a user comes from `vector`. **The thread count never changes a bit of the result**: a row's list depends on
@@ -69,9 +69,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range
-  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (nested ones are
-  refused; the fragmenter checks it per exchange). It is a format: `tests/routing.rs` pins golden vectors, and a
-  change is a new version and a new plan-codec feature, never an edit.
+  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (the
+  fragmenter checks them per exchange). Version 2 (`hash/routing/nested.rs`) adds `time`, array, map and struct keys and
+  is version 1, bit for bit, on every other key; `key_group_version` says which version a key needs, and a plan names
+  version 2 only for such a key. It is a format: `tests/routing.rs` and `tests/routing_nested.rs` pin golden vectors, and
+  a change is a new version and a new plan-codec feature, never an edit.
 - `map` (P2-T029): the map functions over `MapArray`/`ListArray`/`StructArray` (offsets and child values, never
   boxed): `map`, `map_concat`, `map_contains_key`, `map_keys`, `map_values`, `map_entries`, `map_from_arrays`,
   `map_from_entries` and `str_to_map`. Keys compare with Spark's equality and hash with the observable Murmur3
@@ -112,10 +114,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `bm25` (`design/lance.md` section 8): the Okapi BM25 score of a text match over plain numbers, for every full-text index
   (Lance, the AI index). `idf` is `ln(1 + (n - df + 0.5) / (df + 0.5))`, never negative. A loop builds one `Bm25Term` per query term and
   calls `score(term_freq, doc_len)` per document; `max_score` bounds it for top-k skipping. No NULLs, no Lance types, not Spark-observable.
+- `pq` (AI index, version 2): `ProductQuantizer` over a stored codebook; `train` takes the clustering as a closure, `encode` writes one
+  byte per part, `l2_table`/`inner_product_table` give a `DistanceTable` whose `estimate` ranks codes. Estimates choose candidates only.
+- `rank_fusion` (AI index, version 2): `reciprocal_rank_fusion` of weighted rankings, ties by item, for hybrid search.
   Contradictory or missing statistics give a finite score, never NaN; `Bm25Params::new` refuses constants out of range.
 - `binary_style`: `spark.sql.binaryOutputStyle` printing (`write`/`render`) and Spark 4.1+'s `getBinaryParser` read-back (`parse`: lenient Java decoders, `None` is a miss; source-derived, no Spark run yet).
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
   describe the column is `INTERNAL_ERROR`. Oracle `reference::collation_key_lists`, property `collation_key_matches_reference`, bench `collation_key`.
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms (4.1/4.2 `Rules::Fold`, 4.3 `Rules::Tree`); goldens from real Spark in `tests/fixtures/parquet/variant-shredding-inference/`, checked by krishiv-io `parquet/variant_shred_tests.rs`.
+- `space_filling.rs`: Z-order (interleaved bits) and Hilbert keys of fixed-width byte columns, byte for byte what Iceberg 1.12 computes; used by the Iceberg connector's `maintenance/curve.rs`.
 - `reference`: row-at-a-time oracle for property tests (`tests/props.rs`), the fuzz target (`fuzz/`) and benches.

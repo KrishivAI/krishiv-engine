@@ -280,9 +280,9 @@ impl Planner<'_> {
                 exprs.extend(id.iter().map(column));
                 Ok((self.project(planned, &exprs)?, id))
             }
-            PlanNode::SecurityBarrier { input, .. } => {
+            PlanNode::SecurityBarrier { input, policy } => {
                 let mut id = None;
-                let planned = self.barrier_over(|planner| {
+                let planned = self.barrier_over(policy, |planner| {
                     let (planned, found) = planner.plan_with_row_id(input)?;
                     id = Some(found);
                     Ok(planned)

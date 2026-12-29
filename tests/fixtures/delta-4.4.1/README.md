@@ -77,6 +77,9 @@ Write-path oracle (PR-37a part 2; `gen_delta_fixtures.py /out writes`, run as th
   a `NOT NULL` partition column (`not_null_partition`); the `maxRecordsPerFile` option (a number, `0`, `-1`, and a
   value that is not one; `max_records_table`: through `insertInto` append and overwrite and `saveAsTable` append on
   a catalog table). Each step's error or commits and rows.
+- `MAX-RECORDS-CONF.json` (`gen_delta_fixtures.py /out max-records-conf`): the records in each file one statement
+  adds (CTAS, `INSERT`, `INSERT OVERWRITE`, `UPDATE`, `DELETE`, `MERGE`) with `spark.sql.files.maxRecordsPerFile` set
+  in the session (3, `0`, `-1`), the ids left, and an append whose own `maxRecordsPerFile` overrides the setting.
 - `INSERT-PATH.json` (`gen_delta_fixtures.py /out insert-path`, PR-53b): `INSERT INTO delta.`<path>`` on a table
   partitioned by `p` (`VALUES`, `TABLE`, a column list and a partial one, `BY NAME`, a static partition, a trailing
   slash, a `file:` URI, an insert reading itself, an overwrite), the arity refusals by position and with a column
@@ -142,3 +145,18 @@ a `startingTimestamp` before the first commit reads from version 0 (no error); `
 `INTERNAL_ERROR` (delta-spark 4.4.1 names `INCORRECT_NUMBER_OF_ARGUMENTS`, which Spark 4.2.0 lacks); a quoted
 version (`'5'`) is read as a timestamp; `startingVersion` wins over `startingTimestamp`. The 3.5 profile (Spark 3.5.9,
 delta-spark 3.2.0) is `tests/fixtures/delta-3.2.0/cdf/`.
+
+Layout oracle (D3; `tests/scripts/gen_delta_optimize_goldens.py`, Spark 4.2.0 + delta-spark 4.4.1): `OPTIMIZE.json`
+records `OPTIMIZE`, `ZORDER BY`, `REORG TABLE .. APPLY (PURGE)` and `CLUSTER BY` tables. `cases` holds one table each:
+per statement its error, or its output, the commits it wrote and the rows of each file it added. `races` holds one
+`OPTIMIZE` or `REORG` each with another commit landing between its scan and its own commit. As it ran: a winner that
+removed one of the rewritten files (also by a deletion vector, or by another `OPTIMIZE`) fails it with
+`DELTA_CONCURRENT_DELETE_READ`; an append, or a delete in another partition, does not, and it commits with its first
+`readVersion`; after a metadata change (a table property, a new column) it commits with the winner's version as
+`readVersion`, but after a protocol upgrade or a change of clustering columns with its first. `delta.targetFileSize` is an unknown property in
+open-source Delta.
+
+Schema-evolution oracle (D4, DF-6; `gen_delta_fixtures.py /out schema-evolution`, run as the DDL oracle is): `SCHEMA-EVOLUTION.json`,
+the same case format as `DDL.json`. Column mapping, `RENAME` / `DROP COLUMN`, column positions, `CHANGE` / `REPLACE COLUMNS`,
+type widening, `mergeSchema`, `overwriteSchema`, the `autoMerge` conf, `MERGE` and `INSERT WITH SCHEMA EVOLUTION`. A `DF:<mode>:<option>:<select>`
+step is a DataFrame write of the select to the table's path.

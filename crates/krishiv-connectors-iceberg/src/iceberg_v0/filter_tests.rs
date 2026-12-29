@@ -80,7 +80,9 @@ fn run(
             metadata: m,
             snapshot_id: OURS,
             prefix: env.at("ours-m"),
-            next: 0,
+            // As `append.rs`: after every manifest written so far, so a
+            // second call never reuses a name (writes are create-only).
+            next: written.len(),
             written,
             max_metadata_bytes: MAX,
         },
@@ -386,6 +388,8 @@ fn a_file_not_live_is_missing() {
 #[test]
 fn dangling_dvs_and_old_deletes_are_removed() {
     let env = env();
+    // One list for every call, so each writes its own names.
+    let mut written = Vec::new();
     let t = create(&env, 3);
     // The table's last sequence number above every file's.
     let mut json = serde_json::to_value(t.metadata()).unwrap();
@@ -439,7 +443,7 @@ fn dangling_dvs_and_old_deletes_are_removed() {
         &m,
         vec![data_m, deletes],
         &removals(&["a.parquet"], &env),
-        &mut Vec::new(),
+        &mut written,
     )
     .unwrap();
     assert_eq!(f.replaced, 2);
@@ -493,7 +497,7 @@ fn dangling_dvs_and_old_deletes_are_removed() {
         &m,
         vec![deletes2.clone()],
         &named(&c_dv),
-        &mut Vec::new(),
+        &mut written,
     )
     .unwrap();
     assert_eq!(entries(&env, &f.manifests[0])[0].0, ManifestStatus::Deleted);
@@ -503,7 +507,7 @@ fn dangling_dvs_and_old_deletes_are_removed() {
             &m,
             vec![deletes2],
             &named(&delete_file(&env, "x.dv", Some("c.parquet"), part)),
-            &mut Vec::new()
+            &mut written
         ),
         Err(FilterError::Missing(_))
     ));

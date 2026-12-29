@@ -60,7 +60,8 @@ use crate::error::{Result, internal};
 use crate::exchange::{Exchange, ExchangeRead, ExchangeSink, ExchangeWrite, MapOutputId};
 use crate::join::{
     BroadcastKey, BroadcastTables, BuildJob, HashJoin, HashJoinNode, JoinRuntimeFilter, JoinSpec,
-    NestedLoopJoinNode, PrebuiltSink, SharedBuildJoinNode, SortMergeJoin, SortMergeJoinNode,
+    MarksPublisher, NestedLoopJoinNode, PrebuiltSink, SharedBuildJoinNode, SortMergeJoin,
+    SortMergeJoinNode,
 };
 use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
@@ -75,7 +76,7 @@ use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
 use crate::values::{
-    BroadcastBuild, LocalValues, Partial, Producer, Publication, Value, ValueService,
+    BroadcastBuild, BuildMarks, LocalValues, Partial, Producer, Publication, Value, ValueService,
 };
 
 mod detached;
@@ -92,6 +93,7 @@ mod vector_topk;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod bad_records;
 mod finalize;
 mod join;
 mod merged;
@@ -99,7 +101,10 @@ pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod compile;
 mod observe;
+mod stream_join;
+pub use stream_join::{StreamJoinPredicates, stream_join_predicates};
 
+use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
     Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,
     project_op, replicate_op, scan_filter, sort_op, top_n_op,
@@ -192,6 +197,12 @@ pub struct TaskSpec {
     /// partition of the task's value service, so that service must count
     /// one producer for it (the default).
     pub filters: BTreeMap<FilterId, Vec<u8>>,
+    /// The build-match bitmaps of split nested-loop joins the fragment's
+    /// [`PhysNode::UnmatchedBuild`]s read, as [`BuildMarks`] bytes: the
+    /// OR of every task of the join's local stage (design P2-T052b,
+    /// 2026-11-06). Unlike a filter, a bitmap is never optional: the rows
+    /// depend on it, so a missing one fails the instantiation.
+    pub marks: BTreeMap<crate::physical::MarksId, Vec<u8>>,
 }
 
 /// What one task reads from one exchange of another stage.
@@ -220,6 +231,7 @@ impl TaskSpec {
             exchanges: BTreeMap::new(),
             output: None,
             filters: BTreeMap::new(),
+            marks: BTreeMap::new(),
         }
     }
 }
@@ -458,6 +470,26 @@ pub fn exchange_schemas(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
 ) -> Result<BTreeMap<ExchangeId, SchemaRef>> {
+    Ok(plan_schemas(plan, worker)?.exchanges)
+}
+
+/// What a fragmenter needs to know of a plan's columns.
+#[derive(Debug, Clone, Default)]
+pub struct PlanSchemas {
+    /// The columns of each exchange's input ([`exchange_schemas`]).
+    pub exchanges: BTreeMap<ExchangeId, SchemaRef>,
+    /// The probe columns of each nested-loop join that returns build rows
+    /// over a broadcast exchange, by that exchange: what a split of the
+    /// join pads its build rows with (design P2-T052b, 2026-11-06).
+    pub nested_loop_probes: BTreeMap<ExchangeId, SchemaRef>,
+}
+
+/// [`exchange_schemas`], with the probe columns of the nested-loop joins
+/// a fragmenter may split.
+///
+/// # Errors
+/// As [`instantiate_task`].
+pub fn plan_schemas(plan: &PhysicalPlan, worker: &WorkerContext) -> Result<PlanSchemas> {
     // A fused aggregate never builds the exchange between its phases, which
     // a fragmenter cuts like any other.
     let written = worker.clone().with_fused_aggregates(false);
@@ -486,7 +518,7 @@ fn instantiate_with_schemas(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
     task: &TaskSpec,
-) -> Result<(Arc<dyn ExecNode>, BTreeMap<ExchangeId, SchemaRef>)> {
+) -> Result<(Arc<dyn ExecNode>, PlanSchemas)> {
     let run = || {
         let spill = worker.spill_scope_if_available();
         let mut env = EvalEnv::from_plan(plan.env());
@@ -506,6 +538,7 @@ fn instantiate_with_schemas(
             shared_plans: Arc::from(plan.shared()),
             loops: HashMap::new(),
             schemas: BTreeMap::new(),
+            probes: BTreeMap::new(),
             unit_weights: HashSet::new(),
             output_filters: HashMap::new(),
             output_bounds: HashMap::new(),
@@ -515,6 +548,7 @@ fn instantiate_with_schemas(
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
             selections: HashMap::new(),
+            guarded: Arc::from(plan.guarded()),
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
@@ -546,7 +580,13 @@ fn instantiate_with_schemas(
         } else {
             built.node
         };
-        Ok((node, cx.schemas))
+        Ok((
+            node,
+            PlanSchemas {
+                exchanges: cx.schemas,
+                nested_loop_probes: cx.probes,
+            },
+        ))
     };
     // Instantiation recurses once per node, as planning does.
     krishiv_common::stack::on_big_stack(run)
@@ -585,6 +625,8 @@ struct Instantiation<'a> {
     loops: HashMap<u32, Arc<Output>>,
     /// The columns of each exchange's input built so far.
     schemas: BTreeMap<ExchangeId, SchemaRef>,
+    /// [`PlanSchemas::nested_loop_probes`] built so far.
+    probes: BTreeMap<ExchangeId, SchemaRef>,
     /// Aggregate nodes (by address) that refuse weights other than 1: the
     /// partial phase of a written-out `DISTINCT` aggregation.
     unit_weights: HashSet<usize>,
@@ -606,6 +648,8 @@ struct Instantiation<'a> {
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
     /// The rows a round of a vector search reads of a scan.
     selections: HashMap<ScanId, Arc<dyn crate::operators::FileSelections>>,
+    /// The scans below a security barrier: an error of reading one is withheld from the reader.
+    guarded: Arc<[ScanId]>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -1026,10 +1070,11 @@ impl Instantiation<'_> {
         match n {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Err(internal(
-                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+                "a stream plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }
@@ -1095,6 +1140,7 @@ impl Instantiation<'_> {
                     shared_plans: Arc::clone(&self.shared_plans),
                     loops: self.loops.clone(),
                     salts: self.salts.clone(),
+                    guarded: Arc::clone(&self.guarded),
                 });
                 let index = self
                     .worker
@@ -1150,6 +1196,7 @@ impl Instantiation<'_> {
                     shared_plans: Arc::clone(&self.shared_plans),
                     loops: self.loops.clone(),
                     salts: self.salts.clone(),
+                    guarded: Arc::clone(&self.guarded),
                 });
                 let source = UnionLoopSource::new(
                     *id,
@@ -1178,8 +1225,19 @@ impl Instantiation<'_> {
                 subqueries,
             } => {
                 self.note_output_filter(input, layout, predicate, subqueries);
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Filter",
+                    input,
+                    [&**predicate],
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
-                    filter_op(input, layout, predicate, v)
+                    let op = filter_op(input, layout, predicate, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
                 })
             }
             PhysNode::Project {
@@ -1188,9 +1246,18 @@ impl Instantiation<'_> {
                 items,
                 nullable,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                project_node_op(input, layout, items, nullable.as_deref(), v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Project",
+                    input,
+                    item_exprs(items),
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    project_node_op(input, layout, items, nullable.as_deref(), bad, v)
+                })
+            }
             PhysNode::CollectMetrics {
                 input,
                 name,
@@ -1215,9 +1282,22 @@ impl Instantiation<'_> {
                 outer,
                 arg,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                generate_op(input, layout, *kind, *outer, arg, v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Generate",
+                    input,
+                    [&**arg],
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    let op = generate_op(input, layout, *kind, *outer, arg, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
+                })
+            }
             PhysNode::Expand {
                 input,
                 layout,
@@ -1417,13 +1497,30 @@ impl Instantiation<'_> {
             PhysNode::SortMergeJoin(j) => self.merge_join(j),
             PhysNode::NestedLoopJoin(j) => {
                 let probe = self.node(&j.probe)?;
-                let build = self.node(&j.build)?;
+                if let PhysNode::Exchange(e) = &*j.build
+                    && e.partitioning == Partitioning::Broadcast
+                    && j.join_type.builds_preserved()
+                {
+                    self.probes.insert(e.id, Arc::clone(&probe.schema));
+                }
+                let (build, publish) = match j.marks {
+                    None => (self.node(&j.build)?, None),
+                    Some(id) => (
+                        self.ordered_broadcast(&j.build)?,
+                        Some(MarksPublisher {
+                            id,
+                            values: Arc::clone(&self.values),
+                            producer: self.worker.producer,
+                        }),
+                    ),
+                };
                 let join = nested_loop_join(
                     &probe.schema,
                     &build.schema,
                     j,
                     &self.env,
                     self.spill.clone(),
+                    publish,
                 )?;
                 Ok(Built {
                     schema: join.schema(),
@@ -1458,6 +1555,7 @@ impl Instantiation<'_> {
                 partitioning,
                 schema,
             } => self.exchange_source(*id, partitioning, schema),
+            PhysNode::UnmatchedBuild(u) => self.unmatched_build(u),
             PhysNode::StreamExchange(StreamExchangePlan { edge, .. })
             | PhysNode::StreamExchangeSource { edge, .. } => Err(internal(format!(
                 "a stream exchange (edge {}) in a batch plan: stream nodes are lowered by krishiv-stream",
@@ -1467,6 +1565,23 @@ impl Instantiation<'_> {
     }
 
     fn scan(&mut self, s: &ScanNode) -> Result<Built> {
+        let guarded = self.guarded.contains(&s.id);
+        let source: Arc<dyn Source> = match self.scan_source(s) {
+            Ok(source) if guarded => Arc::new(eval::WithheldSource::new(
+                source,
+                Arc::clone(&self.env.user),
+            )),
+            Err(error) if guarded => return Err(eval::withhold(&self.env.user, error)),
+            other => other?,
+        };
+        Ok(Built {
+            schema: source.schema(),
+            node: Arc::new(SourceNode(source)),
+        })
+    }
+
+    /// The source of a scan, with its pushdowns.
+    fn scan_source(&mut self, s: &ScanNode) -> Result<Arc<dyn Source>> {
         let factory = self.scan_factory(s)?;
         let factory = self.splits(s.id, factory)?;
         if s.row_id && !factory.supports_row_id() {
@@ -1516,10 +1631,7 @@ impl Instantiation<'_> {
             selection: self.selections.get(&s.id).cloned(),
             ..ScanPushdowns::default()
         })?;
-        Ok(Built {
-            schema: source.schema(),
-            node: Arc::new(SourceNode(source)),
-        })
+        Ok(source)
     }
 
     /// The scan factory with this task's splits applied: the listed files
@@ -1674,6 +1786,7 @@ impl Instantiation<'_> {
                 s.data_type.clone(),
                 Arc::clone(&self.values),
                 self.worker.producer,
+                s.site,
             );
             plans.push((plan.node, sink));
             values.push((
@@ -1719,7 +1832,10 @@ impl Instantiation<'_> {
         let input = self.node(below)?;
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
-        let agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        let mut agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
+        if !aggregate::constant_keys(below, &fused.group_by) {
+            agg = HashAggregate::combining_phases(agg);
+        }
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,

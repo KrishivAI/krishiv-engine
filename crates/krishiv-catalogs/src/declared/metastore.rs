@@ -52,6 +52,8 @@ pub(super) enum MetastoreFormat {
     Parquet,
     /// CSV files at the location.
     Csv,
+    /// A Lance dataset at the location, read by the session.
+    Lance,
 }
 
 /// One table as the metastore describes it, read and checked by the client.
@@ -220,11 +222,16 @@ impl<M: Metastore> MetastoreDeclared<M> {
 /// session's case rule: both spellings are dropped, folded as `load_declared` folds them (Unicode
 /// lower case, not ASCII only).
 fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
-    let (database, name) = (database.to_lowercase(), name.to_lowercase());
+    let (database, name) = (
+        krishiv_types::fold_name(database),
+        krishiv_types::fold_name(name),
+    );
     // The epoch moves under the cache lock: a load that started before this call cannot insert
     // its old answer between the eviction and the increment.
     let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
+    guard.retain(|(d, t), _| {
+        !(krishiv_types::fold_name(d) == database && krishiv_types::fold_name(t) == name)
+    });
     epoch.fetch_add(1, Ordering::AcqRel);
     drop(guard);
 }
@@ -235,7 +242,7 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         part.to_owned()
     } else {
-        part.to_lowercase()
+        krishiv_types::fold_name(part)
     }
 }
 
@@ -321,6 +328,12 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             let Some(table) = self.table(database.clone(), name.clone()).await? else {
                 return Ok(None);
             };
+            if table.format == MetastoreFormat::Lance {
+                return Ok(Some(LoadedDeclared::lance(
+                    table.meta.clone(),
+                    table.location.clone(),
+                )));
+            }
             let committer = (table.format == MetastoreFormat::Iceberg)
                 .then(|| {
                     let (cache, epoch) = (Arc::clone(&self.cache), Arc::clone(&self.epoch));
@@ -393,7 +406,7 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             // Folded whatever the session's case rule (a listing is not told it): both metastores
             // store database names folded, so a case-sensitive `load_declared` of a name with
             // upper case finds nothing either way.
-            let asked = database.to_lowercase();
+            let asked = krishiv_types::fold_name(database);
             let databases = self.blocking(relation.clone(), |m| m.databases()).await?;
             if !databases.iter().any(|d| d.eq_ignore_ascii_case(&asked)) {
                 return Ok(None);
@@ -583,7 +596,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
                 Preloaded::Provider(provider)
             }
-            MetastoreFormat::Parquet | MetastoreFormat::Csv => {
+            MetastoreFormat::Parquet | MetastoreFormat::Csv | MetastoreFormat::Lance => {
                 return Ok((meta, None, registrations));
             }
         };
@@ -674,6 +687,10 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                 MetastoreFormat::Csv => Err(refused(
                     &self.relation,
                     &format!("reading a CSV table of {}", M::SOURCE),
+                )),
+                MetastoreFormat::Lance => Err(refused(
+                    &self.relation,
+                    &format!("reading a Lance table of {} outside a query", M::SOURCE),
                 )),
             }
         })

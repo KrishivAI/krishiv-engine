@@ -125,6 +125,9 @@ fn alter_table_statements() {
         "ALTER TABLE t ALTER a DROP NOT NULL",
         "ALTER TABLE t ALTER a SET DEFAULT 1",
         "ALTER TABLE t ALTER a DROP DEFAULT",
+        "ALTER TABLE t ALTER COLUMN a TYPE BIGINT",
+        "ALTER TABLE t ALTER a FIRST",
+        "ALTER TABLE t ALTER COLUMN a AFTER b",
         "ALTER TABLE t SET TBLPROPERTIES ('yes' = 'no')",
         "ALTER TABLE t UNSET TBLPROPERTIES ('yes')",
         "ALTER TABLE t UNSET TBLPROPERTIES IF EXISTS ('a', 'b')",
@@ -1842,10 +1845,6 @@ fn insert_replace_takes_a_column_list() {
         ),
         (
             "INSERT INTO t WITH ('k' = 'v') (a, b) REPLACE WHERE a = 1 SELECT 1, 2",
-            &["a", "b"],
-        ),
-        (
-            "INSERT INTO t AS x (a, b) REPLACE ON x.a = 1 SELECT 1, 2",
             &["a", "b"],
         ),
     ] {

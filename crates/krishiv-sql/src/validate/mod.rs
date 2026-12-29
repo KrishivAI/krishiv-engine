@@ -40,17 +40,20 @@
 //! which needs expression evaluation.
 
 mod analyze;
+mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
 use helpers::{ddl_label, foldable, non_optional};
 pub(crate) mod literal;
 mod metric_view;
+mod named_args;
 mod pipe;
 mod pipeline;
 mod relation;
 mod sample;
 mod script;
+mod script_walk;
 mod spans;
 mod temporal;
 mod transform;
@@ -62,10 +65,10 @@ use self::analyze::analyze_option;
 use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
-    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
-    IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
-    IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
+    AlterTableColumnDescriptorDuplicate, ColumnAliasesNotAllowed,
+    CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended, DuplicateClauses,
+    DuplicatedCteNames, FeatureNotEnabled, IdentityColumnsDuplicatedSequenceGeneratorOption,
+    IdentityColumnsIllegalStep, IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
     InvalidInlineTableNumColumnsMismatch, InvalidParameterValueDatetimeUnit, InvalidSetSyntax,
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
@@ -201,6 +204,12 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::Update(u) => return Checker { sql, opts }.update(u),
             Statement::Merge(m) => return Checker { sql, opts }.merge(m),
             Statement::Truncate(t) => return Checker { sql, opts }.truncate(t),
+            Statement::Optimize(o) => {
+                return Checker { sql, opts }.layout(&o.table, o.where_clause.as_ref());
+            }
+            Statement::Reorg(r) => {
+                return Checker { sql, opts }.layout(&r.table, r.where_clause.as_ref());
+            }
             Statement::Describe(d) => return Checker { sql, opts }.describe(d),
             Statement::Cache(c) => match &c.kind {
                 CacheKind::Cache {
@@ -267,7 +276,7 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             }
             Statement::Script(c) => {
                 script::check(c, opts)?;
-                return script(c, sql, opts);
+                return script_walk::script(c, sql, opts);
             }
             Statement::ExecuteImmediate(e) => {
                 let checker = Checker { sql, opts };
@@ -388,13 +397,10 @@ impl Checker<'_> {
         for element in &t.elements {
             match element {
                 TableElement::Column(c) => self.column_def(c, t.span)?,
-                TableElement::Constraint(c) => {
-                    if let TableConstraintKind::Check(e) = &c.kind {
-                        self.expr(e)?;
-                    }
-                }
+                TableElement::Constraint(c) => self.table_constraint(c)?,
             }
         }
+        Self::one_primary_key(t)?;
         if let Some(clause) = t.duplicate_clause {
             return Err(at(
                 DuplicateClauses {
@@ -460,9 +466,7 @@ impl Checker<'_> {
             ))
         };
         if !t.elements.is_empty() {
-            return ctas(
-                "Schema may not be specified in a Create Table As Select (CTAS) statement",
-            );
+            return ctas(constraints::ctas_elements(&t.elements));
         }
         if t.partitioned_by
             .iter()
@@ -770,7 +774,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) | AlterTableAction::ClusterBy(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {
@@ -842,9 +846,11 @@ impl Checker<'_> {
             | AlterTableAction::RecoverPartitions
             | AlterTableAction::CreateRef(_)
             | AlterTableAction::DropRef { .. }
+            | AlterTableAction::DropConstraint { .. }
             | AlterTableAction::CreateIndex(_)
             | AlterTableAction::DropIndex { .. }
             | AlterTableAction::OptimizeIndex { .. } => Ok(()),
+            AlterTableAction::AddConstraint(c) => self.table_constraint(c),
         }
     }
 
@@ -936,6 +942,16 @@ impl Checker<'_> {
                 c.columns_span.unwrap_or(c.head_span),
             ));
         }
+        let has_columns =
+            |a: &Option<TableAlias>| a.as_ref().is_some_and(|a| !a.columns.is_empty());
+        if c.replace_on.is_some() && (has_columns(&c.target_alias) || has_columns(&c.query_alias)) {
+            return Err(at(
+                ColumnAliasesNotAllowed {
+                    op: "INSERT REPLACE ON".into(),
+                },
+                c.span,
+            ));
+        }
         // Spark rejects a `REPLACE WHERE` alias before it reads the options.
         if c.replace_where.is_some() && c.target_alias.is_some() {
             return Err(at(InsertReplaceWhereTableAliasNotAllowed {}, c.head_span));
@@ -959,6 +975,12 @@ impl Checker<'_> {
             self.expr(e)?;
         }
         Ok(())
+    }
+
+    /// An `OPTIMIZE` or `REORG TABLE`: its table and its filter.
+    fn layout(&self, table: &DdlName, filter: Option<&Expr>) -> R {
+        self.ddl_name(table)?;
+        filter.map_or(Ok(()), |e| self.expr(e))
     }
 
     /// An `UPDATE`: its table, assignments and filter.
@@ -1269,10 +1291,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        c.constraints.iter().try_for_each(|k| match &k.kind {
-            ColumnConstraintKind::Check(e) => self.expr(e),
-            _ => Ok(()),
-        })
+        c.constraints
+            .iter()
+            .try_for_each(|k| self.column_constraint(k))
     }
 
     /// The expression of an `IDENTIFIER(...)` name.
@@ -1579,7 +1600,7 @@ impl Checker<'_> {
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }
-                args.iter().try_for_each(|a| self.expr(&a.expr))
+                self.arguments(name, dynamic_name.as_ref(), args)
             }
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
@@ -1732,7 +1753,7 @@ impl Checker<'_> {
             self.expr(&d.expr)?;
         }
         self.datetime_unit(f)?;
-        f.args.iter().try_for_each(|a| self.expr(&a.expr))?;
+        self.arguments(&f.name, f.dynamic_name.as_ref(), &f.args)?;
         self.sort_items(&f.within_group)?;
         if let Some(e) = &f.filter {
             self.expr(e)?;
@@ -1913,82 +1934,4 @@ impl Checker<'_> {
 
 fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
-}
-
-/// The checks `AstBuilder` makes on a script, in source order: the refusals of `CONTINUE` handlers
-/// and cursors, and the checks of every expression, query and statement inside.
-fn script(c: &crate::ast::Compound, sql: &str, opts: ParserOptions) -> R {
-    use crate::ast::{HandlerBody, ScriptStatement as S};
-    fn list(items: &[S], sql: &str, opts: ParserOptions) -> R {
-        items
-            .iter()
-            .try_for_each(|item| item_checks(item, sql, opts))
-    }
-    fn item_checks(item: &S, sql: &str, opts: ParserOptions) -> R {
-        let checker = Checker { sql, opts };
-        match item {
-            S::Sql(s) => statement(s, sql, opts),
-            S::Declare(d) => {
-                // Neither a type nor a default: refused before anything runs, as for a session variable.
-                if d.data_type.is_none() && d.default.is_none() {
-                    return Err(at(InvalidSqlSyntaxVariableTypeOrDefaultRequired {}, d.span));
-                }
-                if let Some(t) = &d.data_type {
-                    data_type(t, opts)?;
-                }
-                d.default.as_ref().map_or(Ok(()), |e| checker.expr(e))
-            }
-            S::Condition(_) | S::Leave(_) | S::Iterate(_) => Ok(()),
-            S::Cursor(span) => Err(at(UnsupportedFeatureSqlCursor {}, *span)),
-            S::Handler(h) => {
-                if h.continue_handler {
-                    return Err(at(UnsupportedFeatureContinueExceptionHandler {}, h.span));
-                }
-                match &h.body {
-                    HandlerBody::Compound(c) => script(c, sql, opts),
-                    HandlerBody::Sql(s) => statement(s, sql, opts),
-                    HandlerBody::Assign(a) => {
-                        statement(&Statement::SetVariable(a.clone()), sql, opts)
-                    }
-                }
-            }
-            S::Assign(a) => statement(&Statement::SetVariable(a.clone()), sql, opts),
-            S::If(i) => {
-                for b in &i.branches {
-                    checker.expr(&b.condition)?;
-                    list(&b.body, sql, opts)?;
-                }
-                i.else_body
-                    .as_deref()
-                    .map_or(Ok(()), |e| list(e, sql, opts))
-            }
-            S::Case(c) => {
-                if let Some(subject) = &c.subject {
-                    checker.expr(subject)?;
-                }
-                for b in &c.branches {
-                    checker.expr(&b.condition)?;
-                    list(&b.body, sql, opts)?;
-                }
-                c.else_body
-                    .as_deref()
-                    .map_or(Ok(()), |e| list(e, sql, opts))
-            }
-            S::While(w) => {
-                checker.expr(&w.condition)?;
-                list(&w.body, sql, opts)
-            }
-            S::Repeat(r) => {
-                list(&r.body, sql, opts)?;
-                checker.expr(&r.condition)
-            }
-            S::Loop(l) => list(&l.body, sql, opts),
-            S::For(f) => {
-                query(&f.query, sql, opts)?;
-                list(&f.body, sql, opts)
-            }
-            S::Compound(c) => script(c, sql, opts),
-        }
-    }
-    list(&c.body, sql, opts)
 }

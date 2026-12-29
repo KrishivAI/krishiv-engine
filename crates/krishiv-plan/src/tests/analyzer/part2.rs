@@ -377,7 +377,7 @@ fn stars_in_calls_and_elsewhere() {
         class(&run(filtered, &ctx)),
         "INVALID_USAGE_OF_STAR_OR_REGEX"
     );
-    // A USING column two left-side columns could mean.
+    // A USING column two left-side columns could mean is the first of them, as in Spark.
     let joined = LogicalPlan::table(["t"])
         .join(
             LogicalPlan::table(["u"]),
@@ -389,7 +389,10 @@ fn stars_in_calls_and_elsewhere() {
             JoinKind::Inner,
             JoinCondition::Using(vec!["a".to_owned()]),
         );
-    assert_eq!(class(&run(joined, &ctx)), "AMBIGUOUS_REFERENCE");
+    let joined = run(joined, &ctx).unwrap();
+    let names: Vec<&str> = joined.output.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "a").count(), 2, "{names:?}");
+    assert_eq!(names[0], "a");
     // An already resolved scan of files is checked against the files, which
     // needs a file resolver (see `tests::files`).
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {

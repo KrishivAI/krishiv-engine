@@ -16,11 +16,13 @@ mod generator;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod source;
+mod values;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ApproxNearest, ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
     without_generated_marker,
 };
+pub use values::{QueryVector, SampleBounds};
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
 /// meaning; adding a node or field does not change it before 1.0.
@@ -99,42 +101,6 @@ pub const TABLE_FUNCTION_NAME_SEP: char = '\u{1f}';
 /// global temporary view's `global_temp.v`): a control character no identifier
 /// holds, so a quoted alias with a dot in it stays one part.
 pub const ALIAS_PART_SEP: char = '\u{1e}';
-
-/// The kept range `[lower, upper)` of a [`PlanNode::Sample`]'s draws,
-/// compared bit for bit (so a plan stays `Eq`).
-#[derive(Debug, Clone, Copy)]
-pub struct SampleBounds {
-    /// Inclusive lower bound (Spark's `lowerBound`).
-    pub lower: f64,
-    /// Exclusive upper bound (Spark's `upperBound`).
-    pub upper: f64,
-}
-
-impl PartialEq for SampleBounds {
-    fn eq(&self, other: &Self) -> bool {
-        self.lower.to_bits() == other.lower.to_bits()
-            && self.upper.to_bits() == other.upper.to_bits()
-    }
-}
-
-impl Eq for SampleBounds {}
-
-/// The query vector of a [`PlanNode::VectorSearch`], compared bit for bit (so a plan stays `Eq`).
-#[derive(Debug, Clone)]
-pub struct QueryVector(pub Arc<[f32]>);
-
-impl PartialEq for QueryVector {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
-            && self
-                .0
-                .iter()
-                .zip(other.0.iter())
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-    }
-}
-
-impl Eq for QueryVector {}
 
 /// What a [`PlanNode::ColumnNames`] does with its input's columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1200,6 +1166,28 @@ impl LogicalPlan {
             input: Arc::new(self),
             policy,
         })
+    }
+
+    /// Whether the plan reads anything through a policy barrier, the plans inside its subquery
+    /// expressions included: the query sees a table only filtered or masked.
+    pub fn reads_through_barrier(&self) -> bool {
+        self.first_barrier().is_some()
+    }
+
+    /// The policy of the first barrier [`Self::reads_through_barrier`] finds.
+    pub fn first_barrier(&self) -> Option<crate::PolicyRef> {
+        let mut found = None;
+        let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(self), |n| match n {
+            crate::walk::Node::Plan(p) => match &p.node {
+                PlanNode::SecurityBarrier { policy, .. } => {
+                    found = Some(policy.clone());
+                    std::ops::ControlFlow::Break(())
+                }
+                _ => std::ops::ControlFlow::Continue(()),
+            },
+            _ => std::ops::ControlFlow::Continue(()),
+        });
+        found
     }
 
     /// Calls `f` on each child relation, in order: CTE definitions before

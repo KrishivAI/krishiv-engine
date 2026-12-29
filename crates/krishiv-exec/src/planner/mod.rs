@@ -53,6 +53,7 @@ mod python_relation;
 mod python_udf;
 mod python_udtf;
 mod residual_bound;
+mod rewrite_batch;
 mod row_level;
 mod runtime_filter;
 mod scan_facts;
@@ -60,6 +61,7 @@ mod source_filter;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
+mod table_stats;
 mod vector_search;
 mod vector_topk;
 mod window;
@@ -83,20 +85,26 @@ pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
+pub use rewrite_batch::{
+    PartialProgress, RewriteBatch, RewriteCadence, RewriteCommit, RewriteOutcome, run_rewrite,
+};
 pub use row_level::{
-    CardinalityRule, DELETE_WHERE_OPTION, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION,
-    REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup,
-    RewriteKey, RewriteOrder, RewriteTransform, RowIdScan, RowLevelCapabilities, RowLevelCounts,
-    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, exact_pushdown,
+    CardinalityRule, DELETE_WHERE_OPTION, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION,
+    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
+    REWRITE_WRITE_MAX_OPTION, ROW_WRITE_COLUMN, RewriteGroup, RewriteKey, RewriteOrder,
+    RewriteOrderRequest, RewriteStrategy, RewriteTransform, RowIdScan, RowLevelCapabilities,
+    RowLevelCounts, RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite,
+    exact_pushdown,
 };
 pub use table::{
-    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
-    TableProviderResolver,
+    MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableIdentity, TableProvider,
+    TableProviderResolver, WriteClustering,
 };
 pub use table_base::{
     Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
-    WRITE_OUTCOME_METRIC, WriteRows,
+    WRITE_OUTCOME_METRIC, WRITE_TABLE_UUID_METRIC, WriteOutcomeCell, WriteRows,
 };
+pub use table_stats::TableStats;
 pub use vector_search::searched_column;
 pub use write::{
     IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,

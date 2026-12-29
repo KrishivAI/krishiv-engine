@@ -57,6 +57,7 @@ mod carrier;
 mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
+pub mod catalog_stores;
 mod char_write;
 mod collation_defaults;
 mod column;
@@ -65,7 +66,10 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
+mod diagnostics;
+mod durable_file;
 pub mod egress;
 pub mod events;
 mod execute_immediate;
@@ -78,17 +82,21 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 mod lance;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -111,9 +119,11 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
@@ -138,12 +148,14 @@ mod table_commands;
 mod table_root;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
 mod view_schema;
 mod view_session_refs;
 mod window;
+mod work_clock;
 
 pub use access::{
     AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
@@ -156,7 +168,7 @@ pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_surface};
+pub use system::{capabilities, register_build_features, register_format, register_surface};
 
 pub mod agent;
 
@@ -187,6 +199,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
@@ -208,3 +223,4 @@ pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
 pub use window::WindowSpec;
+pub use work_clock::WorkGuard;

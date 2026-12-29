@@ -44,6 +44,8 @@ use krishiv_sql::ast::{
 };
 use krishiv_types::DataType;
 
+use self::assignment::assign_variable_parts;
+pub(crate) use self::assignment::{duplicate_targets, padded_select, unresolved_variable};
 use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
@@ -259,6 +261,22 @@ impl Session {
         self.create_temp_view(v, false, ids, Some(original)).await
     }
 
+    /// `plan` with its search calls rewritten, to see the tables they name in a string. A
+    /// view's checks read this one; a call that cannot be rewritten is left to the analysis.
+    pub(crate) fn with_searched_tables(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        parser: &krishiv_sql::ParserOptions,
+    ) -> Arc<LogicalPlan> {
+        #[cfg(feature = "lance")]
+        if let Ok(searched) = crate::lance::rewrite_searches(plan, parser, &self.catalog_names()) {
+            return searched;
+        }
+        #[cfg(not(feature = "lance"))]
+        let _ = parser;
+        Arc::clone(plan)
+    }
+
     /// `CREATE [OR REPLACE] [GLOBAL] TEMPORARY VIEW`: a global view lives in `global_temp`.
     pub(crate) async fn create_temp_view(
         &self,
@@ -309,23 +327,18 @@ impl Session {
         }
         let plan = krishiv_sql::lower_identified(&v.query, self.next_source_id(), false, ids)
             .map_err(|e| e.error)?;
-        // A search call names its table in a string: the cycle check and the binding read the
-        // rewritten plan, so that a temporary view it names is one the view reads.
-        let reads = Arc::clone(plan.root());
-        #[cfg(feature = "lance")]
-        let reads =
-            crate::lance::rewrite_searches(&reads, &env.parser, &self.declared_catalogs().names())?;
+        let named = self.with_searched_tables(plan.root(), &env.parser);
         crate::catalog::check_view_cycle(
             &self.state.catalog,
             &key,
-            &reads,
+            &named,
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
         // Taken before the analysis: what the view's names mean is what they mean now.
         let binding = ViewBinding::capture(
             &self.state.catalog,
-            &reads,
+            &named,
             env.analysis.conf.case_sensitive,
             env.sql_functions
                 .called_temporaries(plan.root(), self.state.profile),
@@ -440,7 +453,7 @@ impl Session {
             if case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let store = &self.state.catalog.store;
@@ -665,6 +678,18 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            #[cfg(feature = "delta")]
+            RefreshKind::MaterializedView { name, full, .. } => {
+                // Only a view Krishiv recorded is refreshed; every other name stays refused.
+                let refreshed = match ddl_table_parts(name) {
+                    Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
+                    None => false,
+                };
+                if !refreshed {
+                    return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+                }
+            }
+            #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
@@ -1408,7 +1433,7 @@ impl Session {
         let namespace = if self.query_env().analysis.conf.case_sensitive {
             namespace
         } else {
-            namespace.to_lowercase()
+            krishiv_types::fold_name(&namespace)
         };
         if !self.state.catalog.store.has_namespace(&namespace) {
             return Err(crate::catalog::schema_not_found(&namespace));
@@ -1766,71 +1791,6 @@ fn unique_view_columns(columns: &[TableColumn], case_sensitive: bool) -> Result<
     check_column_name_duplication(columns.iter().map(|c| c.name.as_str()), case_sensitive)
 }
 
-/// `name` on `search_path`, which it is not shaped like, as Spark reports
-/// an unresolvable variable name: the written parts quoted, at the name.
-pub(crate) fn unresolved_variable(
-    name: &ObjectName,
-    search_path: &str,
-    text: &RedactedSql,
-) -> KrishivError {
-    KrishivError::from(UnresolvedVariable {
-        variable_name: quote_name(name),
-        search_path: search_path.to_owned(),
-    })
-    .with_query_context(ErrorQueryContext::sql(
-        text.fragment(name.span.start..name.span.end),
-        name.span.start,
-        name.span.end.saturating_sub(1),
-    ))
-}
-
-/// The duplicate targets of one assignment, as Spark reports them: the
-/// lower-case name quoted, like `` `var1` ``.
-pub(crate) fn duplicate_targets(keys: &[String]) -> Result<(), KrishivError> {
-    let mut seen = HashSet::new();
-    for key in keys {
-        if !seen.insert(key) {
-            return Err(DuplicateAssignments {
-                name_list: format!("`{}`", key.replace('`', "``")),
-            }
-            .into());
-        }
-    }
-    Ok(())
-}
-
-/// The parts of a plain `SET key = ...` assignment when the key is shaped
-/// like a variable (`v`, `session.v` or `system.session.v`, in any letter
-/// case): a backquoted key is one part, whatever dots it holds. The shape
-/// check is [`variable_name`]'s, so resolution here cannot drift from the
-/// analyzer's.
-fn assign_variable_parts(key: &str, key_span: Span, text: &RedactedSql) -> Option<Vec<String>> {
-    if key.is_empty() {
-        return None;
-    }
-    let parts: Vec<String> = if text.fragment(key_span.start..key_span.end).starts_with('`') {
-        vec![key.to_owned()]
-    } else {
-        key.split('.').map(str::to_owned).collect()
-    };
-    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-    variable_name(&refs).is_some().then_some(parts)
-}
-
-/// `prefix + slice + suffix` with `slice` starting at its offset in the
-/// command: spaces pad the gap, so error spans inside `slice` keep the
-/// command's coordinates.
-pub(crate) fn padded_select(prefix: &str, slice: &str, slice_start: usize, suffix: &str) -> String {
-    let mut sql = String::new();
-    sql.push_str(prefix);
-    for _ in 0..slice_start.saturating_sub(prefix.len()) {
-        sql.push(' ');
-    }
-    sql.push_str(slice);
-    sql.push_str(suffix);
-    sql
-}
-
 impl Session {
     /// The analysis of `sql` (a synthesized variable query): the row
     /// assignment's arity check needs the static output even when the
@@ -1970,6 +1930,7 @@ fn map_variable_error(
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
 pub(crate) use krishiv_sql::is_bare_default;
 
+mod assignment;
 mod cache_level;
 mod default_row;
 mod drop_view;

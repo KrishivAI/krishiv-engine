@@ -100,6 +100,8 @@ pub(crate) struct DeltaShape {
     pub(crate) columns: Vec<TableColumn>,
     /// The log's partition columns.
     pub(crate) partition_columns: Vec<String>,
+    /// The liquid clustering columns, `None` without the clustering feature.
+    pub(crate) clustering_columns: Option<Vec<String>>,
     /// Whether the location holds a Delta table (a commit or checkpoint under `_delta_log/`);
     /// when it does not, the other fields are empty.
     pub(crate) existing: bool,
@@ -313,6 +315,40 @@ impl DeltaReads {
         Ok(table)
     }
 
+    /// The store and root of the table `source` reads (stored with a view, so without
+    /// credentials), and the table id and version this query reads there.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_version(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, String), KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        // With the id, a table created again at the same root is a change.
+        let id = table.snapshot().table_configuration().metadata().id();
+        let at = format!("{id}@{}", table.version());
+        Ok((format!("{} {root}", store.redacted_key()), at))
+    }
+
+    /// The root `source` reads, and when the version this query reads there was committed;
+    /// `None` when that cannot be read. The time is only shown, so it never fails a query.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(crate) async fn root_commit_time(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<(String, Option<i64>), KrishivError> {
+        let (_, root) = self.root_of(source)?;
+        let table = self.open(source, name).await?;
+        let at = table.commit_time_us().await.ok();
+        Ok((root.as_str().to_owned(), at))
+    }
+
     fn find(&self, root: &str) -> Option<Arc<DeltaTable>> {
         self.lock()
             .iter()
@@ -366,17 +402,23 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        self.column_metadata(source, name, "CURRENT_DEFAULT").await
+    }
+
+    /// The value of the field metadata `key` of each top-level column of the table `source`
+    /// reads, by name.
+    pub(crate) async fn column_metadata(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+        key: &str,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
         let table = self.open(source, name).await?;
         Ok(table
             .schema()
             .fields()
             .iter()
-            .map(|f| {
-                (
-                    f.name().clone(),
-                    f.metadata().get("CURRENT_DEFAULT").cloned(),
-                )
-            })
+            .map(|f| (f.name().clone(), f.metadata().get(key).cloned()))
             .collect())
     }
 
@@ -464,6 +506,7 @@ impl DeltaReads {
             return Ok(DeltaShape {
                 columns: Vec::new(),
                 partition_columns: Vec::new(),
+                clustering_columns: None,
                 existing: false,
                 path,
             });
@@ -472,6 +515,7 @@ impl DeltaReads {
         Ok(DeltaShape {
             columns: columns_of(&table)?,
             partition_columns: table.partition_columns(),
+            clustering_columns: table.clustering_columns().await?,
             existing: true,
             path,
         })
@@ -499,6 +543,20 @@ impl DeltaReads {
             properties,
             name,
         )
+    }
+
+    /// The materialized view table at the location `source` names.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`].
+    pub(crate) fn mv_table(
+        &self,
+        source: &ReadSource,
+    ) -> Result<krishiv_connectors_delta::mv::DeltaMvTable, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        Ok(krishiv_connectors_delta::mv::DeltaMvTable::new(
+            self.engine(store, root)?,
+        ))
     }
 
     /// Whether the location `source` names holds a Delta table.

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::KrishivError;
-use lance_file::version::LanceFileVersion;
+use lance_file::version::{ConcreteFileVersion, LanceFileVersion};
 use lance_table_runtime::WriteParams;
 
 use crate::table::{invalid, positive};
@@ -36,13 +36,16 @@ impl LanceWriteOptions {
                 "max_row_per_file" => write.max_rows_per_file = Some(positive(&key, text)?),
                 "max_bytes_per_file" => write.max_bytes_per_file = Some(positive(&key, text)?),
                 "file_format_version" => {
-                    write.file_version = Some(text.trim().parse().map_err(|_| {
-                        invalid(
-                            &key,
-                            text,
-                            "expected legacy, stable or a version such as 2.2",
-                        )
-                    })?);
+                    let expected = "expected stable or a version such as 2.2";
+                    let version: LanceFileVersion = text
+                        .trim()
+                        .parse()
+                        .map_err(|_| invalid(&key, text, expected))?;
+                    // Lance still parses the legacy format, which cannot be read back here.
+                    if matches!(version.resolve(), ConcreteFileVersion::V1) {
+                        return Err(invalid(&key, text, expected));
+                    }
+                    write.file_version = Some(version);
                 }
                 "enable_stable_row_ids" => {
                     write.stable_row_ids = Some(match text.trim().to_ascii_lowercase().as_str() {

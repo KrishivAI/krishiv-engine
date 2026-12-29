@@ -13,6 +13,10 @@ use lance_table_runtime::rowids::load_row_id_sequence;
 
 use super::*;
 
+mod golden;
+#[cfg(feature = "cloud")]
+mod object_stores;
+
 /// A table of the values 0 to 5 in one fragment.
 async fn six(folder: &Path, options: &[(&str, &str)]) -> LanceTable {
     let schema = columns();
@@ -36,6 +40,11 @@ fn row_level(table: &LanceTable, op: RowLevelOperation) -> Arc<dyn RowLevelTable
 
 /// The rows of `scan`: `a`, the fragment and the offset, in table order.
 async fn placed(scan: Arc<dyn krishiv_exec::ScanPushdown>) -> RecordBatch {
+    placed_with(scan, &["a"]).await
+}
+
+/// The rows of `scan`: `columns`, the fragment and the offset, in table order.
+async fn placed_with(scan: Arc<dyn krishiv_exec::ScanPushdown>, columns: &[&str]) -> RecordBatch {
     let source = scan
         .build(ScanPushdowns {
             partition_order: true,
@@ -54,7 +63,14 @@ async fn placed(scan: Arc<dyn krishiv_exec::ScanPushdown>) -> RecordBatch {
         batches.push(next.unwrap().data().clone());
     }
     query.finished().await;
-    concat_batches(&schema, &batches).unwrap()
+    // Without the hidden columns, which a scan that names no columns lists before the place.
+    let kept: Vec<usize> = columns
+        .iter()
+        .chain(&[ROW_FILE_COLUMN, ROW_POSITION_COLUMN])
+        .map(|c| schema.index_of(c).unwrap())
+        .collect();
+    let all = concat_batches(&schema, &batches).unwrap();
+    all.project(&kept).unwrap()
 }
 
 /// The rows of `batch` whose `a` is one of `wanted`.
@@ -118,6 +134,18 @@ fn deletion_files(folder: &Path) -> usize {
     std::fs::read_dir(folder.join("_deletions")).map_or(0, Iterator::count)
 }
 
+/// The stable row id of the row at `offset` of `fragment`.
+async fn stable_id(table: &LanceTable, fragment: u64, offset: i64) -> u64 {
+    let stored = table.inner.latest.as_ref().unwrap();
+    let fragment = stored
+        .get_fragment(usize::try_from(fragment).unwrap())
+        .unwrap();
+    let ids = load_row_id_sequence(stored, fragment.metadata())
+        .await
+        .unwrap();
+    ids.iter().nth(usize::try_from(offset).unwrap()).unwrap()
+}
+
 /// The row id and `a` of each row that is left, sorted by id.
 async fn ids(table: &LanceTable) -> Vec<(u64, i64)> {
     let op = RowLevelOperation::Update;
@@ -125,16 +153,10 @@ async fn ids(table: &LanceTable) -> Vec<(u64, i64)> {
     let a = all.column(0).as_primitive::<engine::Int64Type>();
     let files = all.column(1).as_binary_view();
     let offsets = all.column(2).as_primitive::<engine::Int64Type>();
-    let stored = table.inner.latest.as_ref().unwrap();
     let mut found = Vec::new();
     for ((a, file), offset) in a.values().iter().zip(files).zip(offsets.values()) {
-        let id = u64::from_be_bytes(file.unwrap().try_into().unwrap());
-        let fragment = stored.get_fragment(usize::try_from(id).unwrap()).unwrap();
-        let sequence = load_row_id_sequence(stored, fragment.metadata())
-            .await
-            .unwrap();
-        let row = sequence.iter().nth(usize::try_from(*offset).unwrap());
-        found.push((row.unwrap(), *a));
+        let fragment = u64::from_be_bytes(file.unwrap().try_into().unwrap());
+        found.push((stable_id(table, fragment, *offset).await, *a));
     }
     found.sort_unstable();
     found
@@ -298,6 +320,59 @@ async fn a_repeated_update_with_the_same_key_lands_once() {
 }
 
 #[tokio::test]
+async fn two_copies_of_a_merge_planned_on_one_version_insert_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("t");
+    let table = six(&folder, &[]).await;
+    let op = RowLevelOperation::Merge;
+    let copy = async || {
+        change(
+            &table,
+            op,
+            columns(),
+            vec![rows(6..8)],
+            Some("job"),
+            End::Done,
+        )
+        .await
+    };
+    copy().await.unwrap();
+    let files = data_files(&folder);
+    copy().await.unwrap();
+    let newest = latest(&folder).await;
+    assert_eq!(numbers(&newest).await.unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(newest.version(), 2);
+    assert_eq!(data_files(&folder), files);
+}
+
+#[tokio::test]
+async fn copies_of_a_merge_that_commit_together_insert_once() {
+    for _ in 0..8 {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("t");
+        let table = six(&folder, &[]).await;
+        let op = RowLevelOperation::Merge;
+        let copy = async || {
+            change(
+                &table,
+                op,
+                columns(),
+                vec![rows(6..8)],
+                Some("job"),
+                End::Done,
+            )
+            .await
+        };
+        let (first, second) = tokio::join!(copy(), copy());
+        first.unwrap();
+        second.unwrap();
+        let newest = latest(&folder).await;
+        assert_eq!(numbers(&newest).await.unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(newest.version(), 2);
+    }
+}
+
+#[tokio::test]
 async fn changes_planned_on_one_version_land_unless_they_touch_the_same_rows() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("t");
@@ -376,4 +451,84 @@ fn a_row_without_its_place_is_an_error() {
     ] {
         assert!(crate::row_level::split(&bad, false).is_err());
     }
+}
+
+/// The JSONB of the number `unscaled` / 10^`scale`, stored as a decimal, as other programs do.
+fn decimal(unscaled: i128, scale: u8) -> Vec<u8> {
+    let number = [&[0x70][..], &unscaled.to_be_bytes(), &[scale]].concat();
+    let entry = 0x2000_0000 | u32::try_from(number.len()).unwrap();
+    [
+        &0x2000_0000_u32.to_be_bytes()[..],
+        &entry.to_be_bytes(),
+        &number,
+    ]
+    .concat()
+}
+
+/// `a` and the JSON text `j` of every row, sorted.
+async fn with_json(table: &LanceTable) -> Vec<(i64, String)> {
+    let scan = row_level(table, RowLevelOperation::Update).scan().unwrap();
+    let all = placed_with(scan, &["a", "j"]).await;
+    let a = all.column(0).as_primitive::<engine::Int64Type>();
+    let json = arrow_cast::cast(all.column(1), &A::Utf8).unwrap();
+    let json = json.as_string::<i32>().iter();
+    let mut rows: Vec<_> = a.values().iter().copied().zip(json).collect();
+    rows.sort_unstable();
+    rows.into_iter()
+        .map(|(a, json)| (a, json.unwrap().to_owned()))
+        .collect()
+}
+
+/// The name and the bytes of each data file.
+fn stored_bytes(folder: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let entries = std::fs::read_dir(folder.join("data")).unwrap();
+    let mut files: Vec<_> = entries
+        .map(|e| e.unwrap())
+        .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    files.sort_unstable();
+    files
+}
+
+#[tokio::test]
+async fn an_update_does_not_round_a_json_number_of_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("t");
+    let long = "123456789012345678.91";
+    let numbers = [decimal(12_345_678_901_234_567_891, 2), decimal(15, 1)];
+    let json = Field::new("j", DataType::LargeBinary, true)
+        .with_metadata([("ARROW:extension:name".to_owned(), "lance.json".to_owned())].into());
+    let fields = vec![Field::new("a", DataType::Int64, true), json];
+    let columns: Vec<a59::ArrayRef> = vec![
+        Arc::new(a59::Int64Array::from(vec![0, 1])),
+        Arc::new(a59::LargeBinaryArray::from_iter_values(&numbers)),
+    ];
+    let rows = super::RecordBatch::try_new(Arc::new(Schema::new(fields)), columns);
+    write(&folder, rows.unwrap()).await;
+    let table = latest(&folder).await;
+    let before = [(0, long.to_owned()), (1, "1.5".to_owned())];
+    assert_eq!(with_json(&table).await, before);
+
+    let op = RowLevelOperation::Update;
+    let all = placed_with(row_level(&table, op).scan().unwrap(), &["a", "j"]).await;
+    let files = stored_bytes(&folder);
+    let new = plus(&only(&all, &[0]), 10);
+    let error = change(&table, op, new.schema(), vec![new], None, End::Done)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivInvalidArrowData);
+    assert!(error.to_string().contains("`j`"), "{error}");
+    let after = latest(&folder).await;
+    assert_eq!(after.version(), table.version());
+    assert_eq!(stored_bytes(&folder), files);
+    assert_eq!(deletion_files(&folder), 0);
+    assert_eq!(with_json(&after).await, before);
+
+    // The other row's number is one that a float holds.
+    let new = plus(&only(&all, &[1]), 10);
+    change(&table, op, new.schema(), vec![new], None, End::Done)
+        .await
+        .unwrap();
+    let after = with_json(&latest(&folder).await).await;
+    assert_eq!(after, [(0, long.to_owned()), (11, "1.5".to_owned())]);
 }
