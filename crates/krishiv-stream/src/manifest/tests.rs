@@ -103,6 +103,22 @@ pub(crate) fn sample() -> Manifest {
         operators: sample_operators(),
         next_operator_id: 6,
         engine_version: "0.4.0-test".to_owned(),
+        late_rows: BTreeMap::from([(1, 7)]),
+        future_rows: BTreeMap::from([(WatermarkId(0), 2)]),
+        bad_records: 3,
+        source_loss: BTreeMap::from([(
+            SourceSplit {
+                source: SourceId(1),
+                split: SplitId::new("old"),
+            },
+            crate::SourceLoss {
+                gaps: 3,
+                missing: 40,
+                unknown_gaps: 1,
+                last_from: SourceOffset::new(1, b"17"),
+            },
+        )]),
+        data_time_us: Some(1_700_000_000_000_000),
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
         source_identities: BTreeMap::from([(SourceId(0), SourceIdentity::new(1, &[7, 0xfe]))]),
         high_water: BTreeMap::from([(split(0, "topic-0"), SourceOffset::new(1, &[2, 0]))]),
@@ -202,6 +218,28 @@ fn absent_source_facts_write_no_key() {
     let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
     assert!(!text.contains("source_identities") && !text.contains("high_water"));
     assert_eq!(Manifest::decode(text.as_bytes()).unwrap(), m);
+}
+
+/// The late-row, future-row and lost-record totals and the data time are optional: a manifest
+/// without them is what an older build wrote, and it reads as nothing counted and no data time.
+#[test]
+fn a_manifest_without_late_rows_and_data_time_reads() {
+    let full = String::from_utf8(sample().encode(W).unwrap()).unwrap();
+    assert!(full.contains("\"future_rows\"") && full.contains("\"source_loss\""));
+    assert!(full.contains("\"bad_records\":3"));
+    assert!(full.contains("\"late_rows\"") && full.contains("\"data_time_us\""));
+    let mut old = sample();
+    old.late_rows.clear();
+    old.future_rows.clear();
+    old.source_loss.clear();
+    old.bad_records = 0;
+    old.data_time_us = None;
+    let bytes = old.encode(W).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(!text.contains("future_rows") && !text.contains("source_loss"));
+    assert!(!text.contains("bad_records"));
+    assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
+    assert_eq!(Manifest::decode(&bytes).unwrap(), old);
 }
 
 /// `sample()` with a one hour event time TTL on operator 5, and the plan feature of it.
