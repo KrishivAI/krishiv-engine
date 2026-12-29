@@ -1635,8 +1635,9 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     out
 }
 
-/// Whether a partial aggregate's states cross a join under `root` before a
-/// final aggregate merges them (eager aggregation).
+/// Whether a partial aggregate runs anywhere under a join of `root`. Released
+/// readers (0.2 on) compare the header with this rule, so it cannot narrow to
+/// the partials eager aggregation adds without breaking rolling upgrades.
 fn partial_below_join(root: &PhysNode) -> bool {
     let mut stack = vec![(root, false)];
     while let Some((node, below)) = stack.pop() {
@@ -1649,17 +1650,11 @@ fn partial_below_join(root: &PhysNode) -> bool {
         {
             return true;
         }
-        // A two-phase aggregate under a join (partial, exchange, final) merges
-        // its states before the join, which every reader reads.
-        let below = match node {
-            PhysNode::Aggregate { aggregate, .. } if aggregate.output == AggregateOutput::Final => {
-                false
-            }
-            PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_) => {
-                true
-            }
-            _ => below,
-        };
+        let below = below
+            || matches!(
+                node,
+                PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_)
+            );
         stack.extend(node.children().into_iter().map(|c| (c, below)));
     }
     false

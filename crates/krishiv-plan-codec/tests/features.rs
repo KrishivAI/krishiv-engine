@@ -2574,6 +2574,18 @@ fn a_partial_aggregate_is_a_feature_only_below_a_join() {
         }),
         ..join_plan(JoinType::Inner)
     })));
+    // A two-phase aggregate under a join counts too, as released readers
+    // expect of the header.
+    let mut two_phase = partial_aggregate();
+    let PhysNode::Aggregate { input, aggregate } = &mut two_phase else {
+        panic!("the inventory's partial aggregate is an aggregate");
+    };
+    **input = partial_aggregate();
+    aggregate.output = krishiv_exec::aggregate::AggregateOutput::Final;
+    assert!(has(PhysNode::HashJoin(HashJoinPlan {
+        probe: Box::new(two_phase),
+        ..join_plan(JoinType::Inner)
+    })));
     // In a shared plan too: every tree of the plan counts.
     let shared = plan_of(PhysNode::OneRow)
         .with_shared(vec![krishiv_exec::physical::SharedPlan {
