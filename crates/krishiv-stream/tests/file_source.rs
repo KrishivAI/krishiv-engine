@@ -918,9 +918,9 @@ fn the_head_is_known_only_when_a_cut_took_every_listed_file() -> TestResult {
         let offset = now(src.initial_offset(split.clone(), true))?;
         at.insert(split, offset);
     }
-    let first = now(src.latest_offset(&at, &ReadLimit::All))?;
+    let first = now(src.latest_offset(&at, &ReadLimit::SourceDefault))?;
     assert_eq!(src.head(&first), None);
-    let second = now(src.latest_offset(&first, &ReadLimit::All))?;
+    let second = now(src.latest_offset(&first, &ReadLimit::SourceDefault))?;
     assert_eq!(src.head(&second), Some(second.clone()));
     for (split, end) in &second {
         assert!(src.reached(split, end, end) && !src.reached(split, &first[split], end));

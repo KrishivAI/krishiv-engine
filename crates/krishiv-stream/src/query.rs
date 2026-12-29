@@ -275,7 +275,7 @@ async fn run_generation(
         run.parallelism,
     );
     let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
-    let io = LocalQuery {
+    let mut io = LocalQuery {
         source: Arc::clone(run.lowered.source()),
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
@@ -298,51 +298,57 @@ async fn run_generation(
     .start()?;
     on_started(io.canceller());
 
-    let cadence = Cadence::from_conf(
-        &settings,
-        cadence::Profile::EpochBatched {
-            trigger: match profile {
-                Profile::EpochBatched { interval } => interval,
-                _ => Duration::ZERO,
+    let result = async {
+        let cadence = Cadence::from_conf(
+            &settings,
+            cadence::Profile::EpochBatched {
+                trigger: match profile {
+                    Profile::EpochBatched { interval } => interval,
+                    _ => Duration::ZERO,
+                },
             },
-        },
-    )?;
-    let config = LoopConfig {
-        generation: started.generation,
-        start_slot: started.start_slot,
-        start_header: started.start_header.clone(),
-        writer: log.writer(),
-        sources: started.sources.clone(),
-        tasks: task_ids,
-        limit: run.limit.clone(),
-        conf,
-        commit_every: cadence.commit_every,
-        close_timeout: cadence.close_timeout,
-        aligned_tasks: Vec::new(),
-        previous: None,
-        destructive_hold_back: true,
-        released,
-        cancel_grace_period: cadence.cancel_grace_period,
-    };
-    let mut epochs = EpochBatchedLoop::new(
-        &io,
-        &io,
-        config,
-        watermarks(&settings, stored.newest())?,
-        NoDataRule::new(
-            no_data_batches(&settings),
-            profile == Profile::Triggered(TriggeredKind::Once),
-        ),
-        EpochId::FIRST,
-    )
-    .with_profile(profile.kind())
-    .with_retention(retention(log, &settings).await?)
-    .resume(stored.resume(&io, restored, &started.replay).await?)?;
+        )?;
+        let config = LoopConfig {
+            generation: started.generation,
+            start_slot: started.start_slot,
+            start_header: started.start_header.clone(),
+            writer: log.writer(),
+            sources: started.sources.clone(),
+            tasks: task_ids,
+            limit: run.limit.clone(),
+            conf,
+            commit_every: cadence.commit_every,
+            close_timeout: cadence.close_timeout,
+            aligned_tasks: Vec::new(),
+            previous: None,
+            destructive_hold_back: true,
+            released,
+            cancel_grace_period: cadence.cancel_grace_period,
+        };
+        let mut epochs = EpochBatchedLoop::new(
+            &io,
+            &io,
+            config,
+            watermarks(&settings, stored.newest())?,
+            NoDataRule::new(
+                no_data_batches(&settings),
+                profile == Profile::Triggered(TriggeredKind::Once),
+            ),
+            EpochId::FIRST,
+        )
+        .with_profile(profile.kind())
+        .with_retention(retention(log, &settings).await?)
+        .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
-    let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
-    // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
-    // cannot overlap with the call (S0 §2.7).
-    epochs.wait_straggler().await;
+        let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
+        // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
+        // cannot overlap with the call (S0 §2.7).
+        epochs.wait_straggler().await;
+        result
+    }
+    .await;
+    // On every way out: a task inside the user's `foreach` writer would write next to a new start.
+    io.stop_tasks().await;
     result
 }
 
@@ -373,7 +379,7 @@ async fn run_epochs(
     }
     io.end_tasks();
     if !epochs.wait_for_close().await {
-        env.warn("a task of the finished query did not close in time and was stopped");
+        env.warn("a task of the finished query did not close in time and is being stopped");
     }
     Ok(end)
 }

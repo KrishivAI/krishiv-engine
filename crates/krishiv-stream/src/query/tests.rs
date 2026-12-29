@@ -3,7 +3,7 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -21,7 +21,7 @@ use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
 use crate::recovery::{VerifyError, WriterClaim};
-use crate::sinks::foreach::ForeachBatchSink;
+use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
 use crate::source_ids::PlanSources;
@@ -315,6 +315,63 @@ async fn a_stop_during_a_commit_loses_no_row() {
     }
     let all: Vec<i64> = epochs.into_values().flatten().collect();
     assert_eq!(all, [1, 2, 3]);
+}
+
+/// A `foreach` writer that ends the run from inside `process` and goes on for a while after it.
+struct Slow {
+    stop: Arc<Mutex<Option<LocalCancel>>>,
+    /// Writers inside a call of the engine's.
+    inside: Arc<AtomicUsize>,
+}
+
+impl ForeachWriter for Slow {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        self.inside.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &RecordBatch, _row: usize) -> Result<(), String> {
+        let stop = self.stop.lock().map_err(|e| e.to_string())?;
+        stop.as_ref().ok_or("not started")?.cancel();
+        drop(stop);
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A new start must not write next to the old one's writer (S0 §2.7).
+#[tokio::test]
+async fn a_cancelled_run_waits_for_a_foreach_writer_inside_a_call() {
+    let query = Query::new();
+    query.source.add(rows(&[1, 2])).unwrap();
+    let stop: Arc<Mutex<Option<LocalCancel>>> = Arc::default();
+    let inside = Arc::new(AtomicUsize::new(0));
+    let opened = Arc::new(AtomicBool::new(false));
+    let sink = {
+        let (stop, inside, opened) = (Arc::clone(&stop), Arc::clone(&inside), Arc::clone(&opened));
+        ForeachSink::new(
+            sink_id(),
+            Arc::new(move || {
+                opened.store(true, Ordering::SeqCst);
+                Box::new(Slow {
+                    stop: Arc::clone(&stop),
+                    inside: Arc::clone(&inside),
+                })
+            }),
+        )
+    };
+    let trigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
+    let run = query.run(Arc::new(sink), trigger);
+    let started = |cancel| *stop.lock().unwrap() = Some(cancel);
+    let end = run_query(run, &Checks, &Env::default(), started).await;
+    assert_eq!(end.unwrap(), DriveEnd::Cancelled);
+    assert!(opened.load(Ordering::SeqCst));
+    assert_eq!(inside.load(Ordering::SeqCst), 0, "a writer is still inside");
 }
 
 /// The refusal comes before the checkpoint is touched, so a later start finds it empty.

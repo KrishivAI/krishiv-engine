@@ -81,7 +81,8 @@ let query = ticks
 The function runs on the query's own thread, so the next batch waits for it. An error it returns ends the query. The
 guarantee is at least once: a batch can come again with the same number, so write in a way that can be repeated.
 
-`foreach` takes a `ForeachWriter` and hands it one row at a time.
+`foreach` takes a `ForeachWriter` and hands it one row at a time. A query that ends or is stopped waits for a call that
+is still running.
 
 ## Go on after a restart
 

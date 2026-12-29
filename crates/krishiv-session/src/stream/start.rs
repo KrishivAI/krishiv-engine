@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
+use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
@@ -17,7 +18,7 @@ use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::console::ConsoleSink;
 use krishiv_stream::sinks::foreach::{
-    ForeachBatchFn, ForeachBatchSink, ForeachFactory, ForeachSink,
+    ForeachBatchFn, ForeachBatchSink, ForeachFactory, ForeachSink, ForeachWriter,
 };
 use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
@@ -29,6 +30,7 @@ use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
 use super::env::Reported;
+use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use crate::streams::DeliveryGuarantee;
@@ -381,9 +383,17 @@ fn sink(
             Box::new(move |_| Ok(Arc::new(sink) as Arc<dyn StreamSink>))
         }
         Target::Noop => batches(id, Arc::new(|_, _| Ok(()))),
-        Target::Foreach(factory) => {
-            Box::new(move |_| Ok(Arc::new(ForeachSink::new(id, factory)) as Arc<dyn StreamSink>))
-        }
+        Target::Foreach(factory) => Box::new(move |launch| {
+            let launch = launch.clone();
+            let factory: ForeachFactory = Arc::new(move || {
+                let _working = launch.enter();
+                Box::new(OwnWriter {
+                    writer: factory(),
+                    launch: launch.clone(),
+                })
+            });
+            Ok(Arc::new(ForeachSink::new(id, factory)) as Arc<dyn StreamSink>)
+        }),
         Target::ForeachBatch(function) => {
             let call = batch_call(session, Arc::clone(schema), function);
             Box::new(move |launch| {
@@ -402,6 +412,30 @@ fn sink(
             )));
         }
     })
+}
+
+/// The caller's `foreach` writer. The query's end waits for a call that runs, so waits for this query inside
+/// one are refused: they would never end.
+struct OwnWriter {
+    writer: Box<dyn ForeachWriter>,
+    launch: Launch,
+}
+
+impl ForeachWriter for OwnWriter {
+    fn open(&mut self, partition_id: u32, epoch_id: u64) -> Result<bool, String> {
+        let _working = self.launch.enter();
+        self.writer.open(partition_id, epoch_id)
+    }
+
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        let _working = self.launch.enter();
+        self.writer.process(batch, row)
+    }
+
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        let _working = self.launch.enter();
+        self.writer.close(error)
+    }
 }
 
 /// Calls `function` with an epoch's rows as a batch frame of `session`. Holds the session weakly: a query that held
