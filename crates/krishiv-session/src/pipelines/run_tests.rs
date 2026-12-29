@@ -618,6 +618,25 @@ async fn a_run_refuses_a_storage_below_another_catalogs_pipeline() {
 }
 
 #[tokio::test]
+async fn a_run_refuses_a_storage_above_another_catalogs_pipeline() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    // Deployed before either left a marker, and run first.
+    let (other, inner) = deployed_from_elsewhere(&f, "p/inner").await;
+    let recorder = Arc::new(Recorder::default());
+    start(&other.session, everything(&inner), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    fails_with(
+        start(&f.session, everything(&key), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    );
+    assert!(recorder.take().is_empty());
+    assert_eq!(markers(&f).len(), 1, "the refused run leaves no marker");
+}
+
+#[tokio::test]
 async fn run_after_owner_transfer_checks_storage_write() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;

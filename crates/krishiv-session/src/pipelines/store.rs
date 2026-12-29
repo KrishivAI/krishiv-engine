@@ -191,6 +191,15 @@ impl PipelineCatalog {
         })
     }
 
+    /// Registers `alias` for a pipeline that has no name, unless another pipeline holds it.
+    pub(crate) fn offer_alias(&mut self, pipeline_id: &str, alias: String) {
+        if self.rows.contains_key(pipeline_id) && self.name_of(pipeline_id).is_none() {
+            self.aliases
+                .entry(alias)
+                .or_insert_with(|| pipeline_id.to_owned());
+        }
+    }
+
     /// Records that the deploy `deploy_id` changed nothing and returned `version`, so that sending
     /// it again after a later deploy does not apply its graph.
     pub(crate) fn record_unchanged_deploy(

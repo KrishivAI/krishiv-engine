@@ -628,8 +628,18 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     let marker = at.path.clone().join(deploy::MARKER);
     let id = snapshot.run.pipeline_id.as_bytes();
     let write = || id.to_vec().into();
-    match env.io.get_object(&at.store, &marker).await? {
-        Some(found) if found.as_ref() == id => return Ok(()),
+    let found = env.io.get_object(&at.store, &marker).await?;
+    if found.as_deref() == Some(id) {
+        return Ok(());
+    }
+    // Or one below, whose pipeline ran first: this run's tables would lie around its own.
+    let listed = env.io.list_directory(&at.store, &at.path).await?;
+    if listed.into_iter().flatten().any(|object| {
+        object.location.filename() == Some(deploy::MARKER) && object.location != marker
+    }) {
+        return Err(KrishivPipelineStorageNotEmpty {}.into());
+    }
+    match found {
         Some(found) => {
             let adopted = snapshot.adopted_marker.as_deref();
             if adopted.is_none_or(|adopted| found.as_ref() != adopted.as_bytes()) {

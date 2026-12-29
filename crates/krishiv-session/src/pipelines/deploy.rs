@@ -465,6 +465,12 @@ async fn attempt(
     }
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
+        // A new display name of an unchanged pipeline is still registered.
+        if let (PipelineKey::Storage(_), Some(alias), Some(id)) =
+            (&request.key, &request.display_name, &existing_id)
+        {
+            store.change_pipelines(|catalog| catalog.offer_alias(id, alias.clone()));
+        }
         if let (Some(deploy_id), Some(id), Some(version)) =
             (&prepared.deploy_id, &existing_id, version)
         {
