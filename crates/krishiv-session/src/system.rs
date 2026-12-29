@@ -340,51 +340,9 @@ pub(crate) fn ai_calls_columns() -> Vec<TableColumn> {
     layout(AI_CALLS).map(described).unwrap_or_default()
 }
 
-fn described(layout: Vec<(&'static str, Kind, bool)>) -> Vec<TableColumn> {
-    layout
-        .into_iter()
-        .map(|(name, kind, nullable)| TableColumn {
-            name: name.to_owned(),
-            data_type: match kind {
-                Kind::Text => DataType::String,
-                Kind::Long => DataType::Long,
-                Kind::Int => DataType::Integer,
-                Kind::Flag => DataType::Boolean,
-                Kind::Time => DataType::Timestamp,
-                Kind::Double => DataType::Double,
-                Kind::Labels => labels_type(),
-                Kind::IntList => {
-                    DataType::Array(krishiv_types::ArrayType::new(DataType::Integer, false).into())
-                }
-                Kind::Buckets => columns::buckets_type(),
-                Kind::Hints => columns::hints_type(),
-                Kind::TextList => columns::text_list_type(),
-                Kind::MemberRuns => columns::member_runs_type(),
-                Kind::Objects => columns::objects_type(),
-            },
-            nullable,
-            char_varchar: None,
-        })
-        .collect()
-}
-
 /// `MAP<STRING, STRING>`.
 fn labels_type() -> DataType {
     DataType::Map(krishiv_types::MapType::new(DataType::String, DataType::String, true).into())
-}
-
-/// An `ARRAY<INT>` column.
-fn int_list_column(rows: &[&[i32]]) -> ArrayRef {
-    use arrow_array::ListArray;
-    use arrow_buffer::OffsetBuffer;
-    let ArrowType::List(element) =
-        DataType::Array(krishiv_types::ArrayType::new(DataType::Integer, false).into()).to_arrow()
-    else {
-        unreachable!("an array type maps to a list")
-    };
-    let values = Int32Array::from_iter_values(rows.iter().flat_map(|r| r.iter().copied()));
-    let offsets = OffsetBuffer::from_lengths(rows.iter().map(|r| r.len()));
-    Arc::new(ListArray::new(element, offsets, Arc::new(values), None))
 }
 
 /// A `MAP<STRING, STRING>` column of `rows` label sets.
@@ -2022,6 +1980,7 @@ impl Session {
 }
 
 mod columns;
+use columns::{described, int_list_column};
 #[cfg(test)]
 mod tests;
 pub(crate) use columns::{HintRow, member_runs_column, text_list_column};
