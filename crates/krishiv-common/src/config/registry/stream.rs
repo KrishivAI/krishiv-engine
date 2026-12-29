@@ -355,9 +355,9 @@ pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
           it takes effect when stream-stream joins can be planned (0.4 S13).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
-    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
+    group: ConfigGroup::General,
 };
 
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
