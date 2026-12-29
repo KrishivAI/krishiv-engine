@@ -220,7 +220,7 @@ impl ExecNode for Write {
 
 /// The compute threads of a test's query, whatever the machine has: a query runs at most this many
 /// drivers.
-const DRIVERS: usize = 4;
+pub(super) const DRIVERS: usize = 4;
 
 /// `batches` joined in order into at most [`DRIVERS`], for a [`PerDriver`] over a scan that may
 /// return a batch for each of more files.

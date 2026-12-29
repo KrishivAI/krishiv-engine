@@ -24,7 +24,7 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.memory` | the memory pool and its reservations |
 | `system.metrics` | the engine's metrics, as rows |
 | `system.caches` | cached relations and checkpoints of the session |
-| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../guides/resource-groups.md)) |
+| `system.resource_groups` | each resource group's limits and current load ([Resource groups](../deploy/resource-groups.md)) |
 | `system.partition_advice` | the partition column the query history suggests for each table |
 | `system.pipelines` | one per deployed pipeline: owner, state, deployed version, member counts and last run; the owner sees their own, `MANAGE` on the cluster sees all ([Deploying pipelines](../guides/deploy.md)) |
 | `system.pipeline_runs` | one per pipeline run: trigger, refresh selection, status, error class and per-member outcome; the same visibility |
@@ -62,7 +62,7 @@ GROUP BY principal, outcome;
 - **Never stored:** literals in the text, error messages, configuration values and results. `error_class` holds the
   error's class.
 - **The history is in memory.** The runtime keeps the newest 10,000 rows, or fewer when they and those of
-  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../guides/query-events.md).
+  `system.usage` exceed 64 MiB, and loses them when it stops. To keep every statement, use the [query event file](../deploy/query-events.md).
 
 ## `system.usage`
 
@@ -138,7 +138,7 @@ with no `detail` is a format the engine only writes.
 | `name` | What it is |
 |---|---|
 | `catalog_sqlite` | the file of a SQLite catalog; an older file is upgraded when it is opened, and a build that reads only the older version then refuses it. Only in a `krishiv` binary built with that catalog |
-| `event` | [query events and usage records](../guides/query-events.md), as `major.minor` |
+| `event` | [query events and usage records](../deploy/query-events.md), as `major.minor` |
 | `explain_verbose` | the JSON of a verbose `EXPLAIN` |
 | `grants` | the grant store file |
 | `plan` | an encoded query plan. `detail` is `epoch=<written>;reads_epochs=<oldest>-<newest>` |

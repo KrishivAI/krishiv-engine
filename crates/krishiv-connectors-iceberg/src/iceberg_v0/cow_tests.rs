@@ -227,8 +227,9 @@ impl<'a> Dml<'a> {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
         // As the session builds it: every statement here scanned its target.
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
-            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
+        let mut request =
+            RowLevelWrite::new(self.op, "`db`.`t`", Arc::clone(&schema), touched, None)
+                .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
@@ -268,10 +269,22 @@ impl<'a> Dml<'a> {
         )
     }
 
+    /// A copy-on-write `MERGE` as the session's join leaves it: `matched` picks the touched
+    /// files, `select` gives the rows they keep or change, `inserted` the new ones.
+    pub(super) fn merge(
+        &self,
+        matched: &str,
+        select: &str,
+        inserted: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        self.rewrite(self.find(matched), select, inserted)
+    }
+
     /// A merge-on-read statement: the rows `select` gives over the whole snapshot (ending with
     /// the row id) into the rewriter, which recognizes them by the row id columns.
     pub(super) fn merge_on_read(&self, select: &str) -> Result<(), KrishivError> {
         let (sink, schema, batches) = self.mor_parts(select);
+        let batches = for_drivers(batches);
         let input = Arc::new(PerDriver {
             schema,
             batches,
