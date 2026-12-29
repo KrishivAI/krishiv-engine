@@ -103,7 +103,7 @@ external, so `DROP TABLE` leaves its files. A partitioned table shows no rows un
 
 ## Time zone rules newer than Spark's
 
-Krishiv ships one set of time zone rules (IANA 2026e) and uses it under every Spark profile. Spark takes the rules
+Krishiv ships one set of time zone rules (IANA 2026f) and uses it under every Spark profile. Spark takes the rules
 from its JVM, so they are as old as the JVM it runs on. Where a zone's rules changed in between, a conversion between
 an instant and local time differs by one hour from that Spark version. Measured against the Apache Spark images at
 the 15th of each month of 2026 and 2027:
@@ -114,6 +114,9 @@ the 15th of each month of 2026 and 2027:
 | `America/Edmonton`, `America/Inuvik`, `America/Yellowknife`, `Canada/Mountain` | UTC-7 from November to early March | UTC-6 all year, from November 2026 |
 | `America/Winnipeg`, `America/Rainy_River`, `Canada/Central` | UTC-6 from November to early March | UTC-5 all year, from November 2026 |
 | `Africa/Casablanca`, `Africa/El_Aaiun` | UTC+1 outside Ramadan | UTC+0 from October 2026 |
+
+Krishiv's rules for `America/Havana` and `Cuba` are newer than those of all four images, 4.3.0 included: UTC-4
+through the winter of 2026 to 2027, where the images have UTC-5 from November to mid-March.
 
 Every other zone the images know gave the same offsets at those instants. A Spark installation on a newer JVM, or one
 whose zone data was updated, has the newer rules too. Instants, and results in `UTC` or a fixed offset, do not depend
