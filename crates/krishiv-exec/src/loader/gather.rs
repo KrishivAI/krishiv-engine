@@ -22,8 +22,7 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_select::interleave::interleave_record_batch;
-use futures::future::try_join_all;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use krishiv_common::error::KrishivMlLoaderInvalidArgument;
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -53,6 +52,7 @@ pub struct RankLoader {
     memory: Arc<ConsumerHandle>,
     lanes: Arc<[u32]>,
     decoders: Arc<Semaphore>,
+    threads: usize,
     prefetch: usize,
 }
 
@@ -95,6 +95,7 @@ impl RankLoader {
             memory: ConsumerHandle::register(pool, "ml loader", None),
             lanes: (0..lanes).filter(|l| l % shape.ranks == rank).collect(),
             decoders: Arc::new(Semaphore::new(shape.decode_threads.max(1) as usize)),
+            threads: shape.decode_threads.max(1) as usize,
             prefetch: shape.prefetch_batches.max(1) as usize,
         })
     }
@@ -169,8 +170,16 @@ impl RankLoader {
                     picks.push((slot.rows().await?, slice.places));
                 }
             }
+            // `gather` lists every row's place before it copies.
+            let places: usize = picks.iter().map(|(_, places)| places.len()).sum();
+            let mut scratch = self.memory.reservation();
+            scratch.try_grow(places.saturating_mul(size_of::<(usize, usize)>()))?;
             let mut reservation = self.memory.reservation();
-            let batch = run_blocking(self.executor.as_ref(), move || gather(&picks)).await?;
+            let batch = run_blocking(self.executor.as_ref(), move || {
+                let _scratch = scratch;
+                gather(&picks)
+            })
+            .await?;
             reservation.try_grow(batch.get_array_memory_size())?;
             place.send(Ok(Step {
                 step,
@@ -210,7 +219,16 @@ impl RankLoader {
             .get(window)
             .map(|w| w.units.clone())
             .ok_or_else(|| internal(format!("lane {lane} has no window {window}")))?;
-        let read = try_join_all(units.iter().map(|&unit| self.read_unit(unit))).await?;
+        // As many unit reads at a time as there are decoders, in the window's order.
+        let loader = self.clone();
+        let read: Vec<_> = stream::iter(units)
+            .map(move |unit| {
+                let loader = loader.clone();
+                async move { loader.read_unit(unit).await }
+            })
+            .buffered(self.threads)
+            .try_collect()
+            .await?;
         let mut rows = WindowRows {
             batches: Vec::new(),
             starts: Vec::new(),

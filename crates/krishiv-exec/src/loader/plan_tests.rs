@@ -121,6 +121,7 @@ fn an_edited_file_is_refused_for_what_no_planner_writes() {
         ("t/a.parquet", "t/z.parquet", "not in order"),
         ("t/a.parquet", "t/b.parquet", "not in order"),
         ("[2,2004,3004", "[0,2004,3004", "a row group"),
+        ("[2,2004,3004", "[2,4,1004", "a row group"),
         ("[2,2004,3004", "[2,3004,3004", "a row group"),
         ("[2,2004,3004", "[2,2004,30040", "a row group"),
         ("[2,2004,3004", "[4294967296,2004,3004", "a row group"),

@@ -437,6 +437,7 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
         }
         last_key = Some(key);
         let mut last_group = None;
+        let mut ranges = Vec::new();
         for group in fields.array("groups")? {
             let numbers: Option<Vec<u64>> = group
                 .as_array()
@@ -459,6 +460,7 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
                 return Err(bad("a row group"));
             }
             last_group = Some(index);
+            ranges.push((start, end));
             units.push(LoaderUnit {
                 kind,
                 file: file.clone(),
@@ -471,6 +473,11 @@ fn read_units(files: &[Value]) -> Result<Vec<LoaderUnit>> {
                     decoded_bytes,
                 },
             });
+        }
+        // Two indexes over the same bytes would read their rows twice.
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+            return Err(bad("a row group"));
         }
     }
     Ok(units)

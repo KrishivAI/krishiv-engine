@@ -72,7 +72,7 @@ def _open(plan: LoaderPlan, rank: int = 0, ranks: int = 1) -> Any:
         ranks=ranks,
         prefetch_batches=2,
         decode_threads=None,
-        local_world_size=None,
+        local_world_size=ranks,
     )
     return loader
 

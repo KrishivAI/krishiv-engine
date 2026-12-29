@@ -114,11 +114,12 @@ impl LoaderFrame {
         let (io, files) = (self.io.clone(), self.files.clone());
         let table = Arc::clone(&self.table);
         let reader = Arc::clone(&self.reader);
+        let pool = self.pool();
         self.session
             .on_executor(async move {
                 let format = table.format();
                 let mut units = list_units(&io, format.as_ref(), &table.options(), files).await?;
-                count_units(reader.as_ref(), &mut units, filtered, at_once).await?;
+                count_units(reader.as_ref(), &mut units, filtered, at_once, pool).await?;
                 Ok(units)
             })
             .await
@@ -139,6 +140,10 @@ impl DataFrame {
             .on_executor(async move {
                 let analysis = df.action_analysis().await?;
                 check_query(analysis.analyzed.plan.root())?;
+                // The files and the saved plan show a definer view's sources.
+                session
+                    .authorize_shown_definer_reads(&analysis.analyzed)
+                    .await?;
                 session.open_loader_frame(&analysis).await
             })
             .await

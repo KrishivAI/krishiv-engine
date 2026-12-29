@@ -146,3 +146,6 @@ A state of the old plan does not fit the new one, so the run starts at the begin
 
 `krishiv.ml` holds the data loader only. The names of `pyspark.ml`, such as `krishiv.ml.feature`, raise
 `KRISHIV_UNSUPPORTED_FEATURE`.
+
+Through a `SQL SECURITY DEFINER` view the loader needs a reader who may also read the view's sources, because the
+loader's plan shows their files.

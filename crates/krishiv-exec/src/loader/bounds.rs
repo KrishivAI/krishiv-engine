@@ -190,6 +190,8 @@ struct Sizes {
     largest_decoded: u64,
     /// `rows[w]`: rows of the `w` longest units.
     rows: Vec<u64>,
+    /// The units, fewest rows first, it takes to give `G/C` rows.
+    fill_units: usize,
     /// `G/C`.
     lane_rows: u64,
     shuffle: bool,
@@ -219,11 +221,18 @@ impl Sizes {
             .map(|u| u.bytes.div_ceil(u.rows))
             .max()
             .unwrap_or(0);
+        let rows = sums(&|u| u.rows);
+        let n = rows.len() - 1;
+        let total = top(&rows, n);
+        let fill_units = (1..=n)
+            .find(|k| total - rows[n - k] >= settings.lane_rows())
+            .unwrap_or(n);
         Self {
             kept: sums(&|u| u.bytes),
             largest_decoded: top(&decoded, 1),
             decoded,
-            rows: sums(&|u| u.rows),
+            rows,
+            fill_units,
             lane_rows: settings.lane_rows(),
             shuffle: settings.shuffle,
             share_bytes: settings.lane_rows().saturating_mul(row_bytes),
@@ -247,6 +256,11 @@ impl Sizes {
         };
         let batch =
             (self.global_batch / u64::from(rank.ranks.max(1))).saturating_mul(self.row_bytes);
+        // A window also stays open until it has `G/C` rows: after a filter that can take many
+        // more units than `window_units`, and a short rest of the lane joins it.
+        let units = (window_units as usize)
+            .max(self.fill_units)
+            .saturating_add(self.fill_units.saturating_sub(1));
         MemoryBound {
             windows: window(&self.kept)
                 .saturating_add(order)
@@ -256,7 +270,9 @@ impl Sizes {
                 .largest_decoded
                 .saturating_mul(u64::from(rank.decode_threads)),
             prefetch: batch.saturating_mul(u64::from(rank.prefetch_batches).saturating_add(1)),
-            first_batch: window(&self.decoded).saturating_mul(lanes),
+            first_batch: window(&self.decoded)
+                .max(top(&self.decoded, units))
+                .saturating_mul(lanes),
         }
     }
 }

@@ -396,6 +396,24 @@ fn memory_bound_counts_its_parts() {
 }
 
 #[test]
+fn the_first_batch_bound_counts_the_units_a_window_needs_for_its_rows() {
+    let one_row = UnitSize {
+        rows: 1,
+        bytes: 8,
+        decoded_bytes: 1 << 20,
+    };
+    let rank = RankShape {
+        ranks: 1,
+        decode_threads: 1,
+        prefetch_batches: 1,
+    };
+    // One lane of 1,024 rows: the first window holds all 1,024 units.
+    let units = vec![one_row; 1_024];
+    let bound = MemoryBound::new(&units, &settings(1_024, 1, 1), &rank).unwrap();
+    assert_eq!(bound.first_batch, 1_024 << 20);
+}
+
+#[test]
 fn a_limit_takes_threads_first_and_never_the_window() {
     let units = even_units(40);
     let s = settings(80, 8, 2);

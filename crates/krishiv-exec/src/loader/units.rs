@@ -28,6 +28,7 @@ use krishiv_io::split::{FilePartition, FileSplit};
 use krishiv_io::{
     ByteRange, FileFormat, FormatOptions, IoContext, MetadataNeeds, ScanRequest, VersionToken,
 };
+use krishiv_memory::{ConsumerHandle, MemoryPool};
 
 use super::UnitSize;
 use crate::context::QueryContext;
@@ -314,13 +315,21 @@ pub(super) fn wrong_rows(unit: &LoaderUnit, rows: u64) -> KrishivError {
 }
 
 /// Rows and decoded bytes of what a unit gives.
-async fn measure(reader: &dyn UnitReader, unit: &LoaderUnit) -> Result<(u64, u64)> {
+async fn measure(
+    reader: &dyn UnitReader,
+    unit: &LoaderUnit,
+    memory: &ConsumerHandle,
+) -> Result<(u64, u64)> {
     let mut batches = reader.read(unit);
     let (mut rows, mut bytes) = (0_u64, 0_u64);
     while let Some(batch) = batches.next().await {
         let batch = owned_views(batch?)?;
+        let size = batch.get_array_memory_size();
+        // Held while the batch is.
+        let mut reservation = memory.reservation();
+        reservation.try_grow(size)?;
         rows += batch.num_rows() as u64;
-        bytes += batch.get_array_memory_size() as u64;
+        bytes += size as u64;
     }
     Ok((rows, bytes))
 }
@@ -338,17 +347,22 @@ fn scale(bytes: u64, rows: u64, to: u64) -> u64 {
 /// per row.
 ///
 /// # Errors
-/// A read that fails, or `KRISHIV_ML_LOADER.UNIT_CHANGED` when an unfiltered
+/// A read that fails, a batch `pool` cannot take, or `KRISHIV_ML_LOADER.UNIT_CHANGED` when an unfiltered
 /// unit does not give its row group's rows.
 pub async fn count_units(
     reader: &dyn UnitReader,
     units: &mut [LoaderUnit],
     filtered: bool,
     at_once: usize,
+    pool: Arc<dyn MemoryPool>,
 ) -> Result<()> {
+    let memory = ConsumerHandle::register(pool, "ml loader sizing", None);
     if filtered {
         // Collected first: a stream that maps borrowed units is not `Send` for every lifetime.
-        let reads: Vec<_> = units.iter().map(|unit| measure(reader, unit)).collect();
+        let reads: Vec<_> = units
+            .iter()
+            .map(|unit| measure(reader, unit, &memory))
+            .collect();
         let measured: Vec<(u64, u64)> = stream::iter(reads)
             .buffered(at_once.max(1))
             .try_collect()
@@ -373,7 +387,7 @@ pub async fn count_units(
     let Some(sample) = units.iter().max_by_key(|u| u.group_rows) else {
         return Ok(());
     };
-    let (rows, bytes) = measure(reader, sample).await?;
+    let (rows, bytes) = measure(reader, sample, &memory).await?;
     if rows != sample.group_rows {
         return Err(wrong_rows(sample, rows));
     }

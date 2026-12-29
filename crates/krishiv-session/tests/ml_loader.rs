@@ -7,15 +7,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray as _;
+use arrow_array::{Array as _, RecordBatch};
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::loader::read_hashes;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
+use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, DataFrame, Principal, PrincipalKind, Privilege, Securable,
-    Session,
+    AccessDecision, AccessPolicy, AllowAll, DataFrame, EngineRuntime, Principal, PrincipalKind,
+    Privilege, Securable, Session,
 };
 
 const UNSUPPORTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
@@ -145,6 +147,53 @@ fn a_query_of_more_than_one_row_per_row_is_refused() {
     let df = read(&s, &dir);
     assert_eq!(refusal(&df.limit(3)).0, UNSUPPORTED);
     assert_eq!(refusal(&df.distinct()).0, UNSUPPORTED);
+}
+
+#[test]
+fn a_definer_view_opens_only_for_a_reader_of_its_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            tmp.path().join("wh").to_str().unwrap(),
+        )
+        .build()
+        .unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let user = |name: &str, admin: bool| {
+        let policy = Arc::new(GrantsPolicy::new(
+            Arc::clone(&grants),
+            Arc::new(AllowAll),
+            admin,
+        ));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let (root, bob) = (user("root", true), user("bob", false));
+    for sql in [
+        "CREATE TABLE t (id BIGINT) USING parquet",
+        "INSERT INTO t VALUES (1)",
+        "CREATE VIEW dv SQL SECURITY DEFINER AS SELECT id FROM t",
+        "GRANT SELECT ON VIEW dv TO user:bob",
+        "GRANT USAGE ON SCHEMA default TO user:bob",
+    ] {
+        block_on(async { root.sql(sql).await?.collect().await }).unwrap();
+    }
+    let view = || block_on(bob.sql("SELECT id FROM dv")).unwrap();
+    assert_eq!(refusal(&view()).0, "INSUFFICIENT_PERMISSIONS");
+    block_on(async {
+        root.sql("GRANT SELECT ON TABLE t TO user:bob")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    assert_eq!(refusal(&view()).0, "OK");
 }
 
 #[test]
@@ -291,6 +340,45 @@ fn accepted_casts_and_functions_ignore_the_time_zone() {
     };
     let utc = in_zone("UTC");
     assert_eq!(utc.0.iter().map(RecordBatch::num_rows).sum::<usize>(), 9);
+    let column = |name: &str| -> Vec<String> {
+        utc.0
+            .iter()
+            .flat_map(|b| {
+                let text = arrow_cast::cast(
+                    b.column_by_name(name).unwrap(),
+                    &arrow_schema::DataType::Utf8,
+                )
+                .unwrap();
+                let text = text.as_string::<i32>();
+                (0..text.len())
+                    .map(|i| text.value(i).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let days: Vec<String> = (9..=17).map(|d| format!("2024-03-{d:02}")).collect();
+    for name in ["d_text", "s_date", "either"] {
+        let expected = if name == "either" {
+            vec!["2024-03-10".to_owned(); 9]
+        } else {
+            days.clone()
+        };
+        assert_eq!(column(name), expected, "{name}");
+    }
+    let x = [
+        "1.5", "3.0", "4.5", "6.0", "7.5", "9.0", "10.5", "12.0", "13.5",
+    ];
+    assert_eq!(column("x_text"), x);
+    assert_eq!(
+        column("x_int"),
+        ["1", "3", "4", "6", "7", "9", "10", "12", "13"]
+    );
+    let joined: Vec<String> = days
+        .iter()
+        .zip(1..)
+        .map(|(d, id)| format!("{d}-{id}"))
+        .collect();
+    assert_eq!(column("joined"), joined);
     for zone in ["America/New_York", "Asia/Kolkata", "Pacific/Kiritimati"] {
         assert_eq!(in_zone(zone), utc, "{zone}");
     }

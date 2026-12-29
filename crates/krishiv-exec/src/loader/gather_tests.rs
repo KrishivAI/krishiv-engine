@@ -229,7 +229,7 @@ async fn every_rank_count_and_thread_count_gives_the_order() {
 #[tokio::test]
 async fn an_epoch_stays_within_the_memory_bound() {
     let mut units = units().to_vec();
-    count_units(&FakeReader::default(), &mut units, true, 4)
+    count_units(&FakeReader::default(), &mut units, true, 4, pool(None))
         .await
         .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();

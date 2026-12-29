@@ -245,7 +245,7 @@ fn every_rank_count_and_thread_count_gives_the_planned_rows() {
     let reader = table.reader(FILTERED, &one, &pool, true);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4))
+        .block_on(count_units(&reader, &mut units, true, 4, pool()))
         .unwrap();
     let want: Vec<Vec<i64>> = groups()
         .into_iter()
@@ -316,7 +316,7 @@ fn a_rank_stays_within_the_memory_bound() {
     let reader = table.reader(FILTERED, &executor(1), &pool(), true);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4))
+        .block_on(count_units(&reader, &mut units, true, 4, pool()))
         .unwrap();
     let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
     let rows: Vec<u64> = sizes.iter().map(|s| s.rows).collect();
@@ -365,7 +365,7 @@ fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
     let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), true);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, false, 4))
+        .block_on(count_units(&reader, &mut units, false, 4, pool()))
         .unwrap();
     assert!(units.iter().all(|u| u.size.rows == u.group_rows));
     // Eight bytes a row at least; a unit's estimate follows its rows.
@@ -379,7 +379,7 @@ fn a_reader_without_a_fixed_order_is_refused() {
     let reader = table.reader("SELECT id FROM t", &executor(2), &pool(), false);
     let error = table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4))
+        .block_on(count_units(&reader, &mut units, true, 4, pool()))
         .unwrap_err();
     assert!(error.to_string().contains("krishiv.deterministicOrder"));
 }
