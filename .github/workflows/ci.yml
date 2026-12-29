@@ -1064,7 +1064,9 @@ jobs:
     # links (`changes.miri` and `changes.fuzz`).
     if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold build of every target: main's runs took up to 27 minutes, and a pull request that adds fuzzed
+    # dependencies misses the cache and takes longer.
+    timeout-minutes: 60
     env:
       NIGHTLY: nightly-2026-08-12
     steps:
