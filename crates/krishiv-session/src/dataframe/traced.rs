@@ -54,8 +54,8 @@ impl DataFrame {
                 // An internal run takes no result cap, so what it produces must never reach the
                 // shared cache, where a later plain read would be served it uncapped.
                 .filter(|_| !self.is_internal())
-                // An uncached read must see the sources, not an earlier result of the same plan.
-                .filter(|_| !self.uncached);
+                // A view's recompute has its own choice among rows tied at a limit.
+                .filter(|_| !self.is_refreshing());
             // The key lists the tables' files, so it is built only for a query that may use it.
             let result = match settings {
                 Some(settings) => self.session.result_key(&a).await.map(|key| (settings, key)),

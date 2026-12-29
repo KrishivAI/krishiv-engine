@@ -135,7 +135,8 @@ def attempt(fn) -> str:
     try:
         return repr(plain(fn()))
     except Exception as exc:
-        condition = exc.getCondition() if hasattr(exc, "getCondition") else None
+        get_condition = getattr(exc, "getCondition", None)
+        condition = get_condition() if get_condition is not None else None
         return f"{type(exc).__name__}({condition or str(exc).splitlines()[0]})"
 
 
