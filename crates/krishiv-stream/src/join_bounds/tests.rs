@@ -201,7 +201,9 @@ fn cleanup_matches_spark_join_plans() {
                 }
             }
         }
-        assert_eq!(checked, 209, "join plans checked in {version}");
+        // The 4.2.0 goldens also hold the plans of the join runs.
+        let plans = if version == "4.2.0" { 339 } else { 209 };
+        assert_eq!(checked, plans, "join plans checked in {version}");
     }
 }
 

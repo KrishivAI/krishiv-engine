@@ -31,7 +31,8 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 
 - **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL, MySQL and SQL Server](jdbc.md). Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
-- **Kafka and CDC.** The crates exist and hold no code yet; see [Kafka](kafka.md) and [CDC](cdc.md).
+- **Kafka and CDC.** No artifact has them. The Kafka crate holds no code yet; the CDC crate has a PostgreSQL source that `readStream` does not reach
+  yet. See [Kafka](kafka.md) and [CDC](cdc.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

@@ -27,6 +27,8 @@ use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
 
 #[cfg(feature = "delta")]
+pub(crate) mod pins;
+#[cfg(feature = "delta")]
 mod reads;
 #[cfg(feature = "delta")]
 mod table_changes;
