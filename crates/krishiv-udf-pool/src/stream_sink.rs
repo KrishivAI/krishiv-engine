@@ -6,8 +6,10 @@
 //! or `commit` aborts the epoch once and fails the query.
 //!
 //! **At least once per batch**, as in Spark: a commit that failed, or whose epoch did not become durable, comes again
-//! with the same batch id and rows, and only the user's writer can tell by that id that it is done. The commit messages
-//! stay in this sink, so the epoch is committed by the process that wrote it, before the epoch's manifest is made.
+//! with the same batch id and rows, and only the user's writer can tell by that id that it is done. Each task's commit
+//! message is in its [`PreparedTxn`], so the epoch's manifest holds them: a query restarted after that manifest and
+//! before the commit commits the epoch with a new writer. The messages are the user's pickles, so whoever writes the
+//! checkpoint location runs code in the Python workers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,14 +20,18 @@ use krishiv_common::error::{KrishivError, LegacyErrorTemp2070};
 use krishiv_exec::Result;
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::sources::{SourceInstance, SourceReadLimits, internal};
 use crate::stream_writes::{StreamCommitMessage, StreamWriteRows, StreamWriter};
+
+/// The version of a [`TxnPayload::Inline`] of this sink: the task's partition as 4 bytes, little endian, then its
+/// commit message.
+const PAYLOAD_VERSION: u8 = 1;
 
 /// A Python data source's streaming writer as a sink of a query.
 #[derive(Debug, Clone)]
@@ -44,7 +50,7 @@ struct Inner {
 struct State {
     /// The partitions that have a writer.
     tasks: BTreeSet<u32>,
-    /// The epochs written and not yet committed.
+    /// The epochs written and not yet committed; an epoch of a declined checkpoint stays until a later commit.
     epochs: BTreeMap<EpochId, Epoch>,
 }
 
@@ -62,6 +68,9 @@ struct Epoch {
 }
 
 type Messages = Vec<Option<StreamCommitMessage>>;
+
+/// Each epoch's messages by partition, from the transactions of one commit group.
+type Prepared = BTreeMap<EpochId, BTreeMap<u32, StreamCommitMessage>>;
 
 impl PythonStreamSink {
     /// The sink `id` of a query that writes to `instance`, which was made with the schema of the query's rows.
@@ -85,11 +94,16 @@ impl PythonStreamSink {
     /// A writer for partition `partition`; [`StreamSink::writer`] without the task context.
     #[must_use]
     pub fn task_writer(&self, partition: u32) -> Box<dyn StreamSinkWriter> {
+        self.task(partition, 0)
+    }
+
+    fn task(&self, partition: u32, generation: u32) -> Box<dyn StreamSinkWriter> {
         self.0.state(|s| s.tasks.insert(partition));
         Box::new(Task {
             rows: self.0.rows(),
             sink: Arc::clone(&self.0),
             partition,
+            generation,
         })
     }
 }
@@ -115,7 +129,12 @@ impl Inner {
         })
     }
 
-    async fn write(&self, partition: u32, epoch: EpochId, rows: StreamWriteRows) -> Result<()> {
+    async fn write(
+        &self,
+        partition: u32,
+        epoch: EpochId,
+        rows: StreamWriteRows,
+    ) -> Result<StreamCommitMessage> {
         // Without a writer there is nothing to abort, as in Spark.
         let writer = self.opening(epoch).await?;
         if self.state(|s| s.epochs.get(&epoch).is_none_or(|e| e.aborting.is_some())) {
@@ -125,8 +144,8 @@ impl Inner {
             Ok(message) => self.state(|s| {
                 let open = s.epochs.get_mut(&epoch);
                 let e = open.filter(|e| e.aborting.is_none()).ok_or_else(aborted)?;
-                e.messages.insert(partition, message);
-                Ok(())
+                e.messages.insert(partition, message.clone());
+                Ok(message)
             }),
             Err(e) => Err(self.abort_after(epoch, &writer, e).await),
         }
@@ -137,7 +156,9 @@ impl Inner {
         let aborting = self.state(|s| {
             let e = s.epochs.get_mut(&epoch)?;
             if e.aborting.is_none() {
-                let messages: Messages = s.tasks.iter().map(|t| e.messages.remove(t)).collect();
+                let mut partitions = s.tasks.clone();
+                partitions.extend(e.messages.keys());
+                let messages: Messages = partitions.iter().map(|t| e.messages.remove(t)).collect();
                 e.aborting = Some(writer.abort(epoch.0, &messages).shared());
             }
             e.aborting.clone()
@@ -168,35 +189,72 @@ impl Inner {
         }
     }
 
-    /// Commits every epoch up to `through`, oldest first.
-    async fn commit(&self, through: EpochId) -> Result<StreamCommitOutcome> {
-        loop {
-            let next = self.state(|s| {
-                let (epoch, e) = s.epochs.first_key_value()?;
-                let messages: Messages =
-                    s.tasks.iter().map(|t| e.messages.get(t).cloned()).collect();
-                let failed = e.aborting.is_some();
-                (*epoch <= through).then(|| (*epoch, e.writer.clone(), messages, failed))
+    /// Commits the epochs of `txns`, oldest first, and forgets what is left up to `through`.
+    async fn commit(
+        &self,
+        through: EpochId,
+        txns: Vec<PreparedTxn>,
+    ) -> Result<StreamCommitOutcome> {
+        for (epoch, by_partition) in prepared(txns)? {
+            // An epoch this run wrote needs a transaction of every task.
+            let partial = self.state(|s| {
+                s.epochs.get(&epoch).is_some_and(|e| e.aborting.is_none())
+                    && s.tasks.iter().any(|t| !by_partition.contains_key(t))
             });
-            let Some((epoch, writer, messages, failed)) = next else {
-                return Ok(StreamCommitOutcome::Committed);
-            };
-            if failed {
-                return Err(aborted());
-            }
-            if messages.iter().any(Option::is_none) {
+            if partial {
                 return Err(internal(&format!(
                     "a commit of batch {} of a Python data source before every task wrote it",
                     epoch.0
                 )));
             }
-            let writer = writer.await?;
+            // A new writer for an epoch of an earlier run of the query, which this sink did not write.
+            let opening = self.opening(epoch);
+            let failed = self.state(|s| {
+                let e = s.epochs.get_mut(&epoch)?;
+                if e.aborting.is_none() {
+                    e.messages = by_partition.clone();
+                }
+                Some(e.aborting.is_some())
+            });
+            if failed != Some(false) {
+                return Err(aborted());
+            }
+            let messages: Messages = by_partition.into_values().map(Some).collect();
+            let writer = opening.await?;
             if let Err(e) = writer.commit(epoch.0, &messages).await {
                 return Err(self.abort_after(epoch, &writer, e).await);
             }
             self.state(|s| s.epochs.remove(&epoch));
         }
+        self.state(|s| s.epochs.retain(|epoch, _| *epoch > through));
+        Ok(StreamCommitOutcome::Committed)
     }
+}
+
+fn prepared(txns: Vec<PreparedTxn>) -> Result<Prepared> {
+    let mut epochs = Prepared::new();
+    for txn in txns {
+        let payload = match &txn.payload {
+            TxnPayload::Inline(bytes) if txn.format_version == PAYLOAD_VERSION => bytes,
+            _ => {
+                return Err(internal(&format!(
+                    "a transaction of batch {} that a Python data source sink of this version did not prepare",
+                    txn.epoch.0
+                )));
+            }
+        };
+        let (partition, message) = payload.split_first_chunk().ok_or_else(|| {
+            internal(&format!(
+                "a truncated transaction of batch {} of a Python data source",
+                txn.epoch.0
+            ))
+        })?;
+        epochs.entry(txn.epoch).or_default().insert(
+            u32::from_le_bytes(*partition),
+            StreamCommitMessage::from_bytes(message),
+        );
+    }
+    Ok(epochs)
 }
 
 impl StreamSink for PythonStreamSink {
@@ -205,29 +263,25 @@ impl StreamSink for PythonStreamSink {
     }
 
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>> {
-        Ok(self.task_writer(ctx.task.partition))
+        Ok(self.task(ctx.task.partition, ctx.generation))
     }
 
     fn commit(
         &self,
         key: StreamCommit,
-        _txns: Vec<PreparedTxn>,
+        txns: Vec<PreparedTxn>,
     ) -> BoxFuture<'_, Result<StreamCommitOutcome>> {
-        Box::pin(self.0.commit(key.c))
+        Box::pin(self.0.commit(key.c, txns))
     }
 
-    /// Forgets what an earlier run of the query wrote and did not commit: its epochs are written again.
+    /// Nothing: the sink stages no objects, and an earlier run's epochs are committed from their transactions.
     fn recover<'a>(
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        self.0.state(|s| *s = State::default());
-        Box::pin(ready(Ok(())))
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        Box::pin(ready(Ok(LeftStaged::default())))
     }
 
     fn abort<'a>(
@@ -259,6 +313,7 @@ fn aborted() -> KrishivError {
 struct Task {
     sink: Arc<Inner>,
     partition: u32,
+    generation: u32,
     rows: StreamWriteRows,
 }
 
@@ -270,14 +325,16 @@ impl StreamSinkWriter for Task {
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
         let rows = std::mem::replace(&mut self.rows, self.sink.rows());
         Box::pin(async move {
-            self.sink.write(self.partition, epoch, rows).await?;
+            let message = self.sink.write(self.partition, epoch, rows).await?;
+            let mut payload = self.partition.to_le_bytes().to_vec();
+            payload.extend_from_slice(message.as_bytes());
             Ok(PreparedTxn {
                 sink_id: self.sink.id.clone(),
                 epoch,
-                generation: 0,
-                format_version: 0,
+                generation: self.generation,
+                format_version: PAYLOAD_VERSION,
                 has_file_actions: false,
-                payload: TxnPayload::None,
+                payload: TxnPayload::Inline(payload.into()),
             })
         })
     }
