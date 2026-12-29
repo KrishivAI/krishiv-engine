@@ -356,9 +356,9 @@ impl QueryCatalog {
             .then(|| k.clone())
     }
 
-    /// The current version of every table `plan` scans, by its root; `None` when the plan reads
-    /// anything whose version does not say whether it changed: a source that is not Delta, or
-    /// time travel.
+    /// The current version of every table `plan` scans, by its store and root; `None` when the
+    /// plan reads anything whose version does not say whether it changed: a source that is not
+    /// Delta, or time travel.
     ///
     /// # Errors
     /// As opening the tables.
@@ -379,11 +379,11 @@ impl QueryCatalog {
             if !crate::delta::is_delta(source) {
                 return Ok(None);
             }
-            let (root, at) = self
+            let (table, at) = self
                 .delta
                 .root_version(source, self.delta_name(key))
                 .await?;
-            versions.insert(root, at);
+            versions.insert(table, at);
         }
         Ok(Some(versions))
     }
