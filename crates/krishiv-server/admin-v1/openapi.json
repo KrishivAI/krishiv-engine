@@ -248,6 +248,22 @@
         },
         "type": "object"
       },
+      "GetDiagnosticBundleRequest": {
+        "properties": {
+          "queryId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetDiagnosticBundleResponse": {
+        "properties": {
+          "bundle": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GetDrainStatusRequest": {
         "properties": {},
         "type": "object"
@@ -409,6 +425,9 @@
           },
           "developmentBuild": {
             "type": "boolean"
+          },
+          "memberId": {
+            "type": "string"
           },
           "preview": {
             "type": "boolean"
@@ -1216,6 +1235,31 @@
         },
         "type": "object"
       },
+      "SetLogLevelRequest": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SetLogLevelResponse": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Stream": {
         "properties": {
           "backpressureRatio": {
@@ -1318,7 +1362,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "7"
+    "version": "8"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1570,6 +1614,44 @@
         "x-privilege": "authenticated"
       }
     },
+    "/api/admin/v1/logLevels": {
+      "put": {
+        "operationId": "SetLogLevel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetLogLevelRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetLogLevelResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
     "/api/admin/v1/partitionAdvice": {
       "get": {
         "operationId": "ListPartitionAdvice",
@@ -1734,6 +1816,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GetQueryResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/queries/{query_id}/diagnostics": {
+      "get": {
+        "operationId": "GetDiagnosticBundle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "query_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDiagnosticBundleResponse"
                 }
               }
             },

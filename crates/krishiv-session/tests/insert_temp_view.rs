@@ -19,19 +19,19 @@ use serde_json::Value;
 const KNOWN_GAPS: &[(&[&str], &str, &str)] = &[
     (ALL, "into_orc", "Krishiv does not write ORC"),
     (
-        ALL,
-        "*_replace_on",
-        "the parser does not read a query in parentheses with an alias after REPLACE ON's condition",
+        &["4.2.1"],
+        "frame_table_replace_on",
+        "Spark does not resolve the target's alias; Krishiv refuses the view as for REPLACE USING",
+    ),
+    (
+        &["4.2.1"],
+        "frame_values_replace_on",
+        "Spark does not resolve the target's alias; Krishiv refuses the view as for REPLACE USING",
     ),
     (
         ALL,
         "*_unknown_column",
         "the refusal of the statement comes before its columns are resolved",
-    ),
-    (
-        &["4.1.0", "3.5.7"],
-        "*_replace_using",
-        "REPLACE USING is parsed for every version; Spark has it since 4.2",
     ),
 ];
 
@@ -99,11 +99,12 @@ async fn step(s: &Session, text: &str) -> Result<(), KrishivError> {
     }
 }
 
-/// The text of an error up to its SQLSTATE or the plan Spark prints after it, on one line.
+/// The text of an error up to its SQLSTATE, its position or the plan Spark prints after it, on one line.
+/// Spark 3.5 has no SQLSTATE in the text and writes a syntax error's position right after the full stop.
 fn headline(text: &str) -> String {
     let text = text.split(";\n").next().unwrap_or_default();
     let text = text.split("SQLSTATE:").next().unwrap_or_default();
-    let text = text.split(" (line ").next().unwrap_or_default();
+    let text = text.split("(line ").next().unwrap_or_default();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

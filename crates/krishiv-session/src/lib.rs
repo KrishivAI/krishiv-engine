@@ -65,7 +65,9 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
+mod diagnostics;
 mod durable_file;
 pub mod egress;
 pub mod events;
@@ -79,16 +81,20 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -104,6 +110,7 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipeline_graph;
 pub mod pipelines;
 mod plan_round_trip;
 mod profile;
@@ -111,9 +118,11 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
@@ -136,6 +145,7 @@ mod system_groups;
 mod table_commands;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
@@ -191,6 +201,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};

@@ -21,6 +21,7 @@ impl AdminApi for Fake {
                 version: "9.9.9".to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: "m-1".to_owned(),
                 commit: String::new(),
                 development_build: false,
             })
@@ -317,6 +318,8 @@ async fn grpc_and_rest_answer_alike() {
     let (_, _, rest) = send(&app, get("/api/admin/v1/version")).await;
     let json: serde_json::Value = serde_json::from_slice(&rest).unwrap_or_default();
     assert_eq!(json["version"], message.version);
+    assert_eq!(message.member_id, "m-1");
+    assert_eq!(json["memberId"], "m-1");
 }
 
 #[tokio::test]

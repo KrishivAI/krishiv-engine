@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The stored form of a run record.
+
+use super::*;
+use crate::pipelines::record::tests::{ann, name};
+
+const GOLDEN_V1: &str = include_str!("golden/run-v1.json");
+
+/// A finished run with one member of each outcome a record tells apart.
+pub(crate) fn finished() -> RunRecord {
+    RunRecord {
+        run_id: "r-1".to_owned(),
+        pipeline_id: "p-1".to_owned(),
+        version: 3,
+        trigger: RunTrigger::Admin,
+        triggered_by: ann(),
+        run_as: ann(),
+        selections: Selections {
+            refresh: BTreeSet::from([name("db.daily")]),
+            full_refresh: BTreeSet::new(),
+            full_refresh_all: false,
+        },
+        started_at: 1_766_000_000_000,
+        ended_at: Some(1_766_000_005_000),
+        status: RunStatus::Failed,
+        error: Some(RunError {
+            class: "DIVIDE_BY_ZERO".to_owned(),
+            sqlstate: Some("22012".to_owned()),
+        }),
+        epoch: None,
+        members: vec![
+            MemberOutcome {
+                member: name("db.orders"),
+                status: RunStatus::Succeeded,
+                refresh_id: Some("h-7".to_owned()),
+                error: None,
+            },
+            MemberOutcome {
+                member: name("db.daily"),
+                status: RunStatus::Failed,
+                refresh_id: None,
+                error: Some(RunError {
+                    class: "DIVIDE_BY_ZERO".to_owned(),
+                    sqlstate: Some("22012".to_owned()),
+                }),
+            },
+        ],
+        instance: "i-1".to_owned(),
+    }
+}
+
+#[test]
+fn the_golden_reads_and_writes_the_same_bytes() {
+    let golden = GOLDEN_V1.trim_end();
+    assert_eq!(decode(golden.as_bytes()).unwrap(), finished());
+    assert_eq!(
+        String::from_utf8(encode(&finished()).unwrap()).unwrap(),
+        golden
+    );
+}
+
+#[test]
+fn unknown_field_other_version_and_cut_document_are_refused() {
+    let golden = GOLDEN_V1.trim_end();
+    let cases = [
+        golden.replacen("\"run_id\"", "\"surprise\":1,\"run_id\"", 1),
+        golden.replacen(
+            "\"entry_format_version\":1",
+            "\"entry_format_version\":2",
+            1,
+        ),
+        golden[..golden.len() - 2].to_owned(),
+    ];
+    for document in cases {
+        let error = decode(document.as_bytes()).unwrap_err().to_string();
+        assert!(
+            error.contains("KRISHIV_PIPELINE_RECORD_UNREADABLE"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("DIVIDE_BY_ZERO"),
+            "the error quotes the document: {error}"
+        );
+    }
+}

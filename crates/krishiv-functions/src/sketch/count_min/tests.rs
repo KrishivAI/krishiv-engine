@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the count-min sketch shape and serialization.
+
 use super::*;
 
 fn mk_shape(depth: u32, width: u32, seed: i32) -> Shape {
