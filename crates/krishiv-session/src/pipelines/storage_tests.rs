@@ -124,13 +124,14 @@ fn credentials_are_refused_and_not_repeated() {
 }
 
 #[test]
-fn a_file_uri_names_the_directory_it_decodes_to() {
+fn a_storage_uri_names_the_path_it_decodes_to() {
     for (uri, path) in [
         ("file:///tmp/a%20b", "file:///tmp/a b"),
         ("file:///tmp/a b", "file:///tmp/a b"),
         ("file:///tmp/a%2Fb", "file:///tmp/a%2Fb"),
         ("file:///tmp/a%FF", "file:///tmp/a%FF"),
-        ("s3://bucket/a%20b", "s3://bucket/a%20b"),
+        ("s3://bucket/a%20b", "s3://bucket/a b"),
+        ("s3://bucket/%C3%A9", "s3://bucket/é"),
     ] {
         assert_eq!(located(uri), path, "{uri}");
     }

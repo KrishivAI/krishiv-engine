@@ -540,3 +540,21 @@ fn a_primary_key_is_kept_and_other_maintenance_clauses_are_refused() {
         assert!(error.contains("not supported"), "{clause}: {error}");
     }
 }
+
+#[test]
+fn a_dataset_with_a_location_or_options_is_refused() {
+    for (clause, name) in [
+        ("LOCATION '/tmp/t'", "LOCATION"),
+        ("OPTIONS (path '/tmp/t')", "OPTIONS"),
+    ] {
+        for kind in ["MATERIALIZED VIEW", "STREAMING TABLE"] {
+            let message = refusal(&format!("CREATE {kind} a {clause} AS SELECT 1"))
+                .message()
+                .to_owned();
+            assert!(
+                message.starts_with(&format!("{name} is not supported")),
+                "{kind}: {message}"
+            );
+        }
+    }
+}
