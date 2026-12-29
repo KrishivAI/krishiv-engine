@@ -108,7 +108,7 @@ use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    ErrorClass, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
     KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
     KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
@@ -1053,7 +1053,8 @@ impl Loop<'_> {
     /// every answer known (the same key committed by a concurrent run, found
     /// after a conflict) deletes everything this write produced, data and
     /// delete files included: none of its requests is in the table, nor can
-    /// one land.
+    /// one land. Data and delete files the caller keeps
+    /// (`NewManifests::keep_data_files`) stay in every case.
     async fn clean_committed(&self, m: &TableMetadata, new: &NewManifests) {
         let Ok(Some(found)) = self.found(m) else {
             return;
@@ -1153,7 +1154,11 @@ impl Loop<'_> {
             KEPT.to_owned()
         } else {
             delete_all(self.cx.io, new, &self.lists).await;
-            REMOVED.to_owned()
+            if new.keep_data_files {
+                KEPT_FOR_CALLER.to_owned()
+            } else {
+                REMOVED.to_owned()
+            }
         };
         match end {
             End::Exhausted => KrishivIcebergCommitFailed {
@@ -1178,7 +1183,7 @@ impl Loop<'_> {
             }
             .into(),
             End::HistoryGap(reason) => self.state_unknown(reason),
-            End::Error(e) => e,
+            End::Error(e) => with_files(e, files),
             End::Refused { class, status, .. } => refused_error(self.table.name(), class, status),
         }
     }
@@ -1195,9 +1200,35 @@ impl Loop<'_> {
     }
 }
 
+/// `e` with the `<files>` text of what really happened: a catalog client builds its commit
+/// failure before the clean-up, always with [`REMOVED`]. Any other error is returned as it is.
+fn with_files(e: KrishivError, files: String) -> KrishivError {
+    if e.error_class() != ErrorClass::KrishivIcebergCommitFailed || files == REMOVED {
+        return e;
+    }
+    let of = |name: &str| {
+        let found = e.message_parameters().iter().find(|(k, _)| *k == name);
+        found.map(|(_, v)| v.clone()).unwrap_or_default()
+    };
+    KrishivIcebergCommitFailed {
+        table: of("table"),
+        snapshot_id: of("snapshotId"),
+        write_id: of("writeId"),
+        attempts: of("attempts"),
+        reason: of("reason"),
+        files,
+    }
+    .into()
+}
+
 /// The `<files>` text of a failed write whose files were deleted.
 pub(crate) const REMOVED: &str = "the written files were removed where possible, and the write \
      can run again";
+
+/// The `<files>` text of a failed write whose data files belong to its caller
+/// (`NewManifests::keep_data_files`).
+const KEPT_FOR_CALLER: &str = "the data files were kept for the checkpoint that lists them, and \
+     the write can run again";
 
 /// The `<files>` text of a failed write that once had an unknown answer.
 const KEPT: &str = "the written files were kept, since an earlier request of this \
@@ -1234,14 +1265,14 @@ fn attempt_base(attempt: &Attempt) -> Option<i64> {
     })
 }
 
-/// §7.4 failed with every outcome known: everything the write produced.
+/// §7.4 failed with every outcome known: everything the write produced,
+/// except the data and delete files its caller keeps (`NewManifests::keep_data_files`).
 /// Failures to delete are logged and leave orphans, never a wrong table.
 async fn delete_all(io: &FileIO, new: &NewManifests, lists: &[String]) {
     let manifests = new.manifests.iter().map(|m| &m.manifest_path);
-    for path in new
-        .data_files
-        .iter()
-        .chain(&new.delete_files)
+    let files = new.data_files.iter().chain(&new.delete_files);
+    for path in files
+        .filter(|_| !new.keep_data_files)
         .chain(manifests)
         .chain(&new.merged)
         .chain(&new.statistics_files)

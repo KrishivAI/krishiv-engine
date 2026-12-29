@@ -114,6 +114,8 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   a commit found as a replay under another id (`clean_committed`). A replay found on the base before any
   request (`drive`) is the exception: nothing of it can be in the table, so it deletes the files it wrote and answers
   with the found metadata.
+  With `NewManifests::keep_data_files` no failure deletes the data or delete files: the caller prepared them and commits
+  them again (a streaming epoch), so only the attempt's own manifests are cleaned up.
   A 409 leaves the write unresolved until the own-key search has run on a successful load (a duplicated request lands
   and answers 409). A `commit_append` dropped or cancelled after its first request is an unknown outcome too: the
   caller (`sink.rs`'s finalize, whose guard is disarmed before the loop) must not delete the write's files. Only

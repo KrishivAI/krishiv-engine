@@ -216,6 +216,11 @@ pub(crate) struct NewManifests {
     /// The snapshot whose files the branch goes back to (`mv_restore.rs`): every attempt's
     /// snapshot has it as parent and lists its manifests, whatever the branch's head is.
     pub(crate) restores: Option<i64>,
+    /// Whether [`Self::data_files`] and [`Self::delete_files`] belong to a caller that may commit
+    /// them again (a streaming epoch's, listed by its checkpoint; the snapshot of a replayed epoch
+    /// names the very same files): no outcome of this write then deletes them. Its manifests,
+    /// manifest lists and statistics files are cleaned up as ever.
+    pub(crate) keep_data_files: bool,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -249,6 +254,7 @@ impl NewManifests {
             schema_last_column_id: None,
             properties: Vec::new(),
             restores: None,
+            keep_data_files: false,
             attempts: 0,
         }
     }
@@ -435,6 +441,7 @@ pub(crate) async fn write_manifests_at(
         schema_last_column_id: None,
         properties: Vec::new(),
         restores: None,
+        keep_data_files: false,
         attempts: 0,
     })
 }
