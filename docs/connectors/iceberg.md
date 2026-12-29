@@ -22,7 +22,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `CREATE TABLE ... USING iceberg`, `REPLACE`, a writer's create, replace or overwrite | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
+| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; `UPDATE` of a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, until it writes row lineage; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `MERGE INTO` | yes, with `option.write = true`: copy-on-write, or merge-on-read (position delete files) where the table's `write.merge.mode` says so, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Time travel (a read option that chooses a snapshot) | refused, never ignored: Spark's `versionAsOf` and `timestampAsOf` with `UNSUPPORTED_FEATURE.TIME_TRAVEL`; Iceberg's `snapshot-id`, `as-of-timestamp`, `branch` and `tag` with `KRISHIV_UNSUPPORTED_FEATURE`, naming the option |
@@ -32,7 +32,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 come from the [object store](object-stores.md) settings (`storage = allowed-prefixes`), or are the ones the catalog
 returns (`storage = vended`).
 
-**Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE` or `UPDATE` fails with a commit
+**Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE`, `UPDATE` or `MERGE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule
 the condition out do not conflict. If the table's schema changed during the statement, every added file conflicts. A
 merge-on-read statement also fails when the table was upgraded from format version 2 to 3 meanwhile; an upgrade in
