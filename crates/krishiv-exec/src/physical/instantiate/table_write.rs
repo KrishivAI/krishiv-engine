@@ -8,7 +8,8 @@ use std::sync::Arc;
 use super::{Built, Instantiation};
 use crate::error::{Result, internal};
 use crate::operators::Repartition;
-use crate::physical::PhysNode;
+use crate::physical::{Partitioning, PhysNode};
+use crate::planner::nodes::OrderedInput;
 
 impl Instantiation<'_> {
     /// A [`PhysNode::TableWrite`]: the input built and its columns checked against the request's
@@ -22,7 +23,20 @@ impl Instantiation<'_> {
         request: &crate::physical::TableWriteRequest,
     ) -> Result<Built> {
         use crate::physical::TableWriteRequest;
+        // A write over rows that `gathered` put into one partition is one task of one driver, so
+        // a connector that commits per writer commits once. The outer exchange is the one
+        // `into_table_write` adds to every write.
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(outer) if matches!(
+                outer.input.as_ref(),
+                PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+            )
+        );
         let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let want = request.input_schema();
         let same = input.schema.fields().len() == want.fields().len()
             && input
