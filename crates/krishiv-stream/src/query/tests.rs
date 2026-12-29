@@ -535,7 +535,7 @@ impl StreamSource for Destructive {
 async fn a_destructive_source_is_told_only_after_the_marker_of_a_later_epoch() {
     let query = Query::new();
     let source = Arc::new(Destructive {
-        inner: query.source.clone(),
+        inner: std::sync::Arc::<crate::sources::memory::MemorySource>::clone(&query.source),
         root: query.root.clone(),
         told: Mutex::default(),
     });
@@ -543,7 +543,12 @@ async fn a_destructive_source_is_told_only_after_the_marker_of_a_later_epoch() {
         query.source.add(rows(&[value])).unwrap();
         let calls = Arc::new(Calls::default());
         let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
-        run.lowered = lowered(leaf(), source.clone(), vec![0]).unwrap();
+        run.lowered = lowered(
+            leaf(),
+            std::sync::Arc::<Destructive>::clone(&source),
+            vec![0],
+        )
+        .unwrap();
         run_query(run, &Checks, &Env::default(), |_| {})
             .await
             .unwrap();

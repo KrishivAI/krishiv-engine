@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `docs/reference/streaming/support.md` against the Spark defaults table, the vendored error
 //! conditions, the config registry and the crate sources.
-#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
