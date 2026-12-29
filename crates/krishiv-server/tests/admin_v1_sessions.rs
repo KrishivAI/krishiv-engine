@@ -445,7 +445,8 @@ async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
             "alice:viewer",
             "POST",
             "/queries:cancelByTag",
-            Some(r#"{"selector":"etl"}"#),
+            // Waits for its end, so the calls below do not see it still stopping.
+            Some(r#"{"selector":"etl","waitMs":60000}"#),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
