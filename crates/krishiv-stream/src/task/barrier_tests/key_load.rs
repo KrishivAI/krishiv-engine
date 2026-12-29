@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::key_load::KeyLoad;
+use crate::operator::PrefetchStep;
 
 /// Counts rows; its report is ready only once `emit` ran for the barrier.
 struct Counting;
@@ -24,10 +25,12 @@ impl StreamStateOp for Counting {
 
     fn prefetch<'a>(
         &'a self,
-        _input: &'a Batch,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
         _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async { Ok(PrefetchStep::Ready) })
     }
 
     fn process(
