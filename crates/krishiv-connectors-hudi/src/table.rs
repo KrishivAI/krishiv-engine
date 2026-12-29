@@ -18,11 +18,10 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::{MergeOnRead, NamedMerge, TableProvider};
 use krishiv_exec::{FileScan, ScanPushdown};
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::SplitConfig;
 use krishiv_io::{
-    FileConstants, FileFormat, FileRef, FormatOptions, IoContext, ScalarValue, ScanOptions,
-    StoreId, VersionToken,
+    FileConstants, FileFormat, FileRef, FormatOptions, FormatRegistry, IoContext, ScalarValue,
+    ScanOptions, StoreId, VersionToken,
 };
 use krishiv_optimizer::TableStats;
 use krishiv_plan::ReadSource;
@@ -244,7 +243,7 @@ impl HudiTable {
         };
         let hidden = hidden(&logs, &schema);
         let hidden_fields = hidden.fields(&name)?;
-        let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
+        let format = parquet()?;
         let format_options = format.options().parse(&BTreeMap::new(), config)?.0;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -711,4 +710,9 @@ impl Hidden {
             })
             .collect()
     }
+}
+
+/// The format of Hudi's base files and timeline history, from the registry.
+pub(crate) fn parquet() -> Result<Arc<dyn FileFormat>, KrishivError> {
+    FormatRegistry::with_defaults().get("parquet")
 }

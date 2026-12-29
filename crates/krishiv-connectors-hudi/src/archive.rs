@@ -13,10 +13,9 @@ use arrow_array::cast::AsArray;
 use arrow_schema::{DataType, Field, Schema};
 use futures::{StreamExt, TryStreamExt};
 use krishiv_common::error::KrishivError;
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    ByteRange, ColumnPath, FieldMapping, FileFormat, FileRef, FormatOptions, IoContext,
-    ScanOptions, ScanRequest, ScanStream, StoreId, VersionToken,
+    ByteRange, ColumnPath, FieldMapping, FileRef, FormatOptions, IoContext, ScanOptions,
+    ScanRequest, ScanStream, StoreId, VersionToken,
 };
 use krishiv_memory::{ConsumerHandle, MemoryConfig, MemoryPool, TreePool};
 use object_store::path::Path;
@@ -119,13 +118,14 @@ async fn file_has_commit_in(
         case_sensitive: true,
     };
     let whole = ByteRange::whole(file.size);
+    let format = crate::table::parquet()?;
     let mut stream = ScanStream::open(
         io,
-        &ParquetFormat,
+        format.as_ref(),
         file,
         whole,
         &request,
-        &FormatOptions::defaults(ParquetFormat.options()),
+        &FormatOptions::defaults(format.options()),
         memory.reservation(),
         ScanOptions::default(),
     )
