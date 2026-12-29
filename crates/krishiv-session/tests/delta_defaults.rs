@@ -258,11 +258,6 @@ fn krishiv_expectation(case: &str, sql: &str) -> Option<Krishiv> {
                 "UNSUPPORTED_FEATURE.TABLE_OPERATION",
             ))
         }
-        // Krishiv's parser reads the old `CHANGE COLUMN a b TYPE` form as a bare `CHANGE` (Spark parses
-        // it and fails at `DEFAULT`): a refusal either way, with another class.
-        _ if sql.contains("CHANGE COLUMN") && sql.contains("INT DEFAULT") => {
-            Some(Krishiv::Fails("_LEGACY_ERROR_TEMP_0035"))
-        }
         "update_and_merge" if sql.starts_with("MERGE") && sql.contains("DEFAULT") => {
             Some(Krishiv::Fails("UNSUPPORTED_FEATURE.TABLE_OPERATION"))
         }

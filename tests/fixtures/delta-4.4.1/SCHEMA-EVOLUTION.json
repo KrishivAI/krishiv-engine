@@ -831,25 +831,25 @@
         {
          "remove": {
           "dataChange": false,
-          "deletionTimestamp": 1797868951703,
+          "deletionTimestamp": 1798469354202,
           "extendedFileMetadata": true,
           "partitionValues": {
-           "p": "x"
+           "p": "y"
           },
-          "path": "p=x/part-00000-848b3d1a-1c42-4aa6-a9a9-a3ed0f74dfae.c000.snappy.parquet",
-          "size": 2528
+          "path": "p=y/part-00000-cd83d99b-8910-4bcc-a38c-22741559ffda.c000.snappy.parquet",
+          "size": 2363
          }
         },
         {
          "remove": {
           "dataChange": false,
-          "deletionTimestamp": 1797868951703,
+          "deletionTimestamp": 1798469354321,
           "extendedFileMetadata": true,
           "partitionValues": {
-           "p": "y"
+           "p": "x"
           },
-          "path": "p=y/part-00000-cab2f943-438e-4a33-9297-f98f956aca23.c000.snappy.parquet",
-          "size": 2363
+          "path": "p=x/part-00000-924e0f9d-2c60-4b88-b17f-1f2737c0007b.c000.snappy.parquet",
+          "size": 2528
          }
         },
         {
@@ -858,7 +858,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-2080c34b-23fa-4702-aecc-9e0138135d34.c000.snappy.parquet",
+          "path": "p=x/part-00000-c18dff0d-e345-4e50-911c-98600052f39f.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":1,\"y\":\"u\"}},\"maxValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":1,\"y\":\"u\"}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0}}"
          }
         },
@@ -868,7 +868,7 @@
           "partitionValues": {
            "p": "y"
           },
-          "path": "p=y/part-00000-06b91869-9446-4f24-9021-630b803ed26a.c000.snappy.parquet",
+          "path": "p=y/part-00000-e9d101e3-1781-4904-a065-d96862da66c3.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"s\":{}},\"maxValues\":{\"id\":2,\"s\":{}},\"nullCount\":{\"id\":0,\"name\":1,\"s\":{\"x\":1,\"y\":1},\"arr\":1,\"m\":1}}"
          }
         }
@@ -2296,7 +2296,7 @@
           "partitionValues": {
            "p": "z"
           },
-          "path": "VL/part-00000-8ed4c696-cd5e-4fce-a735-5494549f6859.c000.snappy.parquet",
+          "path": "9M/part-00000-c62e79b6-0da6-494d-adfd-9e398deda7d4.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"name\":\"c\",\"s\":{\"x\":3,\"y\":\"w\"}},\"maxValues\":{\"id\":3,\"name\":\"c\",\"s\":{\"x\":3,\"y\":\"w\"}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":1,\"m\":1}}"
          }
         }
@@ -2411,7 +2411,7 @@
           "isolationLevel": "Serializable",
           "operation": "UPDATE",
           "operationMetrics": {
-           "executionTimeMs": "3101",
+           "executionTimeMs": "7134",
            "numAddedBytes": "3416",
            "numAddedChangeFiles": "0",
            "numAddedFiles": "1",
@@ -2422,8 +2422,8 @@
            "numRemovedBytes": "2528",
            "numRemovedFiles": "1",
            "numUpdatedRows": "1",
-           "rewriteTimeMs": "327",
-           "scanTimeMs": "2772"
+           "rewriteTimeMs": "436",
+           "scanTimeMs": "6691"
           },
           "operationParameters": {
            "predicate": "[\"(id#14764L = 1)\"]"
@@ -2437,19 +2437,19 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "Oo/part-00000-fc98c0b6-dc73-4822-9763-6583f341ffb9.c000.snappy.parquet",
+          "path": "sA/part-00000-d11d9ec1-9f85-4483-98fc-a5d7fa2cba2c.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"u\",\"s\":{\"x\":1,\"y\":\"u\"}},\"maxValues\":{\"id\":1,\"name\":\"u\",\"s\":{\"x\":1,\"y\":\"u\"}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869045042,
+          "deletionTimestamp": 1798469777792,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-aff2c163-feeb-424f-b6e7-80ce23ff9360.c000.snappy.parquet",
+          "path": "p=x/part-00000-3c169968-c1c8-43d0-81bc-db725def7d7e.c000.snappy.parquet",
           "size": 2528
          }
         }
@@ -3596,7 +3596,7 @@
           "partitionColumns": [
            "p"
           ],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":7,\"delta.columnMapping.physicalName\":\"a\"}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":6,\"delta.columnMapping.physicalName\":\"arr\"}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":10,\"delta.columnMapping.physicalName\":\"p\"}},{\"name\":\"name\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":11,\"delta.columnMapping.physicalName\":\"col-566cfa26-697e-431a-9d07-c18fe15c5388\"}}]}"
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":7,\"delta.columnMapping.physicalName\":\"a\"}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":6,\"delta.columnMapping.physicalName\":\"arr\"}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":10,\"delta.columnMapping.physicalName\":\"p\"}},{\"name\":\"name\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":11,\"delta.columnMapping.physicalName\":\"col-2c7b5e49-f42b-4bff-b984-c83fb70c7ac8\"}}]}"
          }
         }
        ],
@@ -9157,7 +9157,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-81137c55-838e-49aa-9800-80602b502026.c000.snappy.parquet",
+          "path": "p=x/part-00000-4bd018e9-04f2-4221-b38e-4936abf1b599.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"maxValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0}}"
          }
         }
@@ -9378,7 +9378,7 @@
          ]
         },
         "x",
-        71
+        70
        ],
        [
         7,
@@ -9409,7 +9409,7 @@
          ]
         },
         "x",
-        70
+        71
        ],
        [
         1,
@@ -9480,7 +9480,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-f3ba2ecd-9824-4ae4-8425-7f7904c84c57.c000.snappy.parquet",
+          "path": "p=x/part-00000-d1bd3f55-98b8-4a2a-8627-b6a0941a8f2b.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":71},\"maxValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":71},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0}}"
          }
         }
@@ -9568,7 +9568,7 @@
          ]
         },
         "x",
-        71
+        70
        ],
        [
         7,
@@ -9599,7 +9599,7 @@
          ]
         },
         "x",
-        70
+        71
        ],
        [
         1,
@@ -9732,7 +9732,7 @@
          ]
         },
         "x",
-        71
+        70
        ],
        [
         7,
@@ -9763,7 +9763,7 @@
          ]
         },
         "x",
-        70
+        71
        ],
        [
         1,
@@ -9896,7 +9896,7 @@
          ]
         },
         "x",
-        71
+        70
        ],
        [
         7,
@@ -9927,7 +9927,7 @@
          ]
         },
         "x",
-        70
+        71
        ],
        [
         1,
@@ -10072,7 +10072,7 @@
          ]
         },
         "x",
-        71,
+        70,
         null,
         null
        ],
@@ -10105,7 +10105,7 @@
          ]
         },
         "x",
-        70,
+        71,
         null,
         null
        ],
@@ -10206,7 +10206,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-bce4b34c-79c1-49c9-8612-80c8cc430858.c000.snappy.parquet",
+          "path": "p=x/part-00000-58a7e26f-1858-4d1c-8bc6-9fc8081c2811.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":10,\"name\":\"r\",\"n1\":1,\"n2\":2},\"maxValues\":{\"id\":10,\"name\":\"r\",\"n1\":1,\"n2\":2},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":1,\"y\":1},\"arr\":1,\"m\":1,\"extra\":1,\"n1\":0,\"n2\":0}}"
          }
         }
@@ -10307,7 +10307,7 @@
          ]
         },
         "x",
-        71,
+        70,
         null,
         null
        ],
@@ -10341,7 +10341,7 @@
          ]
         },
         "x",
-        70,
+        71,
         null,
         null
        ],
@@ -10460,7 +10460,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-98bb3eb9-6c90-4af7-9440-d08103c8a0e5.c000.snappy.parquet",
+          "path": "p=x/part-00000-f5a9b82b-29d6-433b-ab1c-eb4ba6c480d4.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":11,\"name\":\"r\",\"s\":{\"x\":1,\"y\":\"u\",\"z\":5}},\"maxValues\":{\"id\":11,\"name\":\"r\",\"s\":{\"x\":1,\"y\":\"u\",\"z\":5}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0,\"z\":0},\"arr\":1,\"m\":1,\"extra\":1,\"n1\":1,\"n2\":1}}"
          }
         }
@@ -10561,7 +10561,7 @@
          ]
         },
         "x",
-        71,
+        70,
         null,
         null
        ],
@@ -10595,7 +10595,7 @@
          ]
         },
         "x",
-        70,
+        71,
         null,
         null
        ],
@@ -11024,7 +11024,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-f5d611fa-6039-474e-939f-e09ba9adca68.c000.snappy.parquet",
+          "path": "p=x/part-00000-63199b58-3b15-4ba7-be06-0b7a81f4dc97.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"maxValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0}}"
          }
         }
@@ -11214,7 +11214,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-c0da1a14-a4e4-4184-bc0a-409c0104d303.c000.snappy.parquet",
+          "path": "p=x/part-00000-74b55791-bd8b-4620-b8ea-d19a5a251087.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"maxValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"extra\":70},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0}}"
          }
         }
@@ -11437,7 +11437,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-530d3b70-1186-4ff8-97ba-19c648fb76e4.c000.snappy.parquet",
+          "path": "p=x/part-00000-d67ec54f-0145-4555-8fce-9755450fa62c.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5,\"name\":\"q\",\"s\":{},\"extra2\":99},\"maxValues\":{\"id\":5,\"name\":\"q\",\"s\":{},\"extra2\":99},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":1,\"y\":1},\"arr\":1,\"m\":1,\"extra\":1,\"extra2\":0}}"
          }
         }
@@ -12361,8 +12361,8 @@
           "isolationLevel": "Serializable",
           "operation": "MERGE",
           "operationMetrics": {
-           "executionTimeMs": "3225",
-           "materializeSourceTimeMs": "1",
+           "executionTimeMs": "3729",
+           "materializeSourceTimeMs": "2",
            "numOutputRows": "1",
            "numSourceRows": "1",
            "numTargetBytesAdded": "2756",
@@ -12381,8 +12381,8 @@
            "numTargetRowsNotMatchedBySourceDeleted": "0",
            "numTargetRowsNotMatchedBySourceUpdated": "0",
            "numTargetRowsUpdated": "1",
-           "rewriteTimeMs": "731",
-           "scanTimeMs": "2476"
+           "rewriteTimeMs": "1005",
+           "scanTimeMs": "2698"
           },
           "operationParameters": {
            "matchedPredicates": "[{\"actionType\":\"update\"}]",
@@ -12412,19 +12412,19 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-129b6cc1-7cea-4098-9102-141fbe4d6abb.c000.snappy.parquet",
+          "path": "p=x/part-00000-7bea442e-7db0-4455-ae76-35c007ea2b0d.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"z\",\"s\":{\"x\":1,\"y\":\"u\"},\"extra\":5},\"maxValues\":{\"id\":1,\"name\":\"z\",\"s\":{\"x\":1,\"y\":\"u\"},\"extra\":5},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869730678,
+          "deletionTimestamp": 1798470369298,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-66462267-c288-42bf-b678-f987c2ece879.c000.snappy.parquet",
+          "path": "p=x/part-00000-89c917c7-472a-4933-8391-2970fa735027.c000.snappy.parquet",
           "size": 2528,
           "stats": "{\"numRecords\":1}"
          }
@@ -12553,7 +12553,7 @@
           "isolationLevel": "Serializable",
           "operation": "MERGE",
           "operationMetrics": {
-           "executionTimeMs": "2028",
+           "executionTimeMs": "1872",
            "materializeSourceTimeMs": "1",
            "numOutputRows": "1",
            "numSourceRows": "1",
@@ -12573,8 +12573,8 @@
            "numTargetRowsNotMatchedBySourceDeleted": "0",
            "numTargetRowsNotMatchedBySourceUpdated": "0",
            "numTargetRowsUpdated": "0",
-           "rewriteTimeMs": "232",
-           "scanTimeMs": "1788"
+           "rewriteTimeMs": "187",
+           "scanTimeMs": "1657"
           },
           "operationParameters": {
            "matchedPredicates": "[{\"actionType\":\"update\"}]",
@@ -12604,7 +12604,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-b3c01b44-df09-4a76-bab0-662e34633abb.c000.snappy.parquet",
+          "path": "p=x/part-00000-49cfdccd-cbe4-41a5-8ac7-a859430f0e99.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":9,\"name\":\"n\",\"s\":{},\"extra\":6,\"extra2\":7},\"maxValues\":{\"id\":9,\"name\":\"n\",\"s\":{},\"extra\":6,\"extra2\":7},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":1,\"y\":1},\"arr\":1,\"m\":1,\"extra\":0,\"extra2\":0}}"
          }
         }
@@ -12983,7 +12983,7 @@
           "isolationLevel": "Serializable",
           "operation": "MERGE",
           "operationMetrics": {
-           "executionTimeMs": "1268",
+           "executionTimeMs": "952",
            "materializeSourceTimeMs": "1",
            "numOutputRows": "1",
            "numSourceRows": "1",
@@ -13003,8 +13003,8 @@
            "numTargetRowsNotMatchedBySourceDeleted": "0",
            "numTargetRowsNotMatchedBySourceUpdated": "0",
            "numTargetRowsUpdated": "1",
-           "rewriteTimeMs": "424",
-           "scanTimeMs": "839"
+           "rewriteTimeMs": "288",
+           "scanTimeMs": "658"
           },
           "operationParameters": {
            "matchedPredicates": "[{\"actionType\":\"update\"}]",
@@ -13034,19 +13034,19 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-4407f29d-57f4-4a31-8045-c0a6b04ffd85.c000.snappy.parquet",
+          "path": "p=x/part-00000-63552908-89c4-4557-aa77-4ff8a0949467.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"w\",\"s\":{\"x\":1,\"y\":\"u\"},\"extra\":5,\"extra4\":3},\"maxValues\":{\"id\":1,\"name\":\"w\",\"s\":{\"x\":1,\"y\":\"u\"},\"extra\":5,\"extra4\":3},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"extra\":0,\"extra2\":1,\"extra4\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869756743,
+          "deletionTimestamp": 1798470391076,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-129b6cc1-7cea-4098-9102-141fbe4d6abb.c000.snappy.parquet",
+          "path": "p=x/part-00000-7bea442e-7db0-4455-ae76-35c007ea2b0d.c000.snappy.parquet",
           "size": 2756,
           "stats": "{\"numRecords\":1}"
          }
@@ -13393,6 +13393,795 @@
      ]
     ]
    },
+   "case": "merge_explicit_struct_evolution",
+   "setup": [
+    "CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING) USING delta PARTITIONED BY (p) LOCATION '<path>'",
+    "INSERT INTO {T} VALUES (1, 'a', named_struct('x', 1, 'y', 'u'), array(named_struct('a', 1)), map('k', named_struct('v', 1)), 'x'), (2, NULL, NULL, NULL, NULL, 'y')"
+   ],
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        null
+       ],
+       [
+        "name",
+        "string",
+        true,
+        null
+       ],
+       [
+        "s",
+        "struct<x:int,y:string,z:int>",
+        true,
+        null
+       ],
+       [
+        "arr",
+        "array<struct<a:int>>",
+        true,
+        null
+       ],
+       [
+        "m",
+        "map<string,struct<v:int>>",
+        true,
+        null
+       ],
+       [
+        "p",
+        "string",
+        true,
+        null
+       ]
+      ],
+      "comment": null,
+      "rows": [
+       [
+        1,
+        "a",
+        {
+         "struct": {
+          "x": 2,
+          "y": null,
+          "z": null
+         }
+        },
+        [
+         {
+          "struct": {
+           "a": 1
+          }
+         }
+        ],
+        {
+         "map": [
+          [
+           "k",
+           {
+            "struct": {
+             "v": 1
+            }
+           }
+          ]
+         ]
+        },
+        "x"
+       ],
+       [
+        2,
+        null,
+        null,
+        null,
+        null,
+        "y"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "MERGE",
+          "operationMetrics": {
+           "executionTimeMs": "1967",
+           "materializeSourceTimeMs": "1",
+           "numOutputRows": "1",
+           "numSourceRows": "1",
+           "numTargetBytesAdded": "2700",
+           "numTargetBytesRemoved": "2528",
+           "numTargetChangeFilesAdded": "0",
+           "numTargetDeletionVectorsAdded": "0",
+           "numTargetDeletionVectorsRemoved": "0",
+           "numTargetDeletionVectorsUpdated": "0",
+           "numTargetFilesAdded": "1",
+           "numTargetFilesRemoved": "1",
+           "numTargetRowsCopied": "0",
+           "numTargetRowsDeleted": "0",
+           "numTargetRowsInserted": "0",
+           "numTargetRowsMatchedDeleted": "0",
+           "numTargetRowsMatchedUpdated": "1",
+           "numTargetRowsNotMatchedBySourceDeleted": "0",
+           "numTargetRowsNotMatchedBySourceUpdated": "0",
+           "numTargetRowsUpdated": "1",
+           "rewriteTimeMs": "354",
+           "scanTimeMs": "1608"
+          },
+          "operationParameters": {
+           "matchedPredicates": "[{\"actionType\":\"update\"}]",
+           "notMatchedBySourcePredicates": "[]",
+           "notMatchedPredicates": "[]",
+           "predicate": "[\"(id#79350L = id#79348L)\"]"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [
+           "p"
+          ],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"z\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"m\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {
+           "p": "x"
+          },
+          "path": "p=x/part-00000-64511b8f-8cb9-470d-b81b-e8e942081821.c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":2}},\"maxValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":2}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":1,\"z\":1},\"arr\":0,\"m\":0}}"
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1798470408805,
+          "extendedFileMetadata": true,
+          "partitionValues": {
+           "p": "x"
+          },
+          "path": "p=x/part-00000-a58de242-2ba9-4981-b252-d03b827f6fa9.c000.snappy.parquet",
+          "size": 2528,
+          "stats": "{\"numRecords\":1}"
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "MERGE WITH SCHEMA EVOLUTION INTO d14 t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 9, 'y', 'q', 'z', 3) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = named_struct('x', 2)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        null
+       ],
+       [
+        "name",
+        "string",
+        true,
+        null
+       ],
+       [
+        "s",
+        "struct<x:int,y:string,z:int,w:int>",
+        true,
+        null
+       ],
+       [
+        "arr",
+        "array<struct<a:int>>",
+        true,
+        null
+       ],
+       [
+        "m",
+        "map<string,struct<v:int>>",
+        true,
+        null
+       ],
+       [
+        "p",
+        "string",
+        true,
+        null
+       ]
+      ],
+      "comment": null,
+      "rows": [
+       [
+        1,
+        "a",
+        {
+         "struct": {
+          "w": 4,
+          "x": 8,
+          "y": "u",
+          "z": null
+         }
+        },
+        [
+         {
+          "struct": {
+           "a": 1
+          }
+         }
+        ],
+        {
+         "map": [
+          [
+           "k",
+           {
+            "struct": {
+             "v": 1
+            }
+           }
+          ]
+         ]
+        },
+        "x"
+       ],
+       [
+        2,
+        null,
+        null,
+        null,
+        null,
+        "y"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "MERGE",
+          "operationMetrics": {
+           "executionTimeMs": "2125",
+           "materializeSourceTimeMs": "1",
+           "numOutputRows": "1",
+           "numSourceRows": "1",
+           "numTargetBytesAdded": "2949",
+           "numTargetBytesRemoved": "2700",
+           "numTargetChangeFilesAdded": "0",
+           "numTargetDeletionVectorsAdded": "0",
+           "numTargetDeletionVectorsRemoved": "0",
+           "numTargetDeletionVectorsUpdated": "0",
+           "numTargetFilesAdded": "1",
+           "numTargetFilesRemoved": "1",
+           "numTargetRowsCopied": "0",
+           "numTargetRowsDeleted": "0",
+           "numTargetRowsInserted": "0",
+           "numTargetRowsMatchedDeleted": "0",
+           "numTargetRowsMatchedUpdated": "1",
+           "numTargetRowsNotMatchedBySourceDeleted": "0",
+           "numTargetRowsNotMatchedBySourceUpdated": "0",
+           "numTargetRowsUpdated": "1",
+           "rewriteTimeMs": "352",
+           "scanTimeMs": "1765"
+          },
+          "operationParameters": {
+           "matchedPredicates": "[{\"actionType\":\"update\"}]",
+           "notMatchedBySourcePredicates": "[]",
+           "notMatchedPredicates": "[]",
+           "predicate": "[\"(id#80705L = id#80703L)\"]"
+          },
+          "readVersion": 2
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [
+           "p"
+          ],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"z\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"w\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"m\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {
+           "p": "x"
+          },
+          "path": "p=x/part-00000-415eb3c8-3e7f-46b0-ace9-177a6cddb07f.c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":8,\"y\":\"u\",\"w\":4}},\"maxValues\":{\"id\":1,\"name\":\"a\",\"s\":{\"x\":8,\"y\":\"u\",\"w\":4}},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0,\"z\":1,\"w\":0},\"arr\":0,\"m\":0}}"
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1798470418614,
+          "extendedFileMetadata": true,
+          "partitionValues": {
+           "p": "x"
+          },
+          "path": "p=x/part-00000-64511b8f-8cb9-470d-b81b-e8e942081821.c000.snappy.parquet",
+          "size": 2700,
+          "stats": "{\"numRecords\":1}"
+         }
+        }
+       ],
+       "version": 3
+      }
+     ],
+     "error": null,
+     "sql": "MERGE WITH SCHEMA EVOLUTION INTO d14 t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 8, 'y', 'u', 'w', 4) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = src.s"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        null
+       ],
+       [
+        "name",
+        "string",
+        true,
+        null
+       ],
+       [
+        "s",
+        "struct<x:int,y:string,z:int,w:int,v:int>",
+        true,
+        null
+       ],
+       [
+        "arr",
+        "array<struct<a:int>>",
+        true,
+        null
+       ],
+       [
+        "m",
+        "map<string,struct<v:int>>",
+        true,
+        null
+       ],
+       [
+        "p",
+        "string",
+        true,
+        null
+       ]
+      ],
+      "comment": null,
+      "rows": [
+       [
+        7,
+        null,
+        {
+         "struct": {
+          "v": 5,
+          "w": null,
+          "x": 7,
+          "y": "i",
+          "z": null
+         }
+        },
+        null,
+        null,
+        null
+       ],
+       [
+        1,
+        "a",
+        {
+         "struct": {
+          "v": null,
+          "w": 4,
+          "x": 8,
+          "y": "u",
+          "z": null
+         }
+        },
+        [
+         {
+          "struct": {
+           "a": 1
+          }
+         }
+        ],
+        {
+         "map": [
+          [
+           "k",
+           {
+            "struct": {
+             "v": 1
+            }
+           }
+          ]
+         ]
+        },
+        "x"
+       ],
+       [
+        2,
+        null,
+        null,
+        null,
+        null,
+        "y"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "MERGE",
+          "operationMetrics": {
+           "executionTimeMs": "2146",
+           "materializeSourceTimeMs": "1",
+           "numOutputRows": "1",
+           "numSourceRows": "1",
+           "numTargetBytesAdded": "3012",
+           "numTargetBytesRemoved": "0",
+           "numTargetChangeFilesAdded": "0",
+           "numTargetDeletionVectorsAdded": "0",
+           "numTargetDeletionVectorsRemoved": "0",
+           "numTargetDeletionVectorsUpdated": "0",
+           "numTargetFilesAdded": "1",
+           "numTargetFilesRemoved": "0",
+           "numTargetRowsCopied": "0",
+           "numTargetRowsDeleted": "0",
+           "numTargetRowsInserted": "1",
+           "numTargetRowsMatchedDeleted": "0",
+           "numTargetRowsMatchedUpdated": "0",
+           "numTargetRowsNotMatchedBySourceDeleted": "0",
+           "numTargetRowsNotMatchedBySourceUpdated": "0",
+           "numTargetRowsUpdated": "0",
+           "rewriteTimeMs": "2112",
+           "scanTimeMs": "0"
+          },
+          "operationParameters": {
+           "matchedPredicates": "[]",
+           "notMatchedBySourcePredicates": "[]",
+           "notMatchedPredicates": "[{\"actionType\":\"insert\"}]",
+           "predicate": "[\"(id#82069L = id#82067L)\"]"
+          },
+          "readVersion": 3
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [
+           "p"
+          ],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"z\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"w\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"m\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {
+           "p": null
+          },
+          "path": "p=__HIVE_DEFAULT_PARTITION__/part-00000-51a56e79-9a9f-4514-acd0-d406ea668cb5.c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"s\":{\"x\":7,\"y\":\"i\",\"v\":5}},\"maxValues\":{\"id\":7,\"s\":{\"x\":7,\"y\":\"i\",\"v\":5}},\"nullCount\":{\"id\":0,\"name\":1,\"s\":{\"x\":0,\"y\":0,\"z\":1,\"w\":1,\"v\":0},\"arr\":1,\"m\":1}}"
+         }
+        }
+       ],
+       "version": 4
+      }
+     ],
+     "error": null,
+     "sql": "MERGE WITH SCHEMA EVOLUTION INTO d14 t USING (SELECT CAST(7 AS BIGINT) AS id, named_struct('x', 7, 'y', 'i', 'v', 5) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, src.s)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        null
+       ],
+       [
+        "name",
+        "string",
+        true,
+        null
+       ],
+       [
+        "s",
+        "struct<x:int,y:string,z:int,w:int,v:int,u:int>",
+        true,
+        null
+       ],
+       [
+        "arr",
+        "array<struct<a:int>>",
+        true,
+        null
+       ],
+       [
+        "m",
+        "map<string,struct<v:int>>",
+        true,
+        null
+       ],
+       [
+        "p",
+        "string",
+        true,
+        null
+       ]
+      ],
+      "comment": null,
+      "rows": [
+       [
+        8,
+        null,
+        {
+         "struct": {
+          "u": null,
+          "v": null,
+          "w": null,
+          "x": 1,
+          "y": null,
+          "z": null
+         }
+        },
+        null,
+        null,
+        null
+       ],
+       [
+        7,
+        null,
+        {
+         "struct": {
+          "u": null,
+          "v": 5,
+          "w": null,
+          "x": 7,
+          "y": "i",
+          "z": null
+         }
+        },
+        null,
+        null,
+        null
+       ],
+       [
+        1,
+        "a",
+        {
+         "struct": {
+          "u": null,
+          "v": null,
+          "w": 4,
+          "x": 8,
+          "y": "u",
+          "z": null
+         }
+        },
+        [
+         {
+          "struct": {
+           "a": 1
+          }
+         }
+        ],
+        {
+         "map": [
+          [
+           "k",
+           {
+            "struct": {
+             "v": 1
+            }
+           }
+          ]
+         ]
+        },
+        "x"
+       ],
+       [
+        2,
+        null,
+        null,
+        null,
+        null,
+        "y"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "MERGE",
+          "operationMetrics": {
+           "executionTimeMs": "1876",
+           "materializeSourceTimeMs": "1",
+           "numOutputRows": "1",
+           "numSourceRows": "1",
+           "numTargetBytesAdded": "3147",
+           "numTargetBytesRemoved": "0",
+           "numTargetChangeFilesAdded": "0",
+           "numTargetDeletionVectorsAdded": "0",
+           "numTargetDeletionVectorsRemoved": "0",
+           "numTargetDeletionVectorsUpdated": "0",
+           "numTargetFilesAdded": "1",
+           "numTargetFilesRemoved": "0",
+           "numTargetRowsCopied": "0",
+           "numTargetRowsDeleted": "0",
+           "numTargetRowsInserted": "1",
+           "numTargetRowsMatchedDeleted": "0",
+           "numTargetRowsMatchedUpdated": "0",
+           "numTargetRowsNotMatchedBySourceDeleted": "0",
+           "numTargetRowsNotMatchedBySourceUpdated": "0",
+           "numTargetRowsUpdated": "0",
+           "rewriteTimeMs": "1857",
+           "scanTimeMs": "0"
+          },
+          "operationParameters": {
+           "matchedPredicates": "[]",
+           "notMatchedBySourcePredicates": "[]",
+           "notMatchedPredicates": "[{\"actionType\":\"insert\"}]",
+           "predicate": "[\"(id#83336L = id#83334L)\"]"
+          },
+          "readVersion": 4
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [
+           "p"
+          ],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"y\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}},{\"name\":\"z\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"w\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"u\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}},{\"name\":\"arr\",\"type\":{\"type\":\"array\",\"elementType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"a\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"containsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"m\",\"type\":{\"type\":\"map\",\"keyType\":\"string\",\"valueType\":{\"type\":\"struct\",\"fields\":[{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"valueContainsNull\":true},\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {
+           "p": null
+          },
+          "path": "p=__HIVE_DEFAULT_PARTITION__/part-00000-8d9146d5-b194-47c7-a6ae-90f86e5b2017.c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":8,\"s\":{\"x\":1}},\"maxValues\":{\"id\":8,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"name\":1,\"s\":{\"x\":0,\"y\":1,\"z\":1,\"w\":1,\"v\":1,\"u\":1},\"arr\":1,\"m\":1}}"
+         }
+        }
+       ],
+       "version": 5
+      }
+     ],
+     "error": null,
+     "sql": "MERGE WITH SCHEMA EVOLUTION INTO d14 t USING (SELECT CAST(8 AS BIGINT) AS id, named_struct('x', 6, 'y', 'j', 'u', 6) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, named_struct('x', 1))"
+    }
+   ],
+   "table": "d14"
+  },
+  {
+   "before": {
+    "columns": [
+     [
+      "id",
+      "bigint",
+      true,
+      null
+     ],
+     [
+      "name",
+      "string",
+      true,
+      null
+     ],
+     [
+      "s",
+      "struct<x:int,y:string>",
+      true,
+      null
+     ],
+     [
+      "arr",
+      "array<struct<a:int>>",
+      true,
+      null
+     ],
+     [
+      "m",
+      "map<string,struct<v:int>>",
+      true,
+      null
+     ],
+     [
+      "p",
+      "string",
+      true,
+      null
+     ]
+    ],
+    "comment": null,
+    "rows": [
+     [
+      1,
+      "a",
+      {
+       "struct": {
+        "x": 1,
+        "y": "u"
+       }
+      },
+      [
+       {
+        "struct": {
+         "a": 1
+        }
+       }
+      ],
+      {
+       "map": [
+        [
+         "k",
+         {
+          "struct": {
+           "v": 1
+          }
+         }
+        ]
+       ]
+      },
+      "x"
+     ],
+     [
+      2,
+      null,
+      null,
+      null,
+      null,
+      "y"
+     ]
+    ]
+   },
    "case": "insert_with_schema_evolution",
    "setup": [
     "CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING) USING delta PARTITIONED BY (p) LOCATION '<path>'",
@@ -13538,7 +14327,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-1e77361b-6565-40b9-aa31-a58d7b8d9a6e.c000.snappy.parquet",
+          "path": "p=x/part-00000-707e60ab-c88f-4264-93fa-067eaf47a338.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5,\"name\":\"q\",\"s\":{},\"extra\":99},\"maxValues\":{\"id\":5,\"name\":\"q\",\"s\":{},\"extra\":99},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":1,\"y\":1},\"arr\":1,\"m\":1,\"extra\":0}}"
          }
         }
@@ -13547,10 +14336,10 @@
       }
      ],
      "error": null,
-     "sql": "INSERT WITH SCHEMA EVOLUTION INTO d14 BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra"
+     "sql": "INSERT WITH SCHEMA EVOLUTION INTO d15 BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra"
     }
    ],
-   "table": "d14"
+   "table": "d15"
   },
   {
    "before": {
@@ -13793,31 +14582,31 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-3b9f1268-c8de-4d1e-be7f-45f3e35a6c74-c000.snappy.parquet",
+          "path": "part-00000-34cb5644-33bc-4a23-8d6d-2713ff3ce672-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"other\":\"a\"},\"maxValues\":{\"id\":1,\"other\":\"a\"},\"nullCount\":{\"id\":0,\"other\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869798126,
+          "deletionTimestamp": 1798470475872,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "y"
           },
-          "path": "p=y/part-00000-4f36c044-fb46-44f8-9ac3-0f89cf2724b0.c000.snappy.parquet",
+          "path": "p=y/part-00000-1584157e-acf2-4c64-b52f-227b5ea86b73.c000.snappy.parquet",
           "size": 2363
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869798126,
+          "deletionTimestamp": 1798470475872,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-b42ce614-4391-4417-a6ee-7223b33851ba.c000.snappy.parquet",
+          "path": "p=x/part-00000-818080e6-735a-4ab9-a281-b1be06d79714.c000.snappy.parquet",
           "size": 2528
          }
         }
@@ -13897,17 +14686,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-096ff835-bd4e-4b32-b844-d85ff7ad6f83-c000.snappy.parquet",
+          "path": "part-00000-e728842b-ca7c-4a09-91b6-445b2b2cfaf9-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"other\":\"a\",\"p\":\"x\"},\"maxValues\":{\"id\":1,\"other\":\"a\",\"p\":\"x\"},\"nullCount\":{\"id\":0,\"other\":0,\"p\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869807739,
+          "deletionTimestamp": 1798470485089,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-3b9f1268-c8de-4d1e-be7f-45f3e35a6c74-c000.snappy.parquet",
+          "path": "part-00000-34cb5644-33bc-4a23-8d6d-2713ff3ce672-c000.snappy.parquet",
           "size": 703
          }
         }
@@ -13994,17 +14783,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-3b2877a6-8caa-49ed-bd58-f2237893b7b0-c000.snappy.parquet",
+          "path": "part-00000-f8622025-fa40-4f74-ac29-f63d32dcf0a0-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"other\":\"b\",\"third\":\"y\"},\"maxValues\":{\"id\":2,\"other\":\"b\",\"third\":\"y\"},\"nullCount\":{\"id\":0,\"other\":0,\"p\":1,\"third\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869817635,
+          "deletionTimestamp": 1798470494377,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-096ff835-bd4e-4b32-b844-d85ff7ad6f83-c000.snappy.parquet",
+          "path": "part-00000-e728842b-ca7c-4a09-91b6-445b2b2cfaf9-c000.snappy.parquet",
           "size": 912
          }
         }
@@ -14016,7 +14805,7 @@
      "sql": "DF:overwrite:mergeSchema:SELECT CAST(2 AS BIGINT) AS id, 'b' AS other, 'y' AS third"
     }
    ],
-   "table": "d15"
+   "table": "d16"
   },
   {
    "before": {
@@ -14218,31 +15007,31 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-16ddc524-b99c-4b18-9a4b-f3ab67f824ab-c000.snappy.parquet",
+          "path": "part-00000-668be377-5ee4-49a7-ae16-ae6a8cf039b6-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"p\":\"x\"},\"maxValues\":{\"id\":7,\"name\":\"q\",\"s\":{\"x\":7,\"y\":\"v\"},\"p\":\"x\"},\"nullCount\":{\"id\":0,\"name\":0,\"s\":{\"x\":0,\"y\":0},\"arr\":0,\"m\":0,\"p\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869835901,
+          "deletionTimestamp": 1798470512958,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-dfa0c159-ab98-43be-92dd-d7c22a4155c7.c000.snappy.parquet",
+          "path": "p=x/part-00000-6f3f71dc-c695-44d5-982c-3a9207531b8d.c000.snappy.parquet",
           "size": 2528
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869835902,
+          "deletionTimestamp": 1798470512958,
           "extendedFileMetadata": true,
           "partitionValues": {
            "p": "y"
           },
-          "path": "p=y/part-00000-d9c18beb-4c65-40a9-9606-61f7884b7d38.c000.snappy.parquet",
+          "path": "p=y/part-00000-66350cc4-f924-4934-bbb1-f8628b574996.c000.snappy.parquet",
           "size": 2363
          }
         }
@@ -14315,17 +15104,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-3000e368-d52b-4d68-a42a-80d2995bbd49-c000.snappy.parquet",
+          "path": "part-00000-b43fbd25-b942-45f5-8b15-859dd263a7a9-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"p\":\"x\"},\"maxValues\":{\"id\":1,\"p\":\"x\"},\"nullCount\":{\"id\":0,\"p\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797869844673,
+          "deletionTimestamp": 1798470522149,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-16ddc524-b99c-4b18-9a4b-f3ab67f824ab-c000.snappy.parquet",
+          "path": "part-00000-668be377-5ee4-49a7-ae16-ae6a8cf039b6-c000.snappy.parquet",
           "size": 2528
          }
         }
@@ -14337,7 +15126,7 @@
      "sql": "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'x' AS p"
     }
    ],
-   "table": "d16"
+   "table": "d17"
   },
   {
    "before": {
@@ -14514,7 +15303,7 @@
      "sql": "SET spark.databricks.delta.schema.autoMerge.enabled = false"
     }
    ],
-   "table": "d17"
+   "table": "d18"
   }
  ],
  "delta_spark": "4.4.1",

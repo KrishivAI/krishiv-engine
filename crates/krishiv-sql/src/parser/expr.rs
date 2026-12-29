@@ -1214,6 +1214,16 @@ impl Parser<'_> {
             || (self.opts.spark_4_3 && crate::keywords::is_kw(word, CURRENT_LIKE_4_3))
     }
 
+    /// Whether token `n` can start a data type: a word that does not go on
+    /// with an expression, as in `not AS = 1` or `not AS IS NULL`.
+    fn data_type_word_at(&self, n: usize) -> bool {
+        const GOES_ON: [&str; 13] = [
+            "AS", "AND", "OR", "IS", "IN", "NOT", "LIKE", "ILIKE", "RLIKE", "REGEXP", "BETWEEN",
+            "DIV", "COLLATE",
+        ];
+        self.kind(n) == Some(TokenKind::Word) && !GOES_ON.iter().any(|k| self.kw_at(n, k))
+    }
+
     /// Primaries that start with a keyword; `None` if the word is not one
     /// of them here.
     #[inline(never)]
@@ -1246,11 +1256,14 @@ impl Parser<'_> {
             let expr = if !self.opts.enforce_reserved_keywords
                 && self.kw_at(0, "NOT")
                 && self.kw_at(1, "AS")
-                && !self.kw_at(2, "AS")
+                && self.data_type_word_at(2)
             {
-                let at = self.pos;
-                let column = ExprKind::Column(vec![self.keyword_ident()]);
-                boxed(self.mk(column, at))
+                let column = self.keyword_ident();
+                let span = column.span;
+                boxed(Expr {
+                    kind: ExprKind::Column(vec![column]),
+                    span,
+                })
             } else {
                 boxed(self.expr()?)
             };

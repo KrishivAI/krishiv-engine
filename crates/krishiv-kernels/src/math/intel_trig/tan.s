@@ -355,11 +355,11 @@ _krishiv_intel_tan:
         subsd     %xmm0, %xmm2
         addsd     %xmm2, %xmm7
         movapd    .Lkrishiv_tan_PI32INV(%rip), %xmm1
-        movddup   %xmm0, %xmm0
+        unpcklpd   %xmm0, %xmm0
         movapd    .Lkrishiv_tan_sign_mask(%rip), %xmm4
         andpd     %xmm0, %xmm4
         mulpd     %xmm0, %xmm1
-        movddup   %xmm7, %xmm7
+        unpcklpd   %xmm7, %xmm7
         movapd    .Lkrishiv_tan_ONEHALF(%rip), %xmm5
         movapd    .Lkrishiv_tan_MUL16(%rip), %xmm6
         orps      %xmm4, %xmm5

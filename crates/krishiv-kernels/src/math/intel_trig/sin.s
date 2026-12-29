@@ -66,7 +66,7 @@ _krishiv_intel_sin:
         movapd    .Lkrishiv_sin_SC_4(%rip), %xmm5
         pshufd    $68, %xmm0, %xmm4
         mulsd     %xmm1, %xmm3
-        movddup   %xmm1, %xmm1
+        unpcklpd   %xmm1, %xmm1
         andl      $63, %edx
         shll      $5, %edx
         lea       .Lkrishiv_sin_Ctable(%rip), %rax
@@ -76,7 +76,8 @@ _krishiv_intel_sin:
         subsd     %xmm3, %xmm4
         movq      8(%rax), %xmm7
         subsd     %xmm3, %xmm0
-        movddup   %xmm4, %xmm3
+        movapd   %xmm4, %xmm3
+        unpcklpd   %xmm3, %xmm3
         subsd     %xmm6, %xmm4
         pshufd    $68, %xmm0, %xmm0
         movapd    (%rax), %xmm2

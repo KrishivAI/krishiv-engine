@@ -14,7 +14,10 @@ use tokio::process::{Child, Command};
 /// The shim binary serving stdio for these tests (its stdout carries only
 /// the JSON-RPC stream, so every non-empty line must parse as JSON).
 const SHIM_EXE: &str = env!("CARGO_BIN_EXE_mcp_stdio");
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Stops a hung server from hanging the test run; not a latency bound (the
+/// tests assert no latency, and a dead child is seen as EOF). 120 s because
+/// ten times less failed on a loaded host that was only slow (issue #1381).
+const HANG_GUARD: Duration = Duration::from_secs(120);
 
 fn spawn_helper() -> Result<Child, Box<dyn std::error::Error>> {
     spawn_with(&[])
@@ -52,7 +55,7 @@ where
     // log line) that breaks MCP stdio clients, and fails the test.
     loop {
         let mut line = String::new();
-        let read: usize = tokio::time::timeout(READ_TIMEOUT, reader.read_line(&mut line)).await??;
+        let read = reader.read_line(&mut line).await?;
         if read == 0 {
             return Err("server closed stdout".into());
         }
@@ -70,24 +73,41 @@ where
     }
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "each reply time shows in a failing run whether the server was slow or stuck"
+)]
 async fn read_result<R>(
     reader: &mut BufReader<R>,
+    child: &mut Child,
     id: u64,
 ) -> Result<Value, Box<dyn std::error::Error>>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-    while tokio::time::Instant::now() < deadline {
-        let message = read_message(reader).await?;
+    let start = tokio::time::Instant::now();
+    loop {
+        let Ok(message) = tokio::time::timeout_at(start + HANG_GUARD, read_message(reader)).await
+        else {
+            let state = match child.try_wait()? {
+                Some(status) => format!("exited with {status}"),
+                None => "still running".to_owned(),
+            };
+            return Err(format!(
+                "no response for id {id} after {HANG_GUARD:?}; the server is {state}"
+            )
+            .into());
+        };
+        let message = message?;
         if message.get("id").and_then(Value::as_u64) == Some(id) {
             if message.get("error").is_some() {
                 return Err(format!("server answered id {id} with an error: {message}").into());
             }
+            // Shown with `--no-capture`: tells a slow reply from a stuck one.
+            eprintln!("reply id {id} after {:?}", start.elapsed());
             return Ok(message);
         }
     }
-    Err(format!("no response for id {id}").into())
 }
 
 fn initialize(version: &str) -> Value {
@@ -117,7 +137,7 @@ async fn stdio_round_trip_on_the_handshake_revision() -> Result<(), Box<dyn std:
     let mut reader = BufReader::new(child.stdout.take().expect("helper stdout"));
 
     send_json(&mut writer, &initialize(HANDSHAKE_VERSION.as_str())).await?;
-    let initialized = read_result(&mut reader, 1).await?;
+    let initialized = read_result(&mut reader, &mut child, 1).await?;
     assert_eq!(
         initialized.pointer("/result/protocolVersion"),
         Some(&json!(HANDSHAKE_VERSION.as_str())),
@@ -143,7 +163,7 @@ async fn stdio_round_trip_on_the_handshake_revision() -> Result<(), Box<dyn std:
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     )
     .await?;
-    let listed = read_result(&mut reader, 2).await?;
+    let listed = read_result(&mut reader, &mut child, 2).await?;
     let tools = listed
         .pointer("/result/tools")
         .and_then(Value::as_array)
@@ -171,7 +191,7 @@ async fn stdio_round_trip_on_the_handshake_revision() -> Result<(), Box<dyn std:
         }),
     )
     .await?;
-    let called = read_result(&mut reader, 3).await?;
+    let called = read_result(&mut reader, &mut child, 3).await?;
     let text = called
         .pointer("/result/content")
         .and_then(Value::as_array)
@@ -202,7 +222,7 @@ async fn stdio_downgrades_an_older_client() -> Result<(), Box<dyn std::error::Er
     // 2024-11-05 is outside the supported set: the server answers with the
     // newest revision the handshake can name instead of echoing it.
     send_json(&mut writer, &initialize("2024-11-05")).await?;
-    let initialized = read_result(&mut reader, 1).await?;
+    let initialized = read_result(&mut reader, &mut child, 1).await?;
     assert_eq!(
         initialized.pointer("/result/protocolVersion"),
         Some(&json!(HANDSHAKE_VERSION.as_str())),
@@ -219,7 +239,7 @@ async fn stdio_downgrades_an_older_client() -> Result<(), Box<dyn std::error::Er
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     )
     .await?;
-    let listed = read_result(&mut reader, 2).await?;
+    let listed = read_result(&mut reader, &mut child, 2).await?;
     assert!(
         listed.pointer("/result/tools").is_some(),
         "downgraded session must serve tools/list: {listed}"
@@ -250,7 +270,7 @@ async fn stdio_serves_the_query_tools() -> Result<(), Box<dyn std::error::Error>
     let mut reader = BufReader::new(child.stdout.take().expect("helper stdout"));
 
     send_json(&mut writer, &initialize(HANDSHAKE_VERSION.as_str())).await?;
-    read_result(&mut reader, 1).await?;
+    read_result(&mut reader, &mut child, 1).await?;
     send_json(
         &mut writer,
         &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
@@ -261,7 +281,7 @@ async fn stdio_serves_the_query_tools() -> Result<(), Box<dyn std::error::Error>
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     )
     .await?;
-    let listed = read_result(&mut reader, 2).await?;
+    let listed = read_result(&mut reader, &mut child, 2).await?;
     let names: Vec<&str> = listed
         .pointer("/result/tools")
         .and_then(Value::as_array)
@@ -295,7 +315,7 @@ async fn stdio_serves_the_query_tools() -> Result<(), Box<dyn std::error::Error>
         ),
     )
     .await?;
-    let ok = read_result(&mut reader, 3).await?;
+    let ok = read_result(&mut reader, &mut child, 3).await?;
     let text = ok
         .pointer("/result/content/0/text")
         .and_then(Value::as_str)
@@ -308,7 +328,7 @@ async fn stdio_serves_the_query_tools() -> Result<(), Box<dyn std::error::Error>
         &call(4, "run_query", json!({ "sql": "DROP TABLE nums" })),
     )
     .await?;
-    let refused = read_result(&mut reader, 4).await?;
+    let refused = read_result(&mut reader, &mut child, 4).await?;
     assert_eq!(
         refused.pointer("/result/isError"),
         Some(&json!(true)),

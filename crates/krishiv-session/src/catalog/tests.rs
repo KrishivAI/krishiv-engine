@@ -848,7 +848,7 @@ fn task_specs_rejects_no_tasks() {
 /// A scan plan over `source`: what `task_specs` deals splits for.
 fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_exec::RowStageSettings;
-    use krishiv_exec::physical::{ExprEnv, ScanNode};
+    use krishiv_exec::physical::{ExprEnv, ScanId, ScanNode};
     use krishiv_exec::planner::ExplainNode;
     use krishiv_io::ColumnPath;
     use krishiv_plan::{AttrId, BoundColumn};
@@ -1076,7 +1076,7 @@ fn task_specs_of_a_copied_memory_table_resolve_in_the_clone() {
 
 /// Design P3-T083 §3.8: a stage that scans a disk-cached relation is refused as an unsupported
 /// feature (the file is on the driver), not failed as an internal error; a memory-cached one is
-/// dealt as a lease-less memory table is.
+/// dealt as a lease-less memory table is: to one task, never to several.
 #[test]
 fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1123,6 +1123,18 @@ fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
             );
         } else {
             assert_eq!(specs.unwrap().len(), 1);
+            // Nothing deals it: two tasks would each read every row.
+            let error = analysis
+                .env
+                .catalog
+                .task_specs(&physical, 2, 2)
+                .unwrap_err();
+            assert_eq!(
+                error.error_class().name(),
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "{error}"
+            );
+            assert!(error.to_string().contains("without splits"), "{error}");
         }
         drop(fill);
         rt.block_on(cached.unpersist()).unwrap();

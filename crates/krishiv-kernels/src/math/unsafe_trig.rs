@@ -5,7 +5,9 @@
 //! routines, which Intel also gave to Android's bionic under the BSD-3 licence
 //! (`intel_trig/*.s`, see the repository `NOTICE`). The results match
 //! `Math.sin`/`cos`/`tan` of JDK 21 bit for bit on 5,000,000 inputs per
-//! function. On aarch64 `sin` and `cos` are `aarch64_trig` and `tan` is
+//! function. The routines need SSE2 only: the two SSE3 `movddup` forms in the
+//! originals are written as `unpcklpd`, which does the same to registers.
+//! On aarch64 `sin` and `cos` are `aarch64_trig` and `tan` is
 //! `libm`'s; other CPUs use `libm` (fdlibm's algorithms).
 
 #[cfg(all(target_arch = "x86_64", not(miri)))]

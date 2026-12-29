@@ -231,5 +231,5 @@ fn partial_progress_splits_joined_groups_into_at_most_max_commits() {
     let on = ("partial-progress.enabled", "true");
     assert_eq!(count(&[on, ("partial-progress.max-commits", "2")]), [3, 2]);
     assert_eq!(count(&[on]), [1, 1, 1, 1, 1]);
-    assert!(batches(Vec::new(), &opts(&[])).is_empty());
+    assert!(batches(Vec::<DeletesGroup>::new(), &opts(&[])).is_empty());
 }
