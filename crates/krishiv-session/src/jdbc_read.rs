@@ -144,7 +144,7 @@ impl JdbcReads {
             let mut unreached = None;
             for server in servers {
                 let rule = Arc::clone(&rule);
-                let memory = Reservation::new(Arc::clone(&pool), consumer.clone());
+                let memory = Reservation::new(Arc::clone(&pool), consumer);
                 let mut reader = match Reader::open(&server, move |ip| rule(ip), memory).await {
                     Ok(reader) => reader,
                     Err(e) => {
