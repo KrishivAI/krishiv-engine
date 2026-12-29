@@ -10,7 +10,8 @@
 //! The file system and the file decoder are the caller's ([`FileStore`], [`FileDecoder`]); the
 //! source owns selection (hidden names, `maxFileAge`, identity, `latestFirst`, the read limits),
 //! the log and `cleanSource`. The log is in memory: [`FileSource::log`] and [`FileSource::restore`]
-//! are how the coordinator persists it under `sources/<id>/`.
+//! are how the coordinator persists it under `sources/<id>/`. A directory written by Spark's
+//! streaming file sink is read through its `_spark_metadata` log ([`FileSource::with_sink_log_conf`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,6 +25,10 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+
+mod sink_log;
+
+use sink_log::SinkLog;
 
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
@@ -47,6 +52,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// Removes a file (`cleanSource = delete`).
@@ -223,6 +230,11 @@ struct Log {
     committed: i64,
     /// The newest batch whose files `cleanSource` has handled.
     cleaned: i64,
+    /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
+    /// run reads these files and lists no more, so one that vanishes fails its read.
+    available_now: Option<Vec<FileEntry>>,
+    /// Whether the last cut took every file the listing found.
+    at_head: bool,
 }
 
 impl Log {
@@ -248,6 +260,7 @@ pub struct FileSource {
     options: FileSourceOptions,
     /// The parts of the input path: names below it are tested for hiding, not the path itself.
     input_parts: Vec<String>,
+    sink_log: SinkLog,
     log: Mutex<Log>,
 }
 
@@ -284,6 +297,7 @@ impl FileSource {
             decoder,
             options,
             input_parts: path_parts(input_path),
+            sink_log: SinkLog::new(input_path),
             log: Mutex::new(Log::new()),
         })
     }
@@ -330,8 +344,23 @@ impl FileSource {
         }
     }
 
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
+        let log = self.lock();
+        if self.options.file_name_only {
+            return log.seen.contains(&self.identity(rel));
+        }
+        log.seen.iter().any(|identity| {
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
+    }
+
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
+        let sinked = self.sink_log.used() == Some(true);
         let mut log = self.lock();
         // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
         // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
@@ -343,7 +372,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path, &self.input_parts)
+                (sinked || !is_hidden_path(&f.path, &self.input_parts))
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -356,12 +385,15 @@ impl FileSource {
         apply_limit(limit, &mut max_files, &mut max_bytes);
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
+        let mut exhausted = true;
         for file in fresh {
             if max_files.is_some_and(|n| u64::try_from(taken.len()).is_ok_and(|len| len >= n)) {
+                exhausted = false;
                 break;
             }
             let total = bytes.saturating_add(file.size);
             if !taken.is_empty() && max_bytes.is_some_and(|m| total > m) {
+                exhausted = false;
                 break;
             }
             bytes = total;
@@ -375,15 +407,31 @@ impl FileSource {
             }
             log.batches.push(taken);
         }
+        log.at_head = exhausted;
         Ok(log.last())
+    }
+
+    /// [`Self::cut`] among the files of the `AvailableNow` listing only.
+    fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if start < self.lock().last() {
+            self.lock().at_head = false;
+            return Ok(self.lock().last());
+        }
+        let Some(listed) = self.lock().available_now.clone() else {
+            return Err(internal(
+                "an AvailableNow cut of the file source before its listing",
+            ));
+        };
+        self.select(listed, limit)
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
         if start < self.lock().last() {
+            self.lock().at_head = false;
             // Batches above the start exist already: adopt them, select nothing new.
             return Ok(self.lock().last());
         }
-        let listed = self.store.list().await?;
+        let listed = self.through_sink_log(self.store.list().await?).await?;
         self.select(listed, limit)
     }
 
@@ -451,6 +499,11 @@ fn path_parts(path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
 }
 
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
@@ -532,6 +585,57 @@ impl StreamSource for FileSource {
             for (split, offset) in start {
                 let end = self.cut(decode(offset)?, limit).await?;
                 out.insert(split.clone(), encode(end));
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        self.lock().at_head.then(|| cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode(at), decode(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `FileStreamSource` implements `SupportsTriggerAvailableNow`.
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let listed = self.through_sink_log(self.store.list().await?).await?;
+            let mut log = self.lock();
+            log.available_now = Some(listed);
+            // The targets are the listing kept above; the offsets only name the splits.
+            Ok(start.clone())
+        }
+        .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                let end = if until.contains_key(split) {
+                    encode(self.cut_listed(decode(offset)?, limit)?)
+                } else {
+                    offset.clone()
+                };
+                out.insert(split.clone(), end);
             }
             Ok(out)
         }

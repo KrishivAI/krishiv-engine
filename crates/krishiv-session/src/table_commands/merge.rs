@@ -195,6 +195,8 @@ pub(super) struct Resolved {
     pub(super) insert: bool,
     /// Per target column the value a clause assigns, parsed, qualified as `cond`.
     pub(super) exprs: Vec<Option<krishiv_plan::Expr>>,
+    /// Per target column whether that value is the `DEFAULT` the column declares.
+    pub(super) defaults: Vec<bool>,
 }
 
 /// What the find query found.
@@ -275,6 +277,7 @@ impl Session {
         let Some(table) = provider.row_level(RowLevelOperation::Merge) else {
             return Ok(None);
         };
+        super::row_level::note_target_read(&*provider);
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
@@ -384,10 +387,14 @@ impl Session {
             evolve,
             parser: &probe.env.parser,
         };
-        let probe_join = checks.on(&empty_target, &probe_source, &m.on).await?;
+        let (probe_join, conflict) = checks.on(&empty_target, &probe_source, &m.on).await?;
         let (resolved, value_types) = checks
             .clauses(&m.clauses, &empty_target, &probe_source, &probe_join)
             .await?;
+        // Off the source as the statement wrote it, before it is pinned or spilled.
+        let lineage = self
+            .merge_lineage(&probe.env, m, &resolved, &columns, &source)
+            .await;
 
         let has = |k: ClauseKind| resolved.iter().any(|c| c.kind == k);
         let (matched, inserts, by_source) = (
@@ -649,6 +656,7 @@ impl Session {
             }
         };
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = find_scan(physical.root(), &target_name)
             .ok_or_else(|| internal("a MERGE rewrite that reads no target".to_owned()))?;
@@ -656,6 +664,7 @@ impl Session {
         // is an assignment subquery's read of the table. The source is read before the rewrite (a
         // snapshot or a spilled copy), so its own plan is asked too.
         let source_analysis = source.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &source_analysis.analyzed)?;
         let rereads = |plan: &krishiv_plan::LogicalPlan, catalog: &crate::catalog::QueryCatalog| {
             #[cfg(feature = "delta")]
             if let Some(root) = &delta_root {
@@ -677,11 +686,6 @@ impl Session {
         } else {
             Some(Arc::new(on_of(&m.on, &probe.env.parser)?))
         };
-        #[cfg(test)]
-        super::row_level::tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((m.target.clone(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             RowLevelOperation::Merge,
             m.target.clone(),
@@ -694,6 +698,16 @@ impl Session {
             (!(spark_rule && insert_only))
                 .then(|| ReadContext::new(read_filter, ReadFiles::Unknown)),
         );
+        request = conflict.on(request, by_source || rereads_target);
+        #[cfg(test)]
+        super::row_level::tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                m.target.clone(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved
@@ -754,7 +768,7 @@ impl Session {
             request.options.insert(k.to_owned(), v);
         }
         request.options.extend(key_options);
-        request.options = super::row_level::with_conf_user_metadata(
+        request.options = super::row_level::with_conf_write_options(
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );
@@ -778,6 +792,7 @@ impl Session {
             ));
         }
         self.refresh_files();
+        self.record_lineage(crate::session::command_row(), lineage);
 
         let mut out = RowLevelCounts::affected(0);
         out.updated = matched_updated + by_source_updated;
@@ -838,7 +853,7 @@ fn merge_project(
 impl Session {
     /// The frame of `query`, analysed from inside a statement `sql` is already running. Boxed
     /// as `dyn` because `sql` awaits statements that await this.
-    fn nested_frame<'a>(
+    pub(super) fn nested_frame<'a>(
         &'a self,
         query: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<DataFrame, KrishivError>> + Send + 'a>> {
@@ -1121,6 +1136,7 @@ impl Session {
                             Assignment {
                                 column,
                                 nested,
+                                declared_default: false,
                                 value: (!crate::command::is_bare_default(&a.value))
                                     .then(|| slice(a.value.span)),
                             }
@@ -1141,6 +1157,7 @@ impl Session {
                             Assignment {
                                 nested,
                                 column,
+                                declared_default: false,
                                 value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
                             }
                         })
@@ -1156,6 +1173,7 @@ impl Session {
                             if let (false, Some(d)) = (written, &c.default) {
                                 assignments.push(Assignment {
                                     nested: false,
+                                    declared_default: true,
                                     column: c.name.clone(),
                                     value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
                                 });

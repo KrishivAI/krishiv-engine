@@ -28,14 +28,19 @@ fn explain_sql(s: &Session, sql: &str) -> String {
     assert_eq!(schema.field(0).name(), "plan");
     assert_eq!(schema.field(0).data_type(), &T::Utf8View);
     let batches = block_on(df.collect()).unwrap();
-    assert_eq!(
-        batches
-            .iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
-    batches[0].column(0).as_string_view().value(0).to_owned()
+    let rows: Vec<&str> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_string_view().iter().flatten())
+        .collect();
+    // A planning failure is one row per line, as in Spark; a plan is one row.
+    if !rows[0].starts_with("Error occurred during query planning: ") {
+        assert_eq!(rows.len(), 1);
+    } else {
+        assert_eq!(rows[0], "Error occurred during query planning: ");
+        assert!(rows.len() > 1, "{rows:?}");
+        assert!(rows.iter().all(|r| !r.contains('\n')), "{rows:?}");
+    }
+    rows.join("\n")
 }
 
 fn headers(text: &str) -> Vec<&str> {
@@ -174,10 +179,31 @@ fn formatted_numbers_children_first() {
 #[test]
 fn a_query_that_does_not_analyze_is_text_not_an_error() {
     let s = tpch();
-    // Simple and formatted: Spark's fixed line.
+    // Simple and formatted: Spark's line, then the reason (Spark 4.2.0 run).
     for mode in ["", "FORMATTED"] {
-        let t = explain_sql(&s, &format!("EXPLAIN {mode} SELECT nope FROM nation"));
-        assert_eq!(t, "Error occurred during query planning: ");
+        for (query, class, name) in [
+            ("SELECT nope FROM nation", "UNRESOLVED_COLUMN", "nope"),
+            (
+                "SELECT * FROM missing",
+                "TABLE_OR_VIEW_NOT_FOUND",
+                "missing",
+            ),
+            (
+                "SELECT * FROM parquet.`/nonexistent/trips`",
+                "PATH_NOT_FOUND",
+                "nonexistent/trips",
+            ),
+        ] {
+            let t = explain_sql(&s, &format!("EXPLAIN {mode} {query}"));
+            let mut lines = t.lines();
+            assert_eq!(
+                lines.next(),
+                Some("Error occurred during query planning: "),
+                "{t}"
+            );
+            assert!(lines.next().is_some_and(|l| l.contains(class)), "{t}");
+            assert!(t.contains(name), "{t}");
+        }
     }
     let t = explain_sql(&s, "EXPLAIN EXTENDED SELECT nope FROM nation");
     assert_eq!(headers(&t), [ALL[0], ALL[1]]);
@@ -187,6 +213,21 @@ fn a_query_that_does_not_analyze_is_text_not_an_error() {
     assert_eq!(headers(&t), [ALL[2], ALL[3]]);
     let t = explain_sql(&s, "EXPLAIN CODEGEN SELECT * FROM missing");
     assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
+}
+
+#[test]
+fn spark_3_5_tells_the_reason_under_the_plan_header() {
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V3_5)
+        .build()
+        .unwrap();
+    let t = explain_sql(&s, "EXPLAIN SELECT * FROM missing");
+    assert!(
+        t.starts_with("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: "),
+        "{t}"
+    );
+    assert!(t.contains("TABLE_OR_VIEW_NOT_FOUND"), "{t}");
+    assert!(t.contains("missing"), "{t}");
 }
 
 #[test]
@@ -447,6 +488,58 @@ fn explain_incremental_lints_an_all_columns_key_without_a_primary_key() {
         &format!("EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v PRIMARY KEY (n_regionkey) AS {q}"),
     );
     assert_eq!(section(&keyed, "Lints"), ["(none)"], "{keyed}");
+}
+
+/// A non-deterministic value column under a declared key (M5 §3): incremental, with the serving index at the root;
+/// names match by the session's case rule, and without a usable key the reason stays.
+#[test]
+fn explain_incremental_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let q = "SELECT n_regionkey, count(*) AS c, rand() AS r FROM nation GROUP BY n_regionkey";
+    let explain = |key: &str| {
+        explain_sql(
+            &s,
+            &format!("EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v {key} AS {q}"),
+        )
+    };
+    let keyed = explain("PRIMARY KEY (N_RegionKey)");
+    assert_eq!(
+        section(&keyed, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{keyed}"
+    );
+    assert!(
+        section(&keyed, "Incremental Plan")[0].contains("ServeIndex"),
+        "{keyed}"
+    );
+    for key in ["", "PRIMARY KEY (c)", "PRIMARY KEY (n_regionkey, r)"] {
+        let text = explain(key);
+        assert!(
+            section(&text, "Refresh-Level Reasons")[0].starts_with("non_deterministic_expression"),
+            "{text}"
+        );
+    }
+}
+
+/// `INCREMENTAL ALWAYS` follows the same rule.
+#[test]
+fn mv_always_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let class = |key: &str| {
+        block_on(s.sql(&format!(
+            "CREATE MATERIALIZED VIEW keyed {key} INCREMENTAL ALWAYS \
+             AS SELECT n_regionkey, rand() AS r FROM nation GROUP BY n_regionkey"
+        )))
+        .map(|_| ())
+        .unwrap_err()
+        .error_class()
+    };
+    assert_eq!(class(""), ErrorClass::KrishivMvNotIncrementalizable);
+    // The statement's own refusal without a lake table to write to, as for any incremental view.
+    assert_eq!(
+        class("PRIMARY KEY (n_regionkey)"),
+        ErrorClass::UnsupportedFeatureCreatePipelineDatasetQueryExecution
+    );
 }
 
 #[test]

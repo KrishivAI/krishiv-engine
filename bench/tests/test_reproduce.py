@@ -151,6 +151,21 @@ def test_resolve_dataset_discovers_files_and_part_dirs(tmp_path: Path, monkeypat
         reproduce.resolve_dataset("tpch", None, 1)
 
 
+def test_resolve_dataset_tpch_default_finds_what_the_generator_writes(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    with pytest.raises(SystemExit, match="krishiv-datasets tpch --sf 10"):
+        reproduce.resolve_dataset("tpch", None, 10)
+    (tmp_path / "tpch" / "sf10").mkdir(parents=True)
+    (tmp_path / "tpch" / "sf10" / "lineitem.parquet").write_bytes(b"")
+    assert reproduce.resolve_dataset("tpch", None, 10).name == "tpch"
+    # An existing tpch-duckdb directory stays the default, and a named dataset is never replaced.
+    (tmp_path / "tpch-duckdb" / "sf10").mkdir(parents=True)
+    (tmp_path / "tpch-duckdb" / "sf10" / "lineitem.parquet").write_bytes(b"")
+    assert reproduce.resolve_dataset("tpch", None, 10).name == "tpch-duckdb"
+    with pytest.raises(SystemExit):
+        reproduce.resolve_dataset("tpch", "tpch-dbgen@2.0.0", 10)
+
+
 class Fake(Engine):
     """Engine stub returning canned rows."""
 

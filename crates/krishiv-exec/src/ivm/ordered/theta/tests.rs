@@ -126,11 +126,7 @@ fn accumulated_join_equals_the_join_over_the_integrated_inputs() {
             state
                 .apply(&delta, |rows| {
                     for r in rows {
-                        add(
-                            &mut output,
-                            &(decode(&r.rows[0]), decode(&r.rows[1])),
-                            r.weight,
-                        );
+                        add(&mut output, &(decode(r.left), decode(r.right)), r.weight);
                     }
                     Ok(())
                 })

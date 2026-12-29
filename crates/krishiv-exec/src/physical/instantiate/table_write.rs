@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use super::{Built, Instantiation};
 use crate::error::{Result, internal};
-use crate::physical::PhysNode;
+use crate::operators::Repartition;
+use crate::physical::{Partitioning, PhysNode};
+use crate::planner::nodes::OrderedInput;
 
 impl Instantiation<'_> {
     /// A [`PhysNode::TableWrite`]: the input built and its columns checked against the request's
@@ -21,7 +23,20 @@ impl Instantiation<'_> {
         request: &crate::physical::TableWriteRequest,
     ) -> Result<Built> {
         use crate::physical::TableWriteRequest;
-        let input = self.node(input)?;
+        // A write over rows that `gathered` put into one partition is one task of one driver, so
+        // a connector that commits per writer commits once. The outer exchange is the one
+        // `into_table_write` adds to every write.
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(outer) if matches!(
+                outer.input.as_ref(),
+                PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+            )
+        );
+        let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let want = request.input_schema();
         let same = input.schema.fields().len() == want.fields().len()
             && input
@@ -61,7 +76,18 @@ impl Instantiation<'_> {
         }
         let provider = self.worker.tables.provider(table)?;
         let sink = match request {
-            TableWriteRequest::Write(w) => provider.writer(w)?,
+            TableWriteRequest::Write(w) => {
+                // The table may ask for the rows of one partition on one driver.
+                if let Some(keys) = provider.write_clustering(w)? {
+                    input.node = Arc::new(Repartition {
+                        input: input.node,
+                        keys,
+                        schema: Arc::clone(&input.schema),
+                        spill: self.spill.clone(),
+                    });
+                }
+                provider.writer(w)?
+            }
             TableWriteRequest::RowLevel(r) => {
                 let table = provider.row_level(r.op).ok_or_else(|| {
                     krishiv_common::error::KrishivError::from(

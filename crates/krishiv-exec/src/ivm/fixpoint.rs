@@ -195,18 +195,22 @@ impl LoopState {
             if delta.is_empty() && (old == 0 || !base_changed) {
                 break;
             }
-            let rows = u64::try_from(i128::from(old) + delta.total()).map_err(|_| {
-                internal(format!(
+            let rows = i128::from(old) + delta.total();
+            if rows < 0 {
+                return Err(internal(format!(
                     "loop {}: level {at} would have fewer than no rows",
                     self.operator_id
-                ))
-            })?;
+                )));
+            }
+            let rows = u64::try_from(rows).map_err(|_| too_many_rows(bounds))?;
             if at < self.levels.len() {
                 self.levels[at] = rows;
             } else {
                 self.levels.push(rows);
             }
-            below = below.saturating_add(rows);
+            below = below
+                .checked_add(rows)
+                .ok_or_else(|| too_many_rows(bounds))?;
             // Checked level by level, so a new cycle stops here and not after its rows filled the memory.
             check(below, (rows > 0).then_some(level), bounds)?;
             for (row, weight) in delta.rows() {
@@ -219,7 +223,11 @@ impl LoopState {
             self.levels.pop();
         }
         // The levels above the last changed one count too, and the bounds may have been lowered since.
-        let rows = self.levels.iter().fold(0, |n: u64, &l| n.saturating_add(l));
+        let rows = self
+            .levels
+            .iter()
+            .try_fold(0_u64, |n, &l| n.checked_add(l))
+            .ok_or_else(|| too_many_rows(bounds))?;
         let last = self.levels.len().checked_sub(1);
         check(
             rows,
@@ -230,13 +238,18 @@ impl LoopState {
     }
 }
 
+/// The error of a loop with more rows than `bounds` allow, or than a `u64` counts.
+fn too_many_rows(bounds: LoopBounds) -> KrishivError {
+    RecursionRowLimitExceeded {
+        row_limit: bounds.rows.to_string(),
+    }
+    .into()
+}
+
 /// The batch loop's checks: `rows` in all so far, and `level` with rows, which starts round `level + 1`.
 fn check(rows: u64, level: Option<u32>, bounds: LoopBounds) -> Result<()> {
     if rows > bounds.rows {
-        return Err(RecursionRowLimitExceeded {
-            row_limit: bounds.rows.to_string(),
-        }
-        .into());
+        return Err(too_many_rows(bounds));
     }
     if level.is_some_and(|l| l >= bounds.level) {
         return Err(RecursionLevelLimitExceeded {

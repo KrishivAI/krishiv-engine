@@ -19,7 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `name_mapping.rs` `NameMapping`/`MappedField`
 - `constants.rs` `FileConstants` and `scalar_column`
 - `stats.rs` statistics and sound `prune`
-- `options.rs` OptionSchema/FormatOptions
+- `options.rs` OptionSchema/FormatOptions, `onBadRecord`
 - `schema_map.rs` SchemaMapper
 - `split.rs` Spark split planning
 - `scan.rs` ScanStream
@@ -28,6 +28,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `runtime_filter/`: `RuntimeFilter`, `ScanFilter`, `KeyFilter` and `KeyFilterBuilder`, `KeyFilterOptions::side`, `merge.rs` `KeyFilter::merge`
 - `write.rs` FileWriter
 - `commit.rs` `SaveMode` + `DirectoryWrite`
+- `spark_sink_log.rs` readers of Spark's `_spark_metadata` sink log
 - `io/` IoScheduler, IoContext, coalescing, metadata cache, the cloud stores, multipart `Upload`, `block_cache.rs` `CachingStore`
 - `decode.rs` the sans-IO decoder
 - `write.rs` the encoder: `ArrowWriter` over a drained buffer, Spark codec names and file suffixes
@@ -52,7 +53,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores
+- `src/io/retry.rs` the retry policy of one store request
+- `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
+- `src/io/confined.rs` reads and writes confined to `krishiv.io.local.allowedRoots`: what is opened is what was checked
+- `src/io/refusal.rs` what a path outside the allowed roots becomes: the query fails with the denial an access policy gives (42501)
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
@@ -65,6 +70,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
 - `src/csv/mod.rs` CSV format; `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
+- `src/libsvm/` the Spark `libsvm` data source
 
 ## Extension points
 - New format: implement `FileFormat` in a module like `src/parquet/`, route all bytes through `IoContext`, and instantiate `krishiv_testkit::file_format_conformance!`.

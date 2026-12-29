@@ -14,8 +14,8 @@ use super::oidc_tests::{
     Source, jwks, rs_header, rs256, rsa, rsa_jwk, rsa_other, token, wait_until,
 };
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Revoke, Role,
+    ServerAuth, Surface,
 };
 
 const ISSUER: &str = "https://portal.example.test/";
@@ -284,6 +284,16 @@ fn assertion_settings_are_checked_at_startup() {
         )])
         .is_err()
     );
+    // A plain name needs a key location, as for `krishiv.auth.oidc.issuer`.
+    let named = ("krishiv.auth.impersonation.assertion.issuer", "platform");
+    let keys = |uri| ("krishiv.auth.impersonation.assertion.jwksUri", uri);
+    assert!(config(&[named]).is_err());
+    assert!(config(&[named, keys("http://platform.example.test/keys")]).is_err());
+    let c = config(&[named, keys("https://platform.example.test/keys")]).expect("valid");
+    assert_eq!(
+        c.impersonation.assertion.issuer.as_deref(),
+        Some("platform")
+    );
     assert!(config(&[("krishiv.auth.impersonation.signedAssertion", "yes")]).is_err());
     let c = config(&[("krishiv.auth.impersonation.assertion.maxLifetime", "10m")]).expect("valid");
     assert!(c.impersonation.signed_assertion);
@@ -441,4 +451,25 @@ fn delegated_signed_assertion_is_subject_token() {
     let own = signed(&own);
     let (_, same) = present(&auth, &caller("portal"), &own).expect("itself");
     assert!(same.credential.is_none());
+}
+
+/// A signed assertion is refused by its own id, and by its end user's entry even when it was
+/// signed after the revocation: the caller vouches for the end user, not a new sign-in.
+#[test]
+fn a_revoked_assertion_or_end_user_is_refused() {
+    let (auth, _) = server();
+    let act = |jti: &str| {
+        let mut c = claims("alice", &json!({"sub": "portal"}));
+        c["jti"] = json!(jti);
+        c["iat"] = json!(unix_now() + 2);
+        present(&auth, &caller("portal"), &signed(&c))
+    };
+    assert!(act("a").is_ok());
+    auth.revoke(&[Revoke::Token("a")], None).unwrap();
+    assert!(denied(act("a")));
+    assert!(act("b").is_ok());
+    auth.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    assert!(denied(act("b")));
+    assert_eq!(auth.lift(&[Revoke::Principal("alice")]), Ok(1));
+    assert!(act("b").is_ok());
 }

@@ -22,7 +22,7 @@ pub(crate) fn window_function(
         WindowFunction::PercentRank => Function::PercentRank(pb::Empty {}),
         WindowFunction::CumeDist => Function::CumeDist(pb::Empty {}),
         WindowFunction::Ntile(buckets) => Function::Ntile(*buckets),
-        WindowFunction::Aggregate(a) => Function::Aggregate(aggregate_expr(a, nested)?),
+        WindowFunction::Aggregate(a) => Function::Aggregate(Box::new(aggregate_expr(a, nested)?)),
         WindowFunction::Offset {
             input,
             offset,

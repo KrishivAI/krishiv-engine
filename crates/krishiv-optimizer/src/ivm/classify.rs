@@ -11,13 +11,15 @@ use krishiv_kernels::hash::routing;
 use krishiv_plan::ivm::reason::{
     NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, RefreshReasons, Retention,
 };
-use krishiv_plan::ivm::{counts_matches, is_linear};
+use krishiv_plan::ivm::{counts_matches, is_constant_relation, is_linear};
 use krishiv_plan::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
     LogicalPlan, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation, SubqueryKind,
 };
 use krishiv_types::DataType;
 
+use super::keys;
+use super::rewrite::IvmOptions;
 use super::{ordered, scalar};
 use crate::expr::{self, AddrMap, AddrSet, Attrs};
 
@@ -51,7 +53,16 @@ pub struct AnnotatedNode {
 /// `INCREMENTAL AUTO` always has an answer.
 #[must_use]
 pub fn classify(plan: &Plan) -> Classification {
-    let mut walk = Walk::default();
+    classify_with(plan, &IvmOptions::default())
+}
+
+/// [`classify`] for a view with `options`. With a declared `PRIMARY KEY` that holds a key the plan proves unique, a
+/// non-deterministic call in a non-key column of the final projection is no reason (design
+/// `0.4-M5-serving.md` §3): `ServeIndex` replaces the stored row of each key, so the row a change
+/// takes back need not compute to the value it had.
+#[must_use]
+pub fn classify_with(plan: &Plan, options: &IvmOptions) -> Classification {
+    let mut walk = Walk::new(plan.root(), options);
     walk.run(plan.root());
     match walk.reason {
         Some((_, reason)) => Classification::Full(reason),
@@ -66,7 +77,14 @@ pub fn classify(plan: &Plan) -> Classification {
 /// exactly when [`classify`] says the plan refreshes incrementally. [`classify`] gives the first of them.
 #[must_use]
 pub fn refresh_reasons(plan: &Plan) -> RefreshReasons {
-    let mut walk = Walk::default();
+    refresh_reasons_with(plan, &IvmOptions::default())
+}
+
+/// [`refresh_reasons`] for a view with `options`; empty exactly when [`classify_with`] says the plan refreshes
+/// incrementally.
+#[must_use]
+pub fn refresh_reasons_with(plan: &Plan, options: &IvmOptions) -> RefreshReasons {
+    let mut walk = Walk::new(plan.root(), options);
     walk.run(plan.root());
     RefreshReasons::new(walk.all)
 }
@@ -84,12 +102,62 @@ struct Walk<'a> {
     /// Every reason found, in walk order.
     all: Vec<RefreshReason>,
     annotations: Vec<AnnotatedNode>,
+    /// The root node's output expressions that may call a non-deterministic function ([`value_columns`]).
+    value_columns: AddrSet<Expr>,
     seen: AddrSet<LogicalPlan>,
     next: usize,
     stack: Vec<Pending<'a>>,
 }
 
+/// The output expressions of `root` that a declared `PRIMARY KEY` lets call a non-deterministic function: the columns
+/// outside the key, when the key holds one the plan proves unique. Only a projection's or an aggregate's own output
+/// counts, and an expression that is also a key column or a grouping key does not. Empty without such a key.
+fn value_columns(root: &LogicalPlan, options: &IvmOptions) -> AddrSet<Expr> {
+    let mut found: AddrSet<Expr> = AddrSet::default();
+    let Some(pk) = &options.primary_key else {
+        return found;
+    };
+    let (exprs, grouping) = match &root.node {
+        PlanNode::Project { exprs, .. } => (exprs, None),
+        PlanNode::Aggregate {
+            grouping,
+            aggregates,
+            ..
+        } => (aggregates, Some(grouping)),
+        _ => return found,
+    };
+    if !keys::holds_unique_key(pk, &keys::unique_keys(root)) {
+        return found;
+    }
+    let columns = || exprs.iter().map(Arc::as_ptr).enumerate();
+    found.extend(columns().filter(|(i, _)| !pk.contains(i)).map(|(_, e)| e));
+    for (_, key) in columns().filter(|(i, _)| pk.contains(i)) {
+        found.remove(&key);
+    }
+    for key in grouping.and_then(grouping_exprs).into_iter().flatten() {
+        found.remove(&std::ptr::from_ref(key));
+    }
+    found
+}
+
+/// Whether `f` may stand in a value column of a keyed view: a scalar call, but not `monotonically_increasing_id`,
+/// whose ids start again at every refresh and would repeat those of stored rows.
+fn is_value_call(f: &ResolvedFunction) -> bool {
+    f.kind == FunctionKind::Scalar
+        && !f
+            .id
+            .name()
+            .eq_ignore_ascii_case("monotonically_increasing_id")
+}
+
 impl<'a> Walk<'a> {
+    fn new(root: &LogicalPlan, options: &IvmOptions) -> Self {
+        Self {
+            value_columns: value_columns(root, options),
+            ..Self::default()
+        }
+    }
+
     fn run(&mut self, root: &'a LogicalPlan) {
         self.stack.push(Pending {
             plan: root,
@@ -241,7 +309,12 @@ impl<'a> Walk<'a> {
             plan.node,
             PlanNode::Filter { .. } | PlanNode::Join { .. } | PlanNode::AsOfJoin { .. }
         );
-        plan.for_each_expr(&mut |e| self.expression(plan, e, in_filter, &mut subqueries));
+        plan.for_each_expr(&mut |e| {
+            let e: &'a Expr = e;
+            // Node 0 is the root; a node below it may share an expression with it.
+            let value_column = id == 0 && self.value_columns.contains(&std::ptr::from_ref(e));
+            self.expression(plan, e, in_filter, value_column, &mut subqueries);
+        });
         self.stack.extend(inputs.into_iter().rev());
         self.stack
             .extend(subqueries.into_iter().rev().map(|plan| Pending {
@@ -252,18 +325,21 @@ impl<'a> Walk<'a> {
 
     /// The reasons inside one expression of `node`: clock calls, nondeterministic calls and
     /// subqueries (whose plans go to `subqueries`). `in_filter`: the expression decides which
-    /// rows pass (a filter or join condition), so a clock call is a temporal filter.
+    /// rows pass (a filter or join condition), so a clock call is a temporal filter. `value_column`: the expression
+    /// may call a non-deterministic function outside an aggregate call ([`value_columns`]).
     fn expression(
         &mut self,
         node: &LogicalPlan,
         e: &'a Expr,
         in_filter: bool,
+        value_column: bool,
         subqueries: &mut Vec<&'a LogicalPlan>,
     ) {
         // (expression, under an odd number of NOTs through AND/OR only: De Morgan keeps an
-        // operand's polarity, so `NOT (x IN (q) AND y)` holds `NOT x IN (q)`)
-        let mut stack: Vec<(&'a Expr, bool)> = vec![(e, false)];
-        while let Some((x, negated)) = stack.pop() {
+        // operand's polarity, so `NOT (x IN (q) AND y)` holds `NOT x IN (q)`; in a value column
+        // and under scalar calls only)
+        let mut stack: Vec<(&'a Expr, bool, bool)> = vec![(e, false, value_column)];
+        while let Some((x, negated, value)) = stack.pop() {
             match &x.node {
                 ExprNode::Subquery { kind, plan } => {
                     let op = match kind {
@@ -296,7 +372,9 @@ impl<'a> Walk<'a> {
                         RefreshReason::TimeDependentProjection
                     });
                 }
-                ExprNode::Resolved(ResolvedExpr::Function(f)) if !f.deterministic => {
+                ExprNode::Resolved(ResolvedExpr::Function(f))
+                    if !f.deterministic && !(value && is_value_call(f)) =>
+                {
                     self.found(RefreshReason::NonDeterministicExpression);
                 }
                 // An unresolved call: nothing says it is deterministic.
@@ -311,24 +389,29 @@ impl<'a> Walk<'a> {
                 },
                 _ => false,
             };
+            // The input of an aggregate call is no output column.
+            let value = value
+                && match &x.node {
+                    ExprNode::Resolved(ResolvedExpr::Function(f)) => f.kind == FunctionKind::Scalar,
+                    _ => true,
+                };
             if !matches!(x.node, ExprNode::Subquery { .. }) {
-                x.for_each_child(&mut |c| stack.push((c, polarity)));
+                x.for_each_child(&mut |c| stack.push((c, polarity, value)));
             }
         }
     }
 
     /// The `norm()` part of a stateful operator's state key, `keys`: its routing key and, for a `DISTINCT`
-    /// call, the call's arguments. `unroutable_key_type` when `H_kg` v1 does not route one of its types or
-    /// `norm v1` reserves its code (nested, `time`, calendar interval; design §2 r8 F2, §3), or the type is
-    /// unknown. For a distinct argument the exchange routes by the group key alone; the plan is refused
-    /// for the reserved code, not for routing (review 8080f7355 nit 1).
+    /// call, the call's arguments. `unroutable_key_type` when no version of `H_kg` routes one of its types
+    /// (a variant, a geometry or geography, alone or nested), or the type is unknown.
     fn route<'e>(&mut self, keys: impl IntoIterator<Item = &'e Expr>) {
         let types: Vec<Option<DataType>> = keys.into_iter().map(Expr::resolved_type).collect();
         self.route_types(types.iter().map(Option::as_ref));
     }
 
     fn route_types<'t>(&mut self, mut types: impl Iterator<Item = Option<&'t DataType>>) {
-        if !types.all(|t| t.is_some_and(|t| routing::routable(&t.to_arrow()))) {
+        if !types.all(|t| t.is_some_and(|t| routing::key_group_version([&t.to_arrow()]).is_some()))
+        {
             self.operator(NonIncrementalOp::UnroutableKeyType);
         }
     }
@@ -600,6 +683,8 @@ fn node_op(node: &PlanNode) -> Option<NonIncrementalOp> {
             NonIncrementalOp::Limit
         }),
         PlanNode::AsOfJoin { .. } => Some(NonIncrementalOp::AsOfJoin),
+        // A deterministic call in `FROM` reads no row: a constant relation.
+        PlanNode::PythonTableFunction { .. } if is_constant_relation(node) => None,
         PlanNode::MapPartitions { .. }
         | PlanNode::GroupMap { .. }
         | PlanNode::CoGroupMap { .. }
@@ -666,7 +751,7 @@ fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
 
 /// The clock functions: a query reading one changes its result as time passes, with no change in
 /// its sources.
-fn is_clock(f: &ResolvedFunction) -> bool {
+pub(super) fn is_clock(f: &ResolvedFunction) -> bool {
     match f.id.name().to_ascii_lowercase().as_str() {
         "current_date" | "curdate" | "current_timestamp" | "now" | "localtimestamp"
         | "current_time" => true,

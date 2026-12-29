@@ -21,6 +21,9 @@ use crate::error::{Result, internal};
 use crate::ivm::weighted::{LateRetraction, PreparedDelta};
 use crate::rows::norm_key::{NormKeyEncoder, is_null_value, prefix_successor as after};
 
+/// The state keys `[from, to)` (`None` for no end), and the length of their `norm(key)`.
+pub(super) type KeyRange = (Vec<u8>, Option<Vec<u8>>, usize);
+
 /// How an as-of join matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -201,6 +204,21 @@ impl AsOf {
             .rows()
             .map(|(key, rest, _)| (concat(key, rest), key.len()))
             .collect();
+        for (from, to, key_len) in self.affected_ranges(delta)? {
+            affected.extend(
+                self.left
+                    .set
+                    .range(&from, to.as_deref())
+                    .map(|(left, _)| (left.to_vec(), key_len)),
+            );
+        }
+        Ok(affected)
+    }
+
+    /// The ranges of left state keys the right side's Δ reaches, disjoint and in key order. Changed right rows
+    /// of one key can reach the same left rows (all of them do with a condition), and those are read once.
+    pub(super) fn affected_ranges(&self, delta: &AsOfDelta) -> Result<Vec<KeyRange>> {
+        let mut ranges: Vec<KeyRange> = Vec::new();
         let mut previous: Option<(&[u8], &[u8])> = None;
         for (key, rest, _) in delta.right.rows() {
             let code = split(rest)?.code;
@@ -210,14 +228,24 @@ impl AsOf {
             }
             previous = Some((key, code));
             let (from, to) = self.reach(&delta.right, key, code)?;
-            affected.extend(
-                self.left
-                    .set
-                    .range(&from, to.as_deref())
-                    .map(|(left, _)| (left.to_vec(), key.len())),
-            );
+            if to.as_ref().is_none_or(|to| from < *to) {
+                ranges.push((from, to, key.len()));
+            }
         }
-        Ok(affected)
+        ranges.sort_unstable();
+        let mut merged: Vec<KeyRange> = Vec::new();
+        for (from, to, key_len) in ranges {
+            match merged.last_mut() {
+                // Ranges of two keys can touch but not overlap, so the key's length stays right.
+                Some((_, end, _)) if end.as_ref().is_none_or(|end| from < *end) => {
+                    if to.is_none() || (end.is_some() && *end < to) {
+                        *end = to;
+                    }
+                }
+                _ => merged.push((from, to, key_len)),
+            }
+        }
+        Ok(merged)
     }
 
     /// The range of left state keys whose match can be a right row at `code`.

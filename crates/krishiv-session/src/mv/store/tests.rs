@@ -64,10 +64,12 @@ fn record(started_us: i64) -> RefreshRecord {
     }
 }
 
+/// The refusal of `bytes`, after checking its error class and SQLSTATE.
 fn refused(bytes: &str) -> String {
-    MvEntry::decode(bytes.as_bytes())
-        .expect_err("refused")
-        .to_string()
+    let e = MvEntry::decode(bytes.as_bytes()).expect_err("refused");
+    assert_eq!(e.error_class().name(), "KRISHIV_MV_CATALOG_UNREADABLE");
+    assert_eq!(e.sql_state(), Some("XX000"));
+    e.to_string()
 }
 
 #[test]
@@ -81,12 +83,12 @@ fn an_entry_is_stored_as_the_golden_bytes() {
 fn a_newer_format_and_an_unknown_kind_are_refused_by_name() {
     let newer = GOLDEN.replace(r#""entry_format_version":1"#, r#""entry_format_version":9"#);
     let e = refused(&newer);
-    assert!(e.contains("KRISHIV_MV_CATALOG_UNREADABLE"), "{e}");
     assert!(e.contains("entry format 9"), "{e}");
     let kind = GOLDEN.replace(r#""kind":"lake""#, r#""kind":"from_the_future""#);
     let e = refused(&kind);
     assert!(e.contains("from_the_future"), "{e}");
-    assert!(refused("{").contains("KRISHIV_MV_CATALOG_UNREADABLE"));
+    let e = refused("{");
+    assert!(e.contains("EOF"), "{e}");
 }
 
 #[test]
@@ -152,4 +154,41 @@ fn history_keeps_the_newest_records_of_the_view_it_was_taken_from() {
         .map(|r| r.started_us)
         .collect();
     assert_eq!(kept, [2, 3]);
+}
+
+#[test]
+fn checks_are_kept_apart_from_refreshes_and_go_with_their_view() {
+    let check = |at| CheckRecord {
+        started_us: at,
+        duration_us: 5,
+        table_version: Some(3),
+        source_versions: BTreeMap::from([("file:///s".to_owned(), "id@4".to_owned())]),
+        rows: 7,
+        outcome: CheckOutcome::Drifted {
+            groups: 1,
+            missing: 2,
+            extra: 0,
+            repaired: Some(4),
+        },
+    };
+    let bytes = check(1).encode().expect("encode");
+    assert_eq!(CheckRecord::decode(&bytes).expect("decode"), check(1));
+    assert!(CheckRecord::decode(b"{").is_err());
+
+    let store = MemoryMvStore::new();
+    let name = entry().name;
+    store.create(entry()).expect("create");
+    for at in 0..3 {
+        store
+            .record_check(&name, "mv-1", check(at), 2)
+            .expect("record");
+    }
+    store
+        .record_check(&name, "an-older-view", check(9), 2)
+        .expect("record");
+    assert_eq!(store.checks(&name).expect("checks"), [check(1), check(2)]);
+    assert!(store.history(&name).expect("history").is_empty());
+    store.remove(&name).expect("remove");
+    store.create(entry()).expect("create");
+    assert!(store.checks(&name).expect("checks").is_empty());
 }

@@ -51,6 +51,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
@@ -956,6 +957,94 @@ fn mode_tie_break_forms_match_spark() -> R {
     Ok(())
 }
 
+/// Tied arrays and structs, read from a column of a subquery and made in the
+/// call: Spark hashes the two kinds otherwise, so the picks can differ. The
+/// numbers are those of the row Spark picks among the first `n`, for both
+/// kinds on 4.2.0 (three tables) and on 4.3.0 (one table).
+#[test]
+fn ties_of_made_and_read_nested_values_match_spark() -> R {
+    let sessions = [SparkProfile::V4_2, SparkProfile::V4_3].map(|profile| {
+        let session = Session::builder().profile(profile).build();
+        session.map(|s| (profile, s))
+    });
+    let [v4_2, v4_3] = sessions;
+    let sessions = [v4_2?, v4_3?];
+    let nest = "named_struct('s', named_struct('x', id), 'l', \
+                array(named_struct('y', cast(id AS int)), null))";
+    let mut bad = Vec::new();
+    for (value, item, n, v4_2, v4_3) in [
+        ("array(id)", "[0]", 60, ["20", "20"], ["20", "41"]),
+        ("array(id)", "[0]", 127, ["98", "8"], ["98", "41"]),
+        ("array(id)", "[0]", 300, ["173", "249"], ["173", "134"]),
+        (nest, ".s.x", 10, ["2", "2"], ["2", "2"]),
+        (nest, ".s.x", 30, ["15", "28"], ["15", "11"]),
+        (nest, ".s.x", 44, ["15", "28"], ["15", "11"]),
+        (nest, ".s.x", 300, ["144", "144"], ["256", "88"]),
+        // A struct or an array of a column in one made in the call.
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            30,
+            ["20", "0"],
+            ["20", "3"],
+        ),
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            46,
+            ["0", "20"],
+            ["0", "3"],
+        ),
+        (
+            "named_struct('p', s, 'q', id)",
+            ".q",
+            300,
+            ["177", "206"],
+            ["177", "272"],
+        ),
+        ("struct(s, id)", ".id", 300, ["177", "206"], ["177", "272"]),
+        (
+            "array(l, array(id + 1))",
+            "[0][0]",
+            30,
+            ["17", "11"],
+            ["17", "29"],
+        ),
+        (
+            "array(l, array(id + 1))",
+            "[0][0]",
+            300,
+            ["278", "286"],
+            ["278", "36"],
+        ),
+        ("array(s, null)", "[0].a", 30, ["8", "18"], ["8", "25"]),
+        ("array(s, null)", "[0].a", 44, ["8", "37"], ["8", "25"]),
+    ] {
+        let from = format!(
+            "(SELECT id, named_struct('a', id, 'b', concat('k', id)) s, array(id, null) l \
+             FROM range(0, {n}, 1, 1))"
+        );
+        let of_column =
+            format!("SELECT m{item} FROM (SELECT mode(v) m FROM (SELECT {value} v FROM {from}))");
+        let of_call = format!("SELECT m{item} FROM (SELECT mode({value}) m FROM {from})");
+        for ((profile, s), [read, made]) in sessions.iter().zip([v4_2, v4_3]) {
+            for (query, want) in [(&of_column, read), (&of_call, made)] {
+                let (_, got) = run(s, query)?;
+                if got != [want] {
+                    bad.push(format!("{profile:?} {query}: {got:?}, Spark {want}"));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} picks differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    Ok(())
+}
+
 /// Window use for the non-moment aggregates, and the moment refusal:
 /// `bit_or` runs cumulatively through the accumulator interface and
 /// unordered `listagg` sees the whole partition, while `regr_slope`
@@ -1013,4 +1102,99 @@ fn postgres_bit_aggregates_match_spark() -> R {
         }
     }
     check_count(&bad, claimed, 7)
+}
+
+/// Ties of `mode` over one input partition, as Spark 4.2.0 and 4.3.0 pick
+/// them: 4.3 runs the partial and the final phase as one when the plan needs
+/// no exchange between them. Each row: the value, the rows, then the picks
+/// over the whole input, over `GROUP BY id % 2` and over a constant key, whose
+/// phases 4.3 keeps apart.
+#[test]
+fn mode_ties_over_one_partition_match_spark() -> R {
+    const ID: &str = "id";
+    const DBL: &str = "cast((id * 160) % 1009 AS double) / 8";
+    const STR: &str = "concat('k', id * 7919)";
+    type Picks = (
+        &'static str,
+        u32,
+        &'static str,
+        [&'static str; 2],
+        &'static str,
+    );
+    let v4_2: [Picks; 9] = [
+        (ID, 30, "13", ["4", "13"], "13"),
+        (ID, 44, "10", ["34", "13"], "10"),
+        (ID, 200, "147", ["34", "19"], "147"),
+        (ID, 400, "365", ["386", "147"], "365"),
+        (DBL, 30, "67.75", ["33.875", "7.75"], "67.75"),
+        (DBL, 89, "26.5", ["27.75", "47.75"], "26.5"),
+        (DBL, 100, "109.375", ["68.125", "44.875"], "109.375"),
+        (DBL, 400, "67.75", ["95.875", "95.0"], "67.75"),
+        (STR, 400, "k2541999", ["k791900", "k2541999"], "k2541999"),
+    ];
+    let v4_3: [Picks; 9] = [
+        (ID, 30, "13", ["4", "13"], "13"),
+        (ID, 44, "43", ["34", "13"], "10"),
+        (ID, 200, "147", ["34", "19"], "147"),
+        (ID, 400, "315", ["384", "147"], "365"),
+        (DBL, 30, "47.75", ["33.875", "7.75"], "67.75"),
+        (DBL, 89, "40.0", ["27.75", "44.875"], "26.5"),
+        (DBL, 100, "67.75", ["68.125", "48.125"], "109.375"),
+        (DBL, 400, "95.875", ["95.875", "95.0"], "67.75"),
+        (STR, 400, "k2541999", ["k791900", "k2541999"], "k2541999"),
+    ];
+    let mut bad = Vec::new();
+    for (profile, picks) in [(SparkProfile::V4_2, v4_2), (SparkProfile::V4_3, v4_3)] {
+        let s = Session::builder().profile(profile).build()?;
+        for (v, n, global, two, constant) in picks {
+            let from = format!("(SELECT id, {v} v FROM range(0, {n}, 1, 1))");
+            let queries = [
+                (
+                    format!("SELECT mode(v) FROM {from}"),
+                    vec![global.to_owned()],
+                ),
+                (
+                    format!(
+                        "SELECT k, mode(v) FROM (SELECT id % 2 k, v FROM {from}) GROUP BY k ORDER BY k"
+                    ),
+                    vec![format!("0\t{}", two[0]), format!("1\t{}", two[1])],
+                ),
+                (
+                    format!("SELECT mode(v) FROM (SELECT 1 k, v FROM {from}) GROUP BY k"),
+                    vec![constant.to_owned()],
+                ),
+            ];
+            for (query, want) in queries {
+                let (_, got) = run(&s, &query)?;
+                if got != want {
+                    bad.push(format!("{profile:?} {query}: {got:?}, Spark {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    Ok(())
+}
+
+/// Two phases stay on the 4.3 profile over a table of rows, whose partitions
+/// the pipeline doesn't report (the pick is this engine's, not a Spark run's),
+/// and beside a `count(DISTINCT)` over a constant key (Spark 4.3.0's picks).
+#[test]
+fn mode_ties_in_two_phases_on_spark_4_3() -> R {
+    let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+    register(
+        &s,
+        "ids",
+        vec![Field::new("v", DataType::Int64, false)],
+        vec![Arc::new(Int64Array::from_iter_values(0..400))],
+    )?;
+    assert_eq!(run(&s, "SELECT mode(v) FROM ids")?.1, ["365"]);
+    for (n, want) in [(44, "67.75"), (89, "26.5"), (400, "67.75")] {
+        let query = format!(
+            "SELECT mode(v), count(DISTINCT id) FROM (SELECT 1 k, id, \
+             cast((id * 160) % 1009 AS double) / 8 v FROM range(0, {n}, 1, 1)) GROUP BY k"
+        );
+        assert_eq!(run(&s, &query)?.1, [format!("{want}\t{n}")], "{query}");
+    }
+    Ok(())
 }

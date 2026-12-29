@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
+use krishiv_plan::may_raise;
 use krishiv_plan::{
     BoundColumn, Expr, ExprNode, Grouping, JoinCondition, JoinKind, LogicalPlan, PlanNode,
     SubqueryKind,
@@ -63,8 +64,8 @@ fn one_value(subquery: &LogicalPlan) -> Option<BoundColumn> {
 /// `plan` with every [`joinable`] scalar subquery read from a cross join with its row; `plan` itself when it holds
 /// none.
 pub(super) fn scalar_joins(plan: &Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivError> {
-    // A lowering: the subquery's value is the one the predicate read before, and no predicate moves below another,
-    // so it also runs inside a security barrier.
+    // A lowering: the subquery's value is the one the predicate read before, and no predicate that may raise moves
+    // below another, so it also runs inside a security barrier.
     dag::rewrite_up_lowering(Arc::clone(plan), &mut |p| Ok(joined(&p)?.unwrap_or(p)))
 }
 
@@ -98,10 +99,15 @@ fn joined(p: &Arc<LogicalPlan>) -> Result<Option<Arc<LogicalPlan>>, KrishivError
             kind: kind @ (JoinKind::Inner | JoinKind::Cross),
             condition: JoinCondition::On(on),
         } => {
-            // The conjuncts that read a subquery go above the join; its equalities stay its keys.
-            let (above, on): (Vec<_>, Vec<_>) = expr::conjuncts(on)
-                .into_iter()
-                .partition(|c| expr::has_subquery(c));
+            // The conjuncts that read a subquery go above the join, and so do the later ones that may raise: in
+            // the join they would run before a subquery that hides the row from them. The others stay, so the
+            // join keeps its equalities as keys.
+            let mut subquery = false;
+            let (above, on): (Vec<_>, Vec<_>) = expr::conjuncts(on).into_iter().partition(|c| {
+                let reads = expr::has_subquery(c);
+                subquery |= reads;
+                reads || (subquery && may_raise(c, true))
+            });
             let Some(above) = expr::and_all(above) else {
                 return Ok(None);
             };

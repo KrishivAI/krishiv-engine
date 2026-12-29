@@ -8,6 +8,7 @@
 //! [`variants`], a key's variants and its emitted representative (R1), under `distinct` and `agg_keys`;
 //! [`weighted`], the weighted multiset under the per-row states with its check before emit;
 //! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms;
+//! [`temporal`], the pending and live rows of `TemporalFilterOp` (a filter on the clock);
 //! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates);
 //! [`partitions`], the same recompute for operators with several rows per key (window partitions);
 //! [`match_count`], which rows of a join input have a match (outer, semi and anti joins);
@@ -25,6 +26,7 @@ pub mod ordered;
 pub mod partitions;
 pub mod recompute;
 pub mod serve_index;
+pub mod temporal;
 pub mod variants;
 pub mod weighted;
 

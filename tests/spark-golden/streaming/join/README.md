@@ -1,7 +1,7 @@
-# Spark 4.2.0 stream-stream and stream-static joins (0.4 row S13, step 0)
+# Spark 4.2.0 and 4.3.0 stream-stream and stream-static joins (0.4 row S13, step 0)
 
-Status: **observed on a real Spark 4.2.0 run**. `spark-4.2.0.json` is written whole by
-`tests/scripts/gen_streaming_join_goldens.py --version 4.2.0`; nothing in it is hand-edited. The run used classic
+Status: **observed on real Spark 4.2.0 and 4.3.0 runs**. `spark-<version>.json` is written whole by
+`tests/scripts/gen_streaming_join_goldens.py --version <version>`; nothing in it is hand-edited. The 4.2.0 run used classic
 PySpark in local mode (`local[2]`, in-memory catalog, session time zone UTC, 2 shuffle partitions) inside the pinned
 `apache/spark:4.2.0` image (digest in `bench/baselines/docker-compose.yml`), because the server has no JDK:
 
@@ -10,6 +10,17 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
   'export PYTHONPATH=/opt/spark/python:$(ls /opt/spark/python/lib/py4j-*.zip);
    python3 tests/scripts/gen_streaming_join_goldens.py --version 4.2.0'
 ```
+
+The 4.3.0 run (2026-12-28) is the same command with `--version 4.3.0` in
+`apache/spark:4.3.0@sha256:3dedc5c8665a6f472e2f0a3a828207a79a30785090ef325d3af219cb90a73d63`.
+
+The 4.3.0 run differs from the 4.2.0 run in these places only; `support_matrix` and `static_refresh` are the same:
+- `stateOperators.numRowsRemoved` is higher in many batches (for example 7 where 4.2.0 reports 4, 3 or 0).
+- The window-key joins' `lw` and `rw` output columns are nullable, and so are the struct keys in their `join_plan`.
+- The `chain-join-join` error message carries the `[MULTIPLE_EVENT_TIME_COLUMNS]` prefix and its SQLSTATE.
+
+The rules below were written from the 4.2.0 run. The runs `*-old-rows-*` and `*-held-back-*` (rules 19 to 21) are in
+`spark-4.2.0.json` only: the 4.3.0 run is older than they are.
 
 `--only <text>` runs only the scripted runs whose id contains the text and prints a summary (for debugging).
 
@@ -23,12 +34,12 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
   `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, and the rows emitted (`emitted`, sorted; a
   window is `start/end`). After each step, `join_plan` holds the join node of the executed plan; its
   `state cleanup [...]` part is the state watermark predicate Spark derived per side (golden 3). Checkpoint paths,
-  run ids and expression ids (`#N`) are scrubbed. `schema` holds the output columns (name, `simpleString` type,
-  nullable), the same for every batch, also one without rows. A run that fails holds the error instead.
+  run ids and expression ids (`#N`) are scrubbed. `observed.schema` is the query's output: each column's name, type
+  and nullability. A run that fails holds the error instead.
 - `support_matrix` (goldens 1-2): join type x condition x which side has a watermark x output mode, both sides
   streaming; and join type x which side is static x output mode. `started`, or the error from `start()`.
 - `static_refresh` (golden 7): one running query (`processAllAvailable` per step) joining a stream to a static JSON
-  path whose files change between batches.
+  path whose files change between batches; it holds the output `schema` too.
 
 Event times are seconds after 2026-01-01 00:00:00 UTC; the predicates in `join_plan` are microseconds since the
 epoch (1767225600000000 is 2026-01-01 00:00:00).

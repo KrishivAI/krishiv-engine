@@ -99,6 +99,8 @@ pub(crate) struct DeltaShape {
     pub(crate) columns: Vec<TableColumn>,
     /// The log's partition columns.
     pub(crate) partition_columns: Vec<String>,
+    /// The liquid clustering columns, `None` without the clustering feature.
+    pub(crate) clustering_columns: Option<Vec<String>>,
     /// Whether the location holds a Delta table (a commit or checkpoint under `_delta_log/`);
     /// when it does not, the other fields are empty.
     pub(crate) existing: bool,
@@ -137,6 +139,8 @@ pub(crate) struct DeltaReads {
     /// The catalog tables the query reads as change feeds (`table_changes`, or a table read
     /// with `readChangeFeed`), recorded before Bind.
     pub(crate) feed_reads: super::table_changes::FeedReads,
+    /// The versions the tables are read at, when the reads were built in a `pins::scope`.
+    pins: Option<Arc<super::pins::Pins>>,
 }
 
 impl std::fmt::Debug for DeltaReads {
@@ -179,6 +183,7 @@ impl DeltaReads {
             opened: Mutex::new(Vec::new()),
             feeds: Mutex::new(Vec::new()),
             feed_reads: super::table_changes::FeedReads::default(),
+            pins: super::pins::current(),
         }
     }
 
@@ -296,12 +301,16 @@ impl DeltaReads {
         if let Some(t) = self.find(&key) {
             return Ok(t);
         }
+        let pin = (self.pins.as_ref())
+            .map(|p| p.of(&recorded_name(&store, &root)))
+            .transpose()?;
         let engine = self.engine(store.clone(), root)?;
         // A location under a credential scope reads through a store id with a per-registry
         // nonce (`#scope:`): its entry could never be hit again and would only push reusable
         // ones out, so such a table is not cached. Other store ids carry the `fs.*` settings
         // hash and the principal, which with the credential identity keep entries apart.
-        let cache = (!store.key().contains("#scope:")).then(|| {
+        // A pinned version is not the table's current one, which is what the cache holds.
+        let cache = (pin.is_none() && !store.key().contains("#scope:")).then(|| {
             (
                 Arc::clone(&self.cache),
                 CacheKey {
@@ -312,12 +321,19 @@ impl DeltaReads {
             )
         });
         let options = OpenOptions {
-            version: None,
+            version: pin.map(|p| p.version),
             name,
             cache,
         };
         let config = Arc::clone(&self.config);
         let table = Arc::new(DeltaTable::open_with(engine, options, &config).await?);
+        if let Some(pin) = pin
+            && table.snapshot().table_configuration().metadata().id() != pin.id
+        {
+            return Err(unsupported(
+                "Reading a table at a recorded version after it was created again",
+            ));
+        }
         let mut opened = self.lock();
         // Another scan of the root may have opened it meanwhile: the first one stays.
         if let Some((_, t)) = opened.iter().find(|(k, _)| *k == key) {
@@ -327,7 +343,8 @@ impl DeltaReads {
         Ok(table)
     }
 
-    /// The root `source` reads, and the table id and version this query reads there.
+    /// The store and root of the table `source` reads (stored with a view, so without
+    /// credentials), and the table id and version this query reads there.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -336,12 +353,12 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<(String, String), KrishivError> {
-        let (_, root) = self.root_of(source)?;
+        let (store, root) = self.root_of(source)?;
         let table = self.open(source, name).await?;
         // With the id, a table created again at the same root is a change.
         let id = table.snapshot().table_configuration().metadata().id();
         let at = format!("{id}@{}", table.version());
-        Ok((root.as_str().to_owned(), at))
+        Ok((recorded_name(&store, &root), at))
     }
 
     /// The root `source` reads, and when the version this query reads there was committed;
@@ -443,6 +460,11 @@ impl DeltaReads {
         name: Option<String>,
     ) -> Result<Arc<ChangeFeedTable>, KrishivError> {
         let (store, root) = self.root_of(source)?;
+        if self.pins.is_some() {
+            return Err(unsupported(
+                "Reading a change data feed at recorded table versions",
+            ));
+        }
         let ReadSource::Files { options, .. } = source else {
             return Err(internal("a Delta read that is not a read of files"));
         };
@@ -515,6 +537,7 @@ impl DeltaReads {
             return Ok(DeltaShape {
                 columns: Vec::new(),
                 partition_columns: Vec::new(),
+                clustering_columns: None,
                 existing: false,
                 path,
             });
@@ -523,6 +546,7 @@ impl DeltaReads {
         Ok(DeltaShape {
             columns: columns_of(&table)?,
             partition_columns: table.partition_columns(),
+            clustering_columns: table.clustering_columns().await?,
             existing: true,
             path,
         })
@@ -564,6 +588,15 @@ impl DeltaReads {
         Ok(krishiv_connectors_delta::mv::DeltaMvTable::new(
             self.engine(store, root)?,
         ))
+    }
+
+    /// The store and root `source` names, as recorded table versions name them.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`].
+    pub(crate) fn root_text(&self, source: &ReadSource) -> Result<String, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        Ok(recorded_name(&store, &root))
     }
 
     /// Whether the location `source` names holds a Delta table.
@@ -709,6 +742,11 @@ fn internal(message: &str) -> KrishivError {
         message: message.to_owned(),
     }
     .into()
+}
+
+/// A table as recorded versions name it: its store, without secrets, and its root.
+fn recorded_name(store: &StoreId, root: &Url) -> String {
+    format!("{} {root}", store.redacted_key())
 }
 
 /// The query-local key of the table at `root` read through `store`: two reads of one URL with
