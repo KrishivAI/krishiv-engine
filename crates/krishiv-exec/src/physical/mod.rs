@@ -68,8 +68,11 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod plan_walks;
+mod transfer;
 mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
+pub(crate) use transfer::TRANSFER_STEP;
+pub use transfer::{TransferFilter, TransferStep};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
@@ -1491,6 +1494,8 @@ pub struct PhysicalPlan {
     /// The scans planned under a security barrier, sorted (design `P3-E14-security-barrier.md`
     /// §6): coordinator-side, never in the plan codec, so a decoded plan has none.
     guarded: Vec<ScanId>,
+    /// Predicate transfer's steps (F-39): this process only, never in the plan codec.
+    transfers: Vec<TransferStep>,
 }
 
 impl PhysicalPlan {
@@ -1505,6 +1510,7 @@ impl PhysicalPlan {
             warnings: Vec::new(),
             env,
             guarded: Vec::new(),
+            transfers: Vec::new(),
         }
     }
 
@@ -1602,7 +1608,7 @@ impl PhysicalPlan {
     /// shared plans printed first when there are any.
     #[must_use]
     pub fn explain_all(&self) -> ExplainNode {
-        if self.shared.is_empty() {
+        if self.shared.is_empty() && self.transfers.is_empty() {
             return self.explain.clone();
         }
         let mut children: Vec<ExplainNode> = self
@@ -1611,6 +1617,7 @@ impl PhysicalPlan {
             .map(|s| shared_explain(s.id, s.explain.clone()))
             .collect();
         children.push(self.explain.clone());
+        children.extend(self.transfers.iter().map(TransferStep::printed));
         ExplainNode::new(WITH_SHARED, "", children)
     }
 
@@ -1757,6 +1764,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         })
     }
 
@@ -1800,6 +1808,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         }
     }
 

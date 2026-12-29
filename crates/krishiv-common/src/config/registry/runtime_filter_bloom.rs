@@ -37,6 +37,23 @@ pub static RUNTIME_FILTER_BLOOM_MEMORY_TIER: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Robust Predicate Transfer (F-39, E28): filters passed in both directions
+/// over a tree of equi-joins before the joins run.
+pub static RUNTIME_FILTER_PREDICATE_TRANSFER: ConfigEntry = ConfigEntry {
+    key: "krishiv.runtimeFilter.predicateTransfer",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Before the joins of a query run, read the join keys of its tables once more and pass runtime filters \
+          over the tree of equi-joins in both directions, so that a table is also filtered by tables it is not \
+          joined to directly and a build side by its probe side. Costs extra reads of key columns; helps when \
+          join order estimates are weak. Queries that run in one process only; needs \
+          `krishiv.runtimeFilter.enabled`. Results do not change.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.runtimeFilter.equatedSites`: runtime filters also reach scans through inner-join key equalities.
 pub static RUNTIME_FILTER_EQUATED_SITES: ConfigEntry = ConfigEntry {
     key: "krishiv.runtimeFilter.equatedSites",
@@ -131,7 +148,8 @@ pub static EXCHANGE_REUSE: ConfigEntry = ConfigEntry {
 mod tests {
     use super::{
         DPP_ENABLED, DPP_REUSE_BROADCAST_ONLY, EXCHANGE_REUSE, RUNTIME_FILTER_EQUATED_SITES,
-        RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
+        RUNTIME_FILTER_PREDICATE_TRANSFER, RUNTIME_FILTER_RESIDUAL_BOUNDS,
+        RUNTIME_FILTER_SMALL_TABLE_WAIT,
     };
     use crate::config::{Config, ConfigValue};
 
@@ -165,6 +183,23 @@ mod tests {
         assert_eq!(get(&c), Some(false));
         assert!(
             c.set("krishiv.runtimeFilter.residualBounds", "often")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn predicate_transfer_default_off_and_parse() {
+        let mut c = Config::new();
+        let get = |c: &Config| {
+            c.get(&RUNTIME_FILTER_PREDICATE_TRANSFER)
+                .and_then(ConfigValue::as_bool)
+        };
+        assert_eq!(get(&c), Some(false));
+        c.set("krishiv.runtimeFilter.predicateTransfer", "true")
+            .unwrap();
+        assert_eq!(get(&c), Some(true));
+        assert!(
+            c.set("krishiv.runtimeFilter.predicateTransfer", "often")
                 .is_err()
         );
     }
