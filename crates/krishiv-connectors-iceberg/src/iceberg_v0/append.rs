@@ -727,7 +727,11 @@ pub(crate) async fn prepare(
         props.insert("entries-processed".to_owned(), "0".to_owned());
         props.insert(CHANGED_PARTITION_COUNT.to_owned(), "0".to_owned());
     }
-    if new.removals.as_ref().is_some_and(|r| r.replace_partitions) {
+    if new
+        .removals
+        .as_ref()
+        .is_some_and(|r| r.replace_partitions && !r.picked)
+    {
         // `BaseReplacePartitions` (`:36`).
         props.insert("replace-partitions".to_owned(), "true".to_owned());
     }

@@ -16,6 +16,7 @@ use krishiv_plan::procedure::{
 use krishiv_types::DataType;
 use serde_json::{Map, Value, json};
 
+use super::add_files_golden_tests::refuses_the_format;
 use super::add_files_golden_tests::{
     SOURCE, arguments, files, fixtures, metadata, now_ms, parens, result_rows,
 };
@@ -389,6 +390,13 @@ fn scenario(name: &str, golden: &Value, report: &mut Vec<String>) {
         if !sql.contains(".system.snapshot(") || not_the_procedures(name, i) {
             continue;
         }
+        // Spark 3.5's parser refuses a `NULL` argument; this test calls the procedure itself.
+        if call["error"]["java_class"]
+            .as_str()
+            .is_some_and(|c| c.ends_with("IcebergParseException"))
+        {
+            continue;
+        }
         // Spark 3.5 has no call with both.
         if error.is_some_and(|e| e.contains("Named and positional arguments cannot be mixed")) {
             return;
@@ -565,6 +573,7 @@ fn compare_table(
             got.sort();
             differs("data", json!(got), json!(want));
         }
+        Err(e) if refuses_the_format(name, &e.to_string()) => {}
         Err(e) => differs("reading fails", json!(e.to_string()), json!(want)),
     }
 }
