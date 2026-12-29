@@ -174,6 +174,11 @@ impl StoredValue {
 /// The handle's reads show committed epochs only, so within an epoch [`TtlState::sweep`] runs
 /// before the operator writes the epoch's changed entries: a rewrite of an entry the sweep removed
 /// is then the later write and stays.
+///
+/// It belongs to the handle it was opened on. [`TtlState::sweep`] moves its bound before the epoch
+/// commits, so once an epoch's writes are dropped, or a sweep failed, open it again: the committed
+/// notes give the bound back. Kept in use, it would skip the entries that sweep was to remove; they
+/// still read as expired, but stay in the store until the next start.
 #[derive(Debug)]
 pub struct TtlState {
     ttl: Option<StateTtl>,
