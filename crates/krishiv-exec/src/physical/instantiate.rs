@@ -92,6 +92,7 @@ mod variant;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod bad_records;
 mod finalize;
 mod join;
 mod merged;
@@ -100,6 +101,7 @@ pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod compile;
 mod observe;
 
+use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
     Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,
     project_op, replicate_op, scan_filter, sort_op, top_n_op,
@@ -1176,8 +1178,19 @@ impl Instantiation<'_> {
                 subqueries,
             } => {
                 self.note_output_filter(input, layout, predicate, subqueries);
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Filter",
+                    input,
+                    [&**predicate],
+                    !subqueries.is_empty(),
+                );
                 self.with_subqueries(input, subqueries, |input, v| {
-                    filter_op(input, layout, predicate, v)
+                    let op = filter_op(input, layout, predicate, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
                 })
             }
             PhysNode::Project {
@@ -1186,9 +1199,18 @@ impl Instantiation<'_> {
                 items,
                 nullable,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                project_node_op(input, layout, items, nullable.as_deref(), v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Project",
+                    input,
+                    item_exprs(items),
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    project_node_op(input, layout, items, nullable.as_deref(), bad, v)
+                })
+            }
             PhysNode::CollectMetrics {
                 input,
                 name,
@@ -1213,9 +1235,22 @@ impl Instantiation<'_> {
                 outer,
                 arg,
                 subqueries,
-            } => self.with_subqueries(input, subqueries, |input, v| {
-                generate_op(input, layout, *kind, *outer, arg, v)
-            }),
+            } => {
+                let bad = bad_rows(
+                    &*self.worker.tables,
+                    "Generate",
+                    input,
+                    [&**arg],
+                    !subqueries.is_empty(),
+                );
+                self.with_subqueries(input, subqueries, |input, v| {
+                    let op = generate_op(input, layout, *kind, *outer, arg, v)?;
+                    Ok(match bad {
+                        Some(bad) => op.skipping(bad),
+                        None => op,
+                    })
+                })
+            }
             PhysNode::Expand {
                 input,
                 layout,

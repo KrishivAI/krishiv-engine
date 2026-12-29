@@ -157,6 +157,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
 - `compute_table_stats`: argument checks, sketches over the session's scan, the `set-statistics` commit loop (`maintenance/table_stats.rs`, `table_stats_tests.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- Expire and ingest streams: `main`'s history is kept down to the oldest `krishiv_cdc_*` tag, which never ages out (`maintenance/expire.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning
 - A deletion vector is read at the length its manifest declares without the `krishiv.catalog.maxMetadataBytes` cap the metadata files get (`deletes.rs`)

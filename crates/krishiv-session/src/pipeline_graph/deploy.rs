@@ -456,7 +456,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(start.deploy.key, PipelineKey::Storage(STORAGE.to_owned()));
+        assert!(matches!(&start.deploy.key, PipelineKey::Storage(uri) if uri == STORAGE));
         assert!(!start.deploy.dry_run);
         let [mv, st, tv] = start.deploy.graph.members.as_slice() else {
             panic!("three members: {:?}", start.deploy.graph.members);

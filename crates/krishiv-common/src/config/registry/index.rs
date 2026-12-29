@@ -292,6 +292,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
+        "krishiv.stream.futureRows.action",
+        &STREAM_FUTURE_ROWS_ACTION,
+    ),
+    (
         "krishiv.stream.minEpochsToRetain",
         &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
@@ -510,6 +514,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.shuffle.partitionsHint",
         &SHUFFLE_PARTITIONS_HINT,
+    ),
+    (
+        "krishiv.stream.futureRows.maxAhead",
+        &STREAM_FUTURE_ROWS_MAX_AHEAD,
     ),
     (
         "krishiv.telemetry.otlp.headersFile",
