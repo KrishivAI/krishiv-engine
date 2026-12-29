@@ -461,7 +461,7 @@ pub(super) fn by_name(value: Column, from: &DataType, to: &DataType, depth: usiz
 }
 
 /// Whether the struct `old` has a field, at any depth of structs, that the struct `from` lacks.
-fn has_more_fields(old: &DataType, from: &DataType) -> bool {
+pub(super) fn has_more_fields(old: &DataType, from: &DataType) -> bool {
     let (DataType::Struct(old), DataType::Struct(from)) = (old, from) else {
         return false;
     };

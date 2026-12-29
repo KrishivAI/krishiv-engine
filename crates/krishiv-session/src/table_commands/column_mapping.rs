@@ -371,6 +371,38 @@ impl crate::Session {
         }
     }
 
+    /// `lineage`, where a column an `UPDATE SET *` rebuilds around struct fields its value lacks
+    /// reads the target's column too. `columns` are the target's before any schema evolution.
+    #[cfg(feature = "delta")]
+    pub(super) async fn retain_in_merge(
+        &self,
+        mut lineage: Option<Arc<WriteLineage>>,
+        m: &MergeStatement,
+        clauses: &[Resolved],
+        columns: &[TableColumn],
+    ) -> Option<Arc<WriteLineage>> {
+        let written = lineage.as_mut()?;
+        for (i, column) in columns.iter().enumerate() {
+            let keeps = clauses.iter().any(|c| {
+                c.star_update
+                    && c.types.get(i).and_then(Option::as_ref).is_some_and(|from| {
+                        super::delta_evolution::has_more_fields(&column.data_type, from)
+                    })
+            });
+            if !keeps {
+                continue;
+            }
+            let name = column.name.replace('`', "``");
+            let sql = format!("SELECT `{name}` FROM {}", m.target);
+            let plain = self.with_locals(Vec::new());
+            // Lineage never fails a write.
+            if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                retain(written, &column.name, &kept.analyzed);
+            }
+        }
+        lineage
+    }
+
     /// The analysis of `m`'s [`probe_items`] over its target joined with `source`.
     async fn merge_analysis(
         &self,

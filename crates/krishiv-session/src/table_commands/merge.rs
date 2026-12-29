@@ -426,6 +426,8 @@ impl Session {
         let lineage = self
             .merge_lineage(&probe.env, m, &resolved, &evolved, &source)
             .await;
+        #[cfg(feature = "delta")]
+        let lineage = self.retain_in_merge(lineage, m, &resolved, &columns).await;
 
         let has = |k: ClauseKind| resolved.iter().any(|c| c.kind == k);
         let (matched, inserts, by_source) = (
