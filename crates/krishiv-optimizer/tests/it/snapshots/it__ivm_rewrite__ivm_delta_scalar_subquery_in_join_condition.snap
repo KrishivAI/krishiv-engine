@@ -1,0 +1,16 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT t.b, u.d FROM t JOIN u ON t.a = u.a AND (SELECT max(a) FROM u) > 3 AND 1 / (t.a - u.a) < 0"
+---
+Linear #1: Project [b#1, d#4]
++- Linear #2: Project [a#0, b#1, c#2, a#3, d#4]
+   +- Linear #3: Filter ((max(a)#7 > 3) and ((CAST(1 AS DOUBLE) / CAST((a#0 - a#3) AS DOUBLE)) < CAST(0 AS DOUBLE)))
+      +- DeltaThetaJoin #4: Join Cross
+         :- DeltaJoin #5: Join Inner, (a#0 == a#3)
+         :  :- Arrange #6 [a#0]: Scan spark_catalog.default.t [a#0, b#1, c#2]
+         :  :  +- DeltaScan #7 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]
+         :  +- Arrange #8 [a#3]: Scan spark_catalog.default.u [a#3, d#4]
+         :     +- DeltaScan #9 (-, -]: Scan spark_catalog.default.u [a#3, d#4]
+         +- RecomputeGroups #10 (non_linear_aggregate): Aggregate [], [max(a#5) AS max(a)#7]
+            +- Linear #11: Shift +2
+               +- DeltaScan #12 (-, -]: Scan spark_catalog.default.u [a#3, d#4]

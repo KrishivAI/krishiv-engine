@@ -87,6 +87,7 @@ pub fn unpack(data: &Bytes, range: HashKeyRange) -> Result<Unpacked, MalformedAg
         return Ok(Unpacked::Plain);
     }
     let mut out = Vec::with_capacity(aggregate.records.len());
+    let mut other_shard = false;
     for record in aggregate.records {
         let key = lookup(&aggregate.partition_keys, record.partition_key_index)?;
         let partition_key = String::from_utf8_lossy(key).into_owned();
@@ -97,13 +98,14 @@ pub fn unpack(data: &Bytes, range: HashKeyRange) -> Result<Unpacked, MalformedAg
                 .and_then(|s| s.parse().ok())
                 .ok_or(MalformedAggregate)?,
         };
-        if !range.contains(hash) {
-            return Ok(Unpacked::OtherShard);
-        }
+        other_shard |= !range.contains(hash);
         out.push(UserRecord {
             partition_key,
             data: record.data.unwrap_or_default(),
         });
+    }
+    if other_shard {
+        return Ok(Unpacked::OtherShard);
     }
     Ok(Unpacked::Aggregate(out))
 }

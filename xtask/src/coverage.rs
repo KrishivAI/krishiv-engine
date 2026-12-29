@@ -505,6 +505,7 @@ const TEST_GATE_PATHS: &[&str] = &[
     ".github/workflows/ci.yml",
     ".github/actions/",
     ".github/scripts/stage-args.py",
+    ".github/scripts/shard-filter.py",
 ];
 
 /// Whether `path` is one of [`TEST_GATE_PATHS`] or inside one of its directories.
@@ -680,6 +681,45 @@ fn run(mut cmd: Command, what: &str) -> Result<(), String> {
         .success()
         .then_some(())
         .ok_or_else(|| format!("{what} failed"))
+}
+
+/// `llvm-cov export` summary for a run with nothing instrumented.
+const EMPTY_SUMMARY: &str = r#"{"data":[{"files":[]}]}"#;
+
+/// Whether `llvm-cov`'s error output says the binaries hold no coverage data.
+fn no_coverage_data(stderr: &str) -> bool {
+    stderr.contains("failed to load coverage") && stderr.contains("no coverage data found")
+}
+
+/// Runs the lcov report. `Ok(false)` when there was no coverage data to report.
+fn lcov_report(mut cmd: Command) -> Result<bool, String> {
+    let what = "cargo llvm-cov report --lcov";
+    let out = cmd
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| format!("failed to run {what}: {e}"))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    std::io::Write::write_all(&mut std::io::stderr(), &out.stderr)
+        .map_err(|e| format!("failed to print the output of {what}: {e}"))?;
+    if out.status.success() {
+        Ok(true)
+    } else if no_coverage_data(&stderr) {
+        Ok(false)
+    } else {
+        Err(format!("{what} failed"))
+    }
+}
+
+/// Writes empty reports, so the diff gate sees no added executable lines. For a
+/// run where no binary holds instrumented code, for example a new crate whose
+/// code and tests are all behind a feature.
+fn write_empty_reports(dir: &Path) -> Result<(), String> {
+    println!("::warning::coverage: no instrumented code in the selected packages");
+    std::fs::write(dir.join("lcov.info"), "")
+        .and_then(|()| std::fs::write(dir.join("summary.json"), EMPTY_SUMMARY))
+        .map_err(|e| format!("failed to write empty coverage reports: {e}"))?;
+    println!("coverage: wrote {}", dir.display());
+    Ok(())
 }
 
 /// Parsed `xtask coverage` flags.
@@ -907,10 +947,10 @@ fn coverage_steps(root: &Path, flags: CoverageFlags) -> Result<(), String> {
             .arg(out);
         c
     };
-    run(
-        report(&["--lcov", "--output-path"], &dir.join("lcov.info")),
-        "cargo llvm-cov report --lcov",
-    )?;
+    if !lcov_report(report(&["--lcov", "--output-path"], &dir.join("lcov.info")))? {
+        write_empty_reports(&dir)?;
+        return run_summary(root, &[]);
+    }
     run(
         report(
             &["--json", "--summary-only", "--output-path"],
@@ -1462,6 +1502,45 @@ mod tests {
         assert!(
             render_diff(&DiffCov::default()).contains("0 of 0 added executable lines covered (-)")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lcov_report_tolerates_only_missing_coverage_data() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        assert_eq!(lcov_report(sh("exit 0")), Ok(true));
+        let empty = "echo 'failed to load coverage: no coverage data found' >&2; exit 1";
+        assert_eq!(lcov_report(sh(empty)), Ok(false));
+        let other = lcov_report(sh("echo 'disk full' >&2; exit 1"));
+        assert_eq!(other, Err("cargo llvm-cov report --lcov failed".to_owned()));
+        let missing = lcov_report(Command::new("/nonexistent/cargo"));
+        assert!(missing.is_err_and(|e| e.starts_with("failed to run")));
+    }
+
+    #[test]
+    fn empty_reports_hold_no_lines_and_summarize_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        write_empty_reports(dir.path()).unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(parse_lcov(&read("lcov.info")).is_empty());
+        assert!(summarize(&read("summary.json")).unwrap().is_empty());
+        assert!(write_empty_reports(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn only_a_report_with_no_coverage_data_is_empty() {
+        assert!(no_coverage_data(
+            "error: failed to load coverage: 'a, b': no coverage data found\n"
+        ));
+        assert!(!no_coverage_data(
+            "error: failed to load coverage: 'a': malformed instrumentation profile data\n"
+        ));
+        let empty = serde_json::from_str::<serde_json::Value>(EMPTY_SUMMARY).unwrap();
+        assert!(empty["data"][0]["files"].as_array().unwrap().is_empty());
     }
 
     #[test]

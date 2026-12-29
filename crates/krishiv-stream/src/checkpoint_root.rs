@@ -66,6 +66,18 @@ impl CheckpointRoot {
         }
     }
 
+    /// As [`create`](Self::create), with `false` when the file exists with other bytes: for a
+    /// caller that may take another name.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back.
+    pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
+        Ok(matches!(
+            self.create_or_read(rel, bytes.into()).await?,
+            Created::Own
+        ))
+    }
+
     /// Creates `rel` with `mine` if absent, and returns the bytes in the way when there are other
     /// ones: the inbox decides by the generation in them who owns a lane.
     ///
@@ -96,6 +108,17 @@ impl CheckpointRoot {
                 }
             }
             Err(e) => Err(store_error("create", rel, &e)),
+        }
+    }
+
+    /// Deletes `rel`; a file that is already gone is no error.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
+        match self.store.delete(&self.path(rel)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(store_error("delete", rel, &e)),
         }
     }
 
@@ -184,17 +207,6 @@ impl CheckpointRoot {
             .try_collect()
             .await
             .map_err(|e| store_error("list", rel, &e))
-    }
-
-    /// Deletes the file `rel`; one that does not exist counts as deleted.
-    ///
-    /// # Errors
-    /// The store's error (after its retries).
-    pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
-        match self.store.delete(&self.path(rel)).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-            Err(e) => Err(store_error("delete", rel, &e)),
-        }
     }
 }
 

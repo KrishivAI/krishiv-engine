@@ -4,6 +4,7 @@
 //! unsupported constructs are named; literals are typed as Spark types
 //! them; deep statements lower on a small stack and long join lists hit the
 //! depth cap.
+#![cfg(feature = "lower")]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::fmt::Write as _;
@@ -137,6 +138,31 @@ fn pivot_and_unpivot_lower_over_the_relation_they_follow() {
         "SELECT * FROM t PIVOT (sum(a) FOR b IN (1)) UNPIVOT (x FOR y IN (z))",
         "SELECT * FROM t, u PIVOT (sum(a) FOR b IN (1)) UNPIVOT (x FOR y IN (z))",
     ]));
+}
+
+/// `a, b JOIN c` is `(a, b) JOIN c`; only `spark.sql.ansi.relationPrecedence` with ANSI mode on reads it as
+/// `a, (b JOIN c)` (`SQLConf.ansiRelationPrecedence`). Rows: `krishiv-session` `tests/comma_join_grouping.rs`.
+#[test]
+fn a_join_after_a_comma_item_takes_the_whole_list_unless_ansi_precedence_is_on() {
+    use krishiv_plan::SourceId;
+    use krishiv_sql::{ParserOptions, lower, parse_query};
+    let plan = |ansi: &str, precedence: Option<&str>| {
+        let options = ParserOptions::from_conf(|k| match k {
+            "spark.sql.ansi.enabled" => Some(ansi),
+            "spark.sql.ansi.relationPrecedence" => precedence,
+            _ => None,
+        });
+        let q = parse_query("SELECT 1 FROM a, b LEFT JOIN c", &options).unwrap();
+        let plan = lower(&q, SourceId(0)).unwrap().root().to_string();
+        let (_, joins) = plan.split_once('\n').unwrap();
+        joins.replace('\n', " | ")
+    };
+    let spark = "+- Join LeftOuter |    :- Join Inner |    :  :- Read a |    :  +- Read b |    +- Read c | ";
+    let ansi = "+- Join Inner |    :- Read a |    +- Join LeftOuter |       :- Read b |       +- Read c | ";
+    assert_eq!(plan("true", None), spark);
+    assert_eq!(plan("true", Some("false")), spark);
+    assert_eq!(plan("false", Some("true")), spark);
+    assert_eq!(plan("true", Some("true")), ansi);
 }
 
 /// The parser attaches `PIVOT` to the relation, but the `FROM` clause can

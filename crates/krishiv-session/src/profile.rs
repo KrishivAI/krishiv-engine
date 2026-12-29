@@ -303,6 +303,12 @@ impl DataFrame {
                 let (substituted, _lease) = df.cache_substituted(&a)?;
                 let analyzed = substituted.as_ref().unwrap_or(&a.analyzed);
                 let (verbose, physical) = df.verbose_of(&a, analyzed).await?;
+                // A trace planning records no shape; the run's is the query's as analyzed.
+                if !a.env.command_rows {
+                    a.env
+                        .planning
+                        .set_shape(krishiv_plan::plan_shape_hash(&a.analyzed.plan));
+                }
                 let (_, mut profile) = df.run_profiled_plan(&a, &physical, false).await?;
                 profile.planning = Some(verbose.planning_value());
                 Ok(profile)
@@ -494,7 +500,15 @@ impl DataFrame {
                     diff: String::new(),
                 }),
         );
-        for r in rules {
+        // Counts and estimates of a table read through a policy count the rows it hides (E14).
+        let guarded = analyzed.plan.root().reads_through_barrier();
+        if guarded {
+            steps.clear();
+        }
+        for mut r in rules {
+            if guarded {
+                r.note.clear();
+            }
             let plan = r.plan.to_string();
             if plan == before && r.note.is_empty() {
                 continue;

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Krishiv writes Iceberg tables; PyIceberg reads them back (F5-PYI step 2).
 
-PyIceberg creates the table (Krishiv's `CREATE TABLE ... USING iceberg` is refused in 0.3, pinned below), Krishiv
+PyIceberg creates the table (the last test has Krishiv create it instead), Krishiv
 appends and overwrites through SQL and the DataFrame writer, and PyIceberg then loads the table from the REST
 catalog and checks the schema, the partition spec, the snapshot summaries and the rows. Every expected value is
 computed in the test (the rows it inserted) or read from PyIceberg; none comes from Krishiv's own read path.
@@ -78,11 +78,6 @@ def test_partitioned_append_lands_in_the_table_s_partitions(pyiceberg_catalog, n
     assert 0 < len(planned) < len(files)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Krishiv's data files embed an Arrow schema with string_view; pyarrow cannot filter it by a string literal; "
-    "follow-up: engine row, the Iceberg writer emits plain string (ops/status/engine.md)",
-)
 def test_string_filter_reads_krishiv_written_rows(pyiceberg_catalog, ns, krishiv_writer):
     make_table(pyiceberg_catalog, ns, "pf", partitioned=True)
     rows = batch(0, 30)
@@ -142,11 +137,6 @@ def test_pyiceberg_appends_after_krishiv_and_krishiv_sees_both(pyiceberg_catalog
     assert sorted((tuple(r) for r in rows), key=lambda row: tuple((v is None, v) for v in row)) == expected(a, b, c)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a PyIceberg scan over Krishiv's files (string_view) and its own (string) cannot merge the column types; "
-    "follow-up: engine row, the Iceberg writer emits plain string (ops/status/engine.md)",
-)
 def test_pyiceberg_scan_over_files_of_both_writers(pyiceberg_catalog, ns, krishiv_writer):
     make_table(pyiceberg_catalog, ns, "both")
     a, b = batch(0, 5), batch(10, 5)
@@ -170,13 +160,14 @@ def test_a_session_without_the_write_option_cannot_write(pyiceberg_catalog, ns, 
         "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg",
     ],
 )
-def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, ddl):
-    """Krishiv creates no Iceberg table in 0.3, so PyIceberg makes the tables above. A fix fails this test."""
-    with pytest.raises(PySparkException) as e:
-        krishiv_writer.sql(ddl.format(ns=ns))
-    condition = e.value.getCondition()
-    assert not pyiceberg_catalog.table_exists(f"{ns}.c")
-    assert condition == "KRISHIV_UNSUPPORTED_FEATURE"
+def test_pyiceberg_reads_a_table_krishiv_created(ns, krishiv_writer, pyiceberg_catalog, ddl):
+    krishiv_writer.sql(ddl.format(ns=ns))
+    krishiv_writer.sql(f"INSERT INTO lake.{ns}.c VALUES (1), (2)")
+
+    table = pyiceberg_catalog.load_table(f"{ns}.c")
+    assert [(f.name, str(f.field_type), f.required) for f in table.schema().fields] == [("id", "long", False)]
+    assert table.spec().is_unpartitioned()
+    assert scan_rows(table, ["id"]) == [(1,), (2,)]
 
 
 def test_arrow_schema_matches_the_iceberg_schema():

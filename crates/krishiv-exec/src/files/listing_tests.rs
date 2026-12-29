@@ -111,6 +111,19 @@ async fn a_glob_reads_the_directories_of_a_bucket_that_have_markers() {
     );
 }
 
+/// The marker of an empty `_spark_metadata` directory in a bucket is a streaming sink that has
+/// committed no batch: the read has no files, whatever lies beside the log.
+#[tokio::test]
+async fn an_empty_sink_log_marker_in_a_bucket_hides_the_files() {
+    let files = ["d/a.csv".to_owned()];
+    let (reads, store) = reads_over_store(StoreId::new("s3://b"), &files).await;
+    let marker = Path::from("d/_spark_metadata");
+    store.put(&marker, PutPayload::new()).await.unwrap();
+    store.set_directory_marker(marker);
+    let read = list(&reads, &["/d".to_owned()]).await.unwrap();
+    assert!(read.is_empty(), "{read:?}");
+}
+
 /// What lies beside a table in a bucket is not asked about: neither its name nor its number
 /// changes the requests of a read, and a path that is not there is still not found.
 #[tokio::test]
