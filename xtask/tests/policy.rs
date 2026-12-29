@@ -2004,8 +2004,9 @@ fn release_publishing_is_manual_and_gated() {
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
     // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
-    // which depends on krishiv-state. V5 adds krishiv-format-vortex (krishiv-session depends on it).
-    assert_eq!(listed.len(), 35, "the release publishes 35 crates");
+    // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
+    // because krishiv-session depends on them (#1630, V5).
+    assert_eq!(listed.len(), 36, "the release publishes 36 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
