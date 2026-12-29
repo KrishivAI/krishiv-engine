@@ -75,6 +75,10 @@ pub(crate) async fn open(
     scope: &EgressScope,
 ) -> Result<Box<dyn Stream>, PubsubError> {
     let io = |e: std::io::Error| PubsubError::transport(&e);
+    // Some names have a fixed address and are never a server: refused before the lookup.
+    scope
+        .check_redirect(&node.host)
+        .map_err(PubsubError::Egress)?;
     let found: Vec<IpAddr> = tokio::net::lookup_host((node.host.as_str(), node.port))
         .await
         .map_err(io)?
@@ -153,6 +157,7 @@ pub(crate) fn pause(attempt: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krishiv_store::egress::{EgressPolicy, EgressRefusal, PrivateAddresses, ProviderEndpoints};
 
     #[test]
     fn an_endpoint_names_one_server() {
@@ -184,5 +189,24 @@ mod tests {
             let pause = pause(attempt);
             assert!(pause >= full / 2 && pause <= full, "{attempt}: {pause:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_reserved_host_name_is_not_a_server() {
+        let deny = EgressPolicy::new(
+            PrivateAddresses::Deny,
+            Vec::new(),
+            ProviderEndpoints::from_env(|_| None),
+        );
+        let scope = Arc::new(deny).scope(Vec::<String>::new());
+        let node = endpoint("http://metadata.google.internal").unwrap().0;
+        let refused = open(&node, None, &scope).await.err();
+        assert!(
+            matches!(
+                refused,
+                Some(PubsubError::Egress(EgressRefusal::PrivateAddress))
+            ),
+            "{refused:?}"
+        );
     }
 }

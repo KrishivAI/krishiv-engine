@@ -242,6 +242,8 @@ async fn a_restart_gets_what_came_meanwhile() {
     run.payloads(1).await;
     rig.acknowledged().await;
     drop(run);
+    // The server sees that the stream is gone, so the dead stream takes nothing more.
+    rig.fake.cut();
     rig.publish(&["b", "c"]);
     let run = rig.run(&[]).await;
     assert_eq!(run.payloads(3).await, ["a", "b", "c"]);

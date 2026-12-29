@@ -97,6 +97,10 @@ pub(crate) async fn open(
     scope: &EgressScope,
 ) -> Result<Box<dyn Stream>, MqttError> {
     let io = |e: std::io::Error| MqttError::transport(&e);
+    // Some names have a fixed address and are never a server: refused before the lookup.
+    scope
+        .check_redirect(&node.host)
+        .map_err(MqttError::Egress)?;
     let found: Vec<IpAddr> = tokio::net::lookup_host((node.host.as_str(), node.port))
         .await
         .map_err(io)?
@@ -204,6 +208,7 @@ pub(crate) fn pause(attempt: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krishiv_store::egress::{EgressPolicy, EgressRefusal, PrivateAddresses, ProviderEndpoints};
 
     fn nodes(url: &str) -> Option<(Vec<String>, bool)> {
         service_url(url).map(|(nodes, tls)| (nodes.iter().map(Node::to_string).collect(), tls))
@@ -251,5 +256,27 @@ mod tests {
         };
         let error = tls.config().unwrap_err();
         assert!(!format!("{error:?}{}", error.log_detail()).contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn a_reserved_host_name_is_not_a_server() {
+        let deny = EgressPolicy::new(
+            PrivateAddresses::Deny,
+            Vec::new(),
+            ProviderEndpoints::from_env(|_| None),
+        );
+        let scope = Arc::new(deny).scope(Vec::<String>::new());
+        let node = service_url("mqtt://metadata.google.internal:1883")
+            .unwrap()
+            .0
+            .remove(0);
+        let refused = open(&node, None, &scope).await.err();
+        assert!(
+            matches!(
+                refused,
+                Some(MqttError::Egress(EgressRefusal::PrivateAddress))
+            ),
+            "{refused:?}"
+        );
     }
 }
