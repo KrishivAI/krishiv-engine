@@ -257,6 +257,55 @@ fn with(input: LogicalPlan, ctes: Vec<(&str, LogicalPlan)>) -> LogicalPlan {
 }
 
 #[test]
+fn a_cte_without_a_projection_ignores_an_unreferenced_source_column() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    // `WITH w AS (TABLE t), x AS (TABLE w) SELECT a FROM <w|x>`: each reference lists every
+    // column of its definition.
+    for from in ["w", "x"] {
+        let q = || {
+            with(
+                LogicalPlan::table([from]).project(vec![c("a")]),
+                vec![("w", t()), ("x", LogicalPlan::table(["w"]))],
+            )
+        };
+        assert_eq!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(wider.clone(), None)),
+            "{from}"
+        );
+        let widened = vec![col("a", DataType::Long), col("b", DataType::Long)];
+        assert_ne!(
+            fp(q(), catalog(ab(), None)),
+            fp(q(), catalog(widened, None)),
+            "{from}"
+        );
+    }
+}
+
+#[test]
+fn a_cte_read_by_position_keeps_every_source_column() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    let w = || Arc::new(LogicalPlan::table(["w"]));
+    let queries = [
+        LogicalPlan::table(["w"]),
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![w(), w()],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+    ];
+    for q in queries {
+        let q = with(q, vec![("w", t())]);
+        assert_ne!(
+            fp(q.clone(), catalog(ab(), None)),
+            fp(q, catalog(wider.clone(), None))
+        );
+    }
+}
+
+#[test]
 fn a_with_query_ignores_an_unreferenced_source_column() {
     let mut wider = ab();
     wider.push(col("z", DataType::String));
@@ -304,10 +353,10 @@ fn a_with_query_ignores_an_unreferenced_source_column() {
     }
 }
 
-/// What version 1 writes, pinned. These values are stored by deploys and compared by later
+/// What version 2 writes, pinned. These values are stored by deploys and compared by later
 /// releases.
 #[test]
-fn version_1_fingerprints_are_pinned() {
+fn version_2_fingerprints_are_pinned() {
     let project = || t().project(vec![c("a")]);
     let window = Expr::new(ExprNode::Window(WindowExpr {
         function: Arc::new(f("count", vec![c("a")])),
@@ -367,18 +416,38 @@ fn version_1_fingerprints_are_pinned() {
         })
         .collect();
     let pinned: [(&str, &str); 7] = [
-        ("scan, filter, project", "6eddaca83191cad043c7bf546375b688"),
-        ("join", "6ded2b293b1c0a192f81b1884db8d959"),
-        ("aggregate", "5ce2915f96386d332a6770ab567f7f31"),
-        ("window", "84f102b844100d349bdfc118c85086fe"),
-        ("union", "7a1af2e18d185f01ad6115f2b97782b3"),
-        ("subquery", "15bd67cc902ce23122894f1b37d7c4a9"),
-        ("with", "f6a530b11b778a3e33859a8408ef81e4"),
+        ("scan, filter, project", "bc96b417f685956cb47fc56496fda873"),
+        ("join", "d6c49603328124dd296796342b655cce"),
+        ("aggregate", "232bc011fc18c63dd3cbb22602eece85"),
+        ("window", "fb2b7cb248d27b0ab2a5c4f84267c776"),
+        ("union", "aee157850c77aa8c32687e36719f4172"),
+        ("subquery", "13f0b0335d61bc20fbae0d2d667d2575"),
+        ("with", "797c2f43acc6337bcda7ea8d34d22f90"),
     ];
     let pinned: Vec<(&str, String)> = pinned.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
     assert_eq!(
         actual, pinned,
         "what the fingerprint writes changed: stored deployments would read every member as \
-         changed. Bump FINGERPRINT_VERSION and keep the version 1 walk."
+         changed. Bump FINGERPRINT_VERSION and keep the version 2 walk."
     );
+}
+
+#[test]
+fn the_columns_read_from_each_cte_reference_are_in_the_fingerprint() {
+    let mut wider = ab();
+    wider.push(col("z", DataType::String));
+    // `WITH w AS (TABLE t) SELECT <one> FROM w UNION ALL SELECT <two> FROM w`
+    let q = |one: &str, two: &str| {
+        let read = |name: &str| Arc::new(LogicalPlan::table(["w"]).project(vec![c(name)]));
+        let union = LogicalPlan::new(PlanNode::Union {
+            inputs: vec![read(one), read(two)],
+            by_name: false,
+            allow_missing_columns: false,
+        });
+        with(union, vec![("w", t())])
+    };
+    let base = |one, two| fp(q(one, two), catalog(ab(), None));
+    assert_ne!(base("a", "a"), base("b", "b"));
+    assert_ne!(base("a", "a"), base("a", "b"));
+    assert_eq!(base("a", "b"), fp(q("a", "b"), catalog(wider, None)));
 }
