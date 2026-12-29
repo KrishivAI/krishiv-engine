@@ -743,6 +743,10 @@ impl Decoder {
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
+            Kind::StreamDedup(d) => self.stream_dedup(d)?,
+            Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamTopN(t) => self.stream_top_n(t)?,
+            Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)

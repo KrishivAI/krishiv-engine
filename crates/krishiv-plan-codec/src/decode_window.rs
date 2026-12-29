@@ -32,16 +32,21 @@ pub(crate) fn group_limit(g: &pb::WindowGroupLimitNode) -> Result<GroupLimitPlan
     Ok(GroupLimitPlan {
         partition_by: usizes(&g.partition_by)?,
         order_by: sort_keys(&g.order_by)?,
-        function: enum_map!(pb::RankLikeFunction, g.function, "rank-like function", {
-            RowNumber => RankLike::RowNumber,
-            Rank => RankLike::Rank,
-            DenseRank => RankLike::DenseRank,
-        })?,
+        function: rank_like(g.function)?,
         limit: g.limit,
     })
 }
 
-fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
+/// A rank-like function from its wire form.
+pub(crate) fn rank_like(function: i32) -> Result<RankLike> {
+    enum_map!(pb::RankLikeFunction, function, "rank-like function", {
+        RowNumber => RankLike::RowNumber,
+        Rank => RankLike::Rank,
+        DenseRank => RankLike::DenseRank,
+    })
+}
+
+pub(crate) fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFunctionPlan> {
     use pb::window_function_plan::Function;
     let function = match required(&f.function, "a window function")? {
         Function::RowNumber(_) => WindowFunction::RowNumber,
