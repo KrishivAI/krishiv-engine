@@ -150,6 +150,24 @@ fn spill_request_is_serviced_by_the_owner() {
     });
 }
 
+/// A task that polls for a request to answer
+/// ([`SpillOwner::poll_unanswered`]) sees it or is woken by it, whenever it
+/// comes: a request that it missed would leave the task waiting here.
+#[test]
+fn a_request_reaches_the_task_that_polls_for_one() {
+    model(|| {
+        let owner = SpillOwner::new();
+        let signal = owner.signal();
+        let requester = {
+            let signal = Arc::clone(&signal);
+            thread::spawn(move || signal.request_spill(4))
+        };
+        block_on(std::future::poll_fn(|cx| owner.poll_unanswered(cx)));
+        signal.begin().unwrap().complete(4);
+        assert_eq!(requester.join().unwrap().try_get(), Some(4));
+    });
+}
+
 /// A request racing a completion is never lost: each ticket is either
 /// complete or its target is still flagged for the owner.
 #[test]
