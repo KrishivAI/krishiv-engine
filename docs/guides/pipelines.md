@@ -46,12 +46,14 @@ libraries:
 
 `transformations/01_events.sql`:
 
+<!-- no-run: a file of a pipeline project, not a statement for spark.sql -->
 ```sql
 CREATE STREAMING TABLE events AS SELECT k, v FROM STREAM raw_events;
 ```
 
 `transformations/02_views.sql`:
 
+<!-- no-run: a file of a pipeline project, not a statement for spark.sql -->
 ```sql
 CREATE TEMPORARY VIEW keyed AS SELECT k, v FROM events WHERE k IS NOT NULL;
 
@@ -62,6 +64,7 @@ CREATE MATERIALIZED VIEW counts AS SELECT k, count(*) AS n FROM keyed GROUP BY k
 
 `load` looks for the specification in the folder you give and then in the folders above it.
 
+<!-- no-run: needs the pipeline project on disk -->
 ```python
 pipeline = spark.pipelines.load("sales")
 plan = pipeline.dry_run()
@@ -96,6 +99,7 @@ pipeline.sql("CREATE MATERIALIZED VIEW counts AS SELECT k, count(*) AS n FROM ev
 Spark updates only the datasets you name. Krishiv also updates the ones downstream, so the tables of a pipeline always
 agree with each other. Those have `downstream` set in the plan of `dry_run` and in the members of the run's record:
 
+<!-- no-run: needs the project's events table -->
 ```python
 plan = pipeline.dry_run(refresh=["counts"])
 [member.name for member in plan.members if member.downstream]
@@ -105,6 +109,7 @@ plan = pipeline.dry_run(refresh=["counts"])
 
 Name the pipeline by exactly one of `name`, `storage` and `pipeline_id`.
 
+<!-- no-run: needs the deployed pipeline -->
 ```python
 spark.pipelines.list()
 spark.pipelines.status(name="sales")
