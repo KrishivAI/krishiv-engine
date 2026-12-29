@@ -74,6 +74,18 @@ fn table(uuid: impl ToString) -> TableIntent {
     }
 }
 
+/// Runs `writes` so that all of them wait before the first gets its turn.
+async fn together<F: Future>(
+    writer: &IntentWriter<Arc<Memory>>,
+    writes: impl IntoIterator<Item = F>,
+) -> Vec<F::Output> {
+    let turn = writer.next.lock().await;
+    let mut all = std::pin::pin!(futures::future::join_all(writes));
+    assert!(futures::poll!(&mut all).is_pending());
+    drop(turn);
+    all.await
+}
+
 fn writer(memory: &Arc<Memory>) -> IntentWriter<Arc<Memory>> {
     IntentWriter::new(Arc::clone(memory), 3)
 }
@@ -83,7 +95,7 @@ async fn tables_that_wait_share_a_record() {
     let memory = Arc::new(Memory::new(100));
     let writer = writer(&memory);
     let writes = (0..250).map(|i| writer.write(5, table(i)));
-    let ids = futures::future::join_all(writes).await;
+    let ids = together(&writer, writes).await;
 
     // All were waiting when the first got its turn.
     assert_eq!(memory.sizes(), [(0, 5, 100), (1, 5, 100), (2, 5, 50)]);
@@ -100,7 +112,7 @@ async fn groups_do_not_share_and_numbers_grow() {
     let memory = Arc::new(Memory::new(100));
     let writer = writer(&memory);
     let writes = [(5, "a"), (4, "b"), (5, "c")].map(|(group, t)| writer.write(group, table(t)));
-    futures::future::join_all(writes).await;
+    together(&writer, writes).await;
     writer.write(5, table("a")).await.unwrap();
     assert_eq!(memory.sizes(), [(0, 5, 2), (1, 4, 1), (2, 5, 1)]);
 }
@@ -121,7 +133,7 @@ async fn an_error_reaches_every_table_of_the_record() {
     *memory.failures.lock().unwrap() = 1;
     let writer = writer(&memory);
     let writes = (0..3).map(|i| writer.write(5, table(i)));
-    let ids = futures::future::join_all(writes).await;
+    let ids = together(&writer, writes).await;
     assert!(ids.iter().all(Result::is_err));
     assert!(memory.sizes().is_empty());
     assert_eq!(writer.write(5, table(0)).await.unwrap().n, 1);

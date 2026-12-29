@@ -119,13 +119,6 @@ impl Creates {
     }
 
     /// Waits for the turn of one creation, of a table or a namespace.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "ice-dynamic-sink-2: every table and namespace creation waits here"
-        )
-    )]
     pub(crate) async fn turn(&self) {
         let start = self.start_at(Instant::now());
         sleep_until(start).await;

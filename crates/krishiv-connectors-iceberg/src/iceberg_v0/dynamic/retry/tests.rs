@@ -13,6 +13,7 @@ use super::super::defer::{Deferred, Files, Skipped};
 use super::super::group::Failure;
 use super::super::intent::{IntentId, TableIntent};
 use super::super::records::RecordsError;
+use super::super::tables::Newest;
 use super::*;
 
 #[derive(Debug, Default)]
@@ -167,6 +168,13 @@ impl DeferStore<String> for NoStore {
 
     async fn skip(&self, _: &str, _: u64, _: Skipped) -> Result<(), RecordsError> {
         Ok(())
+    }
+
+    async fn newest_intent(&self, _: &str, _: &str) -> Result<Newest, RecordsError> {
+        Ok(Newest {
+            intent: None,
+            proven: true,
+        })
     }
 }
 

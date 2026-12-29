@@ -268,9 +268,11 @@ impl Records {
     }
 
     async fn read_intents(&self, names: &BTreeSet<String>) -> Result<Intents> {
-        let ids = names
+        // Collected: a lazy iterator over references would make the future not `Send`.
+        let ids: Vec<_> = names
             .iter()
-            .filter_map(|name| Some((IntentId::parse(name)?, name.clone())));
+            .filter_map(|name| Some((IntentId::parse(name)?, name.clone())))
+            .collect();
         let mut intents = Intents {
             floor: intent::floor(names.iter().map(String::as_str)),
             floor_files: names
@@ -322,7 +324,7 @@ impl Records {
         }
         self.delete("intents", names(&plan.expired)).await?;
         let floors: Vec<&str> = floors.iter().map(String::as_str).collect();
-        let old = old_floors(&floors).into_iter().map(str::to_owned);
+        let old: Vec<_> = old_floors(&floors).into_iter().map(str::to_owned).collect();
         self.delete("intents", old).await
     }
 

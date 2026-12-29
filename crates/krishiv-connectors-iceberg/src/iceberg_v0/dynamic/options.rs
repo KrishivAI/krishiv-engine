@@ -12,10 +12,12 @@ use krishiv_common::error::{
     KrishivError, KrishivInvalidFormatOptionValue, KrishivUnknownFormatOption,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_plan::analyzer::FieldTransform;
 
 use super::attempt::OnLost;
 use super::defer::AGE_CAP;
 use super::group;
+use super::partition_by;
 use super::route::{Router, Target, name_parts};
 
 /// The start of `dynamicTableProperty.<key>`, in lower case.
@@ -49,8 +51,8 @@ pub(crate) struct DynamicOptions {
     pub(crate) payload: Option<Payload>,
     /// `dynamicCreateTables`.
     pub(crate) create_tables: bool,
-    /// `dynamicPartitionBy`, as the user wrote it.
-    pub(crate) partition_by: Option<String>,
+    /// `dynamicPartitionBy`; empty: new tables are not partitioned.
+    pub(crate) partition_by: Vec<FieldTransform>,
     /// The properties of tables that the sink creates, the required one included.
     pub(crate) table_properties: BTreeMap<String, String>,
     /// `dynamicRequireTableProperty`: the key and the value.
@@ -141,7 +143,7 @@ impl DynamicOptions {
             payload,
             create_tables: given
                 .choice("dynamicCreateTables", &[("true", true), ("false", false)])?,
-            partition_by: given.text("dynamicPartitionBy")?,
+            partition_by: partition_by(given)?,
             table_properties,
             require_property,
             evolve: given.choice("dynamicEvolve", &[("add-widen", true), ("none", false)])?,
@@ -346,6 +348,14 @@ fn payload(given: &mut Given<'_>, table_column: &str) -> Result<Option<Payload>,
         ));
     }
     Ok(Some(Payload { payload, schema }))
+}
+
+fn partition_by(given: &mut Given<'_>) -> Result<Vec<FieldTransform>, KrishivError> {
+    const NAME: &str = "dynamicPartitionBy";
+    given.text(NAME)?.map_or_else(
+        || Ok(Vec::new()),
+        |text| partition_by::parse(&text).map_err(|reason| wrong(NAME, &text, &reason)),
+    )
 }
 
 fn require_property(given: &mut Given<'_>) -> Result<Option<(String, String)>, KrishivError> {

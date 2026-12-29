@@ -249,9 +249,11 @@ async fn the_largest_buffer_goes_first() {
     assert_eq!(env.log().flushed, [(0, b"large".to_vec())]);
     assert_eq!(env.log().runs, 0);
     assert_eq!(w.used(), used - freed);
-    assert_eq!(env.pool.reserved(), w.used());
+    // The pool itself reserves in larger steps.
+    assert_eq!(w.mem.size(), w.used());
     w.shed(1).await.unwrap();
-    assert_eq!((env.log().flushed.len(), env.log().runs), (1, 1));
+    assert_eq!(env.log().flushed.len(), 1);
+    assert_eq!(env.log().runs, 1);
     w.shed(usize::MAX).await.unwrap();
     assert_eq!(w.used(), 0);
     let flushed: Vec<_> = env.log().flushed.iter().map(|(_, p)| p.clone()).collect();

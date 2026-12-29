@@ -115,6 +115,11 @@ impl StagedFile {
         &self.location
     }
 
+    /// The file's size in bytes.
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
     /// The file as the writer made it, with the schema and the spec of its section.
     ///
     /// # Errors

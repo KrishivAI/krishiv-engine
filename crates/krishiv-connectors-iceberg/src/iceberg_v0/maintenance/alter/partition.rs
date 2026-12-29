@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use iceberg::spec::{
-    FormatVersion, PartitionField, TableMetadata, Transform, UnboundPartitionField,
+    FormatVersion, PartitionField, Schema, TableMetadata, Transform, UnboundPartitionField,
     UnboundPartitionSpec,
 };
 use iceberg::{TableRequirement, TableUpdate};
@@ -281,7 +281,54 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// The name Java's `PartitionNameGenerator` gives a field.
+/// Whether `written` is a partition field that some table can have.
+pub(crate) fn is_partition_term(written: &FieldTransform) -> bool {
+    Term::read("", written).is_ok()
+}
+
+/// The partition spec of a new table with the columns of `schema`.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_ALTER_UNSUPPORTED` when a column is missing or a transform does not fit its type, and when two
+/// fields, or a field and another column, would have one name.
+pub(crate) fn new_spec(
+    table: &str,
+    schema: &Schema,
+    written: &[FieldTransform],
+    case_sensitive: bool,
+) -> Result<UnboundPartitionSpec, KrishivError> {
+    let mut spec = UnboundPartitionSpec::builder();
+    for field in written {
+        let term = Term::read(table, field)?;
+        let bound = term.bind(table, schema, case_sensitive, "partition")?;
+        // The column's own spelling, which may differ from the option's.
+        let column = schema
+            .name_by_field_id(bound.source_id)
+            .unwrap_or(term.column.as_str());
+        let name = created_name(column, bound.transform);
+        let other = schema.field_by_name(&name);
+        if other.is_some_and(|c| c.id != bound.source_id) {
+            let reason = "Cannot create identity partition sourced from different field in schema";
+            return Err(unsupported(table, format!("{reason}: {name}")));
+        }
+        spec = spec
+            .add_partition_field(bound.source_id, name, bound.transform)
+            .map_err(|e| unsupported(table, e.message().to_owned()))?;
+    }
+    Ok(spec.build())
+}
+
+/// The name Java's `PartitionSpec.Builder` gives a field of a new table, as Spark's `CREATE TABLE`
+/// does: without the width that a field added later has in its name ([`default_name`]).
+fn created_name(column: &str, transform: Transform) -> String {
+    match transform {
+        Transform::Bucket(_) => format!("{column}_bucket"),
+        Transform::Truncate(_) => format!("{column}_trunc"),
+        _ => default_name(column, transform),
+    }
+}
+
+/// The name Java's `PartitionNameGenerator` gives a field added to a table.
 fn default_name(column: &str, transform: Transform) -> String {
     match transform {
         Transform::Bucket(n) => format!("{column}_bucket_{n}"),

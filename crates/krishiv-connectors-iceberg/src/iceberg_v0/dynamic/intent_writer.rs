@@ -66,6 +66,12 @@ impl<S: IntentStore> IntentWriter<S> {
         }
     }
 
+    /// Makes the next numbers higher than `n`, which another task used.
+    pub(crate) async fn above(&self, n: u64) {
+        let mut next = self.next.lock().await;
+        *next = (*next).max(n.saturating_add(1));
+    }
+
     /// Writes a table's intent for `group`. No request to commit may leave before this returned.
     ///
     /// When the caller is dropped, the record may still be written. That is harmless: it is true
