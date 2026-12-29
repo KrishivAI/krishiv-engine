@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), kept out of
+//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
+//! (`stream_join_v1`), kept out of
 //! `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
     OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide,
+    StreamJoinType, StreamSymmetricJoinPlan,
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes};
+use crate::encode::{Encoder, indexes, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -20,6 +23,24 @@ fn operator_id(id: OperatorId) -> Result<u32> {
         ));
     }
     Ok(id.0)
+}
+
+fn join_column(c: StreamJoinColumn) -> pb::StreamJoinColumn {
+    pb::StreamJoinColumn {
+        column: c.column as u64,
+        field: c.field.map(|f| f as u64),
+    }
+}
+
+fn join_range(r: &StreamJoinRange) -> pb::StreamJoinRange {
+    let end = |e: StreamJoinEnd| pb::StreamJoinEnd {
+        offset_us: e.offset_us,
+        strict: e.strict,
+    };
+    pb::StreamJoinRange {
+        lower: r.lower.map(end),
+        upper: r.upper.map(end),
+    }
 }
 
 impl Encoder {
@@ -101,6 +122,66 @@ impl Encoder {
             operator_id: operator_id(d.operator_id)?,
             keys: indexes(&d.keys),
             args: indexes(&d.args),
+        })
+    }
+
+    /// A stream join. One the decoder would call corrupt ([`StreamSymmetricJoinPlan::fault`]) is refused.
+    pub(crate) fn stream_symmetric_join(
+        &mut self,
+        j: &StreamSymmetricJoinPlan,
+    ) -> Result<pb::StreamSymmetricJoinNode> {
+        if let Some(fault) = j.fault() {
+            return Err(CodecError::Unsupported(fault.to_owned()));
+        }
+        let keys = j
+            .keys
+            .iter()
+            .map(|k| {
+                Ok(pb::StreamJoinKey {
+                    left: Some(join_column(k.left)),
+                    right: Some(join_column(k.right)),
+                    data_type: Some(spark_type(&k.data_type, &self.nested)?),
+                    null_safe: k.null_safe,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let join_type = match j.join_type {
+            StreamJoinType::Inner => pb::StreamJoinType::Inner,
+            StreamJoinType::LeftOuter => pb::StreamJoinType::LeftOuter,
+            StreamJoinType::RightOuter => pb::StreamJoinType::RightOuter,
+            StreamJoinType::FullOuter => pb::StreamJoinType::FullOuter,
+            StreamJoinType::LeftSemi => pb::StreamJoinType::LeftSemi,
+        };
+        let bound = match &j.bound {
+            StreamJoinBound::Key(key) => pb::stream_symmetric_join_node::Bound::Key(*key as u64),
+            StreamJoinBound::Time { left, right } => {
+                pb::stream_symmetric_join_node::Bound::Time(pb::StreamJoinTimeBound {
+                    left: Some(join_range(left)),
+                    right: Some(join_range(right)),
+                })
+            }
+        };
+        Ok(pb::StreamSymmetricJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            join_type: join_type as i32,
+            left: Some(self.stream_join_side(&j.left)?),
+            right: Some(self.stream_join_side(&j.right)?),
+            keys,
+            bound: Some(bound),
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    fn stream_join_side(&mut self, side: &StreamJoinSide) -> Result<pb::StreamJoinSide> {
+        Ok(pb::StreamJoinSide {
+            input: self.node_index(&side.input)?,
+            time: side.time.map(|t| pb::StreamJoinTime {
+                column: t.column as u64,
+                window: t.window,
+                late: t.late,
+                keep_null: t.keep_null,
+            }),
+            predicate: self.residual(side.predicate.as_ref())?,
         })
     }
 }
