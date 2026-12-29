@@ -9,6 +9,8 @@ use krishiv_common::error::{
     KrishivError, KrishivUnsupportedFeature, MaterializedViewWithMultipleQueries,
     PipelineDatasetWithoutFlow, PipelineRunFailed, PipelineStorageRootInvalid,
 };
+use krishiv_common::names::{NameRule, quote_if_needed};
+use krishiv_types::DataType;
 
 use super::{
     FlowQuery, GraphFlow, GraphName, GraphTableKind, RegisteredGraph, RunSelection, SourceLocation,
@@ -16,8 +18,8 @@ use super::{
 use crate::Session;
 use crate::pipelines::{
     self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
-    MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus,
-    RunTrigger, Surface,
+    MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest,
+    RunStatus, RunTrigger, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -160,8 +162,8 @@ impl PipelineStart {
         Ok((plan, Some(ran.run), ran.failed))
     }
 
-    /// [`run`](Self::run) as Spark reports it: a dry run says that it completed, and a run that ended
-    /// without success is an error.
+    /// [`run`](Self::run) as Spark reports it: a run that ended without success is an error. A dry run
+    /// reports its plan, one event per member (`plan_message`), and then that it completed.
     ///
     /// # Errors
     /// What the deploy or the run fails with; `PIPELINE_RUN_FAILED` for a run that ended without
@@ -171,11 +173,17 @@ impl PipelineStart {
         session: &Session,
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(), KrishivError> {
-        let (_, run, failed) = self.start(session, events).await?;
+        let (plan, run, failed) = self.start(session, events).await?;
         if let Some(error) = failed {
             return Err(error);
         }
         let Some(run) = run else {
+            for member in &plan.members {
+                events(RunEvent {
+                    member: Some(member.name.clone()),
+                    message: plan_message(member),
+                });
+            }
             events(RunEvent {
                 member: None,
                 message: "Run is COMPLETED.".to_owned(),
@@ -184,6 +192,34 @@ impl PipelineStart {
         };
         outcome(&run)
     }
+}
+
+/// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
+/// `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
+/// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
+/// carries event text, as Spark Connect does, reads the plan from these.
+fn plan_message(member: &MemberPlan) -> String {
+    let name: Vec<_> = member
+        .name
+        .iter()
+        .map(|part| quote_if_needed(part, NameRule::Spark4))
+        .collect();
+    let schema = member.schema.clone().map(|schema| {
+        let json = DataType::Struct(schema).json();
+        // The type writes its own JSON, so the text stands in only if that ever fails to parse.
+        serde_json::from_str(&json).unwrap_or(serde_json::Value::String(json))
+    });
+    let plan = serde_json::json!({
+        "name": name.join("."),
+        "change": member.class.as_str(),
+        "decision": member.decision.map(Decision::as_str),
+        "effect": member.effect.as_str(),
+        "refresh_reasons": member.refresh_reasons,
+        "lints": member.lints,
+        "schema": schema,
+        "downstream": member.downstream,
+    });
+    format!("Plan: {plan}")
 }
 
 /// `PIPELINE_RUN_FAILED` for a run that ended in any way but success.

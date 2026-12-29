@@ -78,6 +78,7 @@ Paths are relative to this crate.
   `-token`; any other connection that sends the actor or the token id is refused; the statement API refuses a confirmed program; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
+  A pipeline `StartRun` is its own class (`Check::PipelineRun`): a read-only session refuses it like any side effect, a no-paths session does not (grants decide its writes; the pipeline's SQL keeps the no-path rule). Its storage is still checked as a path (`tests/no_paths.rs`).
 - `src/auth/session_open.rs` (MCP-E3 PRs 1 and 2, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
   the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
   `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
