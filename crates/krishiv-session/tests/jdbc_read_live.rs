@@ -9,9 +9,15 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::executor::block_on;
-use krishiv_session::{DataFrame, EngineRuntime, Session};
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_session::{
+    AccessDecision, AccessPolicy, DataFrame, EngineRuntime, Principal, Privilege, Securable,
+    Session,
+};
 
 const ROWS: &str = "SELECT * FROM VALUES \
      (1, -9223372036854775807L, 'a,b \"c\"', CAST('-12345678901234567.890' AS DECIMAL(20, 3)), \
@@ -140,4 +146,62 @@ fn a_missing_table_is_the_syntax_error_of_the_schema_statement() {
     );
     assert!(text.contains("SELECT * FROM no_such_table"), "{text}");
     assert!(text.contains("SQLSTATE 42P01"), "{text}");
+}
+
+/// Allows everything until reading is taken away.
+#[derive(Debug, Default)]
+struct Revocable(AtomicBool);
+
+impl AccessPolicy for Revocable {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)) + 1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let revoked = privilege == Privilege::Select && self.0.load(Ordering::SeqCst);
+        let decision = if revoked {
+            AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+#[test]
+#[ignore = "needs KRISHIV_TEST_POSTGRES_URL, an empty PostgreSQL server"]
+fn a_view_of_a_load_asks_the_policy_each_time_it_is_read() {
+    put(&session(), "live_read_revoked");
+    let policy = Arc::new(Revocable::default());
+    let runtime: Arc<EngineRuntime> = EngineRuntime::builder()
+        .config("krishiv.experimental.jdbc", "true")
+        .build()
+        .unwrap();
+    let s = Session::builder()
+        .runtime(runtime)
+        .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+        .build()
+        .unwrap();
+    let df = load(&s, "dbtable", "live_read_revoked");
+    // The schema is asked for first, so the view is made from an analyzed frame.
+    block_on(df.schema()).unwrap();
+    view(&df, "v");
+    assert_eq!(
+        shown(&s, "SELECT id FROM v WHERE id = 1"),
+        shown(&s, "SELECT 1 AS id")
+    );
+    policy.0.store(true, Ordering::SeqCst);
+    let error = block_on(async { s.sql("SELECT * FROM v").await?.collect().await }).unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{error}"
+    );
 }

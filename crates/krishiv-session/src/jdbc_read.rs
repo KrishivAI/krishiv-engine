@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::config::{Config, ConfigValue, EXPERIMENTAL_JDBC, SESSION_TIME_ZONE};
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::principal::Principal;
+use krishiv_common::redact::redact;
 use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connectors_jdbc::clock::SparkLine;
 use krishiv_connectors_jdbc::connect::Target;
@@ -24,7 +26,7 @@ use krishiv_connectors_jdbc::target::{Given, targets};
 use krishiv_connectors_jdbc::url;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_kernels::datetime::resolve_zone;
-use krishiv_memory::{MemoryPool, Reservation};
+use krishiv_memory::{ConsumerHandle, MemoryPool};
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{SparkProfile, TableColumn};
 use krishiv_types::DataType;
@@ -50,6 +52,8 @@ pub(crate) struct JdbcReads {
     pub(crate) profile: SparkProfile,
     /// The configuration of the session.
     pub(crate) config: Arc<Config>,
+    /// Whether the session runs for the user of this process.
+    local_user: bool,
     /// The tables described so far; found by the equality of their options, since a secret's
     /// debug text is redacted and two loads would look alike by it.
     loaded: Mutex<Vec<Loaded>>,
@@ -71,6 +75,7 @@ impl JdbcReads {
             memory: Arc::clone(&state.memory),
             profile: state.profile,
             config: Arc::clone(config),
+            local_user: is_local_user(&state.principal),
             loaded: Mutex::new(Vec::new()),
         })
     }
@@ -107,8 +112,9 @@ impl JdbcReads {
         )
         .map_err(|e| match e {
             OptionError::Unsupported(name) => unsupported(&format!("the JDBC option {name}")),
-            OptionError::NoUrl | OptionError::Url(_) => invalid("url", &e.to_string()),
-            _ => invalid("options", &e.to_string()),
+            OptionError::NoUrl | OptionError::Url(_) => invalid("url", &redact(&e.to_string())),
+            // Some of these messages quote the value given.
+            _ => invalid("options", &redact(&e.to_string())),
         })?;
         if parsed.partition_column.is_some() {
             return Err(unsupported("partitionColumn on a JDBC read"));
@@ -133,8 +139,8 @@ impl JdbcReads {
         let scope = self.egress.scope(std::iter::empty::<&str>());
         let allowed: AddressRule = Arc::new(move |ip| scope.permits(None, ip));
 
-        let consumer = self.memory.register("jdbc table", None);
-        let pool = Arc::clone(&self.memory);
+        // Unregistered when the handle and its reservations are gone.
+        let consumer = ConsumerHandle::register(Arc::clone(&self.memory), "jdbc table", None);
         let rule = Arc::clone(&allowed);
         let request = parsed.clone();
         let statement = Statement::schema(&parsed);
@@ -144,7 +150,7 @@ impl JdbcReads {
             let mut unreached = None;
             for server in servers {
                 let rule = Arc::clone(&rule);
-                let memory = Reservation::new(Arc::clone(&pool), consumer);
+                let memory = consumer.reservation();
                 let mut reader = match Reader::open(&server, move |ip| rule(ip), memory).await {
                     Ok(reader) => reader,
                     Err(e) => {
@@ -244,7 +250,7 @@ impl JdbcReads {
             .map(|(_, value)| value)
             .ok_or_else(|| invalid("url", "it is required"))?
             .to_owned();
-        let os_user = std::env::var("USER").unwrap_or_default();
+        let os_user = os_user(self.local_user);
         let zone = self
             .config
             .get(&SESSION_TIME_ZONE)
@@ -261,10 +267,28 @@ impl JdbcReads {
             },
         )
         .map_err(|e| invalid("url", &e.to_string()))?;
+        if found.targets.iter().any(|target| target.user.is_empty()) {
+            return Err(invalid("user", "it is required"));
+        }
         if found.root_file.is_some() {
             return Err(unsupported("sslrootcert on a JDBC read"));
         }
         Ok(found.targets)
+    }
+}
+
+/// Whether `principal` is the user of this process.
+pub(crate) fn is_local_user(principal: &Principal) -> bool {
+    *principal == Principal::local_user()
+}
+
+/// The role a JDBC address that names none signs in as: the process's user, only for that user's
+/// own session, else none.
+pub(crate) fn os_user(local_user: bool) -> String {
+    if local_user {
+        std::env::var("USER").unwrap_or_default()
+    } else {
+        String::new()
     }
 }
 
@@ -303,11 +327,12 @@ fn reveal(
 /// spellings of one server are one securable.
 fn place(target: &Target) -> String {
     use std::fmt::Write as _;
-    let mut place = format!(
-        "postgresql://{}:{}/",
-        target.host.to_ascii_lowercase(),
-        target.port
-    );
+    let host = target.host.to_ascii_lowercase();
+    let mut place = if host.contains(':') {
+        format!("postgresql://[{host}]:{}/", target.port)
+    } else {
+        format!("postgresql://{host}:{}/", target.port)
+    };
     for byte in target.database.as_deref().unwrap_or_default().bytes() {
         if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
             place.push(char::from(byte));
@@ -318,3 +343,7 @@ fn place(target: &Target) -> String {
     }
     place
 }
+
+#[cfg(test)]
+#[path = "jdbc_read_tests.rs"]
+mod tests;

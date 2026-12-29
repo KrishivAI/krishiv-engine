@@ -247,3 +247,54 @@ fn dropping_the_action_closes_the_connection_being_opened() {
     }
     assert!(closed.join().unwrap(), "the connection stayed open");
 }
+
+#[test]
+fn a_refused_option_does_not_quote_a_secret_back() {
+    let server = Untouched::new();
+    let error = server.refuses(&enabled(), |r| {
+        r.option("fetchsize", "password=marker-9431")
+    });
+    assert!(
+        !format!("{error} {error:?}").contains("marker-9431"),
+        "{error}"
+    );
+}
+
+#[test]
+fn another_principal_does_not_sign_in_as_the_process_user() {
+    let server = Untouched::new();
+    let url = server.url().replace("user=u&", "");
+    let s = Session::builder()
+        .runtime(runtime(&[("krishiv.experimental.jdbc", "true")]))
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let read = s
+        .read()
+        .format("jdbc")
+        .option("url", &url)
+        .option("dbtable", "t")
+        .load(Vec::<String>::new());
+    let read = block_on(read.collect()).unwrap_err();
+    let write = block_on(async {
+        s.sql("SELECT 1 AS a")
+            .await?
+            .write()
+            .format("jdbc")
+            .option("url", &url)
+            .option("dbtable", "t")
+            .save("")
+            .await
+    })
+    .unwrap_err();
+    for error in [read, write] {
+        assert_eq!(
+            class(&error),
+            "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+            "{error}"
+        );
+        assert!(error.to_string().contains("\"user\""), "{error}");
+    }
+    let dialled = server.0.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(dialled, Err(ErrorKind::WouldBlock));
+}

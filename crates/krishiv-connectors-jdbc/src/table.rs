@@ -303,9 +303,13 @@ pub fn describe_error(target: &Target, statement: &str, error: &ReadError) -> Kr
 }
 
 fn url(target: &Target) -> String {
+    let host = if target.host.contains(':') {
+        format!("[{}]", target.host)
+    } else {
+        target.host.clone()
+    };
     format!(
-        "jdbc:postgresql://{}:{}/{}",
-        target.host,
+        "jdbc:postgresql://{host}:{}/{}",
         target.port,
         target.database.as_deref().unwrap_or_default()
     )

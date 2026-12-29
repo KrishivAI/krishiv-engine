@@ -107,11 +107,8 @@ impl QueryCatalog {
             };
             #[cfg(feature = "jdbc")]
             if crate::jdbc_write::handles(format) {
-                // A table of a server, never listed as files. A view over a load was not
-                // described by this query's analysis.
-                if self.scans.jdbc.provider(source).is_none() {
-                    self.scans.jdbc.columns(options).await?;
-                }
+                // A table of a server, never listed as files. The analysis described it
+                // after asking the access policy.
                 continue;
             }
             let listing = match key {

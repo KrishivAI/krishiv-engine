@@ -903,6 +903,10 @@ impl QueryCatalog {
                 }
             }
             source @ ReadSource::Files { .. } => {
+                #[cfg(feature = "jdbc")]
+                if is_jdbc(source) {
+                    return Err(unsupported("distributed JDBC scan"));
+                }
                 let key = FilesKey::Read(source.clone());
                 let table = self.opened(&key).ok_or_else(|| InternalError {
                     message: "a scan of files that was not opened before planning".to_owned(),

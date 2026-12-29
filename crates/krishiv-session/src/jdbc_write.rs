@@ -320,10 +320,14 @@ impl Session {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        let user = std::env::var("USER").unwrap_or_default();
+        let user =
+            crate::jdbc_read::os_user(crate::jdbc_read::is_local_user(&self.state.principal));
         // The URL may hold a password: messages name the option only.
         let resolved = url::resolve(address, &properties, &user)
             .map_err(|e| invalid("url", &e.to_string()))?;
+        if resolved.get("user").is_none_or(str::is_empty) {
+            return Err(invalid("user", "it is required"));
+        }
         // It would make the engine read a file of its own machine for the caller.
         if root_file(&resolved).is_some() {
             return Err(unsupported("the JDBC connection property sslrootcert"));
