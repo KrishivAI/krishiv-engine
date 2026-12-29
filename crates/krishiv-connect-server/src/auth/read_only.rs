@@ -65,8 +65,9 @@ pub(super) fn asks_header(headers: &HeaderMap, name: &'static str) -> Asked {
 /// code and any privilege check are refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, before the
 /// policy is asked, and audited (`Session::refuse_read_only`).
 ///
-/// A no-paths session (WR-1) passes the same and a write too (the grants decide it); a side effect,
-/// client code and any privilege check are refused with `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
+/// A no-paths session (WR-1) passes the same, plus a write and a pipeline run (the grants decide
+/// their writes); any other side effect, client code and any privilege check are refused with
+/// `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
 ///
 /// An unrestricted session passes.
 ///
@@ -78,9 +79,9 @@ pub(crate) fn allows(check: &Check, session: &Session) -> Result<(), KrishivErro
     }
     let class = match check {
         Check::Plan | Check::OwnSession | Check::Unsupported(_) => return Ok(()),
-        Check::Write if session.is_no_paths() => return Ok(()),
+        Check::Write | Check::PipelineRun if session.is_no_paths() => return Ok(()),
         Check::Write => StatementClass::Write,
-        Check::SideEffect => StatementClass::Session,
+        Check::SideEffect | Check::PipelineRun => StatementClass::Session,
         Check::Privilege { class, .. } => *class,
     };
     Err(session.refuse_read_only(class))

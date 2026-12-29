@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::ByteViewType;
 use arrow_array::{Array as _, ArrayRef, GenericByteViewArray, RecordBatchOptions};
+use arrow_schema::SchemaRef;
 use futures::StreamExt as _;
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivMcpCostLimit, KrishivMcpQueueFull, KrishivMcpResultTooWide,
@@ -24,7 +25,10 @@ use krishiv_session::agent::{
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
     render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, Session, StreamRegistry};
+use krishiv_session::{
+    DataFrame, PathPrefixPolicy, Principal, QueryOptions, RecordBatchStream, Session,
+    StreamRegistry,
+};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -1003,12 +1007,7 @@ impl Tools {
         // `EXPLAIN ANALYZE` runs the query inside `sql`, before any stream
         // exists: the deadline covers that too, and dropping the future
         // cancels the query.
-        let prepared = async {
-            let df = session.sql(sql).await?;
-            let schema = df.schema().await?;
-            let stream = df.execute_stream().await?;
-            Ok::<_, KrishivError>((df, schema, stream))
-        };
+        let prepared = start_query(&session, sql);
         let (df, schema, mut stream) = match deadline {
             Some(at) => {
                 match tokio::time::timeout(at.saturating_duration_since(Instant::now()), prepared)
@@ -1568,6 +1567,25 @@ struct DataDir {
     skipped: Vec<Skipped>,
 }
 
+tokio::task_local! {
+    /// The `traceparent` and `baggage` of the request `_meta` this call answers. Client input: the
+    /// session validates them, and they only label the query event and history (ML-E1).
+    pub(crate) static INBOUND_TRACE: (Option<String>, Option<String>);
+}
+
+/// Starts `sql` on `session`, in the trace of the call's `_meta` when it named one.
+async fn start_query(
+    session: &Session,
+    sql: &str,
+) -> Result<(DataFrame, SchemaRef, RecordBatchStream), KrishivError> {
+    let (traceparent, baggage) = INBOUND_TRACE.try_with(Clone::clone).unwrap_or_default();
+    let options = QueryOptions::new().inbound_trace(traceparent.as_deref(), baggage.as_deref());
+    let df = session.sql_with(sql, options).await?;
+    let schema = df.schema().await?;
+    let stream = df.execute_stream().await?;
+    Ok((df, schema, stream))
+}
+
 /// A fresh session: its policy confines file reads to `data` and, once the
 /// `data` tables are registered, allows only `Select`. Nothing a call does
 /// outlives it. An entry that cannot be registered (a link that leaves
@@ -1802,6 +1820,42 @@ mod udf_runtime_tests {
 }
 
 #[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    /// The history is per session and each call has its own, so it is read on the call's session.
+    #[tokio::test]
+    async fn a_callers_traceparent_reaches_the_query_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, _) = child_session(dir.path()).await.unwrap();
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let parent = format!("00-{trace}-00f067aa0ba902b7-01");
+        INBOUND_TRACE
+            .scope((Some(parent), None), async {
+                let (_df, _, mut stream) = start_query(&session, "SELECT 1").await.unwrap();
+                while let Some(batch) = stream.next().await {
+                    batch.unwrap();
+                }
+            })
+            .await;
+        let history = "SELECT client_trace_id FROM system.queries \
+                       WHERE client_trace_id IS NOT NULL";
+        let batches = session.sql(history).await.unwrap().collect().await.unwrap();
+        let ids: Vec<String> = batches
+            .iter()
+            .flat_map(|b| {
+                let ids = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<arrow_array::StringArray>();
+                ids.unwrap().iter().flatten().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(ids, [trace]);
+    }
+}
+
+#[cfg(test)]
 mod queue_tests {
     use super::*;
 
@@ -1894,78 +1948,4 @@ mod pattern_tests {
 }
 
 #[cfg(test)]
-mod tail_tests {
-    use super::{Tail, batch_bytes};
-    use arrow_array::cast::AsArray as _;
-    use arrow_array::{BinaryViewArray, Int64Array, RecordBatch, StringViewArray};
-    use std::sync::Arc;
-
-    fn batch(values: &[i64]) -> RecordBatch {
-        RecordBatch::try_from_iter([(
-            "id",
-            Arc::new(Int64Array::from(values.to_vec())) as arrow_array::ArrayRef,
-        )])
-        .expect("one column")
-    }
-
-    fn rows(t: Tail) -> Vec<i64> {
-        t.into_batches()
-            .iter()
-            .flat_map(|b| {
-                let a = b
-                    .column(0)
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .expect("i64");
-                a.values().to_vec()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn eviction_crosses_batches_and_keeps_the_last_rows_once() {
-        // Batches of 2, 2 and 5 rows under a keep of 3: the first two pop whole, the third is cut.
-        let mut t = Tail::new(3);
-        t.push(&batch(&[1, 2]));
-        t.push(&batch(&[3, 4]));
-        t.push(&batch(&[5, 6, 7, 8, 9]));
-        assert_eq!(rows(t), vec![7, 8, 9]);
-    }
-
-    #[test]
-    fn a_partial_front_batch_is_sliced_not_dropped() {
-        let mut t = Tail::new(3);
-        t.push(&batch(&[1, 2]));
-        t.push(&batch(&[3, 4]));
-        assert_eq!(t.rows, 3);
-        assert_eq!(t.batches.front().map(RecordBatch::num_rows), Some(1));
-    }
-
-    #[test]
-    fn a_cut_front_batch_holds_only_the_rows_that_are_left() {
-        const LONG: usize = 1000;
-        let long = |n: usize| (0..n).map(|_| "x".repeat(LONG)).collect::<Vec<_>>();
-        let views = |n: usize| {
-            let text = StringViewArray::from_iter_values(long(n));
-            let bytes = BinaryViewArray::from_iter_values(long(n));
-            RecordBatch::try_from_iter([
-                ("s", Arc::new(text) as arrow_array::ArrayRef),
-                ("b", Arc::new(bytes) as arrow_array::ArrayRef),
-            ])
-            .expect("two columns")
-        };
-        let mut t = Tail::new(10);
-        t.push(&views(10));
-        t.compact_last();
-        t.push(&views(8));
-        t.compact_last();
-        let front = t.batches.front().expect("a front batch");
-        assert_eq!(front.num_rows(), 2);
-        let text = front.column(0).as_string_view().data_buffers();
-        let bytes = front.column(1).as_binary_view().data_buffers();
-        for buffers in [text, bytes] {
-            assert_eq!(buffers.iter().fold(0, |sum, b| sum + b.len()), 2 * LONG);
-        }
-        assert_eq!(t.bytes, t.batches.iter().map(batch_bytes).sum::<usize>());
-    }
-}
+mod tail_tests;

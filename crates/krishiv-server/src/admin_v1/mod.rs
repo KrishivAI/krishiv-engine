@@ -23,6 +23,8 @@ mod session_admin;
 #[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
+mod session_admin_diagnostics;
+#[cfg(feature = "session")]
 mod session_admin_load;
 #[cfg(feature = "session")]
 mod session_admin_pipelines;
@@ -60,8 +62,9 @@ pub use pb::{
     CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
     CancelQueryResponse, Capability, ClassLoad, ConfigEntry, ConfigProblem, DrainRequest,
     DrainResponse, DrainStatus, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
-    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
     GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
     KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
@@ -72,8 +75,8 @@ pub use pb::{
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
     ResumePipelineRequest, ResumeServingRequest, ResumeServingResponse, Revocation,
     RevokeCredentialsRequest, RevokeCredentialsResponse, Session, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, Stream, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, Stream,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 
 #[cfg(test)]
@@ -82,7 +85,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 7;
+pub const ADMIN_V1_REVISION: i64 = 8;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -448,6 +451,24 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: RefreshPipelineRequest,
     ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
         unsupported("RefreshPipeline")
+    }
+
+    /// `GetDiagnosticBundle` (OB6).
+    fn get_diagnostic_bundle(
+        &self,
+        _call: &Call,
+        _request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        unsupported("GetDiagnosticBundle")
+    }
+
+    /// `SetLogLevel` (OB8).
+    fn set_log_level(
+        &self,
+        _call: &Call,
+        _request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        unsupported("SetLogLevel")
     }
 
     /// `RevokeCredentials` (HTTP-E24).
