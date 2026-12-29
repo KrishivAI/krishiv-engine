@@ -117,6 +117,9 @@ fn lex(src: &str) -> Vec<Tok> {
     let n = cs.len();
     let at = |j: usize| cs.get(j).copied();
     let mut out = Vec::new();
+    let mut unclosed_comment = false;
+    // Set once a `'` / `"` string has no end.
+    let mut unclosed = [false; 2];
     let mut i = 0;
     while i < n {
         let c = cs[i];
@@ -140,17 +143,33 @@ fn lex(src: &str) -> Vec<Tok> {
                 i = j;
                 continue;
             }
-            '/' if at(i + 1) == Some('*') => {
+            '/' if at(i + 1) == Some('*') && !unclosed_comment => {
                 // BRACKETED_COMMENT: '/*' .*? '*/', not nested; unclosed, `/` is UNRECOGNIZED.
                 match (i + 2..n.saturating_sub(1)).find(|&j| cs[j] == '*' && cs[j + 1] == '/') {
                     Some(j) => {
                         i = j + 2;
                         continue;
                     }
-                    None => (i + 1, Kind::Other),
+                    None => {
+                        // No `*/` after here, so none after any later `/*`: search only once.
+                        unclosed_comment = true;
+                        (i + 1, Kind::Other)
+                    }
                 }
             }
-            '\'' | '"' => quoted(&cs, i, c).map_or((i + 1, Kind::Other), |e| (e, Kind::Str)),
+            '/' if at(i + 1) == Some('*') => (i + 1, Kind::Other),
+            '\'' | '"' => {
+                // After a failed scan every later quote of this kind is an escaped one, so a
+                // scan from it ends the same way: search only once.
+                let failed = &mut unclosed[usize::from(c == '"')];
+                match (!*failed).then(|| quoted(&cs, i, c)).flatten() {
+                    Some(e) => (e, Kind::Str),
+                    None => {
+                        *failed = true;
+                        (i + 1, Kind::Other)
+                    }
+                }
+            }
             '`' => backquoted(&cs, i).map_or((i + 1, Kind::Other), |e| (e, Kind::Backquoted)),
             '(' => (i + 1, Kind::LParen),
             ')' => (i + 1, Kind::RParen),
@@ -317,6 +336,8 @@ enum Modifier {
     Kind(VacuumKind),
     /// `USING INVENTORY ...`.
     Inventory(VacuumInventory),
+    /// `USING INVENTORY (query)`. Only the span: the text is copied for the chosen one alone.
+    Query(Span),
     /// `RETAIN number HOURS`.
     Retain(VacuumRetain),
     /// `DRY RUN`.
@@ -484,8 +505,11 @@ impl Matcher<'_> {
         // statement never recurses.
         let mut ok = vec![false; n + 2];
         let mut good = vec![None; n + 2];
+        // Whether only `;` follow p, carried along so a run of them is read once.
+        let mut tail = true;
         for p in (start..=n).rev() {
-            ok[p] = self.end_at(p) || self.modifier(p, &ok, &good).is_some();
+            tail = tail && (p == n || self.kind(p) == Some(Kind::Semi));
+            ok[p] = tail || self.modifier(p, &ok, &good).is_some();
             good[p] = if self.kind(p) == Some(Kind::RParen) && ok[p + 1] {
                 Some(p)
             } else {
@@ -528,12 +552,7 @@ impl Matcher<'_> {
             if self.kind(p + 2) == Some(Kind::LParen)
                 && let Some(r) = good.get(p + 4).copied().flatten()
             {
-                let span = self.span(p + 3, r);
-                let query = VacuumInventory::Query {
-                    text: span.text(self.src).to_owned(),
-                    span,
-                };
-                return Some((Modifier::Inventory(query), r + 1));
+                return Some((Modifier::Query(self.span(p + 3, r)), r + 1));
             }
             return None;
         }
@@ -568,7 +587,9 @@ impl Matcher<'_> {
         type Check = (&'static str, fn(&Modifier) -> bool);
         let checks: [Check; 4] = [
             ("LITE/FULL", |m| matches!(m, Modifier::Kind(_))),
-            ("INVENTORY", |m| matches!(m, Modifier::Inventory(_))),
+            ("INVENTORY", |m| {
+                matches!(m, Modifier::Inventory(_) | Modifier::Query(_))
+            }),
             ("RETAIN", |m| matches!(m, Modifier::Retain(_))),
             ("DRY RUN", |m| matches!(m, Modifier::DryRun)),
         ];
@@ -594,6 +615,10 @@ impl Matcher<'_> {
             match m {
                 Modifier::Kind(k) => v.kind = Some(k),
                 Modifier::Inventory(i) => v.inventory = Some(i),
+                Modifier::Query(span) => {
+                    let text = span.text(self.src).to_owned();
+                    v.inventory = Some(VacuumInventory::Query { text, span });
+                }
                 Modifier::Retain(r) => v.retain = Some(r),
                 Modifier::DryRun => v.dry_run = true,
             }

@@ -109,10 +109,12 @@ fn a_v2_checkpoint_policy_writes_sidecars() {
 
     let log = env.dir.join("_delta_log");
     let last = log.join("_last_checkpoint");
+    let table = env.dir.file_name().unwrap().to_str().unwrap();
     assert!(
-        super::lifecycle::eventually(|| last.exists()),
-        "no checkpoint"
+        crate::write::checkpoint::wait_for_checkpoint(table),
+        "the checkpoint did not finish"
     );
+    assert!(last.exists(), "no checkpoint");
     let sidecars = std::fs::read_dir(log.join("_sidecars")).unwrap().count();
     assert!(sidecars > 0);
     assert_eq!(

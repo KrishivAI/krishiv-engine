@@ -7,15 +7,18 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int32Type;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::{
     AccessDecision, AccessPolicy, Principal, PrincipalKind, Privilege, Securable, Session,
 };
+
+const HOUR: Duration = Duration::from_secs(3600);
 
 fn session() -> Session {
     Session::builder().build().unwrap()
@@ -99,9 +102,42 @@ fn one_dead_file(s: &Session, dir: &Path) -> String {
     run(s, "INSERT INTO t VALUES (2)");
     run(s, "DELETE FROM t WHERE id = 1");
     assert_eq!(dead.len(), 1);
-    // The cut is strict: the files must be older than the statement's clock reading.
-    std::thread::sleep(Duration::from_millis(20));
-    dead.into_iter().next().unwrap()
+    let dead = dead.into_iter().next().unwrap();
+    age(dir, &dead);
+    dead
+}
+
+/// Date the dead file and its tombstone one hour back: before the cut of `RETAIN 0 HOURS`
+/// whatever the clock's resolution, and well within the default retention.
+fn age(dir: &Path, dead: &str) {
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(dead))
+        .unwrap()
+        .set_modified(SystemTime::now() - HOUR)
+        .unwrap();
+    // The fourth commit is the `DELETE`.
+    let commit = dir.join("_delta_log/00000000000000000003.json");
+    let stamp = (SystemTime::now() - HOUR)
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let stamp = u64::try_from(stamp).unwrap();
+    let mut tombstones = 0;
+    let text: String = std::fs::read_to_string(&commit)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut action: serde_json::Value = serde_json::from_str(line).unwrap();
+            if let Some(remove) = action.get_mut("remove") {
+                remove["deletionTimestamp"] = stamp.into();
+                tombstones += 1;
+            }
+            format!("{action}\n")
+        })
+        .collect();
+    assert_eq!(tombstones, 1);
+    std::fs::write(commit, text).unwrap();
 }
 
 fn no_retention_check(s: &Session) {
@@ -123,10 +159,7 @@ fn vacuum_deletes_what_the_log_dropped_and_keeps_the_rest() {
     // Within the table's retention nothing goes.
     let root = paths(&s, "VACUUM t").unwrap();
     assert_eq!(root.len(), 1, "{root:?}");
-    assert!(
-        root[0].starts_with("file:/") && root[0].ends_with("/t"),
-        "{root:?}"
-    );
+    assert_eq!(root[0], format!("file:{}", dir.display()));
     assert_eq!(files(&dir), before);
 
     no_retention_check(&s);
@@ -144,12 +177,11 @@ fn vacuum_deletes_what_the_log_dropped_and_keeps_the_rest() {
 
     let rows =
         block_on(async { s.sql("SELECT id FROM t").await.unwrap().collect().await }).unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
+    let ids: Vec<i32> = rows
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect();
+    assert_eq!(ids, [2]);
 }
 
 #[test]

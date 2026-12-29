@@ -123,6 +123,16 @@ impl Session {
                         e
                     }
                 })?;
+            // The path was opened after the access check: a link put there in between would
+            // point the deletes at a directory nobody was asked about.
+            if let Some(authorized) = &target.authorized
+                && table.engine().local_dir() != Some(authorized.as_path())
+            {
+                return Err(internal(format!(
+                    "{} moved after its access check; VACUUM deleted nothing",
+                    authorized.display()
+                )));
+            }
             request.sorter = Some(Sorter::new(
                 Arc::clone(&self.state.runtime.executor),
                 Arc::clone(running.context()),

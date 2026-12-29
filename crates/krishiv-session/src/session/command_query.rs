@@ -77,7 +77,7 @@ impl Session {
                 Some(QueryFold {
                     query: Arc::clone(&query),
                     state: Arc::clone(&self.state),
-                    start: QueryStart::capture(&self.state, &env.io, &env.planning),
+                    start: QueryStart::capture(&self.state, env, None),
                     _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                     metrics_on,
                     log_id,
@@ -86,6 +86,7 @@ impl Session {
                     history: None,
                     advisor: None,
                     withhold_operators: false,
+                    _running: self.state.runtime.work.run(query.class()),
                 }),
                 None,
             ),

@@ -1537,7 +1537,7 @@ The streaming query cannot write to its checkpoint location (log entry <slot>): 
 SQLSTATE `55000`.
 
 ~~~text
-Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position, after reading the table if the missed changes matter.
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

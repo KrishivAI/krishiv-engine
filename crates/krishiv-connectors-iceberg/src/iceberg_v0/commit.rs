@@ -709,6 +709,7 @@ impl Loop<'_> {
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));
             }
+            // An expired snapshot may be this write's: never "not applied".
             self.check_history(&m, base)?;
             self.resolve(&m);
             self.check_writer(&m)?;

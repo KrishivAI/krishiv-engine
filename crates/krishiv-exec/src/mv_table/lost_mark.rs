@@ -33,6 +33,9 @@ pub struct GroupCommit {
     pub recovered: bool,
     /// Whether any group that this recovery commits to the sink has file actions.
     pub recovered_set_has_files: bool,
+    /// The mark that an earlier group of this recovery found lost. The mark that group wrote
+    /// hides the loss from the groups after it. `None`: no group found it lost.
+    pub lost_before: Option<u64>,
 }
 
 /// What the commit of a group does.
@@ -70,7 +73,10 @@ impl GroupCommit {
             return GroupAction::Replay;
         }
         // `None < Some(_)`: an absent mark is below every expected one.
-        let lost = self.committed_through.filter(|c| stored < Some(*c));
+        let lost = self
+            .committed_through
+            .filter(|c| stored < Some(*c))
+            .or(self.lost_before.filter(|_| self.recovered));
         if !self.recovered {
             return if empty && lost.is_none() {
                 GroupAction::SkipEmpty
@@ -80,7 +86,7 @@ impl GroupCommit {
         }
         match lost {
             None if empty => GroupAction::SkipEmpty,
-            Some(expected) if self.recovered_set_has_files => match on_lost {
+            Some(expected) if self.recovered_set_has_files || !empty => match on_lost {
                 OnLostMark::Fail => GroupAction::Fail { stored, expected },
                 OnLostMark::Skip => GroupAction::MarkOnly,
                 OnLostMark::Commit => GroupAction::CommitUnseen,
@@ -123,6 +129,7 @@ mod tests {
             committed_through,
             recovered: false,
             recovered_set_has_files: false,
+            lost_before: None,
         }
     }
 
@@ -130,6 +137,7 @@ mod tests {
         GroupCommit {
             recovered: true,
             recovered_set_has_files: files,
+            lost_before: None,
             ..fresh(group, committed_through)
         }
     }
@@ -215,5 +223,21 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+    }
+
+    #[test]
+    fn a_mark_found_lost_holds_for_the_later_groups_of_a_recovery() {
+        // The first group wrote its own mark, 5, so the table no longer shows the loss.
+        let later = GroupCommit {
+            lost_before: Some(4),
+            recovered: true,
+            recovered_set_has_files: true,
+            ..fresh(6, Some(5))
+        };
+        assert_eq!(later.decide(Some(5), OnLostMark::Skip, false), MarkOnly);
+        assert_eq!(
+            later.decide(Some(5), OnLostMark::Commit, false),
+            CommitUnseen
+        );
     }
 }

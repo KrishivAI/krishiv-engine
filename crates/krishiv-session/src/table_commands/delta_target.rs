@@ -2,6 +2,8 @@
 //! The table a delta-spark command names (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`): a path
 //! string, `` delta.`path` `` or a catalog name (design `0.4-delta-D1.md` §3.2, §4).
 
+use std::path::PathBuf;
+
 use krishiv_common::error::DeltaTableOnlyOperation;
 use krishiv_plan::ReadSource;
 use krishiv_sql::ast::DeltaTarget;
@@ -16,6 +18,9 @@ pub(super) struct DeltaCommandTable {
     pub(super) source: ReadSource,
     /// `namespace.table` of a catalog table; `None` for a path, which errors name by its root.
     pub(super) name: Option<String>,
+    /// The canonical local directory the access check allowed, for a table named by a local
+    /// path. A command that deletes files refuses a table that opened anywhere else.
+    pub(super) authorized: Option<PathBuf>,
     /// How the refusal of a table that is not Delta names it.
     shown: String,
 }
@@ -70,12 +75,23 @@ impl Session {
             }
         };
         let qualified = self.qualify_path(&path)?;
-        self.authorize_qualified_root(&qualified, &[privilege], class)
-            .await?;
+        let authorized = match qualified.strip_prefix("file:") {
+            Some(local) => {
+                let local = krishiv_exec::files::native_path(local);
+                let checked = self.authorize_path(&local, &[privilege], class).await?;
+                Some(checked.path)
+            }
+            None => {
+                self.authorize_qualified_root(&qualified, &[privilege], class)
+                    .await?;
+                None
+            }
+        };
         Ok(DeltaCommandTable {
+            authorized,
             source: delta_source(&qualified),
             name: None,
-            shown: format!("delta.`{qualified}`"),
+            shown: path_shown(&qualified),
         })
     }
 
@@ -92,6 +108,7 @@ impl Session {
             self.table_for_write(name, operation, env)?
         };
         let found = DeltaCommandTable {
+            authorized: None,
             source: crate::catalog::table_source(&table),
             name: Some(format!("{}.{}", table.namespace, table.name)),
             shown: name.quoted(),
@@ -110,4 +127,25 @@ pub(super) fn is_missing_delta(e: &KrishivError) -> bool {
         e.error_class().name(),
         "DELTA_TABLE_NOT_FOUND" | "PATH_NOT_FOUND"
     )
+}
+
+/// How errors name the table at `qualified`: URL credentials are redacted.
+fn path_shown(qualified: &str) -> String {
+    format!(
+        "delta.`{}`",
+        krishiv_common::secret::OptionValue::from_user("path", qualified)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_shown;
+
+    #[test]
+    fn a_path_is_shown_without_its_credentials() {
+        let shown = path_shown("s3://someuser:hunter2@bucket/t");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("bucket/t"), "{shown}");
+        assert_eq!(path_shown("file:/tmp/t"), "delta.`file:/tmp/t`");
+    }
 }

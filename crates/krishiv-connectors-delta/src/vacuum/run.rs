@@ -32,7 +32,7 @@ use super::{
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
-use crate::table::{DeltaTable, hadoop_path};
+use crate::table::{DeltaTable, hadoop_path, inventory_base};
 use crate::write::sink::CancelOnDrop;
 
 /// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
@@ -170,7 +170,7 @@ pub async fn vacuum(
             None
         };
         let entries = inventory
-            .entries(&hadoop_path(&root_url), &hidden, sorter)
+            .entries(&inventory_base(&root_url), &hidden, sorter)
             .await?;
         // The hidden names are dropped already, by the inventory's own rule.
         let none = HiddenNames::none();
@@ -265,7 +265,13 @@ pub async fn vacuum(
         Ok(())
     };
     let deleted = listing
-        .delete(engine, &set, request.delete_concurrency, before_delete)
+        .delete(
+            engine,
+            sorter,
+            &set,
+            request.delete_concurrency,
+            before_delete,
+        )
         .await;
     if logs {
         let done = deleted.as_ref().ok().map(|n| (*n, set.directories));
@@ -487,13 +493,19 @@ impl Listing {
     async fn delete(
         &self,
         engine: &DeltaEngine,
+        sorter: Option<&Sorter>,
         set: &DeleteSet,
         concurrency: usize,
         before: impl Fn(&Doomed) -> Result<(), KrishivError>,
     ) -> Result<u64, KrishivError> {
         let before = &before;
         let cancel = engine.kernel_cancellation();
+        // A statement deadline cancels only the query's context, not the engine's token.
+        let query = sorter.map(Sorter::query);
         let check = move || {
+            if let Some(query) = query {
+                query.check_cancelled()?;
+            }
             if cancel.is_cancelled() {
                 Err(OperationCanceled {}.into())
             } else {

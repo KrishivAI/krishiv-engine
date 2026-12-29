@@ -150,7 +150,8 @@ fn an_old_version_is_refused_past_the_retention() {
 fn a_log_without_its_first_commit_and_no_checkpoint_has_no_history() {
     let f = table(&[0, 1_000, 2_000]);
     std::fs::remove_file(f.dir.join("_delta_log/00000000000000000000.json")).unwrap();
-    assert!(at(&f, TravelTo::Version(1)).is_err());
+    let e = at(&f, TravelTo::Version(1)).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaNoRecreatableHistoryFound);
 }
 
 /// A table with in-commit timestamps: version `i` carries `T0 + times[i]` in its `commitInfo` from

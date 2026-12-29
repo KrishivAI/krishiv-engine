@@ -115,13 +115,29 @@ impl Inventory {
             *slot = self.schema.index_of(name).map_err(|e| broken(&e))?;
         }
         let prefix = format!("{base}/");
+        let read = self.read_rows(at, prefix, hidden, sorter);
+        let Some(sorter) = sorter else {
+            return read.await;
+        };
+        // Neither opening the rows nor waiting for a batch outlives the statement.
+        tokio::select! {
+            biased;
+            () = sorter.query().cancelled() => Err(sorter.query().cancellation()),
+            out = read => out,
+        }
+    }
+
+    async fn read_rows(
+        &self,
+        at: [usize; COLUMNS.len()],
+        prefix: String,
+        hidden: &HiddenNames,
+        sorter: Option<&Sorter>,
+    ) -> Result<Vec<ListedEntry>, KrishivError> {
         let mut held = sorter.map(|s| s.budget("VacuumInventory"));
         let mut out = Vec::new();
         let mut rows = (self.open)().await?;
         while let Some(batch) = rows.next().await {
-            if let Some(sorter) = sorter {
-                sorter.query().check_cancelled()?;
-            }
             let batch = batch?.project(&at).map_err(|e| broken(&e))?;
             let from = out.len();
             read(&batch, &prefix, hidden, &mut out)?;

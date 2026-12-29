@@ -9,7 +9,7 @@
 //!    (`TableFeature.isProtocolRemovingFeatures`): a legacy protocol's implied features count.
 //! 2. **Metadata.** A winner `metaData` is `DELTA_METADATA_CHANGED`, except, when the current
 //!    transaction changes no metadata, an identity high-water-mark update or a `metaData` equal
-//!    in every field to the one the transaction read ([`Checker::reading`]). delta-spark writes
+//!    in every field to the one the transaction read ([`CurrentTxn::read_metadata`]). delta-spark writes
 //!    the table's `metaData` again, unchanged, with every protocol change, and its
 //!    `checkNoMetadataUpdates` accepts one with no difference. It also accepts some differences
 //!    (allow-listed configuration keys and schema changes); those conflict here.
