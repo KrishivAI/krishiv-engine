@@ -363,6 +363,18 @@
     "sqlState" : "22023",
     "audience" : "operator"
   },
+  "KRISHIV_INGEST_HISTORY_GAP" : {
+    "message" : [
+      "The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_TARGET_NOT_EMPTY" : {
+    "message" : [
+      "The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_INSUFFICIENT_PERMISSIONS" : {
     "message" : [
       "The principal <principal> lacks the <privilege> privilege on <securable>."
@@ -595,6 +607,30 @@
     "sqlState" : "XX000",
     "audience" : "operator"
   },
+  "KRISHIV_MYSQL_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from MySQL failed: <reason>. A query that starts again goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_MYSQL_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from MySQL start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option \"columnMapping\" which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The MySQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
       "The embedded engine could not be loaded: <reason>."
@@ -631,6 +667,30 @@
       "Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise \"<limitName>\"."
     ],
     "sqlState" : "53400"
+  },
+  "KRISHIV_POSTGRES_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_POSTGRES_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_POSTGRES_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_PREPARED_COMMIT_CORRUPT" : {
     "message" : [
@@ -843,6 +903,30 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_SQLSERVER_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_SQLSERVER_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STATEMENT_ACCESS_DENIED" : {
     "message" : [
