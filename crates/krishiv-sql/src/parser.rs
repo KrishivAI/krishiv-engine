@@ -18,6 +18,7 @@
 mod access;
 mod alter_column;
 mod alter_fields;
+mod auto_cdc;
 mod case;
 mod ddl;
 mod expr;
