@@ -60,7 +60,7 @@ pub enum ReadSource {
     /// A table read through a connector registered with the experimental
     /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
     /// A plan carries it to another process by name and version: a node without the connector, or
-    /// with another major version, refuses it (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    /// with another major or an older minor version, refuses it (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]
     Connector {
         /// The name the connector was registered under (lower case).

@@ -21,8 +21,9 @@ use super::QueryCatalog;
 use super::scans::collect_scans;
 
 /// The connector a plan reads through, when this process has one the plan can run on: a plan made
-/// with version `planned` runs on the same major version (`KRISHIV_CONNECTOR_UNAVAILABLE`
-/// otherwise). A plan that states no version was never analyzed against a connector, so an unknown
+/// with version `planned` runs on the same major version, at that minor version or a later one
+/// (`KRISHIV_CONNECTOR_UNAVAILABLE` otherwise): an older one may not know an option or an opaque
+/// byte the plan carries. A plan that states no version was never analyzed against a connector, so an unknown
 /// name in it is `DATA_SOURCE_NOT_FOUND`.
 fn usable_connector(
     registry: &ConnectorRegistry,
@@ -45,7 +46,7 @@ fn usable_connector(
             planned.major, planned.minor
         )));
     };
-    if here.major != planned.major {
+    if here.major != planned.major || here.minor < planned.minor {
         return Err(unavailable(format!(
             "the plan was made with version {}.{}, and version {}.{} is registered here.",
             planned.major, planned.minor, here.major, here.minor
@@ -218,12 +219,17 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_runs_on_its_connectors_major_version_only() {
+    fn a_plan_runs_on_its_connectors_major_version_at_its_minor_or_later() {
         let registry = ConnectorRegistry::new();
         registry.register(Arc::new(Named)).unwrap();
         let version = |major, minor| Some(krishiv_plan::ConnectorVersion { major, minor });
         assert!(usable_connector(&registry, "named", version(2, 0)).is_ok());
-        assert!(usable_connector(&registry, "named", version(2, 9)).is_ok());
+        assert!(usable_connector(&registry, "named", version(2, 3)).is_ok());
+        let older = usable_connector(&registry, "named", version(2, 4))
+            .err()
+            .unwrap();
+        assert_eq!(older.error_class(), ErrorClass::KrishivConnectorUnavailable);
+        assert!(older.to_string().contains("2.4"), "{older}");
 
         let err = usable_connector(&registry, "named", version(1, 4))
             .err()
