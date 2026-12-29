@@ -35,6 +35,7 @@ mod generators;
 mod geo_gate;
 mod observe;
 mod python_relations;
+mod refreshing;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
@@ -313,25 +314,6 @@ impl DataFrame {
     pub(crate) fn internal(mut self) -> Self {
         self.internal = true;
         self
-    }
-
-    /// This frame as the recompute of a materialized view: the rows a limit keeps among tied ones
-    /// are those a refresh from changes keeps ([`Session::physical_refresh`]), and no cached
-    /// relation or result, which may hold another choice, is read or filled. The rows are stored
-    /// with the source versions they came from, and a cached relation may also be older than the
-    /// version a table has now.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "only a refresh into a Delta table calls it")
-    )]
-    pub(crate) fn refreshing(mut self) -> Self {
-        self.refreshing = true;
-        self
-    }
-
-    /// Whether [`Self::refreshing`] was called on this frame or the one it derives from.
-    pub(crate) fn is_refreshing(&self) -> bool {
-        self.refreshing
     }
 
     /// Whether [`Self::internal`] was called on this frame or the one it derives from.

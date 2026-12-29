@@ -22,8 +22,9 @@ materialized view is not available yet.
 
 ## Keeping views across restarts
 
-`krishiv server` keeps materialized view definitions and refresh history in memory, so they end with the
-process. To keep them, name a SQLite catalog file at startup:
+This setting has no visible effect yet: no statement or API creates a materialized view in this release, so there
+is nothing to keep. It is the place where `krishiv server` will keep view definitions and refresh history, which
+otherwise live in memory and end with the process. It names a SQLite catalog file at startup:
 
 ```bash
 krishiv server --conf krishiv.materializedViews.catalog=/var/lib/krishiv/views.db
@@ -143,6 +144,8 @@ its sequence at every refresh, so its values can repeat between refreshes; use `
 when the values must differ.
 
 ## Checking a view for drift
+
+Like the catalog setting above, this has no visible effect until a release can create materialized views.
 
 A view's table should always hold the rows of its query. To verify it, set an interval:
 
