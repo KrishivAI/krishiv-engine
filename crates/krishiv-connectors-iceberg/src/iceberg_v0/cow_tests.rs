@@ -37,7 +37,8 @@ use super::merge::manifest_writer;
 use super::provider_tests::{Env, env, id_field, ixn_schema, render, session, write_parquet};
 use super::scan::read_manifest_files;
 use super::sink_tests::{
-    Catalog, PerDriver, expected, input_schema, parquet_files, provider, range, read_back, run,
+    Catalog, PerDriver, expected, for_drivers, input_schema, parquet_files, provider, range,
+    read_back, run,
 };
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, encode_dv};
 
@@ -237,7 +238,7 @@ impl<'a> Dml<'a> {
         let sink = self.table.rewriter(&request)?;
         let input = Arc::new(PerDriver {
             schema: self.input(),
-            batches,
+            batches: for_drivers(batches),
             stall: false,
         });
         run(self.env, sink, input, None).0
@@ -294,7 +295,7 @@ impl<'a> Dml<'a> {
             Ok(scan) => scan,
             Err(e) => return (Err(e), Arc::new(arrow_schema::Schema::empty()), Vec::new()),
         };
-        let mut batches = self.query(scan, select);
+        let mut batches = for_drivers(self.query(scan, select));
         let schema = batches.first().map_or_else(
             || {
                 let mut f: Vec<_> = input_schema().fields().iter().cloned().collect();
