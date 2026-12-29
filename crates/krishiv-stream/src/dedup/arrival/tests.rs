@@ -72,6 +72,8 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
     };
     StreamTaskContext {
         query: QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,

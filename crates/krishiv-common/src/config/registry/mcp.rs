@@ -82,7 +82,7 @@ pub static MCP_REVOCATION_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.mcp.revocation.file",
     value_type: ValueType::String,
     default: None,
-    doc: "The file that keeps revoked MCP tokens and principals across restarts. Required when `krishiv.mcp.http.enabled` is true. Startup creates a missing file and refuses one it cannot read or that its group or others can write.",
+    doc: "The file that keeps revoked MCP tokens and principals across restarts. Required when `krishiv.mcp.http.enabled` is true. It holds the server's one revocation list: if `krishiv.auth.revocation.file` is also set, both must name the same file. Startup creates a missing file and refuses one it cannot read or that its group or others can write.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",
@@ -167,6 +167,18 @@ pub static MCP_LIMITS_PER_TOKEN: ConfigEntry = ConfigEntry {
     value_type: ValueType::PositiveInt,
     default: None,
     doc: "How many MCP calls over HTTP one token may make in a minute, in addition to the limits of its principal. Unset: no limit per token.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The write tools the MCP endpoint offers over HTTP.
+pub static MCP_HTTP_WRITE_TOOLS: ConfigEntry = ConfigEntry {
+    key: "krishiv.mcp.http.writeTools",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The write tools the MCP endpoint offers over HTTP, separated by commas. The one tool there is: `run_write`, which runs an `INSERT INTO` or a `CREATE TABLE ... AS SELECT` with the caller's own privileges, after the caller confirmed its plan. Unset: MCP callers only read.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.4.0",

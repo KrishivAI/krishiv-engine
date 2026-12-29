@@ -29,6 +29,7 @@ mod store;
 mod write;
 
 pub use functions::{FunctionChange, StoredPythonFunction};
+pub use store::FORMAT_VERSION;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -171,7 +172,7 @@ impl SqliteCatalog {
         if self.case_sensitive {
             text.to_owned()
         } else {
-            text.to_lowercase()
+            krishiv_types::fold_name(text)
         }
     }
 

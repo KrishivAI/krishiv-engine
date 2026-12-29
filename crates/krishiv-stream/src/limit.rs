@@ -134,10 +134,19 @@ impl StreamLimit {
             operator: self.spec.operator,
             name: STATE_NAME.into(),
         };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
+        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
+        let from: Vec<StateSnapshot> = self
+            .spec
+            .restore
+            .iter()
+            .filter(|s| {
+                s.namespace == namespace
+                    && s.groups.start < groups.end
+                    && s.groups.end > groups.start
+            })
+            .cloned()
+            .collect();
+        if from.is_empty() && !self.spec.restore.is_empty() {
             return Err(internal(format!(
                 "no snapshot of the stream limit's count covers key groups {}..{}",
                 groups.start, groups.end
@@ -146,7 +155,7 @@ impl StreamLimit {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await?;
         let key = count_key()?;
         let found = handle.multi_get(&[KeyRef(&key)], LAST_COMMIT).await?;

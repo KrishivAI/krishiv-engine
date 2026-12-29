@@ -12,10 +12,9 @@ use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
-    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
-    JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
-    PythonCallPlan, Residual, ScanId, SortMergeJoinPlan, StreamExchangePlan, SubqueryId,
-    SubqueryPlan, SubqueryValueKind, WritePlan,
+    AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, NestedLoopPlan, PhysNode,
+    PhysicalPlan, ProjectItemPlan, PythonCallPlan, Residual, ScanId, SortMergeJoinPlan,
+    StreamExchangePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, MarksId, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage,
@@ -29,7 +28,7 @@ use krishiv_exec::window::{
     WindowFunctionPlan, WindowPlan,
 };
 use krishiv_exec::{FetchSlot, SortKey};
-use krishiv_io::{FilterId, KeyFilterOptions};
+use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
@@ -39,11 +38,12 @@ use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
+use crate::decode_join::{distribution, join_filter, join_type, partitioning};
 use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{decode_base, decode_read};
+use crate::write_base::{decode_base, decode_conflict, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -314,7 +314,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         .ok_or_else(|| corrupt("no expression environment"))?;
     // A writer sets the style only when it is not the default, and by its exact name.
     if let Some(style) = env.binary_output_style.as_deref()
-        && !matches!(style, "UTF-8" | "BASIC" | "BASE64" | "HEX")
+        && !crate::is_wire_binary_style(style)
     {
         return Err(corrupt("an unknown binary output style"));
     }
@@ -839,6 +839,8 @@ impl Decoder {
                 request.write_id.clone_from(&r.write_id);
                 request.base = decode_base(r.base.as_ref())?;
                 request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
+                (request.conflict_filter, request.conflict_columns) =
+                    decode_conflict(r, |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };
@@ -1389,6 +1391,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         RegrIntercept => AggregateFunction::RegrIntercept,
         RegrR2 => AggregateFunction::RegrR2,
         Mode => AggregateFunction::Mode,
+        ModeBuilt => crate::decode_aggregate::mode_built_function(a)?,
         ModeMin => AggregateFunction::ModeMin,
         ModeMax => AggregateFunction::ModeMax,
         TrySum => AggregateFunction::TrySum,
@@ -1466,6 +1469,9 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
     {
         return Err(corrupt("a listagg payload on another function"));
     }
+    if !a.mode_value.is_empty() && !matches!(function, AggregateFunction::ModeBuilt { .. }) {
+        return Err(corrupt("a built mode value on another function"));
+    }
     let takes_ignore = matches!(
         function,
         AggregateFunction::First { .. }
@@ -1491,6 +1497,12 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             "a listagg with another argument count than its orders",
         ));
     }
+    let arg_type = type_from(&a.arg_type)?;
+    if let AggregateFunction::ModeBuilt { value } = &function
+        && !value.fits(&arg_type)
+    {
+        return Err(corrupt("a built mode value that its type cannot have"));
+    }
     Ok(AggregateExpr {
         function,
         args,
@@ -1498,7 +1510,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
             Raw => AggInput::Raw,
             State => AggInput::State,
         })?,
-        arg_type: type_from(&a.arg_type)?,
+        arg_type,
         name: a.name.clone(),
         mask: a.mask.map(usize_of).transpose()?,
         element: if a.result_element.is_empty() {
@@ -1509,87 +1521,6 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                 _ => return Err(corrupt("an aggregate element that is not one field")),
             }
         },
-    })
-}
-
-fn join_type(t: i32) -> Result<JoinType> {
-    enum_map!(pb::JoinType, t, "join type", {
-        Inner => JoinType::Inner,
-        LeftOuter => JoinType::LeftOuter,
-        LeftSemi => JoinType::LeftSemi,
-        LeftAnti => JoinType::LeftAnti,
-        NullAwareAnti => JoinType::NullAwareAnti,
-        Existence => JoinType::Existence,
-        RightSemi => JoinType::RightSemi,
-        RightAnti => JoinType::RightAnti,
-        RightOuter => JoinType::RightOuter,
-        FullOuter => JoinType::FullOuter,
-    })
-}
-
-fn distribution(d: i32) -> Result<JoinDistribution> {
-    // v1 bytes carry no distribution (`UNSPECIFIED`): they predate the
-    // partitioned join, when every hash join broadcast its build.
-    Ok(match pb::JoinDistribution::try_from(d) {
-        Ok(pb::JoinDistribution::Unspecified | pb::JoinDistribution::Broadcast) => {
-            JoinDistribution::Broadcast
-        }
-        Ok(pb::JoinDistribution::Partitioned) => JoinDistribution::Partitioned,
-        Err(_) => return Err(corrupt("an unknown join distribution")),
-    })
-}
-
-fn partitioning(p: &pb::Partitioning) -> Result<Partitioning> {
-    use pb::partitioning::Kind;
-    Ok(match required(&p.kind, "a partitioning kind")? {
-        Kind::Hash(h) => Partitioning::Hash {
-            keys: usizes(&h.keys)?,
-            // Not `enum_map!`: 0 is not "unspecified" here but the scheme of
-            // plans written before the field existed.
-            scheme: match pb::HashScheme::try_from(h.scheme) {
-                Ok(pb::HashScheme::Unpinned) => HashScheme::Unpinned,
-                Ok(pb::HashScheme::KeyGroupV1) => HashScheme::KeyGroupV1,
-                Err(_) => return Err(corrupt("an unknown hash scheme")),
-            },
-        },
-        Kind::Single(_) => Partitioning::Single,
-        Kind::Broadcast(_) => Partitioning::Broadcast,
-        Kind::RoundRobin(_) => Partitioning::RoundRobin,
-        Kind::Range(r) => Partitioning::Range {
-            keys: sort_keys(&r.keys)?,
-        },
-    })
-}
-
-fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
-    let o = required(&f.options, "filter options")?;
-    // A bound column is one side of a residual's comparison: a two-sided
-    // range over it would drop probe rows the residual keeps.
-    if f.bound_column.is_some() && o.side == pb::RangeSide::Both as i32 {
-        return Err(corrupt("a bound column on a two-sided range"));
-    }
-    Ok(JoinFilterPlan {
-        id: FilterId(f.id),
-        key: usize_of(f.key)?,
-        options: KeyFilterOptions {
-            max_values: usize_of(o.max_values)?,
-            exact_max_values: usize_of(o.exact_max_values)?,
-            bloom: o.bloom,
-            scan_waits: o.scan_waits,
-            bloom_max_items: o.bloom_max_items,
-            bloom_max_bytes: usize_of(o.bloom_max_bytes)?,
-            bloom_fpp: o.bloom_fpp,
-            bloom_max_fpp: o.bloom_max_fpp,
-            bloom_bytes: o.bloom_bytes,
-            bloom_spill_bytes: o.bloom_spill_bytes,
-            side: match pb::RangeSide::try_from(o.side) {
-                Ok(pb::RangeSide::Both) => krishiv_io::RangeSide::Both,
-                Ok(pb::RangeSide::Upper) => krishiv_io::RangeSide::Upper,
-                Ok(pb::RangeSide::Lower) => krishiv_io::RangeSide::Lower,
-                Err(_) => return Err(corrupt("an unknown range side")),
-            },
-        },
-        column: f.bound_column.map(usize_of).transpose()?,
     })
 }
 

@@ -197,6 +197,8 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // whose plan is always a table write, so its plans file under
         // `table_write`; and `stream_window_v1`, whose window functions file
         // its plans under `window`.
+        // `table_write`; `mode_built_values`, whose value is a struct or
+        // an array, so its plans file under `nested_types`.
         assert!(
             files > 0
                 || matches!(
@@ -207,6 +209,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::FileSourceSchema
                         | Feature::TableDeleteWhere
                         | Feature::StreamWindowV1
+                        | Feature::ModeBuiltValues
                 ),
             "{id}: no golden files in {}",
             dir.display()

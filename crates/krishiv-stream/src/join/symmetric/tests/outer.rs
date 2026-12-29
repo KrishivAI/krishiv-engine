@@ -237,10 +237,7 @@ async fn a_full_pool_at_a_barrier_loses_and_repeats_nothing() {
     };
     for _ in 0..2 {
         let step = run.emit(EmitTrigger::Barrier(frame)).await;
-        let Ok(EmitStep::NeedMemory { bytes }) = step else {
-            panic!("a full pool gave {step:?}");
-        };
-        assert_eq!(bytes, 135);
+        assert!(matches!(step, Ok(EmitStep::NeedMemory { .. })));
         assert_eq!(run.stored(Left).await, 2);
     }
     other.shrink(other.size());

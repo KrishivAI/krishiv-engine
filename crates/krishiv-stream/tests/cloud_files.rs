@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -67,7 +67,7 @@ fn parse(pairs: &[(&str, &str)]) -> ExecResult<CloudFilesOptions> {
 
 /// The files of the input directory.
 #[derive(Debug, Default)]
-struct Dir(Mutex<Vec<FileEntry>>);
+struct Dir(Mutex<Vec<FileEntry>>, AtomicBool);
 
 impl Dir {
     fn put(&self, name: &str, size: u64, modified_ms: i64) {
@@ -85,6 +85,9 @@ impl FileStore for Dir {
     fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
         ready(Ok(self.0.lock().map(|f| f.clone()).unwrap_or_default())).boxed()
     }
+    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        ready(Ok(false)).boxed()
+    }
     fn read<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ExecResult<Vec<u8>>> {
         ready(Ok(Vec::new())).boxed()
     }
@@ -93,6 +96,9 @@ impl FileStore for Dir {
         ready(Ok(self.0.lock().ok().and_then(|f| found(&f)))).boxed()
     }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
+        if self.1.swap(false, Ordering::Relaxed) {
+            return futures::future::pending().boxed();
+        }
         if let Ok(mut files) = self.0.lock() {
             files.retain(|e| e.path != path);
         }
@@ -221,6 +227,7 @@ fn option_names_ignore_case_and_values_parse() -> TestResult {
 
 #[test]
 fn values_that_ask_for_what_is_done_already_are_accepted() -> TestResult {
+    let defaults = parse(&[])?;
     for (name, value) in [
         ("cloudFiles.allowOverwrites", "false"),
         ("cloudFiles.useNotifications", "false"),
@@ -229,9 +236,14 @@ fn values_that_ask_for_what_is_done_already_are_accepted() -> TestResult {
         ("cloudFiles.validateOptions", "true"),
         ("cloudFiles.cleanSource", "off"),
     ] {
-        parse(&[(name, value)])?;
+        assert_eq!(parse(&[(name, value)])?, defaults, "{name}");
     }
-    parse_at("in/*.json", &[("cloudFiles.useStrictGlobber", "true")])?;
+    // Strict globbing leaves the wildcards to the store: the source adds no
+    // matcher of its own, which a path without wildcards never had.
+    let strict = [("cloudFiles.useStrictGlobber", "true")];
+    assert_eq!(parse(&strict)?, defaults);
+    assert!(parse_at("in/*.json", &[])?.source.path_glob.is_some());
+    assert!(parse_at("in/*.json", &strict)?.source.path_glob.is_none());
     let notified = [
         ("cloudFiles.useStrictGlobber", "true"),
         ("cloudFiles.useNotifications", "true"),
@@ -840,6 +852,25 @@ fn files_to_read_again_after_a_fall_back_are_kept() -> TestResult {
 }
 
 #[test]
+fn a_cancelled_commit_leaves_the_cleaner_for_the_next_one() -> TestResult {
+    let (dir, clock) = (Arc::new(Dir::default()), Arc::new(AtomicI64::new(0)));
+    let pairs = [("cloudFiles.cleanSource", "DELETE")];
+    let root = root();
+    let source = start_at(&dir, &root, "in", &pairs, -1, &clock)?;
+    let at0 = read_one(&dir, &source, &first(&source)?, "a")?;
+    let at = read_one(&dir, &source, &at0, "b")?;
+    read_one(&dir, &source, &at, "c")?;
+    drop(source);
+
+    clock.store(100 * DAY, Ordering::Relaxed);
+    let source = start_at(&dir, &root, "in", &pairs, 0, &clock)?;
+    dir.1.store(true, Ordering::Relaxed);
+    assert!(source.committed(&at0).now_or_never().is_none());
+    now(source.committed(&at0))?;
+    Ok(())
+}
+
+#[test]
 fn a_file_is_moved_with_its_path_below_the_input() -> TestResult {
     let (dir, clock) = (Arc::new(Dir::default()), Arc::new(AtomicI64::new(0)));
     let pairs = [
@@ -902,6 +933,11 @@ fn a_path_with_wildcards_selects_by_the_loose_rules() -> TestResult {
         ["s3://b/_in/a.json"]
     );
     assert_eq!(matched("/in/{a,b}*", &["/in/a1", "/in/c1"])?, ["/in/a1"]);
+    // An escaped wildcard is the character itself.
+    assert_eq!(
+        matched(r"in/a\*b", &["in/a*b/f", "in/axb/f", "in/other/f"])?,
+        ["in/a*b/f"]
+    );
     Ok(())
 }
 

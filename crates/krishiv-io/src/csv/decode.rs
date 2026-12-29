@@ -8,10 +8,9 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use krishiv_common::error::{
-    KrishivError, MalformedCsvRecord, MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{KrishivError, MalformedCsvRecord};
 use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_types::bad_record::BadRecord;
 
 use super::convert::{Column, Conv, Converter, Kind, Val};
 use super::header::FirstRecord;
@@ -19,10 +18,11 @@ use super::infer::column_names;
 use super::options::{CsvOptions, Mode};
 use super::rescue::{DataColumn, Rescue};
 use super::tokenizer::{Token, TokenizeError, Tokenizer};
+use crate::bad_record::{Kept, keeps_bad, malformed};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
-use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_input};
 
@@ -108,6 +108,7 @@ pub(crate) struct CsvDecoder {
     /// A reader error held back while the rows read before it are returned.
     failed: Option<FormatError>,
     metrics: ScanUnitMetrics,
+    kept: Kept,
 }
 
 /// Spark's `filterCommentAndEmpty`: lines that are white space only or start
@@ -131,15 +132,7 @@ fn failed(cause: KrishivError) -> FormatError {
 }
 
 fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
-    let e: KrishivError = MalformedRecordInParsingWithoutSuggestion {
-        bad_record: raw.to_owned(),
-        fail_fast_mode: "FAILFAST".to_owned(),
-    }
-    .into();
-    failed(match cause {
-        Some(c) => e.with_cause(c),
-        None => e,
-    })
+    failed(malformed(raw, cause))
 }
 
 impl CsvDecoder {
@@ -225,12 +218,7 @@ impl CsvDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
-        let case_sensitive = matches!(
-            req.mapping,
-            FieldMapping::ByName {
-                case_sensitive: true
-            }
-        );
+        let case_sensitive = req.names_case_sensitive();
         let first = FirstRecord::new(o, &opts, req, case_sensitive);
         let count_prefix = req.metadata_cols.row_index;
         let read_prefix = count_prefix || (opts.header && first.by_name);
@@ -269,6 +257,7 @@ impl CsvDecoder {
             held_text: 0,
             line_room: LineRoom::default(),
             metrics,
+            kept: Kept::new(keeps_bad(o)),
         })
     }
 
@@ -502,7 +491,14 @@ impl CsvDecoder {
         }
         if bad {
             match self.o.mode {
-                Mode::DropMalformed => return Ok(()),
+                Mode::DropMalformed => {
+                    // A record before the split is the previous split's to count.
+                    if self.prefix.is_none() {
+                        self.metrics.bad_records += 1;
+                        self.kept.text(raw, None, cause)?;
+                    }
+                    return Ok(());
+                }
                 Mode::FailFast => {
                     return Err(fail_fast(raw, cause));
                 }
@@ -750,5 +746,9 @@ impl Decoder for CsvDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        self.kept.take()
     }
 }

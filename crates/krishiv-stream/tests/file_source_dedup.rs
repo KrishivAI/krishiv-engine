@@ -86,6 +86,10 @@ impl Dir {
 }
 
 impl FileStore for Dir {
+    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        ready(Ok(false)).boxed()
+    }
+
     fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
         ready(Ok(self.0.lock().map(|f| f.clone()).unwrap_or_default())).boxed()
     }

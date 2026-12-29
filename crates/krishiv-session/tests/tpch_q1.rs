@@ -95,10 +95,9 @@ fn both_ways(path: &str) -> RecordBatch {
 }
 
 #[test]
+#[ignore = "needs TPC-H SF1 in KRISHIV_TPCH_SF1 (nightly tpcds-sf1)"]
 fn q1_sql_and_dataframe_agree_at_sf1() {
-    let Ok(dir) = std::env::var("KRISHIV_TPCH_SF1") else {
-        return;
-    };
+    let dir = std::env::var("KRISHIV_TPCH_SF1").expect("KRISHIV_TPCH_SF1");
     // The TPC-H answer set for Q1 at SF1, with Spark's result scales. The
     // `N|O` `sum_disc_price` ends in 6, not the specification's 5: the
     // files come from DuckDB's generator, and DuckDB computes the same

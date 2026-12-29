@@ -94,6 +94,16 @@ async fn a_damaged_commit_time_is_an_error_and_other_names_are_ignored() -> Resu
     Ok(())
 }
 
+/// The record says which files are done with, so its name alone is not trusted.
+#[tokio::test]
+async fn a_damaged_cleaned_record_fails_the_open() -> Result<()> {
+    let root = root();
+    root.create("sources/0/3.cleaned", b"torn".to_vec()).await?;
+    let e = open(&root).await.err().map(|e| e.to_string());
+    assert!(e.is_some_and(|e| e.contains("sources/0/3.cleaned")));
+    Ok(())
+}
+
 /// After a start from an earlier checkpoint the later entries have old times and are read again.
 #[tokio::test]
 async fn an_entry_above_the_newest_committed_one_is_not_due() -> Result<()> {

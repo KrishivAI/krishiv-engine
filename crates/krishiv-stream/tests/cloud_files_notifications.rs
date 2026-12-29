@@ -98,6 +98,10 @@ fn entry(path: &str, modified_ms: i64) -> FileEntry {
 }
 
 impl FileStore for Bucket {
+    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        ready(Ok(false)).boxed()
+    }
+
     fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
         let mut content = lock(&self.0);
         content.lists += 1;

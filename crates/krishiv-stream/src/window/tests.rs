@@ -262,6 +262,8 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
     };
     StreamTaskContext {
         query: krishiv_types::stream::QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,

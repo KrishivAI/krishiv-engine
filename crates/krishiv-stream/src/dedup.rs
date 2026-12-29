@@ -40,7 +40,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochId, QueryId, WatermarkView};
+use krishiv_types::stream::{EpochId, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
@@ -338,16 +338,31 @@ impl StreamDedup {
         })
     }
 
-    async fn open(&self, query: QueryId, name: String, groups: &Range<u32>) -> Result<Table> {
+    async fn open(
+        &self,
+        ctx: &StreamTaskContext,
+        name: String,
+        groups: &Range<u32>,
+    ) -> Result<Table> {
+        let (query, generation) = (ctx.query, ctx.generation);
         let namespace = StateNamespace {
             query,
             operator: self.spec.operator,
             name: name.into(),
         };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
+        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
+        let from: Vec<StateSnapshot> = self
+            .spec
+            .restore
+            .iter()
+            .filter(|s| {
+                s.namespace == namespace
+                    && s.groups.start < groups.end
+                    && s.groups.end > groups.start
+            })
+            .cloned()
+            .collect();
+        if from.is_empty() && !self.spec.restore.is_empty() {
             return Err(internal(format!(
                 "no snapshot of the deduplication state `{}` covers key groups {}..{}",
                 namespace.name, groups.start, groups.end
@@ -356,7 +371,7 @@ impl StreamDedup {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(&namespace, generation, groups.clone(), &from)
             .await?;
         Ok(Table {
             handle,
@@ -365,14 +380,12 @@ impl StreamDedup {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DedupTask> {
-        let entries = self
-            .open(ctx.query, self.entries_name(), &ctx.key_groups)
-            .await?;
+        let entries = self.open(ctx, self.entries_name(), &ctx.key_groups).await?;
         let index = match self.spec.kind {
             DedupKind::Keys => None,
             DedupKind::WithinWatermark { .. } => {
                 let name = self.encoder.state_name("dedup_expiry_index");
-                Some(self.open(ctx.query, name, &ctx.key_groups).await?)
+                Some(self.open(ctx, name, &ctx.key_groups).await?)
             }
         };
         Ok(DedupTask {

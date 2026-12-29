@@ -92,6 +92,10 @@ pub fn json_array_length(json: &StringArray) -> Result<ArrayRef, KrishivError> {
 }
 
 /// The keys of each row's top-level JSON object (`NULL` otherwise).
+///
+/// # Errors
+/// An internal error if the output offsets overflow, or the error for a
+/// parse that cannot run on the current thread.
 pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
     use krishiv_common::error::InternalError;
     let flags = LexerFlags::path_functions();

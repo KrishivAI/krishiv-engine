@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The deduplication over barriers, restores, more tasks and a full pool, and against a reference.
 
+use krishiv_types::stream::QueryId;
 use std::collections::BTreeMap;
 
 use arrow_array::cast::AsArray;
@@ -91,6 +92,8 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
     };
     StreamTaskContext {
         query: QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,
@@ -504,25 +507,48 @@ async fn a_resent_point_drops_and_series_with_the_same_time_stay() {
 }
 
 #[tokio::test]
-async fn one_task_does_not_restore_the_state_of_two() {
+async fn one_task_restores_the_state_of_two() {
     let backend = Arc::new(MemoryBackend::new());
     let mut spec = keys_spec(&backend, false);
     let half = KEY_GROUPS / 2;
+    let names: Vec<String> = (0..200).map(|i| format!("k{i}")).collect();
+    let input: Vec<Row<'_>> = names
+        .iter()
+        .map(|k| (Some(k.as_str()), Some(30), "x"))
+        .collect();
     let mut restore = Vec::new();
     for groups in [0..half, half..KEY_GROUPS] {
-        let mut run = Run::with(spec.clone(), None, groups).await;
+        let mut run = Run::with(spec.clone(), None, groups.clone()).await;
+        let mine: Vec<Row<'_>> = input
+            .iter()
+            .filter(|row| {
+                let key: ArrayRef = Arc::new(StringArray::from(vec![row.0]));
+                let group = run.op.encoder.key_groups(&[key], 1).expect("a group")[0];
+                groups.contains(&u32::from(group))
+            })
+            .copied()
+            .collect();
+        assert!(!mine.is_empty() && mine.len() < 200);
         run.begin(1).await;
+        assert_eq!(run.push(&mine).await.len(), mine.len());
         restore.extend(run.checkpoint().await);
     }
     assert_eq!(restore.len(), 2);
-    spec.restore = restore;
-    let op = StreamDedup::new(spec).expect("an operator");
+
+    // One of the two snapshots does not cover all key groups.
+    let partial = StreamDedupSpec {
+        restore: restore[..1].to_vec(),
+        ..spec.clone()
+    };
+    let op = StreamDedup::new(partial).expect("an operator");
     let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
-    let error = started.expect_err("an error").to_string();
-    assert!(
-        error.contains("no snapshot of the deduplication state"),
-        "{error}"
-    );
+    assert!(started.is_err());
+
+    spec.restore = restore;
+    let mut run = Run::with(spec, None, 0..KEY_GROUPS).await;
+    run.epoch = 1;
+    run.begin(2).await;
+    assert_eq!(run.push(&input).await, [""; 0]);
 }
 
 #[tokio::test]

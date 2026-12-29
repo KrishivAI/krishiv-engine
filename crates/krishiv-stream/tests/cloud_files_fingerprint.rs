@@ -102,6 +102,10 @@ fn entry(path: &str, (bytes, modified_ms): &(Vec<u8>, i64)) -> FileEntry {
 }
 
 impl FileStore for Dir {
+    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ExecResult<bool>> {
+        ready(Ok(false)).boxed()
+    }
+
     fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
         let content = self.lock();
         let input = content.files.iter().filter(|(p, _)| p.starts_with("in/"));

@@ -15,6 +15,8 @@
 //!
 //! `cloudFiles.cleanSource` ([`CleanSource::Policy`]) needs the durable log: its [`Cleaner`] runs
 //! from the `committed` hook, by the time each entry was committed.
+//! A directory written by Spark's streaming file sink is read through its `_spark_metadata` log
+//! ([`FileSource::with_sink_log_conf`]); a `cloudFiles` source never uses that log.
 //!
 //! `krishiv.fileSource.skipDuplicateContent` leaves out files with the content of a loaded one, see
 //! [`super::fingerprint`].
@@ -56,6 +58,10 @@ use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
+mod sink_log;
+
+use sink_log::SinkLog;
+
 const FORMAT: &str = "file";
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
@@ -81,6 +87,8 @@ pub struct FileEntry {
 pub trait FileStore: Send + Sync + std::fmt::Debug {
     /// Every file under the input path, at any depth.
     fn list(&self) -> BoxFuture<'_, Result<Vec<FileEntry>>>;
+    /// Whether `path` is an existing directory, empty or not.
+    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<bool>>;
     /// A file's bytes.
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
     /// The digest of a file's bytes. A store that can hash without holding the whole file in
@@ -116,6 +124,19 @@ pub enum CleanSource {
 /// The time now, in milliseconds since the epoch.
 pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The cleaner while one commit works with it. Dropping returns it to its slot, also when the
+/// commit future is cancelled.
+struct TakenCleaner<'a> {
+    slot: &'a Mutex<Option<Cleaner>>,
+    cleaner: Option<Cleaner>,
+}
+
+impl Drop for TakenCleaner<'_> {
+    fn drop(&mut self) {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = self.cleaner.take();
+    }
+}
+
 /// The file source's options, parsed with Spark's rules and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSourceOptions {
@@ -139,7 +160,7 @@ pub struct FileSourceOptions {
     /// `cloudFiles.allowOverwrites`: whether a file with a new modification time is read again.
     /// One overwritten between its selection and its reading can be read twice.
     pub allow_overwrites: bool,
-    /// The pattern the files must match, from [`FileSourceOptions::glob_of`]; `None` when the
+    /// The pattern the files must match, from `FileSourceOptions::glob_of`; `None` when the
     /// store does the matching. The store then lists everything under the pattern's base.
     pub path_glob: Option<PathGlob>,
     /// `krishiv.fileSource.skipDuplicateContent`: whether a file with the content of a loaded one
@@ -281,14 +302,17 @@ impl FileSourceOptions {
         Ok(())
     }
 
-    /// The pattern of `path`, or `None` when it has no wildcards. It is over the path below the
-    /// bucket or container, so that a file matches however its scheme is written.
+    /// The pattern of `path`, or `None` when it names one place as written: no wildcards and no
+    /// escapes. It is over the path below the bucket or container, so that a file matches however
+    /// its scheme is written.
     ///
     /// # Errors
     /// The reason a pattern cannot be read.
     pub(super) fn glob_of(path: &str) -> std::result::Result<Option<PathGlob>, String> {
-        let glob = PathGlob::parse(&path_key(path)).map_err(|e| e.to_string())?;
-        Ok(Some(glob).filter(PathGlob::has_wildcards))
+        let key = path_key(path);
+        let glob = PathGlob::parse(&key).map_err(|e| e.to_string())?;
+        // An escaped path keeps its matcher: the listed directory holds files outside it.
+        Ok((glob.has_wildcards() || key.contains('\\')).then_some(glob))
     }
 
     /// The hash of what decides **which files belong** to a source over `input_path`. Limits,
@@ -325,6 +349,11 @@ struct Log {
     cleaned: i64,
     /// Whether [`FileSource::open`] has read the durable log.
     opened: bool,
+    /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
+    /// run reads these files and lists no more, so one that vanishes fails its read.
+    available_now: Option<Vec<FileEntry>>,
+    /// Whether the last cut took every file the listing found.
+    at_head: bool,
 }
 
 impl Log {
@@ -372,6 +401,7 @@ pub struct FileSource {
     fingerprints: Option<Arc<Fingerprints>>,
     /// Present when messages name the new files.
     notified: Option<Notified>,
+    sink_log: SinkLog,
     log: Mutex<Log>,
 }
 
@@ -413,6 +443,7 @@ impl FileSource {
         let fingerprints = options
             .skip_duplicate_content
             .then(|| Arc::new(Fingerprints::new(Arc::clone(&store))));
+        let cloud_files = options.include_existing_files.is_some();
         Ok(Self {
             id,
             schema,
@@ -428,6 +459,7 @@ impl FileSource {
             clock: Arc::new(system_time_ms),
             fingerprints,
             notified: None,
+            sink_log: SinkLog::new(input_path, cloud_files),
             log: Mutex::new(Log::new()),
         })
     }
@@ -654,14 +686,38 @@ impl FileSource {
         (max_files, max_bytes)
     }
 
-    /// The next entry selected from `listed`, with its number; `None` when there is nothing new.
+    /// Whether an earlier batch already holds the file at `rel`, a path below the input path:
+    /// the same path, or with `fileNameOnly` the same name.
+    fn was_read(&self, rel: &str) -> bool {
+        let log = self.lock();
+        if self.options.file_name_only {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            return log
+                .seen
+                .iter()
+                .any(|identity| identity.split('\0').next() == Some(name));
+        }
+        log.seen.iter().any(|identity| {
+            // With `allowOverwrites` the identity ends in the modification time.
+            let identity = identity
+                .split_once('\0')
+                .map_or(&**identity, |(path, _)| path);
+            let parts = path_parts(identity);
+            let below = parts.strip_prefix(&*self.input_parts).unwrap_or(&parts);
+            below.join("/") == rel
+        })
+    }
+
+    /// The next entry selected from `listed`, with its number (`None` when there is nothing
+    /// new), and whether it takes every file the listing found.
     /// The first entry of a `cloudFiles` source is made even without files: it fixes
-    /// `includeExistingFiles`. The flag tells whether the limits left files out.
+    /// `includeExistingFiles`.
     fn select(
         &self,
         listed: Vec<FileEntry>,
         limit: &ReadLimit,
     ) -> (Option<(usize, SourceLogEntry)>, bool) {
+        let sinked = self.sink_log.used() == Some(true);
         let log = self.lock();
         let number = log.entries.len();
         let include_existing_files = self.options.include_existing_files.filter(|_| number == 0);
@@ -679,7 +735,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                self.is_input(&f.path)
+                (sinked || self.is_input(&f.path))
                     && !log.seen.contains(&self.identity(f))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -690,14 +746,15 @@ impl FileSource {
         }
         if include_existing_files == Some(false) {
             // Every file already there, whatever the limits: one left out would be read later.
-            return (Some((number, entry(fresh))), false);
+            return (Some((number, entry(fresh))), true);
         }
         let (max_files, max_bytes) = self.limits(limit);
-        let found = fresh.len();
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
+        let mut exhausted = true;
         for file in fresh {
             if max_files.is_some_and(|n| u64::try_from(taken.len()).is_ok_and(|len| len >= n)) {
+                exhausted = false;
                 break;
             }
             let total = bytes.saturating_add(file.size);
@@ -709,17 +766,19 @@ impl FileSource {
                 }
             };
             if !taken.is_empty() && max_bytes.is_some_and(reached) {
+                exhausted = false;
                 break;
             }
             bytes = total;
             taken.push(file);
         }
         let make = !taken.is_empty() || include_existing_files.is_some();
-        let more = taken.len() < found;
-        (make.then(|| (number, entry(taken))), more)
+        (make.then(|| (number, entry(taken))), exhausted)
     }
 
-    async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+    /// The end of the batches a cut from `start` adopts without selecting, or `None` when it
+    /// has a new batch to select.
+    fn adopted(&self, start: i64) -> Result<Option<i64>> {
         let (last, opened) = {
             let log = self.lock();
             (log.last(), log.opened)
@@ -735,33 +794,33 @@ impl FileSource {
                 "'cloudFiles.useNotifications' needs the source's durable log, and it is not open",
             ));
         }
+        // Batches above the start exist already: adopt them, select nothing new.
         if start < last {
-            // Batches above the start exist already: adopt them, select nothing new.
-            return Ok(last);
+            self.lock().at_head = false;
+            return Ok(Some(last));
         }
-        let now = (self.clock)();
-        let listing = self.notified.as_ref().is_none_or(|n| n.must_list(now));
-        let (selected, more) = match &self.notified {
-            Some(notified) if !listing => {
-                let (max_files, max_bytes) = self.limits(limit);
-                let received = notified.receive(self, max_files, max_bytes).await?;
-                self.select(received, limit)
-            }
-            _ => self.select(self.store.list().await?, limit),
+        Ok(None)
+    }
+
+    /// Cuts the next batch from `listed`, durably when the source has a log, and returns the end.
+    async fn add_batch(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<(i64, bool)> {
+        let (selected, exhausted) = self.select(listed, limit);
+        let Some((number, entry)) = selected else {
+            let mut log = self.lock();
+            log.at_head = exhausted;
+            return Ok((log.last(), exhausted));
         };
-        let last = match selected {
-            Some((number, entry)) => self.append(number, entry).await?,
-            None => last,
-        };
-        if let Some(notified) = &self.notified {
-            let listing = listing.then_some(Listing { at: now, more });
-            notified.settle(self, listing).await;
-        }
-        Ok(last)
+        let last = self.append(number, entry, exhausted).await?;
+        Ok((last, exhausted))
     }
 
     /// Makes `entry` number `number` of the log, durable first, and gives the last number.
-    async fn append(&self, number: usize, mut entry: SourceLogEntry) -> Result<i64> {
+    async fn append(
+        &self,
+        number: usize,
+        mut entry: SourceLogEntry,
+        exhausted: bool,
+    ) -> Result<i64> {
         // The files an entry 0 only names are not loaded, so nothing is a copy of them.
         let fingerprints = self.fingerprints.as_ref();
         let fingerprints = fingerprints.filter(|_| entry.include_existing_files != Some(false));
@@ -784,7 +843,46 @@ impl FileSource {
         }
         self.mark_seen(&mut log, &entry);
         log.entries.push(entry);
+        log.at_head = exhausted;
         Ok(log.last())
+    }
+
+    /// [`Self::cut`] among the files of the `AvailableNow` listing only.
+    async fn cut_listed(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if let Some(last) = self.adopted(start)? {
+            return Ok(last);
+        }
+        let Some(listed) = self.lock().available_now.clone() else {
+            return Err(internal(
+                "an AvailableNow cut of the file source before its listing",
+            ));
+        };
+        Ok(self.add_batch(listed, limit).await?.0)
+    }
+
+    async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
+        if let Some(last) = self.adopted(start)? {
+            return Ok(last);
+        }
+        let now = (self.clock)();
+        let listing = self.notified.as_ref().is_none_or(|n| n.must_list(now));
+        // Notified files are only those of `cloudFiles`, which reads no sink log.
+        let listed = match &self.notified {
+            Some(notified) if !listing => {
+                let (max_files, max_bytes) = self.limits(limit);
+                notified.receive(self, max_files, max_bytes).await?
+            }
+            _ => self.through_sink_log(self.store.list().await?).await?,
+        };
+        let (last, exhausted) = self.add_batch(listed, limit).await?;
+        if let Some(notified) = &self.notified {
+            let listing = listing.then_some(Listing {
+                at: now,
+                more: !exhausted,
+            });
+            notified.settle(self, listing).await;
+        }
+        Ok(last)
     }
 
     fn units(&self, split: &SplitId, from: i64, to: i64) -> Result<Vec<ReadUnit>> {
@@ -837,19 +935,24 @@ impl FileSource {
         let Ok(n) = u64::try_from(newest) else {
             return Ok(());
         };
-        let mut cleaner = self
+        let taken = self
             .lock_cleaner()
             .take()
             .ok_or_else(|| internal("the file source's cleaner is not open, or already runs"))?;
+        let mut taken = TakenCleaner {
+            slot: &self.cleaner,
+            cleaner: Some(taken),
+        };
         let files = |entry: u64| {
             let log = self.lock();
             let entry = i64::try_from(entry).ok();
             let files = entry.and_then(|i| log.read_files(i)).unwrap_or_default();
             files.to_vec()
         };
-        let outcome = cleaner.committed(n, (self.clock)(), files).await;
-        *self.lock_cleaner() = Some(cleaner);
-        outcome
+        let Some(cleaner) = taken.cleaner.as_mut() else {
+            return Err(internal("the file source's cleaner is missing"));
+        };
+        cleaner.committed(n, (self.clock)(), files).await
     }
 
     async fn clean(&self, newest_committed: i64) -> Result<()> {
@@ -915,6 +1018,11 @@ pub(super) fn path_parts(path: &str) -> Vec<String> {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the file's own name is hidden, whatever directories it lies in.
+fn is_hidden_name(path: &str) -> bool {
+    is_hidden_path(path.rsplit('/').next().unwrap_or(path), &[])
 }
 
 /// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
@@ -996,6 +1104,57 @@ impl StreamSource for FileSource {
             for (split, offset) in start {
                 let end = self.cut(decode(offset)?, limit).await?;
                 out.insert(split.clone(), encode(end));
+            }
+            Ok(out)
+        }
+        .boxed()
+    }
+
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        self.lock().at_head.then(|| cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((decode(at), decode(head)), (Ok(at), Ok(head)) if at >= head)
+    }
+
+    fn supports_available_now(&self) -> bool {
+        // Spark's `FileStreamSource` implements `SupportsTriggerAvailableNow`.
+        true
+    }
+
+    fn prepare_available_now<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let listed = self.through_sink_log(self.store.list().await?).await?;
+            let mut log = self.lock();
+            log.available_now = Some(listed);
+            // The targets are the listing kept above; the offsets only name the splits.
+            Ok(start.clone())
+        }
+        .boxed()
+    }
+
+    fn latest_offset_until<'a>(
+        &'a self,
+        start: &'a BTreeMap<SplitId, SourceOffset>,
+        limit: &'a ReadLimit,
+        until: &'a BTreeMap<SplitId, SourceOffset>,
+    ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+        async move {
+            let mut out = BTreeMap::new();
+            for (split, offset) in start {
+                let end = if until.contains_key(split) {
+                    encode(self.cut_listed(decode(offset)?, limit).await?)
+                } else {
+                    offset.clone()
+                };
+                out.insert(split.clone(), end);
             }
             Ok(out)
         }

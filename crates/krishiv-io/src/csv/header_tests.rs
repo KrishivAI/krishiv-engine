@@ -137,6 +137,17 @@ fn names_compare_as_the_scan_does() {
     assert_eq!(unknown(data, o, &req).as_deref(), Some("B"));
 }
 
+#[tokio::test]
+async fn a_scan_stream_compares_names_as_the_scan_does() {
+    let data = "B,a\n1,2\n";
+    let mut req = all("a int, b int");
+    req.mapping = FieldMapping::ByName {
+        case_sensitive: false,
+    };
+    let batches = super::tests::streamed(data.as_bytes(), &by_name(&json!({})), &req).await;
+    assert_eq!(super::tests::rows_of(&batches), rows(&[&["2", "1"]]));
+}
+
 #[test]
 fn blank_and_repeated_names_are_the_inferred_ones() {
     let o = by_name(&json!({}));

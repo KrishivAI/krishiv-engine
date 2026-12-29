@@ -521,10 +521,19 @@ impl StreamWindow {
             name: self.state_name().into(),
         };
         let groups = ctx.key_groups.clone();
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
+        // The groups can lie in several old tasks' snapshots; the backend checks that these cover them.
+        let from: Vec<StateSnapshot> = self
+            .spec
+            .restore
+            .iter()
+            .filter(|s| {
+                s.namespace == namespace
+                    && s.groups.start < groups.end
+                    && s.groups.end > groups.start
+            })
+            .cloned()
+            .collect();
+        if from.is_empty() && !self.spec.restore.is_empty() {
             return Err(internal(format!(
                 "no snapshot of the window state `{}` covers key groups {}..{}",
                 namespace.name, groups.start, groups.end
@@ -533,7 +542,7 @@ impl StreamWindow {
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await?;
         Ok(WindowTask {
             groups,

@@ -26,7 +26,7 @@ use krishiv_state::{
     KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
 };
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, EpochId, QueryId, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
 
 use super::bounds::{JoinSide, JoinStateBounds, SideBound, state_watermark};
 use super::layout::{
@@ -35,6 +35,7 @@ use super::layout::{
 use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
 
 mod input;
 mod outer;
@@ -122,6 +123,8 @@ struct JoinTask {
     /// The barrier under way.
     eviction: Option<Eviction>,
     counters: JoinCounters,
+    /// The epoch through which the checkpoints are gone: every commit goes through it.
+    released: ReleasedThrough,
 }
 
 struct SideState {
@@ -317,19 +320,29 @@ impl SymmetricJoin {
 
     async fn open(
         &self,
-        query: QueryId,
+        ctx: &StreamTaskContext,
         name: &str,
         groups: &Range<u32>,
     ) -> Result<Box<dyn StateHandle>> {
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.into(),
         };
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
+        // After a change of task count the groups can lie in several old tasks' snapshots; the backend checks that
+        // these cover them.
+        let from: Vec<StateSnapshot> = self
+            .spec
+            .restore
+            .iter()
+            .filter(|s| {
+                s.namespace == namespace
+                    && s.groups.start < groups.end
+                    && s.groups.end > groups.start
+            })
+            .cloned()
+            .collect();
+        if from.is_empty() && !self.spec.restore.is_empty() {
             return Err(internal(format!(
                 "no snapshot of the join state `{name}` covers key groups {}..{}",
                 groups.start, groups.end
@@ -337,13 +350,13 @@ impl SymmetricJoin {
         }
         self.spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<JoinTask> {
         let owned = groups(&ctx.key_groups)?;
-        let mut meta = self.open(ctx.query, META, &ctx.key_groups).await?;
+        let mut meta = self.open(ctx, META, &ctx.key_groups).await?;
         let left = self.start_side(ctx, JoinSide::Left, &owned, &mut meta);
         let left = left.await?;
         let right = self.start_side(ctx, JoinSide::Right, &owned, &mut meta);
@@ -360,6 +373,7 @@ impl SymmetricJoin {
             cursor: None,
             eviction: None,
             counters: JoinCounters::default(),
+            released: ctx.released.clone(),
         })
     }
 
@@ -371,7 +385,7 @@ impl SymmetricJoin {
         store: &mut Box<dyn StateHandle>,
     ) -> Result<SideState> {
         let handle = self
-            .open(ctx.query, &self.state_name(side), &ctx.key_groups)
+            .open(ctx, &self.state_name(side), &ctx.key_groups)
             .await?;
         let mut meta = BTreeMap::new();
         if self.spec.restore.is_empty() {
@@ -821,9 +835,11 @@ impl SymmetricJoin {
             }
             state.held.clear();
             state.overlay.drain_into(state.handle.as_mut());
-            snapshots.push(state.handle.commit_epoch(frame.epoch).await?);
+            let commit = task.released.commit(state.handle.as_mut(), frame.epoch);
+            snapshots.push(commit.await?);
         }
-        snapshots.push(task.meta.commit_epoch(frame.epoch).await?);
+        let commit = task.released.commit(task.meta.as_mut(), frame.epoch);
+        snapshots.push(commit.await?);
         task.settle_memory();
         Ok(EmitStep::Done(Some(snapshots)))
     }
