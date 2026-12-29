@@ -43,6 +43,7 @@ mod spark_checked;
 mod spark_defaults;
 mod spark_empty_text;
 mod spark_errors;
+mod streaming;
 #[cfg(test)]
 mod text_charsets_tests;
 #[cfg(test)]
@@ -69,6 +70,7 @@ pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
 pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
+pub use streaming::HONOURED_STREAMING_CONFS;
 
 /// Spark's `DOCROOT`, the documentation address in error messages.
 pub const SPARK_DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
@@ -732,7 +734,11 @@ impl Config {
                     legacy::Verdict::Unknown => {}
                 }
             }
-            if spark_checked::check(key, value)? {
+            if spark_checked::check(key, value)?
+                || streaming::HONOURED_STREAMING_CONFS
+                    .binary_search(&key)
+                    .is_ok()
+            {
                 self.unregistered.insert(key.to_owned(), value.to_owned());
                 return Ok(None);
             }

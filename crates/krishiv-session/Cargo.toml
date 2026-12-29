@@ -72,6 +72,9 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Streaming queries (`stream/`, feature `streaming`).
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
 # Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
 krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
@@ -116,6 +119,9 @@ oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
 openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
+# this process (ADR 0016).
+streaming = ["dep:krishiv-stream", "dep:uuid"]
 # `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
 jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
@@ -170,6 +176,14 @@ required-features = ["telemetry-logs"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "streaming_refusals"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_queries"
+required-features = ["streaming"]
 
 [[test]]
 name = "delta_tables"

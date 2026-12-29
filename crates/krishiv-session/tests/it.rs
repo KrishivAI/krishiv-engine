@@ -660,6 +660,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]

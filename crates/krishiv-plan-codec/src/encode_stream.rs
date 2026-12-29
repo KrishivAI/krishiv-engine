@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
-//! (`stream_join_v1`), kept out of
-//! `encode.rs`, which is near the file-size cap.
+//! The wire forms of the stream nodes of an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), of a stream join
+//! (`stream_join_v1`) and of a streaming query's source (`stream_source`), kept out of `encode.rs`, which is near the
+//! file-size cap.
 
 use krishiv_exec::physical::{
     OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
     StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide,
-    StreamJoinType, StreamSymmetricJoinPlan,
+    StreamJoinType, StreamSourcePlan, StreamSymmetricJoinPlan,
 };
 
 use crate::decode_stream::batch_only_setting;
-use crate::encode::{Encoder, indexes, spark_type};
+use crate::encode::{Encoder, indexes, read_source, spark_type};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+use crate::write_base::bound_column;
 
 /// A stateful operator's id on the wire. 0 is the serving-index slot, which the decoder refuses, so it is refused
 /// here too.
@@ -44,6 +45,18 @@ fn join_range(r: &StreamJoinRange) -> pb::StreamJoinRange {
 }
 
 impl Encoder {
+    /// A streaming query's source: what it reads and the columns it gives.
+    pub(crate) fn stream_source(&self, s: &StreamSourcePlan) -> Result<pb::StreamSourceNode> {
+        Ok(pb::StreamSourceNode {
+            source: Some(read_source(&s.source, &self.nested)?),
+            output: s
+                .output
+                .iter()
+                .map(|c| bound_column(c, &self.nested))
+                .collect::<Result<_>>()?,
+        })
+    }
+
     /// A change feed: the source scan as a batch scan writes it, and its version bounds. A row-id scan is
     /// refused (no stream plan fetches rows late).
     pub(crate) fn stream_delta_scan(

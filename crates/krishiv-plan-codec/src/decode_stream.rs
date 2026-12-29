@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8) and of a stream join
-//! (`stream_join_v1`), checked on
-//! decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), a stream join
+//! (`stream_join_v1`) and a streaming query's source (`stream_source`), checked on decode (kept out of `decode.rs`,
+//! which is near the file-size cap).
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
     StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
     StreamJoinKey, StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType,
-    StreamSymmetricJoinPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan,
 };
 use krishiv_plan::TableVersion;
 
-use crate::decode::{Decoder, aggregate, enum_map, required, spark_type, usizes};
+use crate::decode::{
+    Decoder, aggregate, bound_column, enum_map, read_source, required, spark_type, usizes,
+};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
 
@@ -37,6 +39,14 @@ fn operator_id(id: u32) -> Result<OperatorId> {
         return Err(corrupt("a stream operator with id 0"));
     }
     Ok(OperatorId(id))
+}
+
+/// A streaming query's source.
+pub(crate) fn stream_source(s: &pb::StreamSourceNode) -> Result<PhysNode> {
+    Ok(PhysNode::StreamSource(StreamSourcePlan {
+        source: read_source(required(&s.source, "a streaming source")?)?,
+        output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
+    }))
 }
 
 fn position(value: u64) -> Result<usize> {
