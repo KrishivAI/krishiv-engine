@@ -2326,6 +2326,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-cast",
  "arrow-schema",
+ "arrow-select",
  "bytes",
  "futures",
  "krishiv-common",
