@@ -942,7 +942,7 @@ lists only `spark_catalog`. A declared catalog (`krishiv.catalog.<name>.*`, or S
 ## Row filters and column masks (Krishiv extension)
 
 Spark has no row filter or column mask of its own. When an access policy service answers a table read with one
-([Access control](../guides/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
+([Access control](../deploy/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
 the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the plan below it, a statement that reads
 the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
 without such a policy behaves as Spark does.
@@ -987,8 +987,9 @@ the server restarts.
 
 ## ORC files
 
-ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`.
+On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
+ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
 
 ## Window pandas UDFs in an embedded session
 
@@ -1594,31 +1595,26 @@ state by writing the directory again, or check for `_SUCCESS` before reading a d
 
 Each line is a difference checked against Spark 4.3.0, with the workaround that was run. <!-- RELEASE-DAY: delete each line whose fix is in the 0.3.1 changelog (research/qa/2026-11-26-acceptance-0.3.1-issues.md, FINAL TRIAGE: rows 1-18 of ops/release-0.3.1-plan.md). -->
 
-- **A spill directory under `$HOME` in a read-only container** (QA3-1). The default `krishiv.spill.dir` is
+- **A spill directory under `$HOME` in a read-only container**. The default `krishiv.spill.dir` is
   `~/.cache/krishiv/spill`; with only `/tmp` writable a query that spills fails with `KRISHIV_SPILL_IO_ERROR`
   (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
-- **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
+- **A group-writable `krishiv.spill.dir`** is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
   others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
-- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
+- **`_krishiv_log` is never pruned**. Every write and read of a directory that was overwritten thousands of
   times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
   on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
   delete the log of a table that is still written.
-- **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
+- **`split` and `str_to_map` over a collated string** are refused, as `rlike` and `regexp_*` are. Cast
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
 
-- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
-  `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
-  or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
-  clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
-  clause only when the input holds rows for the target partition alone.
-- **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
+- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** works on 0.3.2 and main, also with an empty input.
+  Dynamic overwrite (`spark.sql.sources.partitionOverwriteMode=dynamic`) replaces every partition present in the input, not only the one the clause names.
+- **When both operands of a division raise**, the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
-- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
-  with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
-  before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
-  retained row.
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested or NULL values** (QA3-22) work on 0.3.2 and main, and
+  `dropDuplicates(subset)` keeps every column of each retained row, as Spark does. VARIANT values were not run.
 - **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
   dates, timestamps, structs and arrays Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer
   than 128 groups over one input partition (on the Spark 4.3 profile in one phase, as Spark 4.3 does). The pick can
@@ -1644,14 +1640,11 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **`mode` over a struct or array that holds a `FLOAT` or `DOUBLE`** is refused with an error that names the type.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
-- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
-  a client over the release wheel; check the result of your own call.
+- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` on the 0.3.2 release wheel. They
+  return the right rows on main.
 - **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
-  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) fails the whole read, where Spark skips it:
-  delete the empty file or list the non-empty paths.
-- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
-  0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
-  path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped by every read. Under profiles before 4.3 (`inference.rs:35-36`), schema inference fails with `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` when the zero-byte file is the first file inferred, or under `mergeSchema`, as Spark 4.2 does. Under the 4.3 profile it is skipped there too.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
 - **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
 - **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
@@ -1662,7 +1655,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
   `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
   raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
-- **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
+- **`vector_sum` and `vector_avg` of float vectors** differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 
 ## Not in 0.3
@@ -1833,7 +1826,7 @@ A number delta-spark's visitor cannot convert (`VACUUM t RETAIN 10L HOURS`, `DES
 `NumberFormatException` there).
 
 `VACUUM` runs; `VACUUM ... USING INVENTORY`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL` are `KRISHIV_UNSUPPORTED_FEATURE`
-until a later release runs them. Where `VACUUM` differs from delta-spark:
+until a later release runs them (`DESCRIBE HISTORY` is refused on 0.3.2 too; planned for 0.4). Where `VACUUM` differs from delta-spark:
 
 - **Nested empty directories.** Directories go after the files, deepest first, so a directory that holds only an empty
   directory goes in the same run. In delta-spark that depends on the order its rows happen to have. `numDeletedFiles` in
