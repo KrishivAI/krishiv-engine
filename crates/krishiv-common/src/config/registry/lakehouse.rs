@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Threads of the process-wide pool that runs Delta kernel calls.
 pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
@@ -20,6 +20,7 @@ pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
           measured by the `delta.log_pool.wait_ms` metric). Read when the pool first starts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -36,6 +37,7 @@ pub static DELTA_SNAPSHOT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           files are listed again by each query. Read when the runtime starts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -51,6 +53,7 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
           `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
 };
@@ -65,6 +68,7 @@ pub static WRITE_COMMIT_RETRY_TIMEOUT: ConfigEntry = ConfigEntry {
           `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`; delta-spark has no such bound.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -88,6 +92,7 @@ pub static WRITE_IDEMPOTENCY_KEY: ConfigEntry = ConfigEntry {
           setting drops the keys of a commit-log checkpoint it writes.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -105,6 +110,7 @@ pub static CATALOG_MAX_METADATA_BYTES: ConfigEntry = ConfigEntry {
           default; raise this key for such a table.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -119,6 +125,7 @@ pub static CATALOG_MAX_COLUMNS: ConfigEntry = ConfigEntry {
           fails the load with `KRISHIV_CATALOG_LIMIT_EXCEEDED`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -134,6 +141,7 @@ pub static CATALOG_MAX_PARTITIONS: ConfigEntry = ConfigEntry {
           short.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -150,6 +158,7 @@ pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
           registration, shared by every table opened through it; 0 disables it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -165,6 +174,7 @@ pub static ICEBERG_PATH_TABLES_WRITES: ConfigEntry = ConfigEntry {
           file-system catalog commits by a rename, which can replace a version on a local disk.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -184,6 +194,7 @@ pub static CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE: ConfigEntry = ConfigEntr
           exchanges and the catalog's ceiling is twice the value.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -201,6 +212,7 @@ pub static CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE: ConfigEntry = C
           `unity` catalog applies the ceiling to each of its two token sources.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -219,6 +231,7 @@ pub static CATALOG_VENDED_DEFAULT_TTL: ConfigEntry = ConfigEntry {
           `0s` refuses startup when a catalog has `storage = vended`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -237,6 +250,7 @@ pub static CATALOG_VENDED_MAX_ENTRIES: ConfigEntry = ConfigEntry {
           while no new answer is fetched, an expired credential can stay in memory.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -251,6 +265,7 @@ pub static CATALOG_REQUEST_TIMEOUT: ConfigEntry = ConfigEntry {
           `KRISHIV_CATALOG_FAILURE` naming the catalog. Redirects from a catalog are never followed.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -267,6 +282,7 @@ pub static ICEBERG_WRITE_MAX_OPEN_FILES: ConfigEntry = ConfigEntry {
           planned.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -288,6 +304,7 @@ pub static ICEBERG_COMMIT_MAX_INTERVENING: ConfigEntry = ConfigEntry {
           this has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -309,6 +326,7 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
           is measured. Read when the write is planned.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -323,6 +341,7 @@ pub static ICEBERG_VIEW_SCHEMA_BINDING_MODE: ConfigEntry = ConfigEntry {
           `COMPENSATION` casts with an ANSI cast, which fails on the values that do not fit.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.iceberg.view.schema-binding-mode"),
 };

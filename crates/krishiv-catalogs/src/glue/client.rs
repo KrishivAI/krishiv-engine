@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The four read calls of the AWS Glue Data Catalog API (JSON 1.1, `X-Amz-Target: AWSGlue.<Action>`): `GetDatabases`,
 //! `GetTables` and `GetPartitions` (paged by `NextToken`) and `GetTable`. Every request is signed with Signature Version 4
-//! (`super::sigv4`).
+//! (`crate::sigv4`).
 //!
 //! One deadline covers a call, a paged listing included, except that each page of partitions has its own. A response is read within `max_response_bytes`, its nesting
 //! depth is pre-scanned before it is parsed, and a listing is bounded in pages and entries; a token that repeats or is
@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::config::{GlueConfig, GlueCredentials, GlueLimits, is_name};
 use super::error::{GlueError, GlueLimit, quoted};
-use super::sigv4::{Signing, now_amz_date};
 use super::transport::{Request, Response, Transport};
+use crate::sigv4::{Signing, now_amz_date};
 
 /// The longest token Krishiv follows.
 const MAX_PAGE_TOKEN: usize = 4096;
@@ -198,6 +198,8 @@ impl GlueClient {
         }
         let authorization = Signing {
             method: "POST",
+            path: "/",
+            query: "",
             host: &self.host,
             service: "glue",
             region: &self.config.region,
