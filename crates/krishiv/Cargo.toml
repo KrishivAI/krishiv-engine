@@ -50,6 +50,8 @@ hive-kerberos = ["hive", "krishiv-catalogs/kerberos"]
 # Declared `glue` catalogs (AWS Glue) on the session builder: `krishiv::catalogs` (GlueFactory).
 glue = ["dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
 delta = ["krishiv-session/delta"]
+# `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
+jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

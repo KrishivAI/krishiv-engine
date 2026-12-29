@@ -211,7 +211,7 @@ impl Session {
                 .join(".")
                 .into(),
             // An Iceberg catalog does not look at spark.sql.sources.default (Spark 4.1.0 with Iceberg 1.12.0, run).
-            None if write.creates_iceberg() => None,
+            None if write.creates_iceberg()? => None,
             // Spark resolves a missing USING from spark.sql.sources.default.
             None => Some(self.provider_of(None)?),
         };
@@ -225,6 +225,7 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        let creates_iceberg = write.creates_iceberg()?;
         // The query of `AS SELECT` is analyzed before the catalog is asked about the table, as
         // Spark does; its columns are all nullable (`query.schema.asNullable`).
         let (described, analysis) = match &t.as_query {
@@ -244,7 +245,7 @@ impl Session {
                 let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
                 crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
                 // Iceberg has no byte or short: the table takes `int`, and so must the rows written.
-                if (write.creates_iceberg() || is("iceberg"))
+                if (creates_iceberg || is("iceberg"))
                     && described
                         .iter()
                         .any(|c| c.data_type.any_type(&is_narrow_int))
@@ -270,7 +271,7 @@ impl Session {
             None => (self.columns_of(t, original)?, None),
         };
         // An Iceberg table keeps NOT NULL, of nested fields too. A CTAS declares no column and keeps none.
-        let iceberg = t.as_query.is_none() && (write.creates_iceberg() || is("iceberg"));
+        let iceberg = t.as_query.is_none() && (creates_iceberg || is("iceberg"));
         let not_null = t
             .elements
             .iter()

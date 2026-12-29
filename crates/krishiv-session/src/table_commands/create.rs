@@ -580,6 +580,14 @@ impl Session {
         let analysis = df.analyzed_in(self.query_env()).await?;
         crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
         table.columns = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+        // delta-spark creates every nested field, element and value of a query's column nullable,
+        // so the catalog keeps the same types as the log (`write_new_delta`).
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            for c in &mut table.columns {
+                c.data_type = c.data_type.as_nullable();
+            }
+        }
         let name = TableName {
             namespace: table.namespace.clone(),
             name: table.name.clone(),
@@ -1333,7 +1341,6 @@ impl Session {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
-                        nested: parts.len() > 1,
                         declared_default: crate::command::is_bare_default(value)
                             && target_columns.as_ref().is_some_and(|columns| {
                                 columns.iter().any(|c| {
@@ -1341,6 +1348,7 @@ impl Session {
                                 })
                             }),
                         column: parts.join("."),
+                        parts: parts.iter().map(|p| (*p).to_owned()).collect(),
                         value: if crate::command::is_bare_default(value) {
                             // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
                             // none); a nested field has no default of its own and stays refused.
@@ -1378,7 +1386,7 @@ impl Session {
                 self.state.catalog.store.bump();
                 self.forget_column_stats(&name);
                 self.forget_cached(&name);
-                let lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
+                let mut lineage = write_lineage(&analysis.env, &analysis.analyzed, || {
                     column_mapping::updated(
                         target_columns.as_deref().unwrap_or_default(),
                         assignments.iter().zip(
@@ -1390,6 +1398,16 @@ impl Session {
                         &analysis.analyzed.output,
                     )
                 });
+                if let Some(written) = lineage.as_mut() {
+                    let columns = target_columns.as_deref().unwrap_or_default();
+                    for column in column_mapping::retaining(columns, &assignments) {
+                        let sql = format!("SELECT `{}` FROM {from}", column.replace('`', "``"));
+                        // Lineage never fails a write.
+                        if let Ok(kept) = plain.analyze_variable_query(&sql).await {
+                            column_mapping::retain(written, &column, &kept.analyzed);
+                        }
+                    }
+                }
                 self.record_lineage(crate::session::command_row(), lineage);
                 return Ok(done);
             }

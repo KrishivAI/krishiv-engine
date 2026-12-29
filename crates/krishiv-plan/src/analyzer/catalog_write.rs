@@ -92,8 +92,12 @@ pub trait CatalogWrite: Catalog {
     /// picks the format of the data files). Such a table keeps `NOT NULL`, nested too, and its
     /// `provider` property is set only when the statement has a `USING`, as in Iceberg's Spark
     /// catalogs. The default is `false`: a file table, nullable at every level.
-    fn creates_iceberg(&self) -> bool {
-        false
+    ///
+    /// # Errors
+    ///
+    /// When the catalog cannot be opened.
+    fn creates_iceberg(&self) -> Result<bool, KrishivError> {
+        Ok(false)
     }
 
     /// Creates the namespace `namespace`.

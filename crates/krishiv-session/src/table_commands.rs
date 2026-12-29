@@ -1916,6 +1916,7 @@ mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 mod create;
@@ -1932,6 +1933,8 @@ mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
 #[cfg(feature = "delta")]
+mod delta_evolution;
+#[cfg(feature = "delta")]
 mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
@@ -1939,7 +1942,7 @@ mod delta_options;
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
