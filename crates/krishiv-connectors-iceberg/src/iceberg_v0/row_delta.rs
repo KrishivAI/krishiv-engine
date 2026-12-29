@@ -74,7 +74,7 @@ use super::types::arrow_schema;
 use arrow_array::RecordBatch;
 use iceberg::spec::{DataFile, FormatVersion, TableMetadata};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::{SinkLineage, SinkMark};
+use krishiv_exec::mv_table::{SinkFence, SinkLineage, SinkMark};
 use krishiv_exec::planner::{RowLevelOperation, TableWriteOutcome};
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, Reservation};
@@ -187,6 +187,8 @@ pub(crate) struct MvRowDelta {
     pub(crate) own_mark: (SinkMark, u64),
     /// The commit's writer ([`Validation::writer`]).
     pub(crate) writer: Option<SinkLineage>,
+    /// The writer fence a stream sink's commit is checked with and stores.
+    pub(crate) fence: Option<SinkFence>,
     /// The head `check` read: validation starts there on every attempt.
     pub(crate) start: Option<i64>,
 }
@@ -442,6 +444,9 @@ impl MergeOnReadWrite {
             ignore_missing_deletes: !row_change,
             ..Removals::default()
         });
+        if let Some(fence) = mv.and_then(|m| m.fence.as_ref()) {
+            new.properties.push((fence.property(), fence.to_text()));
+        }
         let validation = Validation {
             checks: Checks {
                 added_data_files: true,
@@ -465,6 +470,7 @@ impl MergeOnReadWrite {
             own_mark: mv.map(|m| m.own_mark.clone()),
             own_conflicts: mv.is_some(),
             writer: mv.and_then(|m| m.writer.clone()),
+            fence: mv.and_then(|m| m.fence.clone()),
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),

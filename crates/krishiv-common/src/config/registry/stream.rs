@@ -306,6 +306,18 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     None,
 );
 
+/// The scope a streaming query's writer token holds in on a lake table.
+pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
+    "krishiv.stream.writerScope",
+    ValueType::String,
+    None,
+    "The name that `krishiv.stream.writerToken` is ordered under in a lake table a streaming query \
+     writes: letters, digits, `_` and `-`, at most 128. A pipeline sets its own id, so that a run \
+     with a new query id (after a full refresh) still refuses the commits of the run before it. \
+     Unset, the query's id is the scope.",
+    None,
+);
+
 /// Whether a start may raise the format of the files in its checkpoint location.
 pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
     "krishiv.stream.stateFormatUpgrade",

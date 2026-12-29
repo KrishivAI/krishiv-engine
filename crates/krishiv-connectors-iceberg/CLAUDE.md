@@ -36,7 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rolling.rs` the new manifests' layout as Java's `writeDataManifests`
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
-- `validate.rs` commit validation as Java's `MergingSnapshotProducer`
+- `validate.rs` commit validation as Java's `MergingSnapshotProducer`; `Validation::fence` the writer token of a sink commit, checked at every attempt
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules
 - `filter.rs` an `OverwriteFiles`'s removals on every attempt's base, as Java's `ManifestFilterManager`

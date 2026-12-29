@@ -61,6 +61,7 @@ use serde_json::Value;
 
 use super::delta_apply::FileGuard;
 use super::{DeltaMvTable, LogState, delta, internal};
+use crate::commit::fence::FenceTxn;
 use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
 use crate::engine::DeltaEngine;
@@ -504,10 +505,14 @@ impl DeltaMvTable {
     ) -> Result<bool, KrishivError> {
         let (s, app, name) = (Arc::clone(snapshot), txn.app_id.clone(), self.label());
         let (epoch, writer) = (txn.version, txn.writer.clone());
+        let fence = txn.fence.clone();
         self.engine
             .delta_blocking(move |e| {
                 if let Some(writer) = &writer {
                     writer.check_snapshot(e, &s, &name)?;
+                }
+                if let Some(fence) = &fence {
+                    fence.check_snapshot(e, &s, &name)?;
                 }
                 s.get_app_id_version(&app, e)
                     .map(|v| v.is_some_and(|v| v >= epoch))
@@ -575,16 +580,19 @@ pub(super) fn sink_txn(commit_of: &MvCommit) -> Result<SinkTxn, KrishivError> {
         ))
     })?;
     let writer = WriterTxn::of(commit_of);
+    let fence = FenceTxn::of(commit_of)?;
     let mut tags = vec![(
         DELTA_MV_SOURCE_VERSIONS.to_owned(),
         commit_of.source_versions_json(),
     )];
     tags.extend(writer.as_ref().map(WriterTxn::tag));
+    tags.extend(fence.as_ref().map(FenceTxn::tag));
     Ok(SinkTxn {
         app_id: commit_of.mark().delta_app_id(),
         version,
         tags,
         writer,
+        fence,
     })
 }
 

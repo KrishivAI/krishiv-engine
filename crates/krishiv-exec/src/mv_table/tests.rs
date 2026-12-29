@@ -390,6 +390,56 @@ mod sink {
         );
     }
 
+    /// The tag of the sink's newest commit refuses a writer below its token before the epoch is
+    /// compared, unless that commit was found in another table.
+    #[tokio::test]
+    async fn a_commit_with_a_higher_token_is_refused_whatever_its_epoch() {
+        let fence = |token| SinkFence::new(mark(Q, "s0"), Some("pipe"), token, 1).expect("fence");
+        let ours = |token| commit(5).with_fence(fence(token));
+        let own = |epoch, token| {
+            let tags = vec![(SINK_FENCE.to_owned(), fence(token).to_text())];
+            OwnCommit::new(v(7), epoch, tags)
+        };
+        for own_epoch in [4, 5, 6] {
+            let t = Fake::new(
+                Some(own(own_epoch, Some(8))),
+                TableCheck::Clean { head: v(7) },
+            );
+            for (token, class) in [
+                (Some(7), "KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN"),
+                (None, "KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED"),
+            ] {
+                let append = commit_append(&t, &ours(token), v(7), "t", rows(1)).await;
+                let overwrite = commit_overwrite(&t, &ours(token), "t", schema(), rows(1)).await;
+                for e in [
+                    append.expect_err("append"),
+                    overwrite.expect_err("overwrite"),
+                ] {
+                    assert_eq!(e.error_class().name(), class);
+                }
+            }
+            assert!(t.writes().is_empty());
+        }
+        // An equal or lower token, or no tag at all, leaves the epoch to decide.
+        for own in [
+            own(5, Some(8)),
+            own(5, Some(7)),
+            own(5, None),
+            OwnCommit::new(v(7), 5, Vec::new()),
+        ] {
+            let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &ours(Some(8)), v(7), "t", rows(1)).await;
+            assert_eq!(out.expect("append"), SinkCommit::NoOp { version: v(7) });
+        }
+        let elsewhere = own(5, Some(8)).with_table_id("other");
+        let t = Fake::new(Some(elsewhere), TableCheck::Clean { head: v(7) });
+        let out = commit_append(&t, &ours(Some(7)), v(7), "t", rows(1)).await;
+        assert_eq!(
+            out.expect("append"),
+            SinkCommit::Committed { version: v(9) }
+        );
+    }
+
     #[tokio::test]
     async fn a_mark_at_or_above_the_epoch_is_a_no_op_for_both_writes() {
         for own_epoch in [5, 6] {

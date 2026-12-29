@@ -50,7 +50,7 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConfli
 use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
     ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
-    MvSink, SINK_WRITER, SinkCommit, TableCheck, TableVersion,
+    MvSink, SINK_FENCE, SINK_WRITER, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
@@ -153,6 +153,7 @@ pub(super) fn summary_of(commit: &MvCommit) -> (String, Vec<(&'static str, Strin
             .writer()
             .map(|w| (SINK_WRITER, w.current().to_text())),
     );
+    extra.extend(commit.fence().map(|f| (SINK_FENCE, f.to_text())));
     (query_id, extra)
 }
 
@@ -169,6 +170,7 @@ pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Valida
         start: Some(head),
         own_mark: Some((commit.mark().clone(), commit.epoch())),
         writer: commit.writer().cloned(),
+        fence: commit.fence().cloned(),
         // The MV table keeps every field optional: the rows were not checked for NULLs, so a head
         // with a `required` field is refused, and the request asserts the schema it was built on.
         no_required_fields: true,
@@ -185,6 +187,7 @@ fn overwrite_validation(commit: &MvCommit) -> Validation {
         no_required_fields: true,
         own_mark: Some((commit.mark().clone(), commit.epoch())),
         writer: commit.writer().cloned(),
+        fence: commit.fence().cloned(),
         ..Validation::none()
     }
 }
@@ -564,6 +567,9 @@ impl IcebergMvTable {
                         .map(|ms| (MAX_SNAPSHOT_AGE.to_owned(), ms.to_string())),
                 )
                 .collect();
+        }
+        if let Some(fence) = commit.fence() {
+            new.properties.push((fence.property(), fence.to_text()));
         }
         // From here the commit loop owns cleanup.
         written.armed = false;
