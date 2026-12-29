@@ -8,7 +8,7 @@ use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
 use super::*;
 
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
-fn block_on<T>(f: impl Future<Output = T>) -> T {
+pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -423,10 +423,12 @@ impl Session {
         let env = self.query_env();
         let table: DeltaMvTable = env.catalog.delta.mv_table(&source)?.with_writer(writer);
         let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
-        let newest = table.newest_own_commit(&mark).await?;
-        let epoch = newest
-            .map_or(0, |c| c.epoch)
-            .max(entry.state.epoch)
+        // The epoch right after the recorded one, never past a newer commit of the view: when
+        // another runtime has refreshed it since the comparison, that commit holds this epoch and
+        // the sink takes this one for a replay, so a stale repair writes nothing.
+        let epoch = entry
+            .state
+            .epoch
             .checked_add(1)
             .ok_or_else(|| internal("the materialized view's epochs are used up"))?;
         let commit = MvCommit::new(mark, epoch, BTreeMap::new());

@@ -231,6 +231,42 @@ fn a_repair_drops_cached_reads_of_the_view_table() {
     assert_eq!(values(&session, &table), [1]);
 }
 
+/// A refresh of another runtime that shares the store lands between the comparison and the repair:
+/// it has restored the missing row, so the repair must not add it again.
+#[test]
+fn a_repair_gives_way_to_a_refresh_after_its_comparison() {
+    use crate::mv::refresh::tests::block_on;
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _) = checked_view(dir.path(), "a");
+    let table = dir.path().join("mv");
+    drift(&session, &table, &["DELETE FROM {mv} WHERE a = 1"]);
+
+    let store = &session.runtime().mvs.store;
+    let StoredMv { entry, revision } = store.get(&name(&session)).unwrap().unwrap();
+    let location = block_on(session.check_refresh(&entry)).unwrap();
+    let since = u64::try_from(entry.state.table_version.unwrap()).unwrap();
+    let table_id = entry.table_id.clone().unwrap();
+    let tables = &session.query_env().catalog.delta;
+    let source = crate::table_commands::delta_source(&location);
+    let root = tables.root_text(&source).unwrap();
+    let own = BTreeMap::from([(root, format!("{table_id}@{since}"))]);
+    let own = Arc::new(Pins::parse(&own).unwrap());
+    let sources = Arc::new(Pins::parse(&entry.state.source_versions).unwrap());
+    let compared = block_on(session.compare(&entry, &location, sources, own)).unwrap();
+    let Compared::Differs(found) = compared else {
+        panic!("the view did not drift");
+    };
+    assert_eq!((found.missing, found.extra), (1, 0));
+
+    sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
+    assert_eq!(values(&session, &table), [1]);
+
+    let repair = session.repair(entry, revision, &location, since, &table_id, &found.delta);
+    let repaired = block_on(repair);
+    assert_eq!(values(&session, &table), [1]);
+    assert_eq!(repaired.unwrap(), None);
+}
+
 /// A store that keeps views and refreshes but fails every call about drift checks.
 #[derive(Default)]
 struct NoChecks(MemoryMvStore);
