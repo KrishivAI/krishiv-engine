@@ -2,7 +2,8 @@
 //! Tests for secret strings and URLs: redaction in `Debug`/`Display`, constant-time equality and sensitive-key detection.
 
 use super::{
-    OptionValue, SecretString, SecretUrl, SecretValue, UrlPart, ct_eq, is_sensitive_key, zero,
+    OptionValue, SecretString, SecretUrl, SecretValue, UrlPart, ct_eq, is_sensitive_key,
+    path_has_credential, zero,
 };
 
 const CANARY: &str = "Canary-7f3a9c";
@@ -243,5 +244,44 @@ fn object_store_paths_are_not_credentials() {
             OptionValue::from_user("path", url).as_plain().is_none(),
             "{url} was not redacted"
         );
+    }
+}
+
+#[test]
+fn secret_path_forms() {
+    for path in [
+        "s3://b/in/part-?.parquet",
+        "s3://b/sig=1/part-?.parquet",
+        "s3://b/in/a@b/c:d@e.parquet",
+        "http://host:9000/a@b",
+        "abfss://exports@acct.dfs.core.windows.net/a.parquet",
+        "wasbs://cont@acct.blob.core.windows.net/k?x=1",
+        "file:///a/x:y@z",
+        "https://[2001:db8::1]/data/file@v1",
+        "https://[2001:db8::1]:8443/data/file@v1",
+        "s3://b/in/x?versionId=abc&sv=1",
+        "/data/in",
+        "",
+    ] {
+        assert!(!path_has_credential(path), "{path}");
+    }
+    for path in [
+        "s3://user:pw@bucket/x",
+        "s3://user%3Apw@bucket/x",
+        "s3://user:p/w@bucket/x",
+        "s3://user:pw/part@bucket/data",
+        "https://user:pw@[2001:db8::1]/x",
+        "https://host/k?access_token=hunter2",
+        "https://host/k?a=1&Client_Secret=x",
+        "https://host/k#refresh%5Ftoken=x",
+        "jdbc:sqlserver://h;password=x",
+        "https://maps.example.com/k?key=abc",
+        "https://acct.blob.core.windows.net/c/k?sv=1&sig=abc",
+        "https://b.s3.amazonaws.com/k?AWSAccessKeyId=a&Signature=abc",
+        "https://b.s3.amazonaws.com/k?X-Amz-Signature=abc",
+        "https://b.s3.amazonaws.com/k?x%2Damz-signature=abc",
+        "https://storage.googleapis.com/b/k?X-GOOG-SIGNATURE=abc",
+    ] {
+        assert!(path_has_credential(path), "{path}");
     }
 }

@@ -269,7 +269,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p krishiv-sim --release --locked --test state_crash_sweep -- --nocapture
 
-  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB's stored answers, and the per-rule differential of
+  # AUDIT-F17: TPC-DS SF1 through Spark Connect against DuckDB on the same files, and the per-rule differential of
   # design P2-T072b through the executor at TPC-H and TPC-DS SF1.
   tpcds-sf1:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -302,10 +302,10 @@ jobs:
           uv run krishiv-datasets tpcds --sf 1
       - name: Build the server
         run: cargo build --release -p krishiv-cli --features server --locked
-      - name: TPC-DS answers through Spark Connect
+      - name: TPC-DS rows against DuckDB through Spark Connect
         run: |
           tests/connect-clients/run.sh --server-bin target/release/krishiv --clients tpcds \
-            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-answers 1 --out target/tpcds-sf1
+            --tpcds-data "$KRISHIV_DATA/tpcds/sf1" --tpcds-check --out target/tpcds-sf1
       - name: Rules on and off return the same rows (SF1)
         if: ${{ !cancelled() }}
         run: |
@@ -355,9 +355,6 @@ jobs:
           cargo test --release --locked -p krishiv-cli --features server --test server -- --ignored
       - name: Skewed join, 10M rows
         if: ${{ !cancelled() }}
-        env:
-          # The hot key does not fit the test's 256 MiB default (see its doc comment).
-          KRISHIV_SKEW_MIB: "1024"
         run: cargo test --release --locked -p krishiv-exec --test hash_join zipf_full_size -- --ignored
 
   # UAT-EM-6: the `krishiv` command line of main, with the release features (binaries.yml `RELEASE_FEATURES`), as an

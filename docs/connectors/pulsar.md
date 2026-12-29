@@ -62,7 +62,8 @@ The payload is not decoded: use `from_json`, `from_avro` or `from_protobuf`.
 - **Position in a partition.** In the JSON object a position is `latest`, `earliest`, `<ledger>:<entry>` or
   `<ledger>:<entry>:<batch index>`, as a string: `{"persistent://public/default/orders-partition-0": "earliest"}`.
 - **Order.** Messages of a partition keep their order. A message sent in chunks has the place of its first chunk. A chunked message with a
-  part missing is left out, with a warning in the log.
+  part missing is left out, with a warning in the log. The source holds at most 256 MiB while it waits for chunks. A
+  message dropped because of this limit counts as data loss (`failOnDataLoss`).
 - **`maxOffsetsPerTrigger`.** Pulsar cannot count messages, so the end of a micro-batch is found by reading them, and they are then read
   again. This doubles the reads.
 

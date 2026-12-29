@@ -25,6 +25,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `context.rs` `StreamTaskContext`, the per-task context
 - `operator.rs` `StreamStateOp`, the stateful operator trait
 - `join.rs` + `join/` the symmetric stream-stream join
+- `columns.rs` the key columns and event times the stateful operators read from a batch
+- `dedup.rs` + `dedup/` `StreamDedup`: `dropDuplicates` and `dropDuplicatesWithinWatermark`
+- `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
+- `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
+- `window.rs` + `window/` `StreamWindow`: the window functions of a stream
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, file and `cloudFiles`)
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
 - `inbox.rs` + `inbox/` the durable buffer in the checkpoint for sources whose broker forgets a confirmed message

@@ -133,6 +133,11 @@ impl TopicReader {
                 let after = at.after_entry();
                 let begin = after > self.from && self.to.is_none_or(|to| at < to);
                 self.assembler.add(at, *entry, begin).map_err(failed)?;
+                if let Some(lost) = self.assembler.take_overflowed() {
+                    let wanted = format!("the message at {lost}");
+                    let available = "its chunks were more than the source can hold";
+                    self.shared.data_loss(&self.split, &wanted, available)?;
+                }
                 self.seen = after;
                 self.reached |= self.to.is_some_and(|to| after >= to);
                 Ok(false)

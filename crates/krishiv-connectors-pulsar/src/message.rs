@@ -213,9 +213,17 @@ pub(crate) struct Assembler {
     ready: usize,
     /// The bytes of all messages that are complete, also of those that an incomplete one holds back.
     complete: usize,
+    /// The first incomplete message that was dropped to stay within `LARGEST_HELD`, until it is taken.
+    overflowed: Option<Position>,
 }
 
 impl Assembler {
+    /// The place of a message dropped because too many bytes waited. Its chunks may all be on the topic, so the
+    /// reader treats it as lost data, unlike a message whose producer did not send every chunk.
+    pub(crate) fn take_overflowed(&mut self) -> Option<Position> {
+        self.overflowed.take()
+    }
+
     /// Takes the entry at `at`. With `begin` false only chunks of messages that began before count.
     pub(crate) fn add(
         &mut self,
@@ -355,6 +363,9 @@ impl Assembler {
                 .iter()
                 .position(|slot| matches!(slot, Slot::Waiting(_)));
             let Some(first) = first else { return };
+            if let Some(Slot::Waiting(chunks)) = self.slots.get(first) {
+                self.overflowed.get_or_insert(chunks.at);
+            }
             self.forget(first, "too many bytes wait for their other chunks");
         }
     }
@@ -418,6 +429,8 @@ mod tests {
         }
         assert!(!assembler.waits());
         assert!(assembler.ready_bytes() > 0);
+        assert_eq!(assembler.take_overflowed(), Some(at(0)));
+        assert_eq!(assembler.take_overflowed(), None);
     }
 
     fn texts(assembler: &mut Assembler) -> Vec<(u64, String)> {
@@ -466,6 +479,7 @@ mod tests {
         a.expire(true);
         assert!(!a.waits());
         assert_eq!(a.held, 0);
+        assert_eq!(a.take_overflowed(), None, "the producer's gap is not ours");
     }
 
     #[test]
