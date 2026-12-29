@@ -171,7 +171,7 @@ impl Session {
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "CREATE TABLE"));
         };
-        if (t.or_replace || t.replace_only) && !write.replaces_tables() {
+        if (t.or_replace || t.replace_only) && !write.replaces_tables()? {
             return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
         }
         if t.temporary {

@@ -171,6 +171,22 @@ fn schema_of(s: &Session, sql: &str) -> Result<Vec<String>, KrishivError> {
 
 const LAKE: [(&str, &str); 1] = [("krishiv.catalog.lake.type", "memory")];
 
+/// A catalog that cannot be built is that failure, not a refusal of `OR REPLACE`.
+#[test]
+fn replace_table_reports_a_catalog_build_failure() {
+    let factory = Arc::new(Fake {
+        fail_first: usize::MAX,
+        ..Fake::default()
+    });
+    let rt = EngineRuntime::builder()
+        .catalogs(setup(DeclMode::Server, &LAKE, factory))
+        .build()
+        .unwrap();
+    let s = session_as(&rt, None, Role::Admin);
+    let e = run(&s, "CREATE OR REPLACE TABLE lake.db.t (x INT)").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_CATALOG_FAILURE", "{e}");
+}
+
 #[test]
 fn declared_catalog_resolves_through_its_factory() {
     let rt = runtime(DeclMode::Server, &LAKE);
