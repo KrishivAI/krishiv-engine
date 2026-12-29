@@ -10,7 +10,7 @@ Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect, and programs 
 DBeaver, Superset and ADBC were run against a `krishiv server` built with the `flight-sql` feature; the harnesses are
 named under each. [Tableau](#tableau) and [Power BI](#power-bi-and-odbc) have **not** been run against Krishiv.
 
-Start the server with a token (see [Securing a single-node server](single-node-server-security.md)); the examples use
+Start the server with a token (see [Securing a single-node server](../deploy/single-node-server-security.md)); the examples use
 `localhost:15002` and a token `<token>`.
 
 ## DBeaver

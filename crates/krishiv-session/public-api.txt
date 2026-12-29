@@ -1124,6 +1124,7 @@ pub struct krishiv_session::catalog_registry::ScopedStores
 impl krishiv_session::catalog_registry::ScopedStores
 pub fn krishiv_session::catalog_registry::ScopedStores::new(alloc::sync::Arc<krishiv_common::config::Config>, alloc::sync::Arc<krishiv_io::io::IoScheduler>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn krishiv_session::catalog_registry::ScopedStores::paths(&self, krishiv_store::scope::CacheScope, alloc::vec::Vec<(krishiv_store::credentials::CredentialScope, alloc::sync::Arc<dyn krishiv_store::credentials::CredentialSource>)>) -> alloc::sync::Arc<dyn krishiv_exec::files::PathLocator>
+pub fn krishiv_session::catalog_registry::ScopedStores::scoped_paths(&self, krishiv_store::scope::CacheScope, impl core::ops::function::FnOnce(krishiv_store::stores::StoreRegistry) -> krishiv_store::stores::StoreRegistry) -> alloc::sync::Arc<dyn krishiv_exec::files::PathLocator>
 impl core::clone::Clone for krishiv_session::catalog_registry::ScopedStores
 pub fn krishiv_session::catalog_registry::ScopedStores::clone(&self) -> krishiv_session::catalog_registry::ScopedStores
 impl core::fmt::Debug for krishiv_session::catalog_registry::ScopedStores

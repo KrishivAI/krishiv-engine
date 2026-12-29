@@ -188,6 +188,28 @@ def test_a_new_session_keeps_the_context_of_its_source() -> None:
     assert live.version == fresh.version
 
 
+def test_a_created_session_is_bound_before_its_context_is_read() -> None:
+    created = SparkSession.builder.create()
+    first = SparkSession.builder.getOrCreate()
+    sc = first.sparkContext
+    first.stop()
+    fresh = SparkSession.builder.getOrCreate()
+    # Its context was never read, and it still does not stop the one made after it.
+    created.stop()
+    assert created.sparkContext is sc
+    assert SparkSession.getActiveSession() is fresh
+    assert fresh.sparkContext.version == fresh.version
+
+
+def test_an_unread_active_session_keeps_its_own_context() -> None:
+    old = SparkSession.builder.getOrCreate()
+    old.stop()
+    fresh = SparkSession.builder.getOrCreate()
+    old.stop()
+    assert SparkSession.getActiveSession() is fresh
+    assert old.sparkContext is not fresh.sparkContext
+
+
 def test_a_context_does_not_stop_the_session_that_replaces_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     spark = SparkSession.builder.getOrCreate()
     sc = spark.sparkContext

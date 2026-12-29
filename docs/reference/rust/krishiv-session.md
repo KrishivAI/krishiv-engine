@@ -1373,7 +1373,7 @@ krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (
                                                                                  platform's metric view routes, `http` only on this machine; called with the
                                                                                  catalog's own credential)
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
-krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
@@ -3028,6 +3028,12 @@ pub struct ScopedStores {
   `cache_scope`, and connect through the runtime's (egress policy) HTTP clients. A location outside every scope
   would use the query's static store configuration, so the caller refuses those before it locates them. The
   scoped stores are unregistered when the locator is dropped.
+
+- ```rust
+  pub fn scoped_paths(self: &Self, cache_scope: krishiv_io::CacheScope, configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry) -> Arc<dyn PathLocator> { /* ... */ }
+  ```
+  `paths` with the scopes `configure` registers, for one that does not sign
+  with a credential source.
 
 ###### Trait Implementations
 

@@ -207,7 +207,7 @@ class SparkContext:
             builder = SparkSession.builder
             for key, value in settings.items():
                 builder._put(key, value)
-            session = builder.getOrCreate()
+            session = builder._get_or_create()
             self._start(session._config)
             session._context = self
 
