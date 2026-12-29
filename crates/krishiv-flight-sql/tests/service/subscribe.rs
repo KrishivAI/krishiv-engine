@@ -33,7 +33,7 @@ fn create_with_feed(path: &str) -> String {
 }
 
 /// The first message of a subscription to `relation` from the latest commit.
-fn subscribe_to(relation: String) -> FlightData {
+pub(super) fn subscribe_to(relation: String) -> FlightData {
     subscribe_since(relation, "latest")
 }
 
@@ -252,5 +252,84 @@ async fn a_position_older_than_the_retention_is_refused() {
     assert!(
         e.message().contains("KRISHIV_SUBSCRIPTION_EXPIRED"),
         "{e:?}"
+    );
+}
+
+/// A revoked `Select`, on a table named by name or by path, ends the subscription.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_select_ends_a_subscription() {
+    let (mut h, dir) = with_grants().await;
+    let path = dir.path().join("t").display().to_string();
+    let named = "CREATE TABLE named_feed (id INT) USING delta \
+                 TBLPROPERTIES (delta.enableChangeDataFeed = true)";
+    for sql in [create_with_feed(&path), named.to_owned()] {
+        update(&mut h, OPS, None, &sql).await.expect("create");
+    }
+    for (relation, securable) in [
+        ("named_feed".to_owned(), "TABLE named_feed".to_owned()),
+        (format!("delta.`{path}`"), format!("PATH '{path}'")),
+    ] {
+        let grant = format!("GRANT SELECT ON {securable} TO user:other");
+        update(&mut h, OPS, None, &grant).await.expect("grant");
+        let request = authed(futures::stream::iter([subscribe_to(relation)]), OTHER, None);
+        let mut messages = h
+            .client
+            .do_exchange(request)
+            .await
+            .expect("subscribe")
+            .into_inner();
+        let revoke = format!("REVOKE SELECT ON {securable} FROM user:other");
+        update(&mut h, OPS, None, &revoke).await.expect("revoke");
+        let e = timeout(Duration::from_secs(30), messages.message())
+            .await
+            .expect("in time")
+            .expect_err("the stream ends with an error");
+        assert_eq!(e.code(), Code::PermissionDenied, "{securable}: {e:?}");
+    }
+}
+
+/// An empty table has no current rows to wait for: its position is sent at once. A commit of
+/// more than one batch arrives in parts, and only the last completes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_commit_arrives_in_parts() {
+    let (mut h, dir) = with_grants().await;
+    let path = dir.path().join("t").display().to_string();
+    update(&mut h, OPS, None, &create_with_feed(&path))
+        .await
+        .expect("create");
+    let request = authed(
+        futures::stream::iter([subscribe_since(format!("delta.`{path}`"), "")]),
+        OPS,
+        None,
+    );
+    let response = h.client.do_exchange(request).await.expect("subscribe");
+    let start = response
+        .metadata()
+        .get("x-krishiv-subscribe-position")
+        .and_then(|v| v.to_str().ok())
+        .expect("an empty table has a position")
+        .to_owned();
+    let mut messages = response.into_inner();
+    let insert = format!("INSERT INTO delta.`{path}` SELECT CAST(id AS INT) FROM range(100000)");
+    update(&mut h, OPS, None, &insert).await.expect("insert");
+    let mut parts = Vec::new();
+    while parts
+        .last()
+        .is_none_or(|p: &ChangeMetadata| !p.last_in_commit)
+    {
+        let message = timeout(Duration::from_secs(30), messages.message())
+            .await
+            .expect("in time")
+            .expect("ok")
+            .expect("a message");
+        if !message.app_metadata.is_empty() {
+            parts.push(ChangeMetadata::decode(message.app_metadata.as_ref()).expect("metadata"));
+        }
+    }
+    assert!(parts.len() > 1, "{}", parts.len());
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.position == parts[0].position && p.position != start)
     );
 }

@@ -9,8 +9,10 @@
 //! closed or the caller's token expires.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use arrow_array::RecordBatch;
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::sql::Any;
 use arrow_flight::{FlightData, FlightDescriptor};
@@ -104,7 +106,7 @@ impl FlightSqlServer {
         let command = command_of(descriptor)?;
         let call = self.call_session(metadata, caller).await?;
         let subscription = {
-            let entry = call.entry.clone();
+            let entry = Arc::clone(&call.entry);
             let _gate = entry.shared().await;
             entry
                 .session()
@@ -132,7 +134,10 @@ impl FlightSqlServer {
             queue: VecDeque::new(),
             schema: None,
             ended: false,
-            expires_at: caller.credential.as_ref().map(|c| c.expires_at()),
+            expires_at: caller
+                .credential
+                .as_ref()
+                .map(krishiv_session::auth::InboundCredential::expires_at),
             _call: call,
             _acks: acks,
         };
@@ -190,11 +195,11 @@ async fn encode(
         .into_iter()
         .filter(|b| b.num_rows() > 0)
         .collect();
-    let Some(schema) = batches.first().map(|b| b.schema()) else {
+    let Some(schema) = batches.first().map(RecordBatch::schema) else {
         return Ok(messages);
     };
     let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
-        .with_schema(schema.clone())
+        .with_schema(Arc::clone(&schema))
         .build(futures::stream::iter(batches.into_iter().map(Ok)))
         .try_collect()
         .await

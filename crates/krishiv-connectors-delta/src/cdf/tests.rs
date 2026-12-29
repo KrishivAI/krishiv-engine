@@ -577,7 +577,7 @@ mod subscriptions {
         let mut seen = Vec::new();
         while let Some(mut commit) = env.block_on(all.next()).unwrap() {
             let mut batches = Vec::new();
-            while let Some(batch) = env.block_on(commit.next_batch()).unwrap() {
+            while let Some(batch) = env.block_on(commit.next_batch(&mut all)).unwrap() {
                 batches.push(batch);
             }
             let version = commit.position().version();
@@ -599,7 +599,14 @@ mod subscriptions {
         assert_eq!(resumed.position(), &seen[0]);
         let mut next = env.block_on(resumed.next()).unwrap().unwrap();
         assert_eq!(next.position(), &seen[1]);
-        while env.block_on(next.next_batch()).unwrap().is_some() {}
+        // Another cursor cannot read it, so it cannot be moved by it.
+        assert!(env.block_on(next.next_batch(&mut all)).is_err());
+        assert_eq!(all.position(), &seen[5]);
+        while env
+            .block_on(next.next_batch(&mut resumed))
+            .unwrap()
+            .is_some()
+        {}
         assert_eq!(resumed.position(), &seen[1]);
     }
 

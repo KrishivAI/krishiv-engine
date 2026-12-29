@@ -89,8 +89,9 @@ pub enum Since {
 ///
 /// Dropping it before the end leaves the subscription's position where it was.
 #[derive(Debug)]
-pub struct Commit<'a> {
-    subscription: &'a mut Subscription,
+pub struct Commit {
+    /// The `id` of the subscription that returned it.
+    owner: Arc<()>,
     position: Position,
     /// The batch read to find that the commit changed rows.
     first: Option<RecordBatch>,
@@ -99,7 +100,7 @@ pub struct Commit<'a> {
     complete: bool,
 }
 
-impl Commit<'_> {
+impl Commit {
     /// Where to resume once all of this commit's rows are processed.
     #[must_use]
     pub fn position(&self) -> &Position {
@@ -107,12 +108,23 @@ impl Commit<'_> {
     }
 
     /// The next rows, in the change feed's columns ([`CHANGE_COLUMNS`] last). `None` after the
-    /// last batch: that call moves the subscription to [`Self::position`].
+    /// last batch: that call moves `subscription`, the one that returned this commit, to
+    /// [`Self::position`].
     ///
     /// # Errors
-    /// As [`Subscription::next`]. After an error, or a call dropped before it finished, the
+    /// As [`Subscription::next`], and an internal error for another subscription. After an
+    /// error of the read, or a call dropped before it finished, the
     /// commit cannot be read further; the position has not moved.
-    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, KrishivError> {
+    pub async fn next_batch(
+        &mut self,
+        subscription: &mut Subscription,
+    ) -> Result<Option<RecordBatch>, KrishivError> {
+        if !Arc::ptr_eq(&self.owner, &subscription.id) {
+            return Err(InternalError {
+                message: "this commit belongs to another subscription".to_owned(),
+            }
+            .into());
+        }
         if let Some(batch) = self.first.take() {
             return Ok(Some(batch));
         }
@@ -126,13 +138,13 @@ impl Commit<'_> {
             }
             .into());
         };
-        let batch = self.subscription.pull(&mut rows).await?;
+        let batch = subscription.pull(&mut rows).await?;
         if batch.is_some() {
             self.rows = Some(rows);
         } else {
             self.complete = true;
-            self.subscription.at = self.position.clone();
-            self.subscription.resumed = false;
+            subscription.at = self.position.clone();
+            subscription.resumed = false;
         }
         Ok(batch)
     }
@@ -141,6 +153,8 @@ impl Commit<'_> {
 /// One consumer's cursor over one table's changelog.
 #[derive(Debug)]
 pub struct Subscription {
+    /// Tells this cursor's commits from another's.
+    id: Arc<()>,
     engine: DeltaEngine,
     name: String,
     at: Position,
@@ -188,6 +202,7 @@ impl Subscription {
             Since::Position(p) => (p, true),
         };
         let this = Self {
+            id: Arc::new(()),
             engine,
             name,
             at,
@@ -241,7 +256,7 @@ impl Subscription {
     /// # Errors
     /// As [`Self::open`], and the change feed's errors. A commit the log no longer holds is
     /// `KRISHIV_SUBSCRIPTION_EXPIRED`. After an error the position has not moved.
-    pub async fn next(&mut self) -> Result<Option<Commit<'_>>, KrishivError> {
+    pub async fn next(&mut self) -> Result<Option<Commit>, KrishivError> {
         let head = head(&self.engine).await?;
         self.check(&head)?;
         let mut version = self.at.version;
@@ -259,7 +274,7 @@ impl Subscription {
                 version,
             };
             return Ok(Some(Commit {
-                subscription: self,
+                owner: Arc::clone(&self.id),
                 position,
                 first: Some(first),
                 rows: Some(rows),

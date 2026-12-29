@@ -8,7 +8,8 @@ use std::time::Duration;
 use arrow_array::RecordBatch;
 use futures::StreamExt as _;
 use krishiv_common::config::{ConfigValue, SUBSCRIBE_RETENTION};
-use krishiv_connectors_delta::cdf::{Position, Since, SnapshotChanges, Subscription};
+use krishiv_common::secret::OptionValue;
+use krishiv_connectors_delta::cdf::{Commit, Position, Since, SnapshotChanges, Subscription};
 use krishiv_connectors_delta::table::DeltaTable;
 use krishiv_exec::CancellationToken;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
@@ -26,7 +27,7 @@ pub struct ChangeCommit {
     /// The token to resume after once these rows are processed.
     pub position: String,
     /// Whether this is the last part of the commit: only then may `position` be resumed from.
-    /// The current state of a table (`since = "full"`) arrives in parts.
+    /// A commit, and the current state of a table (`since = "full"`), arrive in parts.
     pub complete: bool,
     /// The changed rows, in the change data feed's columns.
     pub batches: Vec<RecordBatch>,
@@ -37,20 +38,38 @@ pub struct ChangeCommit {
 #[derive(Debug)]
 pub struct TableSubscription {
     session: Session,
-    /// What `Select` is asked on again before each commit; `None` for a table named by path,
-    /// whose root was checked when the subscription opened.
-    table: Option<Securable>,
+    /// What `Select` is asked on again before each part.
+    target: Target,
     inner: Subscription,
+    /// The commit whose parts are being delivered.
+    open: Option<OpenCommit>,
     /// The current state still to deliver, before the commits after it.
     snapshot: Option<Snapshot>,
     cancel: Arc<CancellationToken>,
+}
+
+/// What a subscription reads, as the access policy names it.
+#[derive(Debug)]
+enum Target {
+    Table(Securable),
+    /// A root named by path, qualified.
+    Path(String),
+}
+
+/// A commit part way through its delivery.
+#[derive(Debug)]
+struct OpenCommit {
+    commit: Commit,
+    /// Read ahead, so that the last part is known to be the last.
+    next: RecordBatch,
 }
 
 /// The rows of the table at the subscription's first position, part by part.
 struct Snapshot {
     changes: SnapshotChanges,
     rows: RecordBatchStream,
-    /// Read ahead, so that the last part is known to be the last.
+    /// Read ahead, so that the last part is known to be the last. `None` once a read failed
+    /// or was abandoned: rows are lost then, so the subscription cannot go on.
     next: Option<RecordBatch>,
 }
 
@@ -91,54 +110,92 @@ impl TableSubscription {
             .then(|| self.inner.position().to_string())
     }
 
-    /// The next commit that changed rows, or `None` when the consumer has caught up (ask again
-    /// later). Writers never wait for a subscriber.
+    /// The next part of a commit that changed rows, or `None` when the consumer has caught up
+    /// (ask again later). Writers never wait for a subscriber.
+    ///
+    /// After an error the parts already received of an incomplete commit are delivered again;
+    /// after an error in the current state (`since = "full"`), subscribe again.
     ///
     /// # Errors
     /// `INVALID_HANDLE.SESSION_CLOSED` once the session is closed;
-    /// `KRISHIV_INSUFFICIENT_PERMISSIONS` once `Select` is revoked;
-    /// `KRISHIV_SUBSCRIPTION_EXPIRED` when the log no longer holds the next commit, or the
-    /// table was rolled back or replaced; and the change feed's errors.
+    /// `KRISHIV_INSUFFICIENT_PERMISSIONS` once `Select` is revoked, and the refusal of a table
+    /// that gained a row filter or column mask; `KRISHIV_SUBSCRIPTION_EXPIRED` when the log no
+    /// longer holds the next commit, or the table was rolled back or replaced; and the change
+    /// feed's errors.
     pub async fn next_commit(&mut self) -> Result<Option<ChangeCommit>, KrishivError> {
         self.session.check_open()?;
-        if let Some(table) = &self.table {
-            self.session
-                .authorize_privilege(table, Privilege::Select, StatementClass::Read)
-                .await?;
-        }
+        authorize(&self.session, &self.target).await?;
         if let Some(snapshot) = &mut self.snapshot {
-            let part = match snapshot.next.take() {
-                Some(part) => Some(part),
-                None => snapshot.read().await?,
-            };
-            if let Some(part) = part {
-                snapshot.next = snapshot.read().await?;
-                let complete = snapshot.next.is_none();
-                if complete {
-                    self.snapshot = None;
+            let Some(part) = snapshot.next.take() else {
+                return Err(InternalError {
+                    message: "reading the current state failed: subscribe again".to_owned(),
                 }
-                return Ok(Some(ChangeCommit {
-                    position: self.inner.position().to_string(),
-                    complete,
-                    batches: vec![part],
-                }));
+                .into());
+            };
+            snapshot.next = snapshot.read().await?;
+            let complete = snapshot.next.is_none();
+            if complete {
+                self.snapshot = None;
             }
-            self.snapshot = None;
+            return Ok(Some(ChangeCommit {
+                position: self.inner.position().to_string(),
+                complete,
+                batches: vec![part],
+            }));
         }
-        let Some(mut commit) = self.inner.next().await? else {
-            return Ok(None);
+        // Out of `self` while reading: a failed read drops it, and the position has not moved.
+        let open = match self.open.take() {
+            Some(open) => open,
+            None => {
+                let Some(mut commit) = self.inner.next().await? else {
+                    return Ok(None);
+                };
+                let Some(next) = commit.next_batch(&mut self.inner).await? else {
+                    return Err(InternalError {
+                        message: "a changed commit without rows".to_owned(),
+                    }
+                    .into());
+                };
+                OpenCommit { commit, next }
+            }
         };
+        let OpenCommit {
+            mut commit,
+            next: part,
+        } = open;
         let position = commit.position().to_string();
-        let mut batches = Vec::new();
-        while let Some(batch) = commit.next_batch().await? {
-            batches.push(batch);
-        }
+        let next = commit.next_batch(&mut self.inner).await?;
+        let complete = next.is_none();
+        self.open = next.map(|next| OpenCommit { commit, next });
         Ok(Some(ChangeCommit {
             position,
-            complete: true,
-            batches,
+            complete,
+            batches: vec![part],
         }))
     }
+}
+
+/// `Select` now: a grant, row filter or mask may have changed since the last part.
+async fn authorize(session: &Session, target: &Target) -> Result<(), KrishivError> {
+    let (select, class) = (Privilege::Select, StatementClass::Read);
+    match target {
+        Target::Table(table) => {
+            session.authorize_privilege(table, select, class).await?;
+        }
+        Target::Path(qualified) => match qualified.strip_prefix("file:") {
+            Some(local) => {
+                let local = krishiv_exec::files::native_path(local);
+                session.authorize_path(&local, &[select], class).await?;
+            }
+            None => {
+                let path = OptionValue::from_user("path", qualified.clone());
+                session
+                    .authorize_privilege(&Securable::Path(path), select, class)
+                    .await?;
+            }
+        },
+    }
+    Ok(())
 }
 
 impl Session {
@@ -189,17 +246,19 @@ impl Session {
                 && is_delta_path(path)
                 && self.state.catalog.store.table(&name.namespace, &name.name).is_none()
                 && !self.temp_entry_of(&name, &env));
-        let table = (!by_path).then(|| {
-            Securable::Table(TableIdent {
-                catalog: crate::catalog::CATALOG.to_owned(),
-                namespace: vec![name.namespace.clone()],
-                name: name.name.clone(),
-            })
-        });
-        if let Some(table) = &table {
-            self.authorize_privilege(table, Privilege::Select, StatementClass::Read)
-                .await?;
-        }
+        let target = match parts.as_slice() {
+            [_, path] if by_path => Target::Path(self.qualify_path(path)?),
+            _ => {
+                let table = Securable::Table(TableIdent {
+                    catalog: crate::catalog::CATALOG.to_owned(),
+                    namespace: vec![name.namespace.clone()],
+                    name: name.name.clone(),
+                });
+                self.authorize_privilege(&table, Privilege::Select, StatementClass::Read)
+                    .await?;
+                Target::Table(table)
+            }
+        };
         let found = self
             .delta_command_table(
                 &DeltaTarget::Table(written),
@@ -226,18 +285,22 @@ impl Session {
                 .hidden_frame(&hidden, entry, &columns)
                 .execute_stream()
                 .await?;
-            Some(Snapshot {
+            let mut snapshot = Snapshot {
                 changes,
                 rows,
                 next: None,
-            })
+            };
+            // An empty table has no current state to deliver: its position stands at once.
+            snapshot.next = snapshot.read().await?;
+            snapshot.next.is_some().then_some(snapshot)
         } else {
             None
         };
         Ok(TableSubscription {
             session: self.clone(),
-            table,
+            target,
             inner,
+            open: None,
             snapshot,
             cancel,
         })
