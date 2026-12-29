@@ -161,6 +161,19 @@ Everything, including durable writes, DDL and cluster changes.
     ```
 
 - **Copy**
+- **CustomError**
+  - ```rust
+    fn as_any(self: &Self) -> &dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_any_mut(self: &mut Self) -> &mut dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_box_any(self: Box<T>) -> Box<dyn Any + Sync + Send> { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -947,6 +960,19 @@ The peer failed too often and is refused for a while.
     ```
 
 - **Copy**
+- **CustomError**
+  - ```rust
+    fn as_any(self: &Self) -> &dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_any_mut(self: &mut Self) -> &mut dyn Any + Sync + Send + 'static { /* ... */ }
+    ```
+
+  - ```rust
+    fn as_box_any(self: Box<T>) -> Box<dyn Any + Sync + Send> { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }

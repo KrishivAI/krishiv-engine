@@ -235,7 +235,7 @@ jobs:
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-cdc|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox|jose)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
             grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$|public-api\.txt$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
-            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || miri=false
+            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-sql-wasm/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || miri=false
             if [ "$EVENT" = "merge_group" ]; then
               grep -qE '(^|/)Cargo\.lock$|^deny\.toml$|^\.github/workflows/ci\.yml$' <<< "$files" || lock=false
             fi
@@ -1066,7 +1066,9 @@ jobs:
     # links (`changes.miri` and `changes.fuzz`).
     if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A cold build of every target: main's runs took up to 27 minutes, and a pull request that adds fuzzed
+    # dependencies misses the cache and takes longer.
+    timeout-minutes: 60
     env:
       NIGHTLY: nightly-2026-08-12
     steps:
