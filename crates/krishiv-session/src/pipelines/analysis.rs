@@ -99,7 +99,7 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    fn of_member(&self, member: usize) -> impl Iterator<Item = (usize, &Lowered)> {
+    pub(super) fn of_member(&self, member: usize) -> impl Iterator<Item = (usize, &Lowered)> {
         self.definitions
             .iter()
             .enumerate()
@@ -344,7 +344,12 @@ pub(super) async fn analyse_graph(
             continue;
         }
         let schema = member_schema(member, &outputs, case_sensitive).map_err(at)?;
-        if member.kind != MemberKind::TemporaryView {
+        // A table of a declared catalog exists already (`deploy::check_targets`).
+        let stored = member
+            .name
+            .first()
+            .is_some_and(|c| c == crate::catalog::CATALOG);
+        if member.kind != MemberKind::TemporaryView && stored {
             let entry = stand_in(&member.name, &schema).map_err(at)?;
             store = Arc::new(InMemoryCatalogStore::snapshot_with(&store, &[entry]));
         }
@@ -358,13 +363,14 @@ pub(super) async fn analyse_graph(
     })
 }
 
-/// Analyses one definition in the clean session `deploy`.
-async fn analyse(
+/// The query of one definition in the clean session `deploy`, with the temporary views it reads
+/// created and its settings applied there.
+pub(super) async fn prepare_definition(
     deploy: &Session,
     members: &[MemberSpec],
     graph: &Graph,
     definition: &Lowered,
-) -> Result<Found, KrishivError> {
+) -> Result<DataFrame, KrishivError> {
     // The temporary views of the graph it reads, directly or through another one.
     let mut needed = BTreeSet::new();
     let mut open = vec![definition];
@@ -392,9 +398,20 @@ async fn analyse(
         }
     }
     apply(deploy, applied, &definition.inputs).await?;
+    Ok(DataFrame::new(deploy.clone(), Arc::clone(&definition.plan)))
+}
+
+/// Analyses one definition in the clean session `deploy`.
+async fn analyse(
+    deploy: &Session,
+    members: &[MemberSpec],
+    graph: &Graph,
+    definition: &Lowered,
+) -> Result<Found, KrishivError> {
+    let df = prepare_definition(deploy, members, graph, definition).await?;
     let env = deploy.query_env();
     let conf = env.analysis.conf;
-    let analysis = DataFrame::new(deploy.clone(), Arc::clone(&definition.plan))
+    let analysis = df
         .analyzed_in_with_text(env, Some(&definition.text))
         .await?;
     let analyzed = &analysis.analyzed;
@@ -410,7 +427,7 @@ async fn analyse(
     })
 }
 
-fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
+pub(super) fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
     a == b || (!case_sensitive && a.to_lowercase() == b.to_lowercase())
 }
 

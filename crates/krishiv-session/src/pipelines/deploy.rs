@@ -143,7 +143,11 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         for part in &mut member.name {
             *part = folded(part, case_sensitive);
         }
-        formats.push(check_member(member, profile)?);
+        let declared = member.name.first().is_some_and(|catalog| {
+            let env = session.query_env();
+            env.catalog.declared_catalog(catalog).is_some()
+        });
+        formats.push(check_member(member, profile, declared)?);
     }
     if let Some(name) = duplicate_member(&request.graph.members) {
         return Err(graph_invalid(format!("{} is defined twice", quoted(name))));
@@ -182,16 +186,18 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     Ok(prepared)
 }
 
-/// Checks the shape of one member and gives the format of its table.
+/// Checks the shape of one member and gives the format of its table. `declared`: its catalog is a
+/// declared one, whose tables are Iceberg.
 fn check_member(
     member: &MemberSpec,
     profile: krishiv_plan::analyzer::SparkProfile,
+    declared: bool,
 ) -> Result<Option<StoredFormat>, KrishivError> {
     let name = quoted(&member.name);
     let invalid = |reason: &str| Err(graph_invalid(format!("{name} {reason}")));
     if persisted(member) {
         match member.name.as_slice() {
-            [catalog, _, _] if catalog == crate::catalog::CATALOG => {}
+            [catalog, _, _] if catalog == crate::catalog::CATALOG || declared => {}
             [_, _, _] => {
                 return Err(super::unsupported(
                     "a pipeline dataset outside the session catalog",
@@ -236,7 +242,11 @@ fn check_member(
         return Ok(None);
     }
     match member.format.as_deref() {
+        None if declared => Ok(Some(StoredFormat::Iceberg)),
         None => Ok(Some(StoredFormat::Delta)),
+        Some(f) if declared && !f.eq_ignore_ascii_case("iceberg") => Err(super::unsupported(
+            "a pipeline dataset of a declared catalog that is not an Iceberg table",
+        )),
         Some(f) if f.eq_ignore_ascii_case("delta") => Ok(Some(StoredFormat::Delta)),
         Some(f) if f.eq_ignore_ascii_case("iceberg") => Ok(Some(StoredFormat::Iceberg)),
         Some(_) => Err(super::unsupported(
@@ -466,7 +476,8 @@ pub(super) async fn holds(session: &Session, securable: &Securable, privilege: P
     allowed
 }
 
-async fn require(
+/// Refuses unless the session's principal holds `privilege` on `securable`.
+pub(super) async fn require(
     session: &Session,
     securable: &Securable,
     privilege: Privilege,
@@ -644,6 +655,25 @@ async fn check_targets(
         let [catalog, namespace, name] = member.name.as_slice() else {
             continue;
         };
+        let owned_by_other = || {
+            let owner = store.pipelines(|c| c.owner_of(&member.name).map(str::to_owned));
+            owner.is_some() && owner.as_deref() != id
+        };
+        if catalog != crate::catalog::CATALOG {
+            // The table exists already: the engine creates none in a declared catalog, whose
+            // tables carry no pipeline tag either.
+            let ident = TableIdent {
+                catalog: catalog.clone(),
+                namespace: vec![namespace.clone()],
+                name: name.clone(),
+            };
+            require(session, &Securable::Table(ident), Privilege::Modify).await?;
+            session.declared_insert_target(&member.name).await?;
+            if owned_by_other() {
+                return Err(dataset_owned(&member.name));
+            }
+            continue;
+        }
         let table = store.table(namespace, name);
         let (securable, privilege) = if table.is_some() {
             let ident = TableIdent {
@@ -663,8 +693,7 @@ async fn check_targets(
                 quoted(&member.name)
             )));
         }
-        let owner = store.pipelines(|c| c.owner_of(&member.name).map(str::to_owned));
-        if owner.is_some() && owner.as_deref() != id {
+        if owned_by_other() {
             return Err(dataset_owned(&member.name));
         }
         match table {
