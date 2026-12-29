@@ -347,7 +347,7 @@ fn sink(
             let factory: ForeachFactory = Arc::new(move || {
                 let _working = launch.enter();
                 Box::new(OwnWriter {
-                    writer: factory(),
+                    writer: Some(factory()),
                     launch: launch.clone(),
                 })
             });
@@ -373,27 +373,45 @@ fn sink(
     })
 }
 
-/// The caller's `foreach` writer. The query's end waits for a call that runs, so waits for this query inside
-/// one are refused: they would never end.
+/// The caller's `foreach` writer. The query's end waits for a call that runs, and for the writer to be dropped, so
+/// waits for this query inside either are refused: they would never end.
 struct OwnWriter {
-    writer: Box<dyn ForeachWriter>,
+    /// Empty only while this is dropped.
+    writer: Option<Box<dyn ForeachWriter>>,
     launch: Launch,
+}
+
+impl OwnWriter {
+    fn call<T>(
+        &mut self,
+        function: impl FnOnce(&mut dyn ForeachWriter) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _working = self.launch.enter();
+        match &mut self.writer {
+            Some(writer) => function(writer.as_mut()),
+            None => Err("the `foreach` writer was dropped".to_owned()),
+        }
+    }
 }
 
 impl ForeachWriter for OwnWriter {
     fn open(&mut self, partition_id: u32, epoch_id: u64) -> Result<bool, String> {
-        let _working = self.launch.enter();
-        self.writer.open(partition_id, epoch_id)
+        self.call(|writer| writer.open(partition_id, epoch_id))
     }
 
     fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
-        let _working = self.launch.enter();
-        self.writer.process(batch, row)
+        self.call(|writer| writer.process(batch, row))
     }
 
     fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        self.call(|writer| writer.close(error))
+    }
+}
+
+impl Drop for OwnWriter {
+    fn drop(&mut self) {
         let _working = self.launch.enter();
-        self.writer.close(error)
+        drop(self.writer.take());
     }
 }
 

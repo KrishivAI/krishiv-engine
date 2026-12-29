@@ -525,6 +525,71 @@ fn a_foreach_writer_can_stop_its_own_query() {
     block_on(query.await_termination()).unwrap();
 }
 
+/// Stops and waits for its own query when it is dropped.
+struct StopsOnDrop {
+    query: Arc<OnceLock<StreamingQuery>>,
+    row: std::sync::mpsc::Sender<()>,
+    tell: std::sync::mpsc::Sender<(String, bool)>,
+}
+
+impl ForeachWriter for StopsOnDrop {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &arrow_array::RecordBatch, _row: usize) -> Result<(), String> {
+        let _ = self.row.send(());
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Drop for StopsOnDrop {
+    fn drop(&mut self) {
+        let query = self.query.wait();
+        let stopped = block_on(query.stop()).is_ok();
+        let waited = block_on(query.await_termination());
+        let refused = waited.err().map(|e| e.to_string()).unwrap_or_default();
+        let _ = self.tell.send((refused, stopped));
+    }
+}
+
+/// The end of the query waits for the writer to be dropped too. A writer lives as long as its query, so the query is
+/// stopped from outside.
+#[test]
+fn a_foreach_writer_can_stop_its_own_query_when_it_is_dropped() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (row, rows) = std::sync::mpsc::channel();
+    let own = Arc::new(OnceLock::new());
+    let query = {
+        let own = Arc::clone(&own);
+        let writer = ticks(&s).write_stream().foreach(move || StopsOnDrop {
+            query: Arc::clone(&own),
+            row: row.clone(),
+            tell: tell.clone(),
+        });
+        block_on(writer.start()).unwrap()
+    };
+    assert!(own.set(query.clone()).is_ok());
+    rows.recv_timeout(Duration::from_secs(60)).unwrap();
+    let stop = {
+        let query = query.clone();
+        std::thread::spawn(move || block_on(query.stop()))
+    };
+    let (refused, stopped) = told.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(
+        refused.contains("KRISHIV_STREAM_WAIT_ON_OWN_THREAD"),
+        "{refused}"
+    );
+    assert!(stopped);
+    stop.join().unwrap().unwrap();
+    block_on(query.await_termination()).unwrap();
+}
+
 #[test]
 fn a_rate_query_runs() {
     let s = Session::new().unwrap();
