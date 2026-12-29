@@ -117,6 +117,7 @@ impl RowLevelTable for HudiRowLevel {
             change: Change::RowLevel {
                 instant: newest_instant(&inner.table),
             },
+            if_exists: None,
             columns: self.target.columns(),
             writer: writer_name(),
         })))

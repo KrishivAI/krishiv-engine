@@ -287,6 +287,33 @@ fn concurrent_writers_all_commit() {
     assert_eq!(count(&session(), &path), 13);
 }
 
+/// Saves that find no table at the same time: one makes it, the others follow their save mode.
+#[test]
+fn a_first_save_keeps_its_mode_against_another() {
+    for (mode, succeed) in [("errorifexists", 1), ("ignore", 4)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t");
+        let start = std::sync::Barrier::new(4);
+        let done: Vec<_> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..4)
+                .map(|i| {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        let s = session();
+                        let query = format!("SELECT {i} AS id, 'x' AS v");
+                        start.wait();
+                        save(&s, path, &query, mode, &[])
+                    })
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let ok = done.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(ok, succeed, "{mode}: {done:?}");
+        assert_eq!(count(&session(), &path), 1, "{mode}");
+    }
+}
+
 /// Two statements that read the same version: the second to commit fails, and its rows are not written.
 #[test]
 fn updates_at_the_same_time_lose_nothing() {

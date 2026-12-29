@@ -5,7 +5,7 @@
 //! Parquet and JSON reads of the dataset's files, laid out as `meta/info.json` says. Video is never
 //! decoded; a frame carries a reference (file and time range) per camera.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
@@ -14,7 +14,7 @@ use krishiv_exec::files::{ObjectPaths, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::Privilege;
-use krishiv_plan::{Expr, JoinCondition, JoinKind, LogicalPlan, PlanNode};
+use krishiv_plan::{Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanNode};
 use serde_json::Value;
 
 use crate::functions::{col, format_string, lit, lit_null, struct_};
@@ -67,11 +67,54 @@ fn invalid(message: impl Into<String>) -> KrishivError {
     .into()
 }
 
-/// Whether a plan holds a `format("lerobot")` read.
+/// Whether a plan holds a `format("lerobot")` read, in its relations or in its subqueries.
 pub(crate) fn holds_lerobot(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = matches!(&plan.node, PlanNode::Read(ReadSource::Files { format, .. }) if format.eq_ignore_ascii_case(FORMAT));
     plan.for_each_child(&mut |child| found = found || holds_lerobot(child));
-    found
+    found || !subquery_plans(plan).is_empty()
+}
+
+/// The plans of the node's subqueries that hold a `format("lerobot")` read.
+fn subquery_plans(plan: &LogicalPlan) -> Vec<Arc<LogicalPlan>> {
+    fn walk(e: &Expr, seen: &mut HashSet<*const Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
+        if !seen.insert(std::ptr::from_ref(e)) {
+            return;
+        }
+        if let ExprNode::Subquery { plan, .. } = &e.node
+            && holds_lerobot(plan)
+        {
+            out.push(Arc::clone(plan));
+        }
+        e.for_each_child(&mut |c| walk(c, seen, out));
+    }
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    plan.for_each_expr(&mut |e| walk(e, &mut seen, &mut out));
+    out
+}
+
+/// `plan` with the subquery plans in its expressions replaced as `new` (old, new) says.
+fn replace_subqueries(
+    plan: Arc<LogicalPlan>,
+    new: &[(Arc<LogicalPlan>, Arc<LogicalPlan>)],
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    plan.map_expressions(|e| {
+        e.transform_up(&mut |x| match &x.node {
+            ExprNode::Subquery { kind, plan } => {
+                let found = new.iter().find(|(old, _)| Arc::ptr_eq(old, plan));
+                Ok(found.map_or_else(
+                    || Arc::clone(&x),
+                    |(_, expanded)| {
+                        let node = ExprNode::Subquery {
+                            kind: kind.clone(),
+                            plan: Arc::clone(expanded),
+                        };
+                        Arc::new(Expr::new(node).with_origin(x.origin))
+                    },
+                ))
+            }
+            _ => Ok(x),
+        })
+    })
 }
 
 impl Session {
@@ -104,7 +147,8 @@ impl Session {
             }
             let request = Request::new(paths, options)?;
             let info = self.lerobot_info(&request, env).await?;
-            return Ok(Arc::new(request.plan(&info)?));
+            // `df.col` resolves through the read's plan id, which the replacement keeps.
+            return Ok(Arc::new(request.plan(&info)?.with_origin(plan.origin)));
         }
         let mut children = Vec::new();
         plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
@@ -113,7 +157,17 @@ impl Session {
             expanded.push(Box::pin(self.expand_lerobot(child, env)).await?);
         }
         let mut expanded = expanded.into_iter();
-        Arc::clone(plan).map_children(|child| Ok(expanded.next().unwrap_or(child)))
+        let out = Arc::clone(plan)
+            .map_children(|child| Ok::<_, KrishivError>(expanded.next().unwrap_or(child)))?;
+        let mut subqueries = Vec::new();
+        for old in subquery_plans(&out) {
+            let new = Box::pin(self.expand_lerobot(&old, env)).await?;
+            subqueries.push((old, new));
+        }
+        if subqueries.is_empty() {
+            return Ok(out);
+        }
+        replace_subqueries(out, &subqueries)
     }
 
     /// Reads and parses `meta/info.json`, after asking the policy to read it.

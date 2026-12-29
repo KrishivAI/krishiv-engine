@@ -26,6 +26,8 @@ const MAX_NUM_RESULTS: i64 = 100_000;
 
 /// The name of the internal rank column (never an output column).
 const RANK: &str = "__nearest_rank__";
+/// `true` on every right row of a left outer join, NULL on the row padding an unmatched left row.
+const MATCH: &str = "__nearest_match__";
 
 /// The checked arguments of a `NEAREST BY` join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,13 +150,20 @@ pub fn nearest_by_join(
     // A left outer join drops them in its condition, so a left row left with none is still padded; a
     // join condition refuses a non-deterministic ranking, so `LEFT OUTER ... NEAREST BY rand()` fails.
     let not_null = Arc::new(call("isnotnull", vec![ranking.as_ref().clone()]));
-    let (kind, condition) = if by.outer {
+    let (right, kind, condition) = if by.outer {
+        let marker = Expr::new(ExprNode::Literal(Literal::Boolean(true)))
+            .with_origin(origin)
+            .alias(MATCH);
         (
+            Arc::new(node(PlanNode::Project {
+                input: right,
+                exprs: vec![star(Vec::new()), Arc::new(marker)],
+            })),
             JoinKind::LeftOuter,
             JoinCondition::On(Arc::clone(&not_null)),
         )
     } else {
-        (JoinKind::Inner, JoinCondition::None)
+        (right, JoinKind::Inner, JoinCondition::None)
     };
     let crossed = node(PlanNode::Join {
         left: Arc::new(left),
@@ -169,6 +178,19 @@ pub fn nearest_by_join(
             input: Arc::new(crossed),
             predicate: not_null,
         })
+    };
+    // The padded row has no candidate: ranking it could raise (`1 / coalesce(right.s, 0)`).
+    let ranking = if by.outer {
+        Arc::new(call(
+            "if",
+            vec![
+                call("isnotnull", vec![column(MATCH).as_ref().clone()]),
+                ranking.as_ref().clone(),
+                Expr::new(ExprNode::Literal(Literal::Null(None))).with_origin(origin),
+            ],
+        ))
+    } else {
+        ranking
     };
     let order = if by.similarity {
         SortOrder::desc(ranking)
@@ -196,11 +218,12 @@ pub fn nearest_by_join(
         input: Arc::new(ranked),
         predicate: Arc::new(call("<=", vec![column(RANK).as_ref().clone(), limit])),
     });
+    let mut internal = vec![vec![NEAREST_BY_ID_COLUMN.to_owned()], vec![RANK.to_owned()]];
+    if by.outer {
+        internal.push(vec![MATCH.to_owned()]);
+    }
     node(PlanNode::Project {
         input: Arc::new(kept),
-        exprs: vec![star(vec![
-            vec![NEAREST_BY_ID_COLUMN.to_owned()],
-            vec![RANK.to_owned()],
-        ])],
+        exprs: vec![star(internal)],
     })
 }

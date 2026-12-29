@@ -122,6 +122,19 @@ fn a_null_ranking_never_matches_and_a_left_join_keeps_a_row_without_matches() {
 }
 
 #[test]
+fn a_left_join_does_not_rank_the_row_it_pads() {
+    let s = session();
+    // Under ANSI, `1 / coalesce(q.s, 0)` raises for a padded row, which has no candidate to rank.
+    let (names, rows) = run(
+        &s,
+        "SELECT u.id, q.name FROM u LEFT OUTER JOIN (SELECT * FROM p WHERE false) q \
+         EXACT NEAREST 1 BY DISTANCE 1 / coalesce(q.s, 0) WHERE u.id = 1",
+    );
+    assert_eq!(names, ["id", "name"]);
+    assert_eq!(rows, ["1|NULL"]);
+}
+
+#[test]
 fn select_star_has_only_the_two_sides_columns() {
     let s = session();
     let (names, _) = run(

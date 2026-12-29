@@ -30,7 +30,7 @@ use url::Url;
 use crate::error::{from_hudi, internal, refused, unsupported};
 use crate::options::{PART, invalid};
 use crate::row_level::HudiRowLevel;
-use crate::sink::{Change, HudiWrite, Job};
+use crate::sink::{Change, HudiWrite, IfExists, Job};
 use crate::store::IoStore;
 use crate::table::HudiTable;
 use crate::write_options::{HudiWriteOptions, Operation};
@@ -43,6 +43,12 @@ pub const META: [&str; 5] = [
     "_hoodie_partition_path",
     "_hoodie_file_name",
 ];
+
+/// A write option of a write that is only for a new table: [`IF_EXISTS_IGNORE`] does nothing when another
+/// write has made the table, any other value fails.
+pub const IF_EXISTS: &str = "krishiv.internal.hudi.ifExists";
+/// The value of [`IF_EXISTS`] of `ignore`.
+pub const IF_EXISTS_IGNORE: &str = "ignore";
 
 /// The write option (any value) of an `INSERT OVERWRITE` that names its partition.
 pub const ONE_PARTITION: &str = "__krishiv_hudi_one_partition";
@@ -70,6 +76,12 @@ impl fmt::Debug for Place {
 }
 
 impl Place {
+    /// Whether there is a table at the location.
+    pub(crate) async fn exists(&self) -> Result<bool, KrishivError> {
+        let properties = self.root.clone().join(".hoodie").join("hoodie.properties");
+        Ok(self.ctx.head(&self.store, &properties).await?.is_some())
+    }
+
     /// The table as it is now, made first if this write makes it.
     pub(crate) async fn open_or_create(&self) -> Result<Table, KrishivError> {
         let io: Arc<dyn ObjectStore> = Arc::new(IoStore::writable(
@@ -78,8 +90,7 @@ impl Place {
             self.root.clone(),
         ));
         let failed = |e| from_hudi(&e, &self.name);
-        let properties = self.root.clone().join(".hoodie").join("hoodie.properties");
-        let missing = self.ctx.head(&self.store, &properties).await?.is_none();
+        let missing = !self.exists().await?;
         if let Some(schema) = self.create.as_ref().filter(|_| missing) {
             let made = self.builder()?.with_schema(schema).map_err(failed)?;
             let made = made.with_object_store(Arc::clone(&io));
@@ -311,6 +322,7 @@ impl WritableHudiTable {
             handle: self.handle.clone(),
             place: self.place(options)?,
             change: Change::Append,
+            if_exists: None,
             columns: self.columns(),
             writer: writer_name(),
         };
@@ -400,6 +412,7 @@ impl TableProvider for WritableHudiTable {
             handle: self.handle.clone(),
             place,
             change,
+            if_exists: None,
             columns: self.columns(),
             writer: writer_name(),
         })))
@@ -488,6 +501,13 @@ impl TableProvider for NewHudiTable {
             handle: self.handle.clone(),
             place: self.place.clone(),
             change: self.place.options.change(&request.mode, keyed)?,
+            if_exists: request
+                .options
+                .get(IF_EXISTS)
+                .map(|then| match then.as_str() {
+                    IF_EXISTS_IGNORE => IfExists::Ignore,
+                    _ => IfExists::Fail,
+                }),
             columns: plain(&self.schema),
             writer: writer_name(),
         })))

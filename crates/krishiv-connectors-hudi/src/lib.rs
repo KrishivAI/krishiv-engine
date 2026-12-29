@@ -32,5 +32,7 @@ mod write_options;
 
 pub use options::{HudiQuery, HudiReadOptions};
 pub use table::{HudiOpen, HudiTable};
-pub use target::{HudiCreate, META, NewHudiTable, ONE_PARTITION, WritableHudiTable};
+pub use target::{
+    HudiCreate, IF_EXISTS, IF_EXISTS_IGNORE, META, NewHudiTable, ONE_PARTITION, WritableHudiTable,
+};
 pub use write_options::HudiWriteOptions;

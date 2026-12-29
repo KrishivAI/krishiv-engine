@@ -19,7 +19,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use krishiv_common::error::{KrishivError, PathAlreadyExists};
 use krishiv_common::secret::OptionValue;
-use krishiv_connectors_hudi::HudiWriteOptions;
+use krishiv_connectors_hudi::{HudiWriteOptions, IF_EXISTS, IF_EXISTS_IGNORE};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
@@ -242,7 +242,22 @@ impl Session {
         super::row_level::refuse_idempotency_key(&env.config)?;
         let shown = format!("`{HUDI}`.`{}`", qualified.replace('`', "``"));
         let Some(columns) = env.catalog.hudi().existing_columns(&source).await? else {
-            return self.create_hudi(df, source, parsed, plain, &shown).await;
+            // Another write may make the table first: the mode goes with the write.
+            let first = match mode {
+                SaveMode::Ignore => Some(IF_EXISTS_IGNORE),
+                SaveMode::ErrorIfExists => Some("error"),
+                SaveMode::Append | SaveMode::Overwrite => None,
+            };
+            if let Some(then) = first {
+                plain.insert(IF_EXISTS.to_owned(), then.to_owned());
+            }
+            let write = match mode {
+                SaveMode::Overwrite => WriteMode::Truncate,
+                _ => WriteMode::Append,
+            };
+            return self
+                .create_hudi(df, source, parsed, write, plain, &shown)
+                .await;
         };
         let mode = match mode {
             SaveMode::Ignore => return Ok(()),
@@ -296,6 +311,7 @@ impl Session {
         df: &DataFrame,
         source: ReadSource,
         parsed: HudiWriteOptions,
+        mode: WriteMode,
         options: BTreeMap<String, String>,
         shown: &str,
     ) -> Result<(), KrishivError> {
@@ -331,8 +347,7 @@ impl Session {
         // The union brings the new table into the query's analysis; it adds no rows.
         let rows = rows.union(&hidden.limit(0));
         let a = rows.action_analysis().await?;
-        self.run_hudi_write(&a, scan, WriteMode::Append, options, shown)
-            .await
+        self.run_hudi_write(&a, scan, mode, options, shown).await
     }
 
     /// Writes the rows of `df` into the table `into` names: columns by name, by the list `listed` or by
@@ -513,6 +528,10 @@ impl Session {
                     .or_insert_with(|| "true".to_owned());
                 let operation = options.entry("hoodie.datasource.write.operation".to_owned());
                 operation.or_insert_with(|| "insert".to_owned());
+                // As above, for a table made from a query.
+                if df.is_some() {
+                    options.insert(IF_EXISTS.to_owned(), "error".to_owned());
+                }
                 let empty;
                 let df = if let Some(df) = df {
                     df
@@ -526,8 +545,15 @@ impl Session {
                     &empty
                 };
                 let parsed = HudiWriteOptions::parse(&options)?;
-                self.create_hudi(df, source.clone(), parsed, options, &shown)
-                    .await?;
+                self.create_hudi(
+                    df,
+                    source.clone(),
+                    parsed,
+                    WriteMode::Append,
+                    options,
+                    &shown,
+                )
+                .await?;
             }
         }
         let columns = match existing {

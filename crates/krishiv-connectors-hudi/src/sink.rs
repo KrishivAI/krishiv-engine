@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use hudi_core::error::CoreError;
 use hudi_core::index::HoodieKey;
 use hudi_core::table::{Table, UpsertOptions};
-use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
+use krishiv_common::error::{KrishivConcurrentCommit, KrishivError, PathAlreadyExists};
 use krishiv_exec::planner::ROW_WRITE_COLUMN;
 use krishiv_exec::{GlobalState, LocalState, ROW_FILE_COLUMN, Sink, SinkStatus, TaskContext};
 use krishiv_memory::Reservation;
@@ -55,11 +55,22 @@ pub(crate) struct HudiWrite {
 }
 
 /// What the commit needs.
+/// What a write that makes its table does when another write has made it first.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum IfExists {
+    /// The write fails: `errorifexists`, and a table made from a query.
+    Fail,
+    /// The write does nothing: `ignore`.
+    Ignore,
+}
+
 pub(crate) struct Job {
     pub(crate) handle: Handle,
     /// Where the table is, or is to be made.
     pub(crate) place: Place,
     pub(crate) change: Change,
+    /// Set by a write that is only for a new table.
+    pub(crate) if_exists: Option<IfExists>,
     /// The table's columns; Hudi's own, if they are among them, first.
     pub(crate) columns: SchemaRef,
     /// Names this write in the table's lock.
@@ -220,6 +231,18 @@ impl Job {
         lock: &TableLock,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
+        // Asked under the lock: the statement found no table, but another may have made it since.
+        if let Some(then) = self.if_exists
+            && self.place.exists().await?
+        {
+            return match then {
+                IfExists::Ignore => Ok(()),
+                IfExists::Fail => Err(PathAlreadyExists {
+                    output_path: self.place.url.to_string(),
+                }
+                .into()),
+            };
+        }
         let mut table = self.place.open_or_create().await?;
         lock.held().await?;
         // A commit without rows still says which columns it has.
