@@ -239,6 +239,15 @@ fn removed_properties_go_and_unknown_ones_are_skipped() {
 }
 
 #[test]
+fn a_document_without_properties_has_none() {
+    let written = ViewDocument::create(&ident(), &select(1), "s3://b/v", 1).unwrap();
+    let mut doc = written.json().clone();
+    doc.as_object_mut().unwrap().remove("properties");
+    let base = ViewDocument::from_json(&ident(), doc).unwrap();
+    assert!(base.updates_since(&base).unwrap().is_empty());
+}
+
+#[test]
 fn a_replace_is_sent_as_updates() {
     let base = ViewDocument::create(&ident(), &select(1), "s3://b/v", 1).unwrap();
     // The same schema: the version names it by its id.

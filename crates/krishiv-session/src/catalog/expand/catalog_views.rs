@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::{
     ColumnOrdinalOutOfBounds, LegacyErrorTemp1321, UnsupportedFeatureTimeTravel,
+    ViewExceedMaxNestedDepth,
 };
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_plan::analyzer::{
@@ -19,6 +20,9 @@ use krishiv_plan::analyzer::{
 };
 
 use super::*;
+
+/// How deep catalog views may nest (`spark.sql.view.maxNestedViewDepth`, whose default this is).
+const MAX_NESTED_VIEWS: usize = 100;
 
 /// The catalog views one query has loaded, and where it loads them from.
 pub(crate) struct CatalogViewSource<'a> {
@@ -73,11 +77,14 @@ impl<'a> CatalogViewSource<'a> {
     /// Whether the reader's SQL path looks in the current namespace, where a bare name is a catalog's view.
     fn path_has_current(&self) -> bool {
         let namespace = self.catalogs.current_namespace();
-        self.catalogs.sql_path().iter().any(|entry| {
-            entry.split_first().is_some_and(|(catalog, rest)| {
+        // An earlier entry may hold the name, so only the first one that can hold a table counts.
+        let path = self.catalogs.sql_path();
+        path.iter()
+            .filter_map(|entry| entry.split_first())
+            .find(|(catalog, _)| !crate::system::is_system(catalog))
+            .is_some_and(|(catalog, rest)| {
                 catalog == self.catalogs.current_catalog() && rest == namespace
             })
-        })
     }
 
     /// The table `name` means, when its catalog can store views. `in_session_view` is the text of a view of the
@@ -192,15 +199,15 @@ impl Expander<'_> {
         };
         let failure = match answer {
             Ok(None) => return Ok(Some(Arc::clone(plan))),
-            Ok(Some(view)) => match refused()
-                .map_or_else(|| self.inline_catalog_view(plan, name, &ident, view), Err)
-            {
-                Ok(read) => {
-                    self.inlined_catalog_views += 1;
-                    return Ok(Some(read));
+            Ok(Some(view)) => {
+                match refused().map_or_else(|| self.inline_catalog_view(plan, &ident, view), Err) {
+                    Ok(read) => {
+                        self.inlined_catalog_views += 1;
+                        return Ok(Some(read));
+                    }
+                    Err(error) => error,
                 }
-                Err(error) => error,
-            },
+            }
             Err(error) => error.clone(),
         };
         self.inlined_catalog_views += 1;
@@ -214,11 +221,21 @@ impl Expander<'_> {
     fn inline_catalog_view(
         &mut self,
         plan: &Arc<LogicalPlan>,
-        name: &[String],
         ident: &TableIdent,
         view: &Arc<StoredView>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
-        let key = format!("catalog view {ident}");
+        let mut key = format!("catalog view {ident}");
+        if !self.case_sensitive {
+            // A cycle may spell the view another way each time round.
+            key = key.to_lowercase();
+        }
+        if self.path.len() >= MAX_NESTED_VIEWS {
+            return Err(ViewExceedMaxNestedDepth {
+                view_name: ident.to_string(),
+                max_nested_depth: MAX_NESTED_VIEWS.to_string(),
+            }
+            .into());
+        }
         if self.path.contains(&key) {
             return Err(invalid_view(ident));
         }
@@ -272,7 +289,7 @@ impl Expander<'_> {
             .with_origin(plan.origin),
         );
         self.views.push(view_read(
-            name.to_vec(),
+            ident.parts(),
             &alias,
             plan.origin,
             ViewSecurity::Invoker,

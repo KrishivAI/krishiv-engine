@@ -522,6 +522,71 @@ fn views_of_the_session_and_of_the_catalog_nest() {
     assert_eq!(int(&s, "SELECT n FROM lake.db.over"), 8);
 }
 
+/// `v0` reads `v1`, and so on up to `v{count - 1}`, which reads no view.
+fn chain(count: usize) -> State {
+    let views: Vec<(String, String)> = (0..count)
+        .map(|i| {
+            let sql = if i + 1 == count {
+                "SELECT 7 AS n".to_owned()
+            } else {
+                format!("SELECT n FROM v{}", i + 1)
+            };
+            (format!("v{i}"), sql)
+        })
+        .collect();
+    let views: Vec<(&str, &str)> = views.iter().map(|(n, q)| (&**n, &**q)).collect();
+    State::with(&views)
+}
+
+#[test]
+fn views_nest_up_to_the_depth_limit_only() {
+    let state = Arc::new(chain(101));
+    let s = admin(&state);
+    assert_eq!(
+        class(&s, "SELECT n FROM lake.db.v0"),
+        "VIEW_EXCEED_MAX_NESTED_DEPTH"
+    );
+    assert_eq!(int(&s, "SELECT n FROM lake.db.v1"), 7);
+}
+
+#[test]
+fn a_cycle_that_spells_a_view_another_way_is_found_at_once() {
+    let state = Arc::new(State::with(&[
+        ("a", "SELECT n FROM A"),
+        ("A", "SELECT n FROM a"),
+    ]));
+    let s = admin(&state);
+    let message = failure(&s, "SELECT n FROM lake.db.a").to_string();
+    assert!(
+        message.contains("`A`") || message.contains(".A"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_replacement_that_reads_itself_by_a_bare_name_is_refused() {
+    let state = Arc::new(State::with(&[("v", "SELECT 7 AS n")]));
+    let s = admin(&state);
+    run(&s, "USE lake.db");
+    assert_eq!(
+        class(&s, "CREATE OR REPLACE VIEW v AS SELECT n FROM v"),
+        "RECURSIVE_VIEW"
+    );
+    assert_eq!(int(&s, "SELECT n FROM v"), 7);
+}
+
+#[test]
+fn a_view_of_the_current_namespace_waits_for_earlier_sql_path_entries() {
+    let state = Arc::new(State::with(&[("v", "SELECT 7 AS n")]));
+    let s = admin(&state);
+    run(&s, "USE lake.db");
+    run(&s, "SET spark.sql.path.enabled = true");
+    run(&s, "SET PATH = lake.other, lake.db, system.builtin");
+    assert_eq!(class(&s, "SELECT n FROM v"), "TABLE_OR_VIEW_NOT_FOUND");
+    run(&s, "SET PATH = system.builtin, lake.db");
+    assert_eq!(int(&s, "SELECT n FROM v"), 7);
+}
+
 #[test]
 fn a_temporary_view_of_the_name_wins_outside_a_view_only() {
     let state = Arc::new(State::with(&[
