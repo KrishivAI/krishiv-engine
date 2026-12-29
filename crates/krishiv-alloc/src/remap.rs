@@ -243,8 +243,10 @@ mod tests {
 
     use super::Remap;
 
-    // Miri interprets every byte written: smaller blocks, same resizes.
-    const T: usize = if cfg!(miri) { 1 << 19 } else { 1 << 20 };
+    // Miri interprets every byte written and read, one at a time (at 512 KiB
+    // these tests took over 30 minutes): smaller blocks, still several pages,
+    // same resizes.
+    const T: usize = if cfg!(miri) { 1 << 14 } else { 1 << 20 };
     static A: Remap<System, T> = Remap(System);
 
     fn fill(p: *mut u8, n: usize) {
@@ -373,7 +375,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "reads /proc and needs madvise")]
     fn huge_pages_follow_the_choice() {
-        const { assert!(4 * T >= super::HUGE) };
+        const { assert!(cfg!(miri) || 4 * T >= super::HUGE) };
         let thp = std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists();
         let layout = Layout::from_size_align(4 * T, 8).unwrap();
         // SAFETY: a valid non-zero layout.
