@@ -12,7 +12,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
-arrow-data.workspace = true
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 krishiv-guest-abi.workspace = true

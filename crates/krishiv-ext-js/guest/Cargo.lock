@@ -544,7 +544,6 @@ version = "0.0.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
- "arrow-data",
  "arrow-ipc",
  "arrow-schema",
  "krishiv-guest-abi",
