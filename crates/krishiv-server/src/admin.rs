@@ -111,7 +111,10 @@ async fn request_timeout(timeout: Duration, req: Request, next: Next) -> Respons
         return next.run(req).await;
     }
     // A cancel by tag may wait for its statements: that wait comes on top.
-    let timeout = if req.uri().path().ends_with("/queries:cancelByTag") {
+    let path = req.uri().path();
+    let timeout = if path.ends_with("/queries:cancelByTag")
+        || path == "/krishiv.admin.v1.AdminService/CancelQueriesByTag"
+    {
         timeout.saturating_add(Duration::from_millis(u64::from(MAX_CANCEL_WAIT_MS)))
     } else {
         timeout

@@ -504,7 +504,7 @@ async fn results_equal_the_wave_runners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_querys_tasks_hold_what_the_caller_keeps() {
+async fn the_tasks_of_a_query_hold_what_the_caller_keeps() {
     let runner = runner();
     let root = root();
     let (plan, gate, _, _) = chain(0);
