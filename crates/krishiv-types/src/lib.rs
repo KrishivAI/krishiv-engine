@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arrow;
+pub mod bad_record;
 pub mod batch;
 pub mod calendar;
 mod collation;
