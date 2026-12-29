@@ -3924,17 +3924,21 @@ Every transition of a `system.queries` row (submitted, queued, started, finished
 its stream) is turned into one [`QueryEvent`] by `QueryHistory`, the one choke point under `QueryLog`, so no
 row changes without an event or the reverse. Events go to an [`EventBus`]: per registered [`EventSink`] a
 bounded queue and one delivery thread. [`EventBus::emit`] never blocks and never fails; a full queue drops
-events (`Progress` first, then the oldest non-terminal one) and counts them per sink and kind. With no sink
-registered the bus is inactive and `QueryHistory` builds no event at all.
+events (`Progress` first, then sign-ins, then the oldest non-terminal one) and counts them per sink and kind.
+With no sink registered the bus is inactive and `QueryHistory` builds no event at all.
 
 What is not carried: error messages and credentials (the error *class* only), and statement literals:
 the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 
+Audit events ([`AuditEvent`], `audit.rs`: sign-ins, impersonation, refused checks, admin actions) go on the
+same bus as [`EngineEvent::Audit`], with a `seq` from the same counter; [`EventBus::audit`] builds one only
+while a sink is registered.
+
 A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
 
-Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
-`writes` / `profile` on a finished query, store request counters in the usage record.
+Not built yet (design §6, §4.2): the OTLP logs sink, `profile` on a finished query,
+store request counters in the usage record.
 
 ```rust
 pub mod events { /* ... */ }
@@ -4077,6 +4081,8 @@ pub struct QueryRef {
     pub actor: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
+    pub client_trace_id: Option<String>,
+    pub client_span_id: Option<String>,
     pub tags: Vec<(String, String)>,
     pub stage_id: Option<u32>,
     pub task_id: Option<u32>,
@@ -4097,6 +4103,8 @@ pub struct QueryRef {
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
+| `client_trace_id` | `Option<String>` | The caller's own W3C trace id, from the `traceparent` of the request or the session; kept<br>beside `trace_id` so a client's spans can be joined to this query. |
+| `client_span_id` | `Option<String>` | The caller's span that issued the query, from the same `traceparent`. |
 | `tags` | `Vec<(String, String)>` | The session's tags and the request's. |
 | `stage_id` | `Option<u32>` | The stage the event is about; `None` for an event of the whole query (every event in-process). |
 | `task_id` | `Option<u32>` | The task (partition) of that stage; `None` as `stage_id`. |
@@ -4343,6 +4351,9 @@ pub enum QueryEventKind {
     Cancelled {
         reason: Option<String>,
         usage: UsageRecord,
+        reads: Vec<SecurableRef>,
+        writes: Vec<SecurableRef>,
+        started: bool,
     },
 }
 ```
@@ -4406,6 +4417,9 @@ Fields:
 |------|------|---------------|
 | `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
+| `reads` | `Vec<SecurableRef>` | The tables, views, functions and paths it read, as [`FinishedEvent::reads`] (minor 6). |
+| `writes` | `Vec<SecurableRef>` | What it was to write; none of it is in the target unless the entry's `outcome` says so (minor 6). |
+| `started` | `bool` | Whether it ran at all: `false` when it was cancelled while it waited (minor 6). |
 
 ##### Implementations
 
@@ -4513,7 +4527,11 @@ pub struct FinishedEvent {
     pub usage: UsageRecord,
     pub error_class: Option<String>,
     pub statement_class: Option<String>,
+    pub reads: Vec<SecurableRef>,
+    pub writes: Vec<SecurableRef>,
     pub result_cache_hit: bool,
+    pub plan_shape: Option<String>,
+    pub refused: bool,
 }
 ```
 
@@ -4525,7 +4543,11 @@ pub struct FinishedEvent {
 | `usage` | `UsageRecord` | The final usage. |
 | `error_class` | `Option<String>` | The error class's name; never the message, which can hold literals. |
 | `statement_class` | `Option<String>` | The statement class, when known. |
+| `reads` | `Vec<SecurableRef>` | What the query's analysis read (the `SELECT` checks, in first-use order); empty for a query refused<br>before it was admitted. |
+| `writes` | `Vec<SecurableRef>` | What its statement writes, creates or drops (its target checks); empty for a query no SQL statement<br>or table writer started (a write by path). |
 | `result_cache_hit` | `bool` | Answered from the result cache, with no execution. |
+| `plan_shape` | `Option<String>` | The fingerprint of the plan's shape, 32 hex digits: the same for runs of one statement with<br>other constants or newer data. `None` when the query ran no plan. |
+| `refused` | `bool` | Admission refused the query (a full queue, a queue timeout, a quota), so it never<br>ran. |
 
 ##### Implementations
 
@@ -5044,6 +5066,157 @@ pub struct UsageRecord {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SecurableRef`
+
+**Attributes:**
+
+- `NonExhaustive`
+
+A securable a query used and the privilege it was checked for.
+
+```rust
+pub struct SecurableRef {
+    pub kind: String,
+    pub name: String,
+    pub privilege: String,
+    pub columns: Vec<String>,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub format: Option<String>,
+    pub table_uuid: Option<String>,
+    pub snapshot_id: Option<String>,
+    pub reference: Option<String>,
+    pub outcome: Option<String>,
+    pub location: Option<String>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `kind` | `String` | `table`, `view`, `function`, `path`, `namespace`, `system`, `secret`, `connection` or `column`. |
+| `name` | `String` | Its name as a denial names it: quoted parts, a path with its credentials redacted. |
+| `privilege` | `String` | `SELECT`, `MODIFY`, `CREATE`, `DROP`, ... |
+| `columns` | `Vec<String>` | The columns of a table the query referenced, catalog spelling; empty for anything else and for a<br>read of whole rows (`count(*)`). |
+| `catalog` | `Option<String>` | The catalog of a table or view. |
+| `schema` | `Option<String>` | The namespace of a table or view in its catalog: its parts joined by `.`, each quoted as Spark's<br>`quoteIfNeeded` does. |
+| `table` | `Option<String>` | The bare name of a table or view. |
+| `format` | `Option<String>` | The table format (`iceberg`, `delta`), when the table has an identity of its own. |
+| `table_uuid` | `Option<String>` | The table's own id (Iceberg `table-uuid`, Delta `metaData.id`): it outlives a rename. |
+| `snapshot_id` | `Option<String>` | The version read, or the one a write committed: an Iceberg snapshot id or a Delta version, as<br>decimal text (an Iceberg id does not fit a JSON number). A write that was `skipped` names the<br>unchanged version. |
+| `reference` | `Option<String>` | The branch or tag the version was read or written through (`ref` in JSON). |
+| `outcome` | `Option<String>` | What a write did: `committed`, `deduplicated` (an earlier attempt with the same key had landed),<br>`skipped` (nothing to commit) or `pending` (files whose commit is still to come: a later event of<br>the query says how it went). `None` for a read and for a write that does not report it. |
+| `location` | `Option<String>` | The table's root. Never in the JSON: a path can say more than the reader of an event may know. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(securable: &Securable, privilege: krishiv_plan::analyzer::Privilege, columns: Vec<String>) -> Self { /* ... */ }
+  ```
+  `securable` checked for `privilege`, with `columns`.
+
+- ```rust
+  pub fn to_json(self: &Self) -> Value { /* ... */ }
+  ```
+  As JSON. A member that is not known is absent, never `null`; the location is left out.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SecurableRef { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SecurableRef) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Enum `EventKindTag`
 
 **Attributes:**
@@ -5060,6 +5233,11 @@ pub enum EventKindTag {
     Progress,
     Finished,
     Cancelled,
+    AuthSucceeded,
+    AuthFailed,
+    Impersonation,
+    AccessDenied,
+    AdminOperation,
 }
 ```
 
@@ -5088,6 +5266,26 @@ pub enum EventKindTag {
 ###### `Cancelled`
 
 [`QueryEventKind::Cancelled`]
+
+###### `AuthSucceeded`
+
+[`AuditEventKind::AuthSucceeded`]
+
+###### `AuthFailed`
+
+[`AuditEventKind::AuthFailed`]
+
+###### `Impersonation`
+
+[`AuditEventKind::Impersonation`]
+
+###### `AccessDenied`
+
+[`AuditEventKind::AccessDenied`]
+
+###### `AdminOperation`
+
+[`AuditEventKind::AdminOperation`]
 
 ##### Implementations
 
@@ -5201,13 +5399,15 @@ pub enum EventKindTag {
 
 **Attributes:**
 
+- `Other("#[expect(clippy::large_enum_variant, reason =\n\"built once per event and moved straight into the `Arc` every sink queue shares; boxing the query \\\n              variant would add an allocation per query event and change the public pattern\")]")`
 - `NonExhaustive`
 
-Everything the bus carries (design §3.2 adds `Audit`).
+Everything the bus carries.
 
 ```rust
 pub enum EngineEvent {
     Query(QueryEvent),
+    Audit(AuditEvent),
 }
 ```
 
@@ -5222,6 +5422,16 @@ Fields:
 | Index | Type | Documentation |
 |-------|------|---------------|
 | 0 | `QueryEvent` |  |
+
+###### `Audit`
+
+An event of no one query: a sign-in, an impersonation, a refused check, an admin action.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `AuditEvent` |  |
 
 ##### Implementations
 
@@ -5365,6 +5575,12 @@ pub struct EventBus {
   pub fn emit(self: &Self, event: EngineEvent) { /* ... */ }
   ```
   Hands `event` to every sink that accepts its kind. Never blocks on a sink, never fails.
+
+- ```rust
+  pub fn audit(self: &Self, kind: AuditEventKind) { /* ... */ }
+  ```
+  Emits the audit event `kind` (a `seq` from the bus's one counter) when a sink is registered; with
+  none, builds nothing. Never blocks, never fails.
 
 - ```rust
   pub fn dropped(self: &Self, sink: &str, kind: EventKindTag) -> u64 { /* ... */ }
@@ -5585,8 +5801,9 @@ pub trait EventSink: Send + Sync + 'static {
 - ```rust
   fn accept(self: &Self, _kind: EventKindTag) -> bool { /* ... */ }
   ```
-  Whether the sink wants events of `kind`. It is asked on the sink's own thread after an event is dequeued, so a
-  queue holds (and its drops count) events the sink would reject; keep it cheap, a panic here costs the batch.
+  Whether the sink wants events of `kind`; the answer for a kind must not change. It is asked once per kind when
+  the sink starts, so a kind it rejects takes no place in its queue, and again on the sink's own thread before a
+  delivery, where a panic costs the batch. Keep it cheap.
 
 - ```rust
   fn flush(self: &Self) { /* ... */ }
@@ -5636,6 +5853,18 @@ pub const SHUTDOWN_FLUSH: std::time::Duration = _;
 
 ```rust
 pub use krishiv_io::LocationBytes;
+```
+
+#### Re-export `AuditEvent`
+
+```rust
+pub use audit::AuditEvent;
+```
+
+#### Re-export `AuditEventKind`
+
+```rust
+pub use audit::AuditEventKind;
 ```
 
 ## Module `functions`
@@ -6784,6 +7013,275 @@ pub use store::GrantStore;
 
 ```rust
 pub use store::MemoryGrantStore;
+```
+
+## Module `log_levels`
+
+Log level of one session or tenant, raised while the server runs (OB8). The admin API writes
+this table and the JSON log layer (`logging`) reads it. A raise ends by itself after at most
+[`MAX_RAISE`].
+
+```rust
+pub mod log_levels { /* ... */ }
+```
+
+### Types
+
+#### Enum `LogScope`
+
+Whose events a raise covers.
+
+```rust
+pub enum LogScope {
+    Session(String),
+    Tenant(String),
+}
+```
+
+##### Variants
+
+###### `Session`
+
+One session, by its `system.queries` id.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
+
+###### `Tenant`
+
+Every session of one tenant.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `String` |  |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> LogScope { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &LogScope) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `LogLevels`
+
+The raises in force. One table per process: [`table`].
+
+```rust
+pub struct LogLevels {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn set(self: &Self, scope: LogScope, lasts: Duration, now: Instant) -> Duration { /* ... */ }
+  ```
+  Raises `scope` to `DEBUG` until `now + lasts`, cut to [`MAX_RAISE`]; a zero `lasts`
+  ends the raise. Returns how long it lasts.
+
+- ```rust
+  pub fn any(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether any raise may be in force: the cheap check before [`Self::raised`].
+
+- ```rust
+  pub fn raised(self: &Self, session_id: Option<&str>, tenant: Option<&str>, now: Instant) -> bool { /* ... */ }
+  ```
+  Whether an event of this session or tenant is under a raise at `now`.
+
+- ```rust
+  pub fn mark_read(self: &Self) { /* ... */ }
+  ```
+  Records that this process writes the raised events somewhere.
+
+- ```rust
+  pub fn is_read(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether a raise would write anything: the structured logs are installed.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> LogLevels { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Functions
+
+#### Function `table`
+
+The process's table.
+
+```rust
+pub fn table() -> &'static LogLevels { /* ... */ }
+```
+
+### Constants and Statics
+
+#### Constant `MAX_RAISE`
+
+The longest a raise lasts.
+
+```rust
+pub const MAX_RAISE: std::time::Duration = _;
 ```
 
 ## Module `pipelines`
@@ -11316,6 +11814,12 @@ pub use profile_history::StoredProfile;
 
 ```rust
 pub use profile_history::read_history as read_profile_history;
+```
+
+### Re-export `trace_id_of`
+
+```rust
+pub use trace_context::trace_id_of;
 ```
 
 ### Re-export `AnalysisStage`

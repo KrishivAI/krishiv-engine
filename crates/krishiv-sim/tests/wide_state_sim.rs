@@ -25,7 +25,7 @@ use krishiv_state::wide::encode::{sort_bytes, sort_i64};
 use krishiv_state::wide::{OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
     KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateNamespace, StateOperatorId,
-    StateSnapshot,
+    StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -366,7 +366,7 @@ async fn open(
 ) -> WideKeyState {
     let opens = Arc::clone(&lock(o).opens);
     let be = SlateDbBackend::new(
-        Arc::clone(store),
+        StateStore::for_tests(Arc::clone(store)),
         Path::from("w"),
         &SlateDbOptions::default(),
     )
