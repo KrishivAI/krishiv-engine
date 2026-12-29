@@ -92,7 +92,7 @@ A SQL `NULL` is `null` in both directions, and returning `undefined` gives `NULL
 | `STRUCT` | object | object; a missing field is `NULL` |
 | `MAP` | `Map` | `Map` or object |
 
-A timestamp keeps its microseconds as the fraction of the number: `new Date(ts)` cuts them off, so return the number
+A timestamp is a number of milliseconds, so past the year 2200 it can be off by a microsecond or more. It keeps its microseconds as the fraction of the number: `new Date(ts)` cuts them off, so return the number
 itself where they matter.
 
 Values are never converted silently. A string returned for an `INT`, a number for a `DECIMAL`, `1.5` for a `BIGINT` or a

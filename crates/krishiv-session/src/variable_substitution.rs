@@ -241,7 +241,14 @@ fn foreign_bodies(text: &str) -> Vec<std::ops::Range<usize>> {
             _ => "",
         };
         create |= is_keyword(word, "CREATE");
-        foreign |= after_language && !word.is_empty() && !is_keyword(word, "SQL");
+        // The language may be a quoted name.
+        let language = match token.kind {
+            TokenKind::QuotedIdent | TokenKind::DoubleQuoted | TokenKind::String => {
+                text[token.span.range()].trim_matches(['`', '"', '\''])
+            }
+            _ => word,
+        };
+        foreign |= after_language && !language.is_empty() && !is_keyword(language, "SQL");
         after_language = is_keyword(word, "LANGUAGE");
         after_as = is_keyword(word, "AS");
     }

@@ -290,6 +290,22 @@ fn a_struct_field_may_have_any_name() {
 }
 
 #[test]
+fn a_field_the_object_lacks_is_null_even_with_an_inherited_name() {
+    let names = ["constructor", "toString", "__proto__"];
+    let to = DataType::Struct(names.map(|n| Field::new(n, DataType::Utf8, true)).to_vec().into());
+    let row = one("() => ({})", to.clone()).unwrap();
+    for column in row.as_struct().columns() {
+        assert!(column.is_null(0));
+    }
+    let source = "() => Object.create({ get constructor() { return 'c'; }, \
+                  get toString() { return 's'; }, get __proto__() { return 'p'; } })";
+    let row = one(source, to).unwrap();
+    for (column, expected) in row.as_struct().columns().iter().zip(["c", "s", "p"]) {
+        assert_eq!(column.as_string::<i32>().value(0), expected);
+    }
+}
+
+#[test]
 fn results_are_not_converted_silently() {
     let ts = DataType::Timestamp(TimeUnit::Microsecond, None);
     let ints = DataType::List(Arc::new(Field::new("element", DataType::Int32, true)));

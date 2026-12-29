@@ -72,7 +72,7 @@ pub(crate) fn snapshot<'js>(cx: &Ctx<'js>, v: Value<'js>, to: &DataType) -> Resu
             let from = object(&v, to)?;
             let copy = Object::new(cx.clone())?;
             for field in fields {
-                let item = snapshot(cx, from.get(field.name().as_str())?, field.data_type())?;
+                let item = snapshot(cx, member(cx, &from, field.name())?, field.data_type())?;
                 // Defined, not assigned: a field may be called `__proto__`.
                 copy.prop(field.name().as_str(), Property::from(item).enumerable())?;
             }
@@ -96,6 +96,22 @@ pub(crate) fn snapshot<'js>(cx: &Ctx<'js>, v: Value<'js>, to: &DataType) -> Resu
         }
         _ => v,
     })
+}
+
+/// The value of a struct field in a returned object. A field it lacks is NULL, also when every object inherits a
+/// property of that name (`constructor`, `toString`, `__proto__`). A getter of the object's class counts.
+fn member<'js>(cx: &Ctx<'js>, from: &Object<'js>, name: &str) -> Result<Value<'js>> {
+    let object: Object<'js> = cx.globals().get("Object")?;
+    let has_own: Function<'js> = object.get("hasOwn")?;
+    let base: Object<'js> = object.get("prototype")?;
+    let mut at = Some(from.clone());
+    while let Some(o) = at.filter(|o| *o != base) {
+        if has_own.call((o.clone(), name))? {
+            return Ok(from.get(name)?);
+        }
+        at = o.get_prototype();
+    }
+    Ok(Value::new_null(cx.clone()))
 }
 
 /// The values as one array of `to`; `null` and `undefined` are SQL NULL.

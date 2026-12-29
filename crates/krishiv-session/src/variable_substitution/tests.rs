@@ -233,6 +233,12 @@ fn the_body_of_a_function_in_another_language_stays_as_written() {
     );
     let tagged = "create or replace temporary function f() returns int language typescript as /* ts */ $a$`${x}$$`$a$";
     assert_eq!(ok(tagged), tagged);
+    let quoted = "CREATE FUNCTION f() RETURNS INT LANGUAGE `JAVASCRIPT` AS $$`${x}`$$";
+    assert_eq!(ok(quoted), quoted);
+    assert_eq!(
+        ok("CREATE FUNCTION f() RETURNS INT LANGUAGE `sql` AS $$${x}$$"),
+        "CREATE FUNCTION f() RETURNS INT LANGUAGE `sql` AS $$v$$"
+    );
     // The next statement of a script is substituted again.
     assert_eq!(
         ok("CREATE FUNCTION f() RETURNS INT LANGUAGE JAVASCRIPT AS $$`${x}`$$; SELECT $$${x}$$"),
