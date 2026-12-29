@@ -40,6 +40,7 @@ pub mod server;
 pub mod service;
 pub mod statement;
 pub mod status;
+mod trace_errors;
 pub mod udf;
 pub use data_source::{LoadedSource, RegisteredSource, SourceSpec};
 #[cfg(feature = "function-catalog")]

@@ -48,6 +48,8 @@ delta = ["krishiv-session/delta"]
 extensions-wasm = ["krishiv-session/extensions-wasm"]
 # `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
 extensions-js = ["krishiv-session/extensions-js"]
+# `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
+jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

@@ -53,6 +53,13 @@ impl Monitor {
         crate::sessions::owner_key(&self.principal)
     }
 
+    /// Whether the asking principal, acting for itself, is `owner`.
+    pub(crate) fn is(&self, owner: &crate::mv::store::MvOwner) -> bool {
+        let p = &self.principal;
+        p.delegated_by.is_none()
+            && *owner == crate::mv::store::MvOwner::new(p.name.clone(), p.tenant.clone(), p.kind)
+    }
+
     /// Whether every principal's rows show.
     pub(crate) fn sees_all(&self) -> bool {
         self.decided.get().copied().unwrap_or(false)

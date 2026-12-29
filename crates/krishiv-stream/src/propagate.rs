@@ -146,5 +146,10 @@ fn collect_ids(node: &PropNode, ids: &mut Vec<StatefulOpId>) {
     }
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{OutputWatermark, PropNode, StatefulOpId, operator_views};
+}
+
 #[cfg(test)]
 mod tests;
