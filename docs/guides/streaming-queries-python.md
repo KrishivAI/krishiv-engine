@@ -83,7 +83,7 @@ Name a folder for the query's checkpoint, and start the same query with the same
 
 ```python
 query = (
-    ticks.writeStream.option("checkpointLocation", "/data/checkpoints/ticks")
+    ticks.writeStream.option("checkpointLocation", "checkpoints/ticks")
     .foreachBatch(save)
     .start()
 )
