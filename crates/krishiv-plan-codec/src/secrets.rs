@@ -90,14 +90,18 @@ impl<'a> SecretSlots<'a> {
             return Err(corrupt("a task secret out of order"));
         }
         self.next.set(slot.saturating_add(1));
-        usize::try_from(slot)
+        let value = usize::try_from(slot)
             .ok()
             .and_then(|i| self.values.get(i))
-            .cloned()
             .ok_or_else(|| CodecError::MissingSecret {
                 option: key.to_owned(),
                 slot,
-            })
+            })?;
+        // Only what the encoder moves to a slot may come from one.
+        if !crate::source::is_task_secret(value) {
+            return Err(corrupt("a task secret slot with a value that is no secret"));
+        }
+        Ok(value.clone())
     }
 
     /// Checks that every value was used: values left over belong to another

@@ -18,8 +18,8 @@ use krishiv_plan::{ReadSource, TableStorage};
 use krishiv_plan_codec::features::{Construct, feature_of};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
-    CodecError, Feature, FeatureKind, Limits, ReaderFeatures, TaskSecrets, decode, decode_with,
-    decode_with_secrets, encode, encode_with_secrets, to_message,
+    CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, ReaderFeatures, TaskSecrets, decode,
+    decode_with, decode_with_secrets, encode, encode_with_secrets, to_message,
 };
 use prost::Message as _;
 
@@ -479,10 +479,24 @@ fn slots_and_secrets_must_match() {
     corrupt(&message("connector_scan").0, &secrets, left);
     corrupt(&message("table_write").0, &secrets, left);
 
-    // Values that need no slot are not what the header declares.
-    let plain: TaskSecrets = ["a", "b"]
-        .map(|v| OptionValue::Plain(v.to_owned()))
-        .into_iter()
-        .collect();
-    corrupt(&m, &plain, MISMATCH);
+    // A slot takes only a secret or a URL with credentials, also beside one
+    // that does.
+    let no_secret = "a task secret slot with a value that is no secret";
+    let plain = OptionValue::Plain("a".to_owned());
+    for i in 0..2 {
+        let mut mixed = values(&secrets);
+        mixed[i] = plain.clone();
+        corrupt(&m, &mixed.into_iter().collect(), no_secret);
+    }
+
+    // A plan from before the feature header has no slots.
+    let mut legacy = m;
+    legacy.epoch = 0;
+    legacy.features.clear();
+    legacy.min_reader_version = FORMAT_VERSION;
+    corrupt(
+        &legacy,
+        &secrets,
+        "a construct newer than the plan's reader version",
+    );
 }
