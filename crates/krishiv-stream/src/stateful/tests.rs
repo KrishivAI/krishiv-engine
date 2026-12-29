@@ -30,6 +30,7 @@ use super::{
     Call, CallStep, ExpiredKey, GroupStateTimeout, KeyRows, ProcessorCaller, ProcessorKind,
     ProcessorSpec, StateKey, TimeMode,
 };
+use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 
@@ -293,6 +294,7 @@ fn context(key_groups: std::ops::Range<u32>) -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: WriterId([3; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups,
         released: crate::ReleasedThrough::default(),

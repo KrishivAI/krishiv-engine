@@ -20,7 +20,7 @@ use crate::coordinator::drive::{OperatorNoData, Progress};
 use crate::generation::{OnCorruptCheckpoint, VerifyDepth, VerifyOutcome};
 use crate::local::tests::{rows, runtime, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
-use crate::recovery::VerifyError;
+use crate::recovery::{VerifyError, WriterClaim};
 use crate::sinks::foreach::ForeachBatchSink;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
@@ -31,6 +31,10 @@ struct Checks;
 
 impl StartChecks for Checks {
     fn check_plan(&self, _manifest: &Manifest) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
+    fn check_fall_back(&self, _: &Manifest, _: bool) -> Result<(), KrishivError> {
         Ok(())
     }
 
@@ -122,6 +126,7 @@ impl Query {
                 plan_features: ReaderFeatures::all(),
                 sources: PlanSources::Unnamed(1),
                 started_at_ms: 1_765_000_000_000,
+                claim: WriterClaim::default(),
             },
             key_group_ranges: 2,
             plan_features: BTreeSet::new(),
@@ -446,7 +451,8 @@ async fn a_restart_keeps_the_pinned_settings() {
         run_query(run, &Checks, &Env::default(), |_| {})
             .await
             .unwrap();
-        let stored = Stored::read(&query.root, None).await.unwrap();
+        let chain = [EpochId(0), EpochId(1)];
+        let stored = Stored::read(&query.root, None, &chain).await.unwrap();
         assert_eq!(stored.newest().unwrap().conf[key], "3");
     }
 }

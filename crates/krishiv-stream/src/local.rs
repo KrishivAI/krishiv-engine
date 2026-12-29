@@ -22,11 +22,10 @@ use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
-use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
@@ -79,8 +78,6 @@ pub struct ManifestFacts {
     pub query_id: QueryId,
     /// The run's generation.
     pub generation: u32,
-    /// The run's writer id.
-    pub writer: WriterId,
     /// The version of the key-group hash.
     pub key_group_hash: u32,
     /// The number of key groups.
@@ -607,7 +604,7 @@ impl CheckpointStore for LocalIo {
             }
             let outcome = self.store.put_if_absent(path, bytes).await?;
             if path.starts_with("epochs/") && !path.ends_with(".cut.json") {
-                self.remember_record(path, bytes)?;
+                self.remember_record(path, bytes).await?;
             }
             Ok(outcome)
         })
@@ -635,13 +632,15 @@ impl LocalIo {
             .insert(path.to_owned());
     }
 
-    /// Takes the end offsets out of an epoch record. The loop does this through
+    /// Takes the end offsets out of an epoch record, and asks the source what it holds now: both go
+    /// into the manifest of that epoch. The loop does this through
     /// [`CheckpointStore::put_if_absent`]; a restart calls it for the stored record it replays,
     /// which is not written again.
     ///
     /// # Errors
-    /// Bytes that are not a record of the epoch `path` names, or a record without end offsets.
-    pub fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
+    /// Bytes that are not a record of the epoch `path` names, a record without end offsets, or the
+    /// source's own error when it cannot be asked.
+    pub async fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
         let epoch = path
             .strip_prefix("epochs/")
             .and_then(|name| name.strip_suffix(".json"))
@@ -656,9 +655,24 @@ impl LocalIo {
                 epoch.0
             ))
         })?;
-        lock(&self.writer.state).records.insert(epoch, ends);
+        let closed = ClosedEpoch {
+            ends,
+            identity: self.source.identity().await?,
+            high_water: self.source.high_water().await?,
+        };
+        lock(&self.writer.state).records.insert(epoch, closed);
         Ok(())
     }
+}
+
+/// What the manifest of an epoch needs from its record and from the source.
+#[derive(Debug, Clone)]
+struct ClosedEpoch {
+    ends: Offsets,
+    /// See [`StreamSource::identity`].
+    identity: Option<SourceIdentity>,
+    /// See [`StreamSource::high_water`].
+    high_water: BTreeMap<SplitId, SourceOffset>,
 }
 
 /// What a closed epoch leaves for its group's commit.
@@ -670,8 +684,8 @@ struct OpenEpoch {
 
 #[derive(Debug)]
 struct WriterState {
-    /// End offsets of epochs whose manifest is not made yet.
-    records: BTreeMap<EpochId, Offsets>,
+    /// The epochs whose manifest is not made yet.
+    records: BTreeMap<EpochId, ClosedEpoch>,
     /// See [`LocalIo::keep_damaged_marker`].
     damaged_markers: BTreeSet<String>,
     /// The newest manifest's offsets; a split an epoch does not name keeps its own.
@@ -758,16 +772,17 @@ impl CheckpointWriter for LocalWriter {
         epoch: EpochId,
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError> {
+    ) -> Result<Manifest, KrishivError> {
         for ack in acks {
             check_ack(ack)?;
         }
         let mut state = lock(&self.state);
-        let ends = state
+        let closed = state
             .records
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
-        state.offsets.extend(ends);
+        state.offsets.extend(closed.ends);
+        let source = self.source.id();
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
             ended_splits
@@ -800,8 +815,17 @@ impl CheckpointWriter for LocalWriter {
             next_operator_id: self.facts.next_operator_id,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
+            source_identities: closed
+                .identity
+                .map(|identity| (source, identity))
+                .into_iter()
+                .collect(),
+            high_water: closed
+                .high_water
+                .into_iter()
+                .map(|(split, offset)| (SourceSplit { source, split }, offset))
+                .collect(),
         };
-        let bytes = manifest.encode(self.facts.writer)?;
         let open = OpenEpoch {
             // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
             txns: acks
@@ -817,7 +841,7 @@ impl CheckpointWriter for LocalWriter {
                 .collect(),
         };
         state.open.insert(epoch, open);
-        Ok(bytes)
+        Ok(manifest)
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {

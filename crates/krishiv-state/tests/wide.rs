@@ -26,7 +26,7 @@ use krishiv_state::wide::{
 };
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot,
+    StateNamespace, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -63,7 +63,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
         (
             "slatedb",
             Arc::new(SlateDbBackend::new(
-                store,
+                StateStore::for_tests(store),
                 Path::from("w"),
                 &SlateDbOptions::default(),
             )),
@@ -779,6 +779,7 @@ async fn one_wide_key_in_bounded_memory() {
                 dir.path(),
                 &SlateDbOptions {
                     block_cache_bytes: 32 << 20,
+                    ..SlateDbOptions::default()
                 },
             )
             .unwrap_or_else(|e| panic!("{e}")),

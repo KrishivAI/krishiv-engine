@@ -1188,6 +1188,14 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_INSTANCE_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise "krishiv.state.maxInstancesPerWorker" (read when the process starts), start with a new checkpoint and fewer "spark.sql.shuffle.partitions", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count.
+~~~
+
 ## KRISHIV_STATE_KEY_TOO_LARGE
 
 SQLSTATE `54000`.
@@ -1300,6 +1308,14 @@ SQLSTATE `22023`.
 requirement failed: the batch duration should not be negative
 ~~~
 
+## KRISHIV_STREAM_SOURCE_CHANGED
+
+SQLSTATE `22000`.
+
+~~~text
+The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
@@ -1338,6 +1354,36 @@ SQLSTATE `55000`.
 
 ~~~text
 Cannot wait for a query state from the same thread that is running the query
+## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): it has the writer token <token>, and the location has already seen <maxToken>. A newer deployment of the query owns the location. Start with "krishiv.stream.writerToken" set to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.REPLACED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): a newer start or a fence with the writer token <maxToken> replaced this run, which has the token <token>. Nothing this run did since its last checkpoint counts. Stop this run; the newer one continues from that checkpoint.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.SEALED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location is sealed, because the query moved to another one. Start the query on its new checkpoint location.
+~~~
+
+## KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

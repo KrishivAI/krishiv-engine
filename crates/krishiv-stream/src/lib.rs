@@ -21,6 +21,8 @@ pub mod join_bounds;
 pub mod late;
 pub mod late_rows;
 pub mod local;
+pub mod log_entry;
+pub mod log_view;
 pub mod lower;
 pub mod manifest;
 pub mod marker;
@@ -37,6 +39,7 @@ pub mod sink;
 pub mod sinks;
 pub mod source;
 pub mod source_ids;
+pub mod source_log;
 pub mod sources;
 pub mod stateful;
 pub mod task;
@@ -63,8 +66,8 @@ pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
 pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
 pub use released::ReleasedThrough;
 pub use sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 pub use watermark::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};

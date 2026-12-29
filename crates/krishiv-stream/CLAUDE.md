@@ -16,19 +16,33 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
-- `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
+- `context.rs`: `StreamTaskContext` (identity, generation, the run's `WriterId` that staged names carry, fixed confs, key-group range, exec `TaskContext`).
 - `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
-- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3).
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
+  `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
-  `Delivery` (S0 §6.2).
+  `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
+  root, below the floor) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
-  format version, length, `writer`, CRC32C over the header and the body, S0 r28); `WriterId` (design D6); a newer
+  format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
+  leaves a readable header); `WriterId` (design D6); a newer
   version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
-  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`); also the coordinator's `CheckpointStore` (D7).
-- `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): manifests and
-  generation files created by one writer, listed and read back; the newest `.restore`; the D5 check against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
+  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete;
+  also the coordinator's `CheckpointStore` (D7).
+- `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
+  entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
+  (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
+  against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
+- `log_entry.rs` (+ `log_entry/tests.rs`): `log/<n>.json`, the numbered log that replaced `manifests/<e>.json`:
+  `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
+  A slot is created once and never rewritten.
+- `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
+  candidates newest first, and when the hint is not enough (`needs_whole_log`).
+- `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken
+  number is adopted, `options_hash` covers the options that select files. The run driver will call `check_options`
+  (and `append`: no product caller yet).
 - `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
   check of S0 §5.4 step 3 (`check_downgrade`, design D5). `.restore` holds the run's `sources` and `next_source_id`
   (D9), checked on decode; the newest `.restore` is never deleted.
@@ -36,22 +50,60 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   (the plan's sources against the newest record's list, else the newest `.restore`'s; an id is never given twice).
 - `recovery.rs` (+ `recovery/tests.rs`): the rules a start applies before it opens state (S0 §5.4, §5.5):
   `FailedStarts`, the failed-start count (r30) behind `krishiv.stream.recovery.maxFailedStarts`.
-  `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, generation and its
-  verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back,
-  `.restore`; it refuses a checkpoint with epoch records until it reads their sources);
+  `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, every read-only check, then the `start` entry at
+  head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
+  `Started::report` is the `StartReport` (which parts enforce the token, per sink).
+  `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
+  the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
+  the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,
+  `name_taken` (whether an in-run restart may pass a taken epoch-record, cut or source-log name: only while no entry
+  stands above this run's newest).
+  `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
+  `fence_damaged` (over a newest entry that cannot be read) and `headers`, the platform's look at the log.
+  `recovery/replay.rs` (+ `recovery/replay/tests.rs`): `plan_replay`, pure: the chain of epoch records above the
+  restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed; two
+  branches above an operator's fence are refused (`ReplayError::TwoBranches`), never guessed.
   `recovery/background.rs` (+ `recovery/background/tests.rs`): the background `Full` check of a `Structure` start
   under `previous` (`Started::background`, `BackgroundCheck`: the manifests held until it passes, `run` over
   `FullCheckFiles`, `VerifiedFiles` kept across in-run retries; a bad file ends as `state_read_error`, `pending`);
   `Started::end_verify` gives the end record's `verify`.
+  `recovery/source_check.rs` (+ `recovery/source_check/tests.rs`): `SourceFacts`, a source with its identity and high
+  water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
+  other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
+  `StateStart::source_warning`, for the run driver to log.
+  `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
+  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
+  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
+  of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
+  definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
+  restart.
+  `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
+  is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
+  and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
+  first live `commit` runs `StreamSink::recover` (step 5: this generation's first manifest is durable by then) and keeps
+  what the sinks left (`left_staged_warning`, for the run driver to log);
+  `manifest_offsets` is `Resume.manifests` (manifests that cannot be read are left out). `Resume.committed` is the
+  restored epoch after `open`.
+  `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
+- Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
+  `test-store` is for tests only.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
-  `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens
-  `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
+  `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens
+  `tests/fixtures/spark-4.2.0/stream-state-schema.json`. Two hashes of one version (`LINEAGE_VERSION`; the version
+  before is compared through `OperatorDescriptor::previous`): `lineage` (kind, sources, upstream, keys) and `detail`
+  (own functions, arguments, outputs). A pipeline (`Lineage`) pairs by pinned `name`, then by hashes, and refuses a
+  changed `detail`; a Spark-API query (`Ordinal`) ignores names, and a changed hash warns (`definition_changes`) or
+  refuses (`OnDefinitionChange`, `krishiv.stream.restore.onDefinitionChange`). `check_plan_names`: 1 to 128
+  characters, unique.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
-  as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
+  as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module.
+  `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
+  run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
@@ -60,10 +112,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections and filters to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::tasks`.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
-  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only.
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
+  carry the source's `source_identities` and `high_water`.
 - `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
-  again, the replay, new epochs, `.end`. The session's only entry; `Stateless` is the
-  `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
+  again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
+  source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
   `file/log.rs` (+ `file/log/tests.rs`): the format of `_spark_metadata` (file names, compaction interval, compaction,
   expiry, Krishiv's commit mark and `krishiv.json`), a port of Spark's rules without I/O; change it only with a golden.
@@ -104,6 +157,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `source_commit.rs` (+ `source_commit/tests.rs`) `SourceCommits`: which manifest's positions a source's `committed`
   gets after a commit marker (its own epoch's; one manifest behind for a destructive source under
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).
+  After a fall-back the loops (`run.rs`, `continuous.rs`, `Resume`) replay the skipped epochs from their records as
+  `BarrierKind::EpochOnly`, with no entry and no marker, and close one group at the first checkpoint past them.
 - `watermark.rs` (+ `watermark/tests.rs`): `WatermarkTracker`, `WatermarkPolicy`, `floor_to_ms` (S5 step A; Spark's
   `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
@@ -120,10 +175,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
-- `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
+- `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
-  of older generations no retained manifest names; the first pass waits for this generation's first manifest, then one
-  every `SWEEP_PERIOD`. An unreadable manifest stops the pass. Nothing spawns `run` yet (the run driver will).
+  of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
+  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. No product code spawns `run` yet
+  (the run driver will); krishiv-sim's kill test makes one pass per process.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
 - `marker.rs` (+ `marker/tests.rs`): the commit marker `commits/<c>` (`encode_marker` / `decode_marker`, S0 §5.2, §5.3 step 4; the body names its group).

@@ -15,15 +15,21 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceEntry;
 
 use super::*;
+use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
+use crate::sink::{LeftStaged, StagedCleanup};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
 const WRITER: WriterId = WriterId([3; 16]);
+
+/// The slot of the run's `start` entry; its checkpoints take the ones above it.
+const START_SLOT: u64 = 1;
 
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
@@ -114,6 +120,7 @@ impl Setup {
                     query: QueryId(7),
                     task: *task,
                     generation: 1,
+                    writer: WRITER,
                     conf: Arc::new(BTreeMap::new()),
                     key_groups: 0..128,
                     exec: context(&query, &executor, 100),
@@ -151,7 +158,6 @@ impl Setup {
             manifest: ManifestFacts {
                 query_id: QueryId(7),
                 generation: 1,
-                writer: WRITER,
                 key_group_hash: 1,
                 key_groups: 128,
                 key_group_ranges: 2,
@@ -190,6 +196,8 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
         LoopConfig {
             generation: 1,
             writer: WRITER,
+            start_slot: START_SLOT,
+            start_header: EntryHeader::start(None, None, 1),
             sources: vec![SourceEntry {
                 id: SourceId(0),
                 name: None,
@@ -211,9 +219,17 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
     )
 }
 
+/// The log entry of the checkpoint of `epoch`: one slot per epoch after the `start` entry.
+fn manifest_path(epoch: u64) -> String {
+    entry_path(START_SLOT + 1 + epoch)
+}
+
 fn manifest(setup: &Setup, epoch: u64) -> Manifest {
-    let bytes = setup.store.get(&Manifest::path(EpochId(epoch))).unwrap();
-    Manifest::decode(&bytes).unwrap()
+    let bytes = setup.store.get(&manifest_path(epoch)).unwrap();
+    match decode_entry(&bytes).unwrap().body.unwrap() {
+        EntryBody::Checkpoint(manifest) => *manifest,
+        other => panic!("not a checkpoint: {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -286,7 +302,7 @@ fn batch_sink(setup: &Setup, fail: bool, calls: &Arc<AtomicUsize>) -> Arc<dyn St
         Arc::new(move |_epoch, batches: &[RecordBatch]| {
             calls.fetch_add(1, Ordering::SeqCst);
             assert_eq!(values(batches), vec![1, 2]);
-            assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+            assert!(store.get(&manifest_path(0)).is_none());
             if fail {
                 Err("the function failed".to_owned())
             } else {
@@ -396,12 +412,9 @@ impl StreamSink for CommitLog {
         &'a self,
         _: QueryId,
         _: &'a SinkId,
-        _: u32,
-        _: Option<EpochId>,
-        _: Option<(u32, EpochId)>,
-        _: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async { Ok(()) })
+        _: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
+        Box::pin(async { Ok(LeftStaged::default()) })
     }
 
     fn abort<'a>(
@@ -475,7 +488,7 @@ async fn another_source_or_an_unknown_task_is_refused() {
     assert!(io.splits(SourceId(9)).await.is_err());
     assert!(!io.supports_available_now(SourceId(9)));
     assert!(io.send(task_id(5), SourceControl::End).await.is_err());
-    let bad = io.remember_record("epochs/0.json", b"{}");
+    let bad = io.remember_record("epochs/0.json", b"{}").await;
     assert!(bad.is_err());
 }
 

@@ -193,6 +193,19 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
     None,
 );
 
+/// What a start does when an operator's definition changed since the checkpoint was written.
+pub static STREAM_RESTORE_ON_DEFINITION_CHANGE: ConfigEntry = per_query(
+    "krishiv.stream.restore.onDefinitionChange",
+    ValueType::Enum(&["spark", "error"]),
+    Some(ConfigValue::String(Cow::Borrowed("spark"))),
+    "What a query started through the Spark API does at start when a stateful operator's kind and \
+     schemas match its checkpoint but its definition does not (other functions, arguments, keys or \
+     inputs, for example `min` changed to `max`, or two aggregates that swapped places): `spark` \
+     restores the state as Spark does and logs a warning, so the query may continue from state \
+     that means something else; `error` refuses to start. Pipelines always refuse.",
+    None,
+);
+
 /// How much of the restored state a start verifies before the query runs.
 pub static STREAM_RECOVERY_VERIFY_STATE: ConfigEntry = per_query(
     "krishiv.stream.recovery.verifyState",
@@ -242,6 +255,32 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
      of a retry.",
     None,
 );
+/// The writer token of a start: orders the starts of one query across processes.
+pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
+    "krishiv.stream.writerToken",
+    ValueType::PositiveInt,
+    None,
+    "A number that whoever starts a streaming query raises with every new deployment of it. The \
+     checkpoint location stores the highest one it has seen: a start with a lower number is \
+     refused, and an older run of the query stops at its next checkpoint. An equal number is a \
+     restart of the same deployment. Once a location has a token, every start needs one. Unset, \
+     the later of two runs replaces the earlier one, as in Spark.",
+    None,
+);
+
+/// Whether a start may raise the format of the files in its checkpoint location.
+pub static STREAM_STATE_FORMAT_UPGRADE: ConfigEntry = per_query(
+    "krishiv.stream.stateFormatUpgrade",
+    ValueType::Enum(&["allow", "refuse"]),
+    None,
+    "Whether a streaming query may start on a checkpoint location whose files are in an older \
+     format than this build writes. After such a start the older build cannot use the location \
+     again. `refuse` stops the start before it writes anything, naming both versions; copy the \
+     location and start on the copy instead. Unset, a start with `krishiv.stream.writerToken` \
+     uses `refuse` and one without uses `allow`.",
+    None,
+);
+
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.epochInterval",

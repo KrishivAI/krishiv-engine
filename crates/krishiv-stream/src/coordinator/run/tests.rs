@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
     TaskId,
@@ -17,18 +17,65 @@ use tokio::sync::mpsc;
 use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGeneration, Resume};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_log::hint_path;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
-use crate::coordinator::retention::{ManifestState, Retention};
+use crate::coordinator::retention::{Checkpoint, ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
 use crate::manifest::Manifest;
+use crate::manifest::tests::sample;
 use crate::marker::{decode_marker, marker_path};
-use crate::record::{decode_record, record_path};
+use crate::record::{RecordHeader, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
+
+/// The start entry every test loop claims to run under.
+const START_SLOT: u64 = 3;
+
+/// `start_slot` and `prev_epoch` of the record of `epoch`.
+fn follows(store: &MemoryCheckpointStore, epoch: u64) -> Option<(u64, Option<EpochId>)> {
+    let bytes = store.get(&record_path(EpochId(epoch)))?;
+    let header = RecordHeader::decode(EpochId(epoch), &bytes).ok()?;
+    Some((header.start_slot, header.prev_epoch))
+}
+
+/// The log entry of `epoch`: every epoch of these loops ends in a checkpoint, and the first one
+/// follows the start.
+fn manifest_path(epoch: u64) -> String {
+    entry_path(checkpoint(epoch).slot)
+}
+
+fn checkpoint(epoch: u64) -> Checkpoint {
+    Checkpoint {
+        epoch: EpochId(epoch),
+        slot: START_SLOT + 1 + epoch,
+    }
+}
+
+/// What [`FakeWriter`] puts into a manifest to tell the acks it was built from.
+fn acks_note(acks: usize) -> String {
+    format!("{acks} acks")
+}
+
+/// The epoch and the ack note of the checkpoint stored for `epoch`.
+fn written(store: &MemoryCheckpointStore, epoch: u64) -> Option<(EpochId, String)> {
+    let entry = decode_entry(&store.get(&manifest_path(epoch))?).ok()?;
+    match entry.body.ok()? {
+        EntryBody::Checkpoint(manifest) => Some((manifest.epoch, manifest.engine_version)),
+        _ => None,
+    }
+}
+
+/// Puts the end of `run`'s log after the checkpoint of `durable`, as a start on it would.
+fn log_after(run: &mut EpochBatchedLoop<'_>, durable: Option<EpochId>) {
+    if let Some(epoch) = durable {
+        run.core.log_end.0 = checkpoint(epoch.0).slot;
+    }
+}
 
 const GEN: u32 = 1;
 
@@ -84,8 +131,13 @@ impl CheckpointWriter for FakeWriter {
         epoch: EpochId,
         acks: &[&BarrierAck],
         _ended_splits: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError> {
-        Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
+    ) -> Result<Manifest, KrishivError> {
+        Ok(Manifest {
+            epoch,
+            generation: acks.first().map_or(GEN, |a| a.generation),
+            engine_version: acks_note(acks.len()),
+            ..sample()
+        })
     }
 
     fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -119,6 +171,8 @@ struct FakeIo {
     /// Every `source_committed` call.
     told: Mutex<Vec<(SourceId, EpochId, Offsets)>>,
     told_fails: AtomicBool,
+    /// `source_committed` queues a cancel and never returns.
+    told_cancels: AtomicBool,
     destructive: AtomicBool,
     writer: FakeWriter,
     hook: Option<FakeHook>,
@@ -237,6 +291,7 @@ impl FakeIo {
             sent: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
             told_fails: AtomicBool::new(false),
+            told_cancels: AtomicBool::new(false),
             destructive: AtomicBool::new(false),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
@@ -419,6 +474,10 @@ impl CoordinatorIo for FakeIo {
             if let Ok(mut told) = self.told.lock() {
                 told.push((source, epoch, offsets.clone()));
             }
+            if self.told_cancels.load(Ordering::SeqCst) {
+                let _sent = self.tx.send(CoordinatorEvent::Cancel);
+                std::future::pending::<()>().await;
+            }
             if self.told_fails.load(Ordering::SeqCst) {
                 return Err(InternalError {
                     message: "cleanup failed".to_owned(),
@@ -450,6 +509,8 @@ fn config(writer: WriterId) -> LoopConfig {
     LoopConfig {
         generation: GEN,
         writer,
+        start_slot: START_SLOT,
+        start_header: EntryHeader::start(None, None, GEN),
         sources: vec![SourceEntry {
             id: SourceId(0),
             name: None,
@@ -526,6 +587,9 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     };
     assert!(record1.body.start_offsets.is_empty());
     assert_eq!(record1.body.context.batch_timestamp_us, 20);
+    // Each record names the one it follows and the start entry of its run.
+    assert_eq!(follows(&store, 0), Some((START_SLOT, None)));
+    assert_eq!(follows(&store, 1), Some((START_SLOT, Some(EpochId(0)))));
     // R3: both tasks got `StartEpoch` each epoch; only the split's owner has units.
     let starts = io.start_epochs();
     assert_eq!(
@@ -538,7 +602,7 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
         ]
     );
     // Durable and Committed.
-    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+    assert!(store.get(&manifest_path(1)).is_some());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
     for e in [0, 1] {
         let marker = store
@@ -562,7 +626,7 @@ async fn markers_are_written_only_for_epochs_that_close_a_commit_group() {
         run.run_epoch(10, &[]).await.ok(),
         Some(EpochOutcome::Ran(EpochId(0)))
     );
-    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
     assert!(store.get(&marker_path(EpochId(0))).is_none());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
     io.end.store(9, Ordering::SeqCst);
@@ -638,7 +702,7 @@ async fn another_writers_marker_ends_the_attempt_after_the_commit() {
     assert!(theirs.is_ok());
     let mut run = new_loop(&io, &store);
     assert!(run.run_epoch(10, &[]).await.is_err());
-    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
     assert!(run.run_epoch(20, &[]).await.is_err());
 }
@@ -674,7 +738,11 @@ async fn another_writers_record_ends_the_attempt_and_the_loop_refuses_later_call
         .await;
     assert!(theirs.is_ok());
     let mut run = new_loop(&io, &store);
-    assert!(run.run_epoch(10, &[]).await.is_err());
+    let taken = run.run_epoch(10, &[]).await.err();
+    assert_eq!(
+        taken.map(|e| e.error_class()),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
+    );
     assert!(
         io.start_epochs().is_empty(),
         "no task started on a record that is not ours"
@@ -690,7 +758,7 @@ async fn a_task_lost_before_its_ack_fails_the_epoch_before_its_manifest() {
     let mut run = new_loop(&io, &store);
     assert!(run.run_epoch(10, &[]).await.is_err());
     assert!(store.get(&record_path(EpochId(0))).is_some());
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
 }
 
@@ -711,7 +779,7 @@ async fn a_cancel_before_the_record_create_starts_drops_it_and_ends_the_run() {
         io.start_epochs().is_empty(),
         "no task started after the cancel"
     );
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
     assert!(
         run.run_epoch(20, &[]).await.is_err(),
         "a cancelled run takes no epoch"
@@ -733,7 +801,7 @@ async fn a_cancel_after_the_sink_commit_leaves_the_group_without_its_marker() {
         Some(EpochOutcome::Cancelled)
     );
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
-    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
     assert!(store.get(&marker_path(EpochId(0))).is_none());
     assert!(
         run.run_epoch(20, &[]).await.is_err(),
@@ -775,7 +843,7 @@ async fn the_hook_runs_once_per_epoch_in_order_before_the_manifest() {
         hook_log(&io),
         vec!["call 0", "returned 0", "call 1", "returned 1"]
     );
-    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+    assert!(store.get(&manifest_path(1)).is_some());
 }
 
 /// T12 (R14, S0 §2.7): a worker dies during the call. The call's actions are cancelled, the
@@ -800,7 +868,7 @@ async fn a_worker_lost_during_the_call_drops_its_outcome_and_fails_with_the_loss
             vec!["call 0", "cancel 0", "returned 0"],
             "user_error {user_error}"
         );
-        assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+        assert!(store.get(&manifest_path(0)).is_none());
         assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
         assert!(run.retryable(), "user_error {user_error}");
         assert!(run.run_epoch(20, &[]).await.is_err());
@@ -827,7 +895,7 @@ async fn a_call_still_running_after_its_grace_fails_the_query_and_is_kept_until_
     assert_eq!(started.elapsed(), Duration::from_secs(60));
     assert!(!run.retryable());
     assert_eq!(hook_log(&io), vec!["call 0", "cancel 0"]);
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
 
     // A dropped wait keeps the call.
     let dropped = tokio::time::timeout(Duration::from_secs(1), run.wait_straggler()).await;
@@ -871,7 +939,7 @@ async fn a_cancel_during_the_call_cancels_its_actions_and_waits_for_it() {
         Some(EpochOutcome::Cancelled)
     );
     assert_eq!(hook_log(&io), vec!["call 0", "cancel 0", "returned 0"]);
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
     assert!(run.run_epoch(20, &[]).await.is_err());
 }
 
@@ -886,7 +954,7 @@ async fn a_user_error_with_no_failure_recorded_ends_the_attempt_with_it() {
     };
     assert!(message(&error).contains("user error"), "{error}");
     assert_eq!(hook_log(&io), vec!["call 0", "returned 0"]);
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
 }
 
 fn closed(task: TaskId, generation: u32) -> CoordinatorEvent {
@@ -956,7 +1024,7 @@ async fn a_task_that_never_closes_holds_the_manifest_until_the_timeout_then_it_g
             all_closed: Some(false)
         }
     );
-    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
     assert!(run.closed().contains(&task(1)));
 }
 
@@ -1017,7 +1085,7 @@ async fn a_cancel_during_the_close_wait_sends_no_manifest_and_is_not_tried() {
     assert_eq!(outcome.ok(), Some(EpochOutcome::Cancelled));
     assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert!(!run.close_outcome().tried);
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1108,9 +1176,9 @@ async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     next_epoch(&mut run, &io, 1).await;
     assert!(io.releases().is_empty());
     next_epoch(&mut run, &io, 2).await;
-    assert_eq!(store.get(&Manifest::path(EpochId(0))), None);
+    assert_eq!(store.get(&manifest_path(0)), None);
     for e in [1, 2] {
-        assert!(store.get(&Manifest::path(EpochId(e))).is_some(), "{e}");
+        assert!(store.get(&manifest_path(e)).is_some(), "{e}");
     }
     assert_eq!(
         io.releases(),
@@ -1120,6 +1188,26 @@ async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
     assert!(store.get(&record_path(EpochId(0))).is_some());
     assert!(store.get(&marker_path(EpochId(0))).is_some());
     assert_eq!(run.retention().oldest_retained(), Some(EpochId(1)));
+}
+
+/// Writer-token design, hints: each durable checkpoint gets a hint named by its slot, and the
+/// hints below the one before it go; a hint store that fails does not fail the run.
+#[tokio::test]
+async fn a_durable_checkpoint_leaves_its_hint_and_the_one_before_it() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let older = hint_path(0);
+    store.put_if_absent(&older, b"").await.unwrap();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    let hints = || async { store.list("log-hints/").await.unwrap() };
+    let hint = |e: u64| hint_path(checkpoint(e).slot);
+    next_epoch(&mut run, &io, 0).await;
+    store.fail_delete(&older);
+    next_epoch(&mut run, &io, 1).await;
+    assert_eq!(hints().await, [older.clone(), hint(0), hint(1)]);
+    store.heal_delete(&older);
+    next_epoch(&mut run, &io, 2).await;
+    assert_eq!(hints().await, [hint(1), hint(2)]);
 }
 
 /// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a
@@ -1139,13 +1227,13 @@ async fn the_released_cell_rises_with_each_release_and_starts_before_the_oldest_
     assert_eq!(released.get(), Some(EpochId(1)));
 
     let found = [
-        (EpochId(7), ManifestState::Usable),
-        (EpochId(8), ManifestState::Usable),
+        (checkpoint(7), ManifestState::Usable),
+        (checkpoint(8), ManifestState::Usable),
     ];
     let run = new_loop(&io, &store).with_retention(Retention::new(2, found));
     assert_eq!(run.core.config.released.get(), Some(EpochId(6)));
     let run = new_loop(&io, &store)
-        .with_retention(Retention::new(2, [(EpochId(0), ManifestState::Usable)]));
+        .with_retention(Retention::new(2, [(checkpoint(0), ManifestState::Usable)]));
     assert_eq!(run.core.config.released.get(), None);
 }
 
@@ -1157,17 +1245,17 @@ async fn a_failed_manifest_delete_holds_the_release_until_it_is_deleted() {
     let store = MemoryCheckpointStore::new();
     let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
     next_epoch(&mut run, &io, 0).await;
-    store.fail_delete(&Manifest::path(EpochId(0)));
+    store.fail_delete(&manifest_path(0));
     next_epoch(&mut run, &io, 1).await;
-    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
     assert!(
         io.releases().is_empty(),
         "nothing released past a manifest still readable"
     );
-    store.heal_delete(&Manifest::path(EpochId(0)));
+    store.heal_delete(&manifest_path(0));
     next_epoch(&mut run, &io, 2).await;
     for e in [0, 1] {
-        assert_eq!(store.get(&Manifest::path(EpochId(e))), None, "{e}");
+        assert_eq!(store.get(&manifest_path(e)), None, "{e}");
     }
     assert_eq!(
         io.releases(),
@@ -1184,28 +1272,29 @@ async fn listed_manifests_count_and_an_unreadable_one_is_only_deleted() {
     let store = MemoryCheckpointStore::new();
     for (e, body) in [(0_u64, b"old".as_slice()), (1, b"bad".as_slice())] {
         assert!(matches!(
-            crate::coordinator::store::create(&store, &Manifest::path(EpochId(e)), body).await,
+            crate::coordinator::store::create(&store, &manifest_path(e), body).await,
             crate::coordinator::store::CreateOutcome::Created
         ));
     }
     let found = [
-        (EpochId(0), ManifestState::Usable),
-        (EpochId(1), ManifestState::Unreadable),
+        (checkpoint(0), ManifestState::Usable),
+        (checkpoint(1), ManifestState::Unreadable),
     ];
     let mut run = new_loop(&io, &store).with_retention(Retention::new(1, found));
-    store.fail_delete(&Manifest::path(EpochId(1)));
+    store.fail_delete(&manifest_path(1));
     // The run's first epoch (2, as after a restore at 1) pushes out 0 and then 1.
     run.next = EpochId(2);
+    log_after(&mut run, Some(EpochId(1)));
     next_epoch(&mut run, &io, 2).await;
-    assert_eq!(store.get(&Manifest::path(EpochId(0))), None);
-    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+    assert_eq!(store.get(&manifest_path(0)), None);
+    assert!(store.get(&manifest_path(1)).is_some());
     assert_eq!(
         io.releases(),
         vec![(task(0), EpochId(0)), (task(1), EpochId(0))]
     );
-    store.heal_delete(&Manifest::path(EpochId(1)));
+    store.heal_delete(&manifest_path(1));
     next_epoch(&mut run, &io, 3).await;
-    assert_eq!(store.get(&Manifest::path(EpochId(1))), None);
+    assert_eq!(store.get(&manifest_path(1)), None);
     assert_eq!(
         io.releases().last(),
         Some(&(task(1), EpochId(2))),
@@ -1262,7 +1351,7 @@ impl CheckpointStore for LoseDuringPut {
 #[tokio::test(start_paused = true)]
 async fn a_failure_during_the_manifest_write_lets_it_finish_and_starts_no_new_write() {
     let io = FakeIo::new(5);
-    let manifest = Manifest::path(EpochId(0));
+    let manifest = manifest_path(0);
     let store = LoseDuringPut {
         inner: MemoryCheckpointStore::new(),
         trigger: manifest.clone(),
@@ -1354,10 +1443,7 @@ async fn a_no_data_epoch_starts_every_task_with_no_units_and_runs_to_its_commit(
         .map(|(t, _, n)| (t, n))
         .collect();
     assert_eq!(starts, vec![(task(0), 0), (task(1), 0)]);
-    assert_eq!(
-        store.get(&Manifest::path(EpochId(1))),
-        Some(b"manifest 1 of 2 acks".to_vec())
-    );
+    assert_eq!(written(&store, 1), Some((EpochId(1), acks_note(2))));
     assert!(store.get(&marker_path(EpochId(1))).is_some());
     let record = store
         .get(&record_path(EpochId(1)))
@@ -1417,6 +1503,7 @@ fn resumed<'a>(
     io.generation.store(generation, Ordering::SeqCst);
     let cfg = LoopConfig {
         generation,
+        start_header: EntryHeader::start(None, None, generation),
         ..config(WriterId([u8::try_from(generation).unwrap_or(u8::MAX); 16]))
     };
     let run = new_loop_with(io, store, cfg).resume(Resume {
@@ -1427,7 +1514,10 @@ fn resumed<'a>(
         ..Resume::default()
     });
     match run {
-        Ok(run) => run,
+        Ok(mut run) => {
+            log_after(&mut run, durable);
+            run
+        }
         Err(e) => panic!("resume: {}", message(&e)),
     }
 }
@@ -1485,7 +1575,7 @@ async fn a_retry_replays_the_pending_record_and_asks_no_start_again() {
         Some(20),
         "the replay keeps the record's batch timestamp"
     );
-    assert!(store.get(&Manifest::path(EpochId(2))).is_some());
+    assert!(store.get(&manifest_path(2)).is_some());
     // The failed generation's second loss, read by the retry, was stale and dropped.
     assert_eq!(retry.stale_losses(), 1);
 }
@@ -1523,7 +1613,7 @@ async fn a_new_process_replays_epoch_zero_from_its_recorded_latest_start() {
     let mut run = new_loop(&first, &store);
     assert!(run.run_epoch(10, &[]).await.is_err());
     assert!(store.get(&record_path(EpochId(0))).is_some());
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
 
     // The new process: the source has rows up to 9 now.
     let second = FakeIo::new(9);
@@ -1648,6 +1738,7 @@ async fn a_resumed_loop_takes_the_last_eviction_value_from_the_durable_record() 
     let mut retry = loop_with_rule(&io, &store, rule.clone())
         .resume(resume())
         .unwrap_or_else(|e| panic!("{}", message(&e)));
+    log_after(&mut retry, Some(EpochId(0)));
     assert_eq!(
         retry.run_epoch(20, &advance(40)).await.ok(),
         Some(EpochOutcome::NoData),
@@ -1656,6 +1747,11 @@ async fn a_resumed_loop_takes_the_last_eviction_value_from_the_durable_record() 
     assert_eq!(
         retry.run_epoch(20, &advance(60)).await.ok(),
         Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    assert_eq!(
+        follows(&store, 1),
+        Some((START_SLOT, Some(EpochId(0)))),
+        "the first record after a resume follows the durable one"
     );
 }
 
@@ -1710,7 +1806,7 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
     let mut run = new_loop_with(&io, &store, cfg.clone());
     let waiting = tokio::time::timeout(Duration::from_secs(5), run.run_epoch(10, &[])).await;
     assert!(waiting.is_err(), "no ack from task 9 yet");
-    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(store.get(&manifest_path(0)).is_none());
 
     let store = MemoryCheckpointStore::new();
     if let Ok(mut down) = io.downstream.lock() {
@@ -1721,14 +1817,12 @@ async fn an_epoch_waits_for_the_aligned_tasks_acks() {
         run.run_epoch(10, &[]).await.ok(),
         Some(EpochOutcome::Ran(EpochId(0)))
     );
-    assert_eq!(
-        store.get(&Manifest::path(EpochId(0))),
-        Some(b"manifest 0 of 3 acks".to_vec())
-    );
+    assert_eq!(written(&store, 0), Some((EpochId(0), acks_note(3))));
 }
 
 mod bound;
 mod driven;
+mod fall_back;
 mod groups;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.
@@ -1771,6 +1865,26 @@ async fn the_marker_is_durable_when_a_source_is_told() {
     assert!(message(&e).contains("cleanup failed"));
     assert_eq!(told(&io).len(), 1);
     assert!(store.get(&marker_path(EpochId(0))).is_some());
+}
+
+/// The epoch stays committed, and nothing the source still needs is released: with one manifest
+/// kept, the call's return is what lets epoch 0 go. The restart repeats the call (below).
+#[tokio::test]
+async fn a_cancel_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    next_epoch(&mut run, &io, 0).await;
+    io.told_cancels.store(true, Ordering::SeqCst);
+    io.end.store(2, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(1, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert_eq!(told(&io).len(), 2);
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    assert!(store.get(&manifest_path(0)).is_some());
+    assert!(io.releases().is_empty());
 }
 
 /// S0 §5.4 step 3a (iv): a destructive source stays one manifest behind, only when a restart may
@@ -1840,6 +1954,7 @@ async fn a_restart_tells_the_last_committed_epoch_again() {
             ..Resume::default()
         })
         .unwrap_or_else(|e| panic!("resume: {}", message(&e)));
+    log_after(&mut run, Some(EpochId(1)));
     for n in 2..4 {
         next_epoch(&mut run, &again, n).await;
     }
@@ -1847,4 +1962,26 @@ async fn a_restart_tells_the_last_committed_epoch_again() {
         told(&again),
         [(1, Some(off(2))), (2, Some(off(3))), (3, Some(off(4)))]
     );
+}
+
+#[tokio::test]
+async fn a_taken_log_slot_ends_the_run_before_its_commit() {
+    for (token, condition) in [
+        (Some(5), "KRISHIV_STREAM_WRITER_FENCED.REPLACED"),
+        (None, "CONCURRENT_STREAM_LOG_UPDATE"),
+    ] {
+        let io = FakeIo::new(5);
+        let store = MemoryCheckpointStore::new();
+        let theirs = store.put_if_absent(&manifest_path(0), b"not ours").await;
+        assert!(theirs.is_ok());
+        let mut cfg = config(WriterId([7; 16]));
+        cfg.start_header = EntryHeader::start(None, token, GEN);
+        let mut run = new_loop_with(&io, &store, cfg);
+        match run.run_epoch(10, &[]).await {
+            Ok(outcome) => panic!("the epoch ended as {outcome:?}"),
+            Err(e) => assert!(message(&e).contains(condition), "{e}"),
+        }
+        assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+        assert!(run.run_epoch(20, &[]).await.is_err());
+    }
 }
