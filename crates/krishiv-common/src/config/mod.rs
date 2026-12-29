@@ -30,12 +30,14 @@ mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
 mod distinct_count;
+mod ivm_drift_check;
 mod ivm_late_retraction;
 mod join_cost;
 mod legacy;
 mod partition_types;
 mod registry;
 mod registry_join;
+mod registry_pipeline;
 mod scan_instance;
 mod spark_checked;
 mod spark_defaults;
@@ -52,11 +54,15 @@ pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
+pub use ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL;
 pub use ivm_late_retraction::IVM_LATE_RETRACTION;
 pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
+pub use registry_pipeline::{
+    PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_HISTORY_RETENTION, PIPELINE_ON_DEFINITION_CHANGE,
+};
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
 pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
@@ -86,6 +92,48 @@ impl Scope {
             Scope::Cluster => "cluster",
         }
     }
+}
+
+/// What a config entry controls. Every entry names its group (there is no default), because a pipeline runs
+/// later, as its owner, with the settings it was deployed with: only [`ConfigGroup::General`] keys may be
+/// stored there ([`ConfigEntry::pipeline_settable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigGroup {
+    /// Nothing below.
+    General,
+    /// Holds a credential, says where one is read or how it is renewed.
+    Credential,
+    /// How user code is isolated and limited.
+    Sandbox,
+    /// Which network addresses may be reached.
+    Egress,
+    /// How external catalogs are reached and which credentials they vend.
+    CatalogConnection,
+    /// Who may do or see what.
+    Security,
+}
+
+/// The key prefixes of the settings the registry has no entry for, one by one, but which the engine or a
+/// library it stands in for reads by name, with the group of all of them.
+const PREFIX_GROUPS: &[(&str, ConfigGroup)] = &[
+    ("spark.hadoop.", ConfigGroup::Credential),
+    ("fs.", ConfigGroup::Credential),
+    ("spark.sql.catalog.", ConfigGroup::CatalogConnection),
+    ("spark.datasource.", ConfigGroup::Credential),
+    ("krishiv.security.", ConfigGroup::Security),
+];
+
+/// The group of a key that has no registry entry, by its prefix. Letter case is ignored: object store settings
+/// are looked up without it.
+#[must_use]
+pub fn prefix_group(key: &str) -> Option<ConfigGroup> {
+    PREFIX_GROUPS
+        .iter()
+        .find(|(prefix, _)| {
+            key.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+        .map(|(_, group)| *group)
 }
 
 /// Who may set a config entry once the engine runs (E25). The platform's
@@ -362,6 +410,16 @@ const DURATION_UNITS_US: &[(&str, u64)] = &[
     ("d", 86_400_000_000),
 ];
 
+/// Parses a byte count as Spark's `byteFromString` does for a [`ValueType::Size`] conf that has no
+/// registry entry: digits and an optional unit (`1g`, `512mb`), bytes without one.
+#[must_use]
+pub fn parse_byte_size(raw: &str) -> Option<u64> {
+    match ValueType::Size.parse(raw.trim()) {
+        Ok(ConfigValue::Size(n)) => Some(n),
+        _ => None,
+    }
+}
+
 /// Parses `<digits><unit>?` (unit ASCII case-insensitive), checking overflow.
 fn parse_with_unit(s: &str, units: &[(&str, u64)], default_unit: &str) -> Option<u64> {
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
@@ -490,6 +548,8 @@ pub struct ConfigEntry {
     /// The widest layer that may set the key: [`SettableBy::Startup`] for
     /// cluster scope, else [`SettableBy::Admin`] or [`SettableBy::User`].
     pub settable_by: SettableBy,
+    /// What the key controls; decides whether a pipeline may store it.
+    pub group: ConfigGroup,
     /// Krishiv version that added the entry.
     pub version_added: &'static str,
     /// Spark key accepted as an alias, if any.
@@ -497,9 +557,21 @@ pub struct ConfigEntry {
 }
 
 impl ConfigEntry {
+    /// Whether a pipeline may store a value for this key and apply it to its runs: a key any user may `SET`
+    /// at runtime, outside every group that touches credentials, isolation or access.
+    #[must_use]
+    pub fn pipeline_settable(&self) -> bool {
+        self.group == ConfigGroup::General
+            && self.scope == Scope::Session
+            && self.settable_by == SettableBy::User
+    }
+
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message; a Spark key's error is Spark's
-    /// `INVALID_CONF_VALUE`.
+    /// wrote it, used in the error message.
+    ///
+    /// # Errors
+    /// The value is not valid for the entry's type: Spark's error class where Spark
+    /// has one for the key and value, otherwise `KRISHIV_INVALID_CONFIG_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
             spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
@@ -580,6 +652,9 @@ impl Config {
 
     /// Builds a config from key/value pairs, collecting warnings. Stops at
     /// the first error.
+    ///
+    /// # Errors
+    /// The first error of [`Self::set`].
     pub fn from_pairs<I, K, V>(pairs: I) -> Result<(Self, Vec<ConfigWarning>), KrishivError>
     where
         I: IntoIterator<Item = (K, V)>,
@@ -596,6 +671,11 @@ impl Config {
 
     /// Sets `key` (a `krishiv.*` key, a Spark alias or another key) to
     /// `value`. On error the config is unchanged.
+    ///
+    /// # Errors
+    /// An invalid value; an unknown `krishiv.*` key (`KRISHIV_UNKNOWN_CONFIG`); a
+    /// refused `spark.sql.legacy.*` setting (`KRISHIV_UNSUPPORTED_FEATURE`); or a
+    /// legacy boolean setting given a non-boolean. Other unknown keys only warn.
     pub fn set(&mut self, key: &str, value: &str) -> Result<Option<ConfigWarning>, KrishivError> {
         if let Some(entry) = lookup(legacy::primary_key(key)) {
             let v = entry.parse(key, value)?;
@@ -614,6 +694,7 @@ impl Config {
             }
             .into())
         } else {
+            spark_errors::check_unregistered(key, value)?;
             // A Spark legacy setting Krishiv does not honour: a Spark default changes nothing, any other value
             // asks for behaviour it does not have (P3 PR-05).
             if key.starts_with("spark.sql.legacy.") {
@@ -769,7 +850,7 @@ pub fn docs_markdown() -> String {
     entries.sort_by_key(|e| e.key);
     let mut out = String::from(
         "---\ndescription: \"Every krishiv.* configuration key, with its type, default, scope and Spark alias.\"\n---\n\n\
-         # Krishiv configuration reference\n\n\
+         # Krishiv Data Engine configuration reference\n\n\
          <!-- @generated by `cargo xtask docs-config`; do not edit. -->\n\n\
          Keys under `krishiv.experimental.` are experimental and off by default. \
          Spark aliases are accepted in place of the Krishiv key; other unknown \

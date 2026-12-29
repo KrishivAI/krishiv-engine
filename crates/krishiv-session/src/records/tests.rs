@@ -19,6 +19,8 @@ fn event(owner: &str, q: &str, at_ms: i64, kind: QueryEventKind) -> Arc<EngineEv
             actor: None,
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: vec![("team".into(), "a".into())],
             stage_id: None,
             task_id: None,
@@ -85,7 +87,11 @@ fn ended(owner: &str, q: &str, state: &str, from_ms: i64, to_ms: i64) -> Arc<Eng
         usage: usage(from_ms, to_ms),
         error_class: (state == "failed").then(|| "DIVIDE_BY_ZERO".into()),
         statement_class: Some("READ".into()),
+        reads: Vec::new(),
+        writes: Vec::new(),
         result_cache_hit: false,
+        plan_shape: None,
+        refused: false,
     }));
     event(owner, q, to_ms, kind)
 }
@@ -133,6 +139,9 @@ fn a_cancelled_statement_keeps_its_reason() {
     let kind = QueryEventKind::Cancelled {
         reason: Some("timeout".into()),
         usage: usage(10, 15),
+        reads: Vec::new(),
+        writes: Vec::new(),
+        started: true,
     };
     let store = store(&[submitted("p", "q", 10), event("p", "q", 15, kind)]);
     let rows = store.history(None);
@@ -321,6 +330,9 @@ fn last(seq: u64, from_ms: i64, to_ms: i64) -> Arc<EngineEvent> {
     let kind = QueryEventKind::Cancelled {
         reason: None,
         usage: record,
+        reads: Vec::new(),
+        writes: Vec::new(),
+        started: true,
     };
     event("p", "q", to_ms, kind)
 }

@@ -254,7 +254,6 @@ impl Worker {
         return_type: &DataType,
         max_result: u64,
     ) -> Result<ArrayRef, KrishivError> {
-        refuse_variant(args)?;
         let (file, len) = write_input(args)
             .map_err(|e| self.server_failure(&format!("cannot pass a batch: {e}")))?;
         let mut conf = conf.clone();
@@ -527,10 +526,16 @@ impl Worker {
     }
 
     /// Sends `frame`, the answer to a [`TaskEvent::Want`].
-    pub(crate) fn send_frame(&mut self, frame: &Frame) -> Result<(), KrishivError> {
+    pub(crate) fn send_frame(
+        &mut self,
+        frame: &Frame,
+        takes_variant: bool,
+    ) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {
-                refuse_variant(batch)?;
+                if !takes_variant {
+                    refuse_variant(batch)?;
+                }
                 let (file, len) = write_input(batch)
                     .map_err(|e| self.server_failure(&format!("cannot pass a frame: {e}")))?;
                 self.send_message(
@@ -746,8 +751,8 @@ fn drain_stderr(
                 let text = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
                 tracing::debug!(
                     pid = pid.as_raw_nonzero().get(),
-                    "Python UDF worker: {}",
-                    text.trim_end()
+                    output = %text.trim_end(),
+                    "Python UDF worker output"
                 );
                 let mut kept = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.push_str(&text);

@@ -76,6 +76,7 @@ mod bind;
 mod builtins;
 mod catalog;
 mod catalog_soft_delete;
+mod catalog_views;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
@@ -186,6 +187,10 @@ pub use catalog::{
     TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind, TableMeta,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
+pub use catalog_views::{
+    CatalogViews, CreateMetricViewOutcome, CreateMetricViewRequest, ExistingKind, LoadedMetricView,
+    MetricField, MetricFieldKind, MetricViewContent, ResolvedIn,
+};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
@@ -224,6 +229,13 @@ pub enum SessionZone {
 pub struct RegionZone {
     id: String,
     zone: ZoneRef,
+}
+
+impl RegionZone {
+    /// The zone's id, lower-cased.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl PartialEq for RegionZone {
@@ -979,6 +991,9 @@ pub struct AnalyzedPlan {
     pub pins: BTreeMap<TableIdent, TableVersion>,
     /// The securables read, in first-use order.
     pub securables: Vec<SecurableUse>,
+    /// The tables and views of [`Self::securables`] the catalogs have. The others are names that were
+    /// checked and led nowhere: a miss on the SQL path, another spelling, or a file path.
+    pub found: BTreeSet<TableIdent>,
     /// The structural hash of the unresolved input.
     pub input_key: StructuralHash,
     /// The context inputs.
@@ -1006,6 +1021,7 @@ impl PartialEq for AnalyzedPlan {
             && self.output == other.output
             && self.pins == other.pins
             && self.securables == other.securables
+            && self.found == other.found
             && self.input_key == other.input_key
             && self.context == other.context
             && self.query_text == other.query_text
@@ -1408,6 +1424,7 @@ async fn analyze_with(
         plan.root().origin,
     )
     .await?;
+    let found = bindings.found();
     // What only a definer view's text reads is its owner's, not the principal's (P3-T062 §2.4).
     if !bindings.definer_only.is_empty() {
         securables = securables
@@ -1467,6 +1484,7 @@ async fn analyze_with(
         output_comments,
         pins,
         securables,
+        found,
         input_key: input.structural_hash(),
         context,
         query_text,

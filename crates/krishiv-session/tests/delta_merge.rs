@@ -131,13 +131,6 @@ const CDF_REFUSED: &[(&str, &str)] = &[
     ("change-data-feed", "delete_matched"),
 ];
 
-/// Steps Krishiv refuses by name where delta-spark succeeds: schema evolution.
-const REFUSED: &[(&str, &str, &str)] = &[(
-    "unpartitioned",
-    "schema_evolution_conf",
-    "KRISHIV_UNSUPPORTED_FEATURE",
-)];
-
 /// `e`'s message as the oracle records it: the first line, the table's path elided.
 fn oracle_message(e: &KrishivError, dir: &Path) -> String {
     e.to_string()
@@ -250,13 +243,6 @@ fn cdf_refused(run: &Run) -> bool {
     is_cdf_refused(&run.scenario, &run.step)
 }
 
-fn refused_by_name(run: &Run) -> Option<&'static str> {
-    REFUSED
-        .iter()
-        .find(|(s, n, _)| *s == run.scenario && *n == run.step)
-        .map(|(_, _, c)| *c)
-}
-
 /// The rows of the table at `dir`, read by a fresh session, by `id`.
 fn table_rows(dir: &Path) -> Value {
     sql(
@@ -273,14 +259,6 @@ fn delta_merge_matches_spark() {
     for (step, run) in run_all() {
         let name = format!("{}/{}", run.scenario, run.step);
         if cdf_refused(&run) {
-            continue;
-        }
-        if let Some(class) = refused_by_name(&run) {
-            let Err(e) = &run.outcome else {
-                panic!("{name}: Krishiv accepted a refused step");
-            };
-            assert_eq!(e.error_class().name(), class, "{name}: {e}");
-            assert!(commits_from(&run.dir, run.versions).is_empty(), "{name}");
             continue;
         }
         match (&run.outcome, &step["error"]) {
@@ -823,6 +801,30 @@ fn a_merge_source_option_error_is_the_reads_error() {
 }
 
 #[test]
+fn options_on_a_merge_target_are_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(&fixtures().join("unpartitioned").join("before"), &dir);
+    let session = Session::new().unwrap();
+    let before = (table_rows(&dir), commits_from(&dir, 0).len());
+    let error = sql(
+        &session,
+        &format!(
+            "MERGE INTO delta.`{}` t WITH ('mergeSchema' = 'true') \
+             USING (SELECT CAST(2 AS BIGINT) AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+            dir.display()
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{error}"
+    );
+    assert_eq!((table_rows(&dir), commits_from(&dir, 0).len()), before);
+}
+
+#[test]
 fn a_target_or_source_column_named_like_a_presence_marker_keeps_its_values() {
     // The join's presence markers must not take the place of a user column of the same name
     // (case-insensitively): an UPDATE of `v` leaves the target's own Boolean as it was, and the
@@ -1171,20 +1173,52 @@ fn a_merge_in_a_script_reads_the_script_s_locals() {
     );
 }
 
-/// A table made by CTAS keeps a struct field's NOT NULL flag from its query (`named_struct('x', 1)` gives
-/// `x INT NOT NULL`); a MERGE that leaves that column as it is still runs and keeps its values.
+/// CTAS creates a query's nested fields nullable, in the catalog as in the log (delta-spark 4.4.1),
+/// so the new table takes a MERGE right away.
 #[test]
-fn a_merge_keeps_a_ctas_struct_column_whose_field_is_not_null() {
+fn a_merge_runs_on_a_table_made_by_ctas_with_a_struct_column() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    sql(
+        &session,
+        &format!(
+            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT 1L AS id, named_struct('x', 1) AS st",
+            tmp.path().join("t").display()
+        ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "MERGE INTO t USING (SELECT 2L AS id) s ON t.id = s.id \
+         WHEN NOT MATCHED THEN INSERT (id, st) VALUES (s.id, named_struct('x', CAST(NULL AS INT)))",
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&session, "SELECT id, st.x FROM t ORDER BY id")
+            .unwrap()
+            .1,
+        serde_json::json!([[1, 1], [2, null]])
+    );
+}
+
+/// A struct field declared NOT NULL keeps the flag in the table; a MERGE that leaves that column as it
+/// is still runs and keeps its values.
+#[test]
+fn a_merge_keeps_a_struct_column_whose_field_is_declared_not_null() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let session = Session::new().unwrap();
     sql(
         &session,
         &format!(
-            "CREATE TABLE t USING delta LOCATION '{}' AS SELECT * FROM VALUES \
-             (CAST(1 AS BIGINT), 'one', named_struct('x', 1)) AS v(id, s, st)",
+            "CREATE TABLE t (id BIGINT, s STRING, st STRUCT<x: INT NOT NULL>) USING delta LOCATION '{}'",
             dir.display()
         ),
+    )
+    .unwrap();
+    sql(
+        &session,
+        "INSERT INTO t VALUES (1, 'one', named_struct('x', 1))",
     )
     .unwrap();
     sql(

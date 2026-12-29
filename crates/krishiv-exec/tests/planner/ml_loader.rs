@@ -245,7 +245,7 @@ fn every_rank_count_and_thread_count_gives_the_planned_rows() {
     let reader = table.reader(FILTERED, &one, &pool, true);
     table
         .rt
-        .block_on(count_units(&reader, &mut units, true, 4, pool()))
+        .block_on(count_units(&reader, &mut units, true, 4, Arc::clone(&pool)))
         .unwrap();
     let want: Vec<Vec<i64>> = groups()
         .into_iter()

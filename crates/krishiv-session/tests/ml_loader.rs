@@ -185,7 +185,7 @@ fn a_definer_view_opens_only_for_a_reader_of_its_sources() {
         block_on(async { root.sql(sql).await?.collect().await }).unwrap();
     }
     let view = || block_on(bob.sql("SELECT id FROM dv")).unwrap();
-    assert_eq!(refusal(&view()).0, "INSUFFICIENT_PERMISSIONS");
+    assert_eq!(refusal(&view()).0, "KRISHIV_INSUFFICIENT_PERMISSIONS");
     block_on(async {
         root.sql("GRANT SELECT ON TABLE t TO user:bob")
             .await?

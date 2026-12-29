@@ -257,6 +257,15 @@ pub(crate) fn check_columns(schema: &Schema, keep_arrow: &[String]) -> Result<()
     if schema.fields().is_empty() {
         return Err(invalid("df", "the query has no column".to_owned()));
     }
+    // First: a misspelled name leaves its column to fail the type check, which hides the cause.
+    for name in keep_arrow {
+        if schema.fields().iter().all(|f| f.name() != name) {
+            return Err(invalid(
+                "keep_arrow",
+                format!("the query has no column `{name}`"),
+            ));
+        }
+    }
     for (i, field) in schema.fields().iter().enumerate() {
         let name = field.name();
         if schema.fields().iter().take(i).any(|f| f.name() == name) {
@@ -267,14 +276,6 @@ pub(crate) fn check_columns(schema: &Schema, keep_arrow: &[String]) -> Result<()
         }
         if !keep_arrow.contains(name) {
             check_type(name, field.data_type())?;
-        }
-    }
-    for name in keep_arrow {
-        if schema.fields().iter().all(|f| f.name() != name) {
-            return Err(invalid(
-                "keep_arrow",
-                format!("the query has no column `{name}`"),
-            ));
         }
     }
     Ok(())

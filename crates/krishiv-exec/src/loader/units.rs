@@ -318,7 +318,7 @@ pub(super) fn wrong_rows(unit: &LoaderUnit, rows: u64) -> KrishivError {
 async fn measure(
     reader: &dyn UnitReader,
     unit: &LoaderUnit,
-    memory: &ConsumerHandle,
+    memory: &Arc<ConsumerHandle>,
 ) -> Result<(u64, u64)> {
     let mut batches = reader.read(unit);
     let (mut rows, mut bytes) = (0_u64, 0_u64);
