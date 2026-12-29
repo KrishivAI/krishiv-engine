@@ -1961,11 +1961,15 @@ Krishiv raises.
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_COLUMNS_ADDED`](krishiv.md#krishiv_stream_columns_added) | `55000` |
 | [`KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`](krishiv.md#krishiv_stream_columns_not_addable) | `55000` |
+| [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
+| [`KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`](krishiv.md#krishiv_stream_sink_key_not_unique) | `55000` |
+| [`KRISHIV_STREAM_SINK_KEY_UNPROVEN`](krishiv.md#krishiv_stream_sink_key_unproven) | `55000` |
+| [`KRISHIV_STREAM_SINK_MARK_TABLE`](krishiv.md#krishiv_stream_sink_mark_table) | `55000` |
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
