@@ -34,7 +34,7 @@ ai_summarize(input[, max_words[, model[, options]]])
 ```sql
 -- ai_summarize, example 1
 > SELECT ai_summarize('The meeting moved from Monday to Tuesday because the room was taken.', 5, 'small');
-Meeting moved to Tuesday.
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

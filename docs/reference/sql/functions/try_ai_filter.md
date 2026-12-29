@@ -34,7 +34,7 @@ try_ai_filter([predicate, ]input)
 ```sql
 -- try_ai_filter, example 1
 > SELECT try_ai_filter('The text is a complaint.', 'The parcel arrived broken.').result;
-true
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

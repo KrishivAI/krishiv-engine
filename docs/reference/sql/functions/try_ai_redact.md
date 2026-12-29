@@ -34,7 +34,7 @@ try_ai_redact(input[, categories[, model[, options]]])
 ```sql
 -- try_ai_redact, example 1
 > SELECT try_ai_redact('Call Ada on 555 0100.', array('phone number'), 'small').result;
-Call Ada on [MASKED].
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

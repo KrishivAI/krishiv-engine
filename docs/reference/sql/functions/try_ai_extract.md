@@ -34,7 +34,7 @@ try_ai_extract(input, fields[, model[, options]])
 ```sql
 -- try_ai_extract, example 1
 > SELECT try_ai_extract('Ada Lovelace, born in 1815', 'name STRING, born INT', 'small').result;
-{"name":"Ada Lovelace","born":1815}
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

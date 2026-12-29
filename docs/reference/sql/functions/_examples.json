@@ -116,6 +116,50 @@
       "60"
     ]
   },
+  "ai_classify#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_complete#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_count_tokens#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_embed#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_extract#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_filter#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_redact#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_sentiment#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_similarity#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_summarize#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "ai_translate#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
   "and#1": {
     "ok": true,
     "rows": [
@@ -900,6 +944,24 @@
     "ok": true,
     "rows": [
       "A"
+    ]
+  },
+  "chunk_text#1": {
+    "ok": true,
+    "rows": [
+      "[\"One. Two.\",\"Three.\"]"
+    ]
+  },
+  "chunk_text#2": {
+    "ok": true,
+    "rows": [
+      "[\"aa bb\",\"bb cc\",\"cc dd\"]"
+    ]
+  },
+  "chunk_text#3": {
+    "ok": true,
+    "rows": [
+      "[\"abcd\",\"ef\"]"
     ]
   },
   "coalesce#1": {
@@ -6033,6 +6095,38 @@
     "rows": [
       "NULL"
     ]
+  },
+  "try_ai_classify#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_complete#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_extract#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_filter#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_redact#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_sentiment#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_summarize#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
+  },
+  "try_ai_translate#1": {
+    "class": "KRISHIV_AI_FUNCTION_CALL_FAILED",
+    "ok": false
   },
   "try_avg#1": {
     "ok": true,

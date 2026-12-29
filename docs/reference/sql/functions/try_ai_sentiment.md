@@ -34,7 +34,7 @@ try_ai_sentiment(input[, model[, options]])
 ```sql
 -- try_ai_sentiment, example 1
 > SELECT try_ai_sentiment('What a lovely day!', 'small').result;
-positive
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

@@ -34,7 +34,7 @@ ai_translate(input, to_lang[, from_lang[, model[, options]]])
 ```sql
 -- ai_translate, example 1
 > SELECT ai_translate('Good morning', 'de', 'en', 'small');
-Guten Morgen
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

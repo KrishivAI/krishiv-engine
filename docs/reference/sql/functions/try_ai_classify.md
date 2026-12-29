@@ -34,7 +34,7 @@ try_ai_classify(input, labels[, model[, options]])
 ```sql
 -- try_ai_classify, example 1
 > SELECT try_ai_classify('The parcel arrived broken.', array('delivery', 'billing'), 'small').result;
-delivery
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

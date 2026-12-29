@@ -133,6 +133,7 @@ pub fn krishiv_session::agent::spark_float32(f32) -> alloc::string::String
 pub mod krishiv_session::auth
 pub use krishiv_session::auth::Alg
 pub use krishiv_session::auth::ExchangeClaims
+pub use krishiv_session::auth::SecretRef
 #[non_exhaustive] pub enum krishiv_session::auth::AuthFailure
 pub krishiv_session::auth::AuthFailure::Expired
 pub krishiv_session::auth::AuthFailure::Invalid
@@ -381,22 +382,6 @@ impl core::hash::Hash for krishiv_session::auth::Role
 pub fn krishiv_session::auth::Role::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for krishiv_session::auth::Role
 impl core::marker::StructuralPartialEq for krishiv_session::auth::Role
-#[non_exhaustive] pub enum krishiv_session::auth::SecretRef
-pub krishiv_session::auth::SecretRef::Env(alloc::string::String)
-pub krishiv_session::auth::SecretRef::File(std::path::PathBuf)
-pub krishiv_session::auth::SecretRef::Inline(krishiv_common::secret::SecretString)
-impl krishiv_session::auth::SecretRef
-pub fn krishiv_session::auth::SecretRef::is_inline(&self) -> bool
-pub fn krishiv_session::auth::SecretRef::parse(&str, &str, bool) -> core::result::Result<Self, krishiv_common::error::KrishivError>
-pub fn krishiv_session::auth::SecretRef::resolve(&self, &str) -> core::result::Result<krishiv_common::secret::SecretString, krishiv_common::error::KrishivError>
-impl core::clone::Clone for krishiv_session::auth::SecretRef
-pub fn krishiv_session::auth::SecretRef::clone(&self) -> krishiv_session::auth::SecretRef
-impl core::cmp::Eq for krishiv_session::auth::SecretRef
-impl core::cmp::PartialEq for krishiv_session::auth::SecretRef
-pub fn krishiv_session::auth::SecretRef::eq(&self, &krishiv_session::auth::SecretRef) -> bool
-impl core::fmt::Debug for krishiv_session::auth::SecretRef
-pub fn krishiv_session::auth::SecretRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for krishiv_session::auth::SecretRef
 #[non_exhaustive] pub enum krishiv_session::auth::Surface
 pub krishiv_session::auth::Surface::Admin
 pub krishiv_session::auth::Surface::Connect
@@ -858,7 +843,7 @@ pub krishiv_session::auth::TokenSpec::kind: krishiv_common::principal::Principal
 pub krishiv_session::auth::TokenSpec::name: alloc::string::String
 pub krishiv_session::auth::TokenSpec::principal: alloc::string::String
 pub krishiv_session::auth::TokenSpec::role: krishiv_session::auth::Role
-pub krishiv_session::auth::TokenSpec::secret: krishiv_session::auth::SecretRef
+pub krishiv_session::auth::TokenSpec::secret: krishiv_common::secret_ref::SecretRef
 impl core::clone::Clone for krishiv_session::auth::TokenSpec
 pub fn krishiv_session::auth::TokenSpec::clone(&self) -> krishiv_session::auth::TokenSpec
 impl core::cmp::Eq for krishiv_session::auth::TokenSpec
@@ -881,7 +866,7 @@ pub enum krishiv_session::catalog_decl::CatalogAuth
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::audience: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::client_id: alloc::string::String
-pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::client_secret: krishiv_session::auth::SecretRef
+pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::client_secret: krishiv_common::secret_ref::SecretRef
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::scope: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_decl::CatalogAuth::ClientCredentials::token_endpoint: alloc::string::String
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated
@@ -891,7 +876,7 @@ pub krishiv_session::catalog_decl::CatalogAuth::Delegated::delegation: krishiv_s
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::scope: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_decl::CatalogAuth::Delegated::token_endpoint: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_decl::CatalogAuth::None
-pub krishiv_session::catalog_decl::CatalogAuth::Token(krishiv_session::auth::SecretRef)
+pub krishiv_session::catalog_decl::CatalogAuth::Token(krishiv_common::secret_ref::SecretRef)
 impl krishiv_session::catalog_decl::CatalogAuth
 pub fn krishiv_session::catalog_decl::CatalogAuth::delegation(&self) -> core::option::Option<krishiv_session::catalog_decl::Delegation>
 pub fn krishiv_session::catalog_decl::CatalogAuth::name(&self) -> &'static str
@@ -968,7 +953,7 @@ impl core::marker::Copy for krishiv_session::catalog_decl::Delegation
 impl core::marker::StructuralPartialEq for krishiv_session::catalog_decl::Delegation
 pub struct krishiv_session::catalog_decl::ActorClient
 pub krishiv_session::catalog_decl::ActorClient::client_id: alloc::string::String
-pub krishiv_session::catalog_decl::ActorClient::client_secret: krishiv_session::auth::SecretRef
+pub krishiv_session::catalog_decl::ActorClient::client_secret: krishiv_common::secret_ref::SecretRef
 impl core::clone::Clone for krishiv_session::catalog_decl::ActorClient
 pub fn krishiv_session::catalog_decl::ActorClient::clone(&self) -> krishiv_session::catalog_decl::ActorClient
 impl core::cmp::Eq for krishiv_session::catalog_decl::ActorClient
@@ -1587,6 +1572,17 @@ pub fn krishiv_session::functions::aes_decrypt(krishiv_session::Column, krishiv_
 pub fn krishiv_session::functions::aes_encrypt(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::aggregate(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::aggregate_finish(krishiv_session::Column, krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column, impl core::ops::function::FnOnce(krishiv_session::Column) -> krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_classify(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_complete(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_count_tokens(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_embed(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_extract(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_filter(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_redact(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_sentiment(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_similarity(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_summarize(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::ai_translate(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::any_value(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::approx_count_distinct(krishiv_session::Column, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::approx_percentile(krishiv_session::Column, impl krishiv_session::functions::NumberOrColumn, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
@@ -1650,6 +1646,7 @@ pub fn krishiv_session::functions::char(krishiv_session::Column) -> krishiv_sess
 pub fn krishiv_session::functions::char_length(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::character_length(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::chr(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::chunk_text(krishiv_session::Column, impl krishiv_session::functions::IntOrColumn, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::coalesce(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::col(&str) -> krishiv_session::Column
 pub fn krishiv_session::functions::collation(krishiv_session::Column) -> krishiv_session::Column
@@ -2012,6 +2009,14 @@ pub fn krishiv_session::functions::trim(krishiv_session::Column, core::option::O
 pub fn krishiv_session::functions::trunc(krishiv_session::Column, &str) -> krishiv_session::Column
 pub fn krishiv_session::functions::try_add(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::try_aes_decrypt(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_classify(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_complete(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_extract(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_filter(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_redact(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_sentiment(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_summarize(krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
+pub fn krishiv_session::functions::try_ai_translate(krishiv_session::Column, krishiv_session::Column, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>, core::option::Option<krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::try_avg(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::try_divide(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::try_element_at(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column

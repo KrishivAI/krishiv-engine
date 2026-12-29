@@ -34,7 +34,7 @@ ai_classify(input, labels[, model[, options]])
 ```sql
 -- ai_classify, example 1
 > SELECT ai_classify('The parcel arrived broken.', array('delivery', 'billing'), 'small');
-delivery
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

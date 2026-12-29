@@ -4948,8 +4948,8 @@ pub struct UsageRecordId {
 What a query used, cumulative since it started (E7). Fold rule: per `(session_id, query_id, worker_id)` of
 its `record_id`, keep the record with the highest `seq`, so a lost sample loses nothing. A query's usage then
 combines those records (one, with `worker_id` `None`, in-process) member by member: the counters `cpu_ns`,
-`bytes_scanned`, `rows_read`, `files_read`, `bytes_written`, `rows_written`, `files_written`, `spill_bytes`
-and `spill_files` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
+`bytes_scanned`, `rows_read`, `files_read`, `bytes_written`, `rows_written`, `files_written`, `spill_bytes`,
+`spill_files`, `ai_calls`, `ai_tokens_in`, `ai_tokens_out`, `ai_cost` and `ai_cache_hits` are summed; `peak_memory_bytes`, `wall_ns` and `queued_ns` take the maximum (a peak and
 two times of the whole query, which workers' records overlap); `window_start_ms` takes the minimum and
 `window_end_ms` the maximum; `record_id` is per record (the query's key is `(session_id, query_id)`), and
 every other member is the same in all of a query's records. `bytes_by_location` entries with the same
@@ -4983,6 +4983,11 @@ pub struct UsageRecord {
     pub files_written: Option<i64>,
     pub spill_bytes: Option<i64>,
     pub spill_files: Option<i64>,
+    pub ai_calls: Option<i64>,
+    pub ai_tokens_in: Option<i64>,
+    pub ai_tokens_out: Option<i64>,
+    pub ai_cost: Option<f64>,
+    pub ai_cache_hits: Option<i64>,
     pub peak_memory_bytes: Option<i64>,
     pub result_cache_hit: bool,
 }
@@ -5017,6 +5022,11 @@ pub struct UsageRecord {
 | `files_written` | `Option<i64>` | Files it wrote. |
 | `spill_bytes` | `Option<i64>` | Bytes spilled. |
 | `spill_files` | `Option<i64>` | Spill files. |
+| `ai_calls` | `Option<i64>` | Requests it sent to AI models, retries included; `None`, like the other `ai_` members, when it made no AI call. |
+| `ai_tokens_in` | `Option<i64>` | Input tokens of those requests. |
+| `ai_tokens_out` | `Option<i64>` | Output tokens of those requests. |
+| `ai_cost` | `Option<f64>` | Their cost at the prices the models are declared with. |
+| `ai_cache_hits` | `Option<i64>` | Answers it took from the AI cache instead. |
 | `peak_memory_bytes` | `Option<i64>` | Peak reserved memory. |
 | `result_cache_hit` | `bool` | Billed as zero compute. |
 

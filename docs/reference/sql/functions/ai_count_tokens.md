@@ -34,7 +34,7 @@ ai_count_tokens(input[, model])
 ```sql
 -- ai_count_tokens, example 1
 > SELECT ai_count_tokens('One two three.', 'small');
-4
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

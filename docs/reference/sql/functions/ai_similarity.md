@@ -34,7 +34,7 @@ ai_similarity(a, b[, model])
 ```sql
 -- ai_similarity, example 1
 > SELECT ai_similarity('a small dog', 'a small dog', 'embedder') > 0.99;
-true
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history

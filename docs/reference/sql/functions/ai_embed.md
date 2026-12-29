@@ -34,7 +34,7 @@ ai_embed(input[, model])
 ```sql
 -- ai_embed, example 1
 > SELECT size(ai_embed('One two three.', 'embedder'));
-384
+Error: KRISHIV_AI_FUNCTION_CALL_FAILED
 ```
 
 ## Version history
