@@ -32,6 +32,11 @@ fn ack(partition: u32) -> BarrierAck {
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+        late_rows: Vec::new(),
+        key_load: Vec::new(),
+        future_rows: Vec::new(),
+        bad_records: 0,
+        source_gaps: Vec::new(),
     }
 }
 
@@ -109,6 +114,59 @@ fn epoch_batched_takes_the_max_over_tasks_minus_the_delay() {
             for_eviction_us: 110 * S_US
         }
     );
+}
+
+/// A row of 2099 closes no window when future rows are ignored, and moves the watermark to the
+/// limit at most when they are capped.
+#[test]
+fn a_future_row_moves_the_watermark_no_further_than_its_limit() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use arrow_array::{RecordBatch, TimestampMicrosecondArray};
+    use arrow_schema::{DataType, Field, Schema, TimeUnit};
+    use krishiv_types::batch::Batch;
+
+    use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsPolicy};
+    use crate::late::EventTimeColumn;
+
+    const NOW: i64 = 1_798_156_800 * S_US;
+    const YEAR_2099: i64 = 4_070_908_800 * S_US;
+    let limit = |action| {
+        Some(FutureRowsPolicy {
+            max_ahead: Duration::from_secs(60),
+            action,
+        })
+    };
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "ts",
+        DataType::Timestamp(TimeUnit::Microsecond, None),
+        true,
+    )]));
+    for (policy, watermark_us) in [
+        (None, YEAR_2099 - 10 * S_US),
+        (limit(FutureRowsAction::Ignore), NOW - 10 * S_US),
+        (limit(FutureRowsAction::SideOutput), NOW - 10 * S_US),
+        (limit(FutureRowsAction::Cap), NOW + 50 * S_US),
+    ] {
+        let times = Arc::new(TimestampMicrosecondArray::from(vec![NOW, YEAR_2099]));
+        let rows = Batch::new(RecordBatch::try_new(Arc::clone(&schema), vec![times]).unwrap());
+        let guard = EventTimeGuard {
+            watermark: A,
+            column: EventTimeColumn::Timestamp(0),
+            policy,
+        };
+        let mut a = ack(0);
+        a.event_time
+            .push((A, guard.judge(rows, NOW).unwrap().stats));
+        let mut t = batched(MultipleWatermarkPolicy::Min, &[(A, 10 * S)]);
+        t.observe(&live(&[a])).unwrap();
+        assert_eq!(
+            t.per_id_us(),
+            BTreeMap::from([(A, watermark_us)]),
+            "{policy:?}"
+        );
+    }
 }
 
 /// T8: a task without rows for three epochs does not hold the id back, and an epoch with only older

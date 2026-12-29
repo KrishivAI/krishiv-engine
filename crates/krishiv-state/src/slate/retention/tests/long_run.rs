@@ -235,7 +235,7 @@ async fn a_failed_release_is_made_up_for_at_the_next_epoch() {
         refuse: AtomicBool::new(false),
     });
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );

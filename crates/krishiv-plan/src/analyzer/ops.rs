@@ -148,6 +148,7 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
+        self.refuse_guarded_change_feed(p.origin, *securable, options)?;
         let parts = meta.ident.parts();
         // The table behind a local Arrow DataFrame has a generated name that means nothing to
         // the user: its columns are bare, as Spark's local relation's are.
@@ -200,8 +201,13 @@ impl Resolver<'_> {
             version: meta.version,
         });
         let mut rel = self.make(p.origin, node, out, &[]);
-        self.with_metadata_column(&mut rel, meta.file_metadata, &qual);
-        self.pad_char_columns(rel, p.origin)
+        let securable = *securable;
+        // A guarded read has no hidden `_metadata`: nothing below a barrier is reachable by name.
+        if !self.b.policies.contains_key(&securable) {
+            self.with_metadata_column(&mut rel, meta.file_metadata, &qual);
+        }
+        let rel = self.pad_char_columns(rel, p.origin)?;
+        self.guard(p.origin, rel, securable, env)
     }
 
     /// `rel`, a scan of a file source, with the hidden `_metadata` column of

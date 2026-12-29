@@ -42,10 +42,10 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
-    StreamExchangePlan, TableWriteRequest,
+    StreamWindowPlan, TableWriteRequest,
 };
 use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
-use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
+use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction, WindowPlan};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
 use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
@@ -159,6 +159,7 @@ registry! {
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (key_group_hash_v2, KeyGroupHashV2, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges and stream exchanges with a key only version 2 of the routing hash `H_kg` covers (`time`, array, map, struct): version 1, bit for bit, on every other key."),
     (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
     (late_fetch, LateFetch, POST_MIGRATION_READER_VERSION, Optimization, "The `LateFetch` node and a scan's row id: a top-N that ranks a narrow scan and reads the other columns of its rows afterwards."),
@@ -169,6 +170,7 @@ registry! {
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
+    (mode_built_values, ModeBuiltValues, POST_MIGRATION_READER_VERSION, Semantic, "`mode` of a struct or an array that the call itself makes (`mode(struct(a, b))`), with how it is made: Spark hashes it otherwise than one it reads, so another of the most frequent values can win a tie."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
     (moment_aggregates, MomentAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The moment aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, `skewness`, `kurtosis`, `corr`, `covar_samp`, `covar_pop`)."),
     (nested_literals, NestedLiterals, POST_MIGRATION_READER_VERSION, Semantic, "An array, map or struct literal value (`Literal::{Array, KeyValueMap, Struct}`). The literal's type is a nested type, so a plan with one lists `nested_types` too."),
@@ -195,11 +197,17 @@ registry! {
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
     (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
+    (stream_dedup_v1, StreamDedupV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamDedup` node: the first row of each key of an append-only stream, the keys kept in state (0.4 P4-T032)."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
+    (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
+    (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
+    (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
+    (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
+    (table_write_conflict, TableWriteConflict, POST_MIGRATION_READER_VERSION, Optimization, "A row-level rewrite's resolved conflict filter and the target's columns it reads (`RowLevelWrite` `conflict_filter` and `conflict_columns`, design 0.4-iceberg-merge-on-read §4): the commit's conflict check looks only at files that may hold a row the filter keeps. The equivalent plan without them has neither, and the check takes every row as read."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
@@ -260,6 +268,8 @@ pub enum Construct<'a> {
     AsOfLocalCheck(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
+    /// The function a stream exchange routes by, which its key types decide.
+    StreamRouting(HashScheme),
     /// A window function.
     Window(&'a WindowFunction),
     /// A window function's frame.
@@ -308,6 +318,8 @@ pub enum Construct<'a> {
     TableDeleteWhere,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
+    /// A row-level write's conflict filter and its columns.
+    TableWriteConflict,
     /// A scan of a local relation (`ReadSource::Local`).
     LocalRelationSource,
     /// A declared schema's struct type, written as one nested type (so
@@ -618,6 +630,11 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
+            PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
+            PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
+            PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
+            PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
+            PhysNode::StreamWindow(_) => Some(Feature::StreamWindowV1),
             PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
             PhysNode::PythonAggregate {
                 window: Some(_), ..
@@ -671,10 +688,16 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             }
             JoinType::FullOuter => Some(Feature::JoinFullOuter),
         },
+        // The stream nodes came with version 1, so only version 2 is news.
+        Construct::StreamRouting(scheme) => match scheme {
+            HashScheme::Unpinned | HashScheme::KeyGroupV1 => None,
+            HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
+        },
         Construct::Partitioning(p) => match p {
             Partitioning::Hash { scheme, .. } => match scheme {
                 HashScheme::Unpinned => None,
                 HashScheme::KeyGroupV1 => Some(Feature::KeyGroupHash),
+                HashScheme::KeyGroupV2 => Some(Feature::KeyGroupHashV2),
             },
             Partitioning::Single
             | Partitioning::Broadcast
@@ -706,6 +729,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
+        Construct::TableWriteConflict => Some(Feature::TableWriteConflict),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
@@ -853,6 +877,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::ListAgg { .. }
             | AggregateFunction::TrySum
             | AggregateFunction::TryAvg => Some(Feature::ModeRegrBitListaggAggs),
+            AggregateFunction::ModeBuilt { .. } => Some(Feature::ModeBuiltValues),
             AggregateFunction::Percentile { .. }
             | AggregateFunction::PercentileApprox { .. }
             | AggregateFunction::PercentileDisc { .. }
@@ -921,8 +946,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             .iter()
             .flatten()
             .for_each(|i| f(Construct::Item(i))),
-        PhysNode::Window { window, .. } => {
-            for function in &window.functions {
+        PhysNode::Window {
+            window: WindowPlan { functions, .. },
+            ..
+        }
+        | PhysNode::StreamWindow(StreamWindowPlan { functions, .. }) => {
+            for function in functions {
                 f(Construct::Window(&function.function));
                 f(Construct::Frame(&function.frame));
                 if let WindowFunction::Aggregate(a) = &function.function {
@@ -1014,6 +1043,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             {
                 f(Construct::TableDeleteWhere);
             }
+            if let TableWriteRequest::RowLevel(r) = request
+                && (r.conflict_filter.is_some() || !r.conflict_columns.is_empty())
+            {
+                f(Construct::TableWriteConflict);
+            }
             request
                 .input_schema()
                 .fields()
@@ -1035,8 +1069,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .for_each(|field| visit_arrow_field(field, f));
         }
         // A stream exchange writes its schema, as an exchange source does.
-        PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
-        | PhysNode::StreamExchangeSource { schema, .. } => schema
+        PhysNode::StreamExchange(x) => {
+            f(Construct::StreamRouting(x.scheme()));
+            x.schema
+                .fields()
+                .iter()
+                .for_each(|field| visit_arrow_field(field, f));
+        }
+        PhysNode::StreamExchangeSource { schema, .. } => schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
@@ -1060,6 +1100,10 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::PythonAggregate { .. }
         | PhysNode::Union { .. }
         | PhysNode::StreamDeltaJoin(_)
+        | PhysNode::StreamSymmetricJoin(_)
+        | PhysNode::StreamDedup(_)
+        | PhysNode::StreamLimit(_)
+        | PhysNode::StreamTopN(_)
         | PhysNode::StreamDistinct(_) => {}
         PhysNode::PythonMap { udf, .. }
         | PhysNode::PythonGroupMap { udf, .. }
@@ -1161,10 +1205,12 @@ fn arrow_types_of(node: &PhysNode) -> Vec<&arrow_schema::DataType> {
         _ => None,
     };
     match node {
-        PhysNode::Window { window: w, .. } => {
-            w.functions
-                .iter()
-                .for_each(|f| window(&f.function, &mut out));
+        PhysNode::Window {
+            window: WindowPlan { functions, .. },
+            ..
+        }
+        | PhysNode::StreamWindow(StreamWindowPlan { functions, .. }) => {
+            functions.iter().for_each(|f| window(&f.function, &mut out));
         }
         PhysNode::Aggregate { aggregate, .. }
         | PhysNode::StreamIncAggregate(StreamAggregatePlan { aggregate, .. })
@@ -1206,11 +1252,26 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     if let PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } = node {
         out.extend(scan.scan.output.iter().map(|c| &c.data_type));
     }
+    if let PhysNode::StreamDedup(d) = node {
+        out.extend(d.keys.iter().map(|k| &k.data_type));
+    }
+    if let PhysNode::StreamTopN(t) = node {
+        out.extend(t.partition_by.iter().map(|k| &k.data_type));
+    }
+    if let PhysNode::StreamWindow(w) = node {
+        out.extend(w.partition_by.iter().map(|k| &k.data_type));
+    }
+    if let PhysNode::StreamSymmetricJoin(j) = node {
+        out.extend(j.keys.iter().map(|k| &k.data_type));
+    }
     if let PhysNode::StreamDeltaScan(s) = node {
         out.extend(s.scan.scan.output.iter().map(|c| &c.data_type));
     }
-    if let PhysNode::TableWrite { table, .. } = node {
+    if let PhysNode::TableWrite { table, request, .. } = node {
         out.extend(table.output.iter().map(|c| &c.data_type));
+        if let TableWriteRequest::RowLevel(r) = request {
+            out.extend(r.conflict_columns.iter().map(|c| &c.data_type));
+        }
     }
     if let PhysNode::WriteFiles { write: Some(w), .. } = node {
         out.extend(w.column_types.values());
@@ -1279,6 +1340,12 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         }
         PhysNode::StreamDeltaScan(s) => roots.extend(s.scan.filter.iter().map(|f| &f.predicate)),
         PhysNode::StreamDeltaJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
+        PhysNode::StreamSymmetricJoin(j) => roots.extend(
+            [&j.left.predicate, &j.right.predicate, &j.residual]
+                .into_iter()
+                .flatten()
+                .flat_map(|r| &r.conjuncts),
+        ),
         PhysNode::Filter { predicate, .. } => roots.push(predicate),
         PhysNode::Project { items: i, .. } => roots.extend(items(i)),
         PhysNode::Expand { projections, .. } => {
@@ -1317,7 +1384,9 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
                         roots.push(filter);
                     }
                 }
-                TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
+                TableWriteRequest::RowLevel(r) => {
+                    roots.extend(r.read_filter.iter().chain(&r.conflict_filter));
+                }
             }
             roots.extend(request.read().and_then(|r| r.filter.as_ref()));
         }
@@ -1349,6 +1418,10 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::PythonUdtf { .. }
         | PhysNode::StreamIncAggregate(_)
         | PhysNode::StreamDistinct(_)
+        | PhysNode::StreamDedup(_)
+        | PhysNode::StreamLimit(_)
+        | PhysNode::StreamTopN(_)
+        | PhysNode::StreamWindow(_)
         | PhysNode::StreamRecomputeGroups(_) => {}
     }
     // Expressions share subtrees: each is visited once.

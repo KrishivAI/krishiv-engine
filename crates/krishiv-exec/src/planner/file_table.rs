@@ -219,6 +219,10 @@ impl FileTable {
 }
 
 impl TableProvider for FileTable {
+    fn on_bad_record(&self) -> Option<&str> {
+        self.scan.format_options().str(krishiv_io::ON_BAD_RECORD)
+    }
+
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
         let footers = self
             .footers

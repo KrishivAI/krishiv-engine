@@ -133,6 +133,9 @@ impl Printer<'_> {
         let mut reached: HashMap<*const LogicalPlan, usize> = HashMap::new();
         let mut stack = vec![root];
         while let Some(plan) = stack.pop() {
+            if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+                continue;
+            }
             let mut next = subqueries(plan);
             plan.for_each_child(&mut |c| next.push(c));
             for child in next {
@@ -176,6 +179,11 @@ impl Printer<'_> {
             write!(f, " (shared #{n})")?;
         }
         writeln!(f)?;
+        // What a policy reads, filters and masks is never printed (E14): neither its text nor
+        // the shape below it.
+        if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+            return Ok(());
+        }
         let subqueries = subqueries(plan);
         let mut children = Vec::new();
         plan.for_each_child(&mut |c| children.push(c));

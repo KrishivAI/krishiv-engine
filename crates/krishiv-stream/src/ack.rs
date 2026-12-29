@@ -6,6 +6,9 @@ use krishiv_exec::exchange::stream::InputState;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use crate::data_loss::SourceGap;
+use crate::key_load::KeyLoad;
+use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
 use crate::source::ReadUnit;
 
@@ -39,6 +42,19 @@ pub struct BarrierAck {
     pub rows_in: u64,
     /// Rows the task wrote in the epoch.
     pub rows_out: u64,
+    /// Stateful tasks: per operator, the late rows dropped in the epoch (Spark's
+    /// `numRowsDroppedByWatermark`; folded by [`LateRowsTally`](crate::LateRowsTally)).
+    pub late_rows: Vec<(StatefulOpId, u64)>,
+    /// Stateful tasks: the hot and wide keys of the epoch, per operator.
+    pub key_load: Vec<KeyLoad>,
+    /// Assigner tasks: per watermark, the rows of the epoch dated too far ahead
+    /// ([`EventTimeGuard`](crate::EventTimeGuard)).
+    pub future_rows: Vec<(WatermarkId, u64)>,
+    /// Records the task left out in the epoch (`onBadRecord=skip|dead_letter`).
+    pub bad_records: u64,
+    /// Source tasks: gaps the readers found in the epoch, with `failOnDataLoss` off
+    /// ([`DataLossGuard`](crate::DataLossGuard)).
+    pub source_gaps: Vec<SourceGap>,
 }
 
 /// Max, min, average and count of the event times an assigner saw (Spark's `EventTimeStats`,
@@ -103,6 +119,11 @@ impl EventTimeStats {
         let weight = other.count as f64 / self.count as f64;
         self.avg_us += (other.avg_us - self.avg_us) * weight;
     }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{BarrierAck, EventTimeStats};
 }
 
 #[cfg(test)]

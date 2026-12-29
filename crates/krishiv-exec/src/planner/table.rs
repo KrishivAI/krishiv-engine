@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
 use krishiv_memory::{RelationLease, SpillFile};
@@ -19,6 +20,46 @@ use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
+
+/// Which table, at which version, a provider reads: what lineage consumers join on, whatever the
+/// table is called today. Every member is `None` when it is not known, never a guess.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TableIdentity {
+    /// The table format: `iceberg` or `delta`.
+    pub format: Option<String>,
+    /// The table's own id, which a rename keeps: Iceberg's `table-uuid`, Delta's `metaData.id`.
+    pub table_uuid: Option<String>,
+    /// The version read, as text: an Iceberg snapshot id (which may be above 2^53), a Delta table
+    /// version.
+    pub snapshot_id: Option<String>,
+    /// The Iceberg branch or tag the version was found by.
+    pub reference: Option<String>,
+    /// The table's root. It can tell a reader where the data is: keep it out of what a user is shown.
+    pub location: Option<String>,
+}
+
+impl TableIdentity {
+    /// The identity of a table of `format`, nothing else known yet.
+    #[must_use]
+    pub fn of_format(format: &str) -> Self {
+        Self {
+            format: Some(format.to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
+/// How a partitioned table's rows are spread over the drivers of a write
+/// task: rows with equal keys go to one driver, so a partition value gets one
+/// writer instead of one per driver.
+pub trait WriteClustering: Send + Sync + std::fmt::Debug {
+    /// The key columns of `batch`, one value per row.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a batch that is not the write's.
+    fn keys(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>>;
+}
 
 /// A table the executor can read: the scan factory the planner pushes
 /// projections and filters into, and the table's statistics.
@@ -74,6 +115,23 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         TableCapabilities::default()
     }
 
+    /// How the rows of the write `request` describes are clustered before
+    /// they reach [`writer`](Self::writer)'s sink; `None` (the default) leaves
+    /// each driver its own rows.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a request it cannot read.
+    fn write_clustering(&self, request: &WriteRequest) -> Result<Option<Arc<dyn WriteClustering>>> {
+        let _ = request;
+        Ok(None)
+    }
+
+    /// The `onBadRecord` action the table was declared with, for the
+    /// operators above a scan of it; `None` (the default) when it has none.
+    fn on_bad_record(&self) -> Option<&str> {
+        None
+    }
+
     /// The sink a write ends in. Every write commits atomically through the
     /// table's format, never by rename (spec 13 §7): the commit happens when
     /// the sink finalizes, with `request.write_id` as its idempotency key, and
@@ -105,6 +163,12 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// again per scan).
     fn pinned(&self) -> bool {
         false
+    }
+
+    /// Which table at which version the scans read ([`TableIdentity`]): from what the provider was
+    /// opened with, no I/O. The default does not know. A provider that wraps another passes its on.
+    fn identity(&self) -> Option<TableIdentity> {
+        None
     }
 
     /// Sets of column names, each unique among the table's rows whose
