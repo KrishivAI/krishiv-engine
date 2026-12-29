@@ -47,7 +47,8 @@ pub struct BusinessLimits {
     pub max_cost_micros: u64,
     /// The bytes the queries of one question may read together (50 GiB), by their estimates. A
     /// query of unknown size counts as [`ReadLimits::max_scan_bytes`], which also holds each query
-    /// while it runs.
+    /// while it runs. The sample rows `describe_table` reads from a stored table are not counted:
+    /// that read stops at the sample's row limit and has no estimate.
     pub max_scan_bytes: u64,
     /// Questions per session (50), those before a [`resume`](BusinessAgentBuilder::resume) included.
     pub max_questions: u32,

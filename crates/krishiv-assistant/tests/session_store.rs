@@ -59,7 +59,7 @@ async fn session(store: &SessionStore) -> SessionId {
 
 #[tokio::test]
 async fn a_new_directory_is_for_its_owner_alone_and_keeps_the_sessions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let state = dir.path().join("state");
     let directory = state.join("assistant");
     let store = SessionStore::open(&directory).unwrap();

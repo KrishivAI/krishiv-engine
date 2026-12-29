@@ -129,6 +129,9 @@ enum Source {
     Explain,
     /// These tools, over a table already checked.
     Tools,
+    /// These tools, a sample of the rows of a table already checked. It is checked again as a query:
+    /// a view can call a function that reads a table outside the scope.
+    Sample,
 }
 
 /// What happens to a statement whose scan estimate reaches the gate.
@@ -481,7 +484,7 @@ impl ReadTools {
             },
             whole_cells: false,
             hide_properties: false,
-            source: Source::Tools,
+            source: Source::Sample,
         };
         match Box::pin(self.run(&sample, run)).await {
             Ok(rows) => out.push_str(&rows),
@@ -510,7 +513,7 @@ impl ReadTools {
             .run(Box::pin(async {
                 if let Some(scope) = &self.scope {
                     let query = match run.source {
-                        Source::Query => Some(sql),
+                        Source::Query | Source::Sample => Some(sql),
                         Source::Explain => sql.strip_prefix("EXPLAIN "),
                         Source::Tools => None,
                     };
