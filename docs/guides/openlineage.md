@@ -27,7 +27,7 @@ krishiv.openlineage.file.path      = /var/log/krishiv/lineage
 
 These are startup settings: they go on `krishiv server`, on `krishiv sql --conf` or on the embedded session's builder,
 not on `SET`. With neither a URL nor a file nothing is sent. The file is rotated by `krishiv.events.file.maxBytes` and
-`krishiv.events.file.maxFiles`, the settings of the [query event file](query-events.md).
+`krishiv.events.file.maxFiles`, the settings of the [query event file](../deploy/query-events.md).
 
 The `krishiv` command can post to a URL. A Rust program that embeds the engine needs the `openlineage` feature of
 `krishiv-session` for that; without it a URL is refused at startup, and the file still works.
