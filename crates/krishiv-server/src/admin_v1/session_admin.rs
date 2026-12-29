@@ -86,6 +86,8 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// `krishiv.server.memberId`; empty when none was given.
+    member_id: Arc<str>,
     /// The authentication whose revocation list the revocation RPCs change.
     pub(super) auth: Option<Arc<ServerAuth>>,
     /// Names this process in answers that hold for it alone.
@@ -138,6 +140,7 @@ impl SessionAdmin {
             startup_auth: Arc::from([]),
             instance: process_instance(),
             waiting: Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)),
+            member_id: Arc::from(""),
             auth: None,
         }
     }
@@ -165,6 +168,13 @@ impl SessionAdmin {
     #[must_use]
     pub fn with_startup_auth(mut self, settings: Vec<(String, String)>) -> Self {
         self.startup_auth = settings.into();
+        self
+    }
+
+    /// The same, answering `member_id` in `GetVersion`.
+    #[must_use]
+    pub fn with_member_id(mut self, member_id: &str) -> Self {
+        self.member_id = member_id.into();
         self
     }
 
@@ -376,6 +386,20 @@ impl SessionAdmin {
             error_class: class,
             replay: false,
         });
+        // The same action as an audit event on the runtime's bus (SN3). A request refused before it
+        // reached this API (it did not decode) and a replay of a stored answer make none: neither acted.
+        self.runtime
+            .events()
+            .audit(krishiv_session::events::AuditEventKind::AdminOperation {
+                principal: call.caller.principal.clone(),
+                operation: rpc.to_owned(),
+                target: (!target.is_empty()).then(|| target.to_owned()),
+                outcome: match result {
+                    "ok" => "allowed",
+                    other => other,
+                }
+                .to_owned(),
+            });
     }
 }
 
@@ -515,6 +539,7 @@ impl AdminApi for SessionAdmin {
                 version: crate::VERSION.to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: self.member_id.to_string(),
             })
         }
         .boxed()

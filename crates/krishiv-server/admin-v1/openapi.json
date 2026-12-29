@@ -373,6 +373,9 @@
             "format": "int64",
             "type": "string"
           },
+          "memberId": {
+            "type": "string"
+          },
           "preview": {
             "type": "boolean"
           },
@@ -1047,7 +1050,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "6"
+    "version": "7"
   },
   "openapi": "3.1.0",
   "paths": {
