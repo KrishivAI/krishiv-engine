@@ -131,6 +131,9 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// The materialized views ([`crate::mv`]).
+    #[cfg(feature = "delta")]
+    pub(crate) mvs: crate::mv::Mvs,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -217,6 +220,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(feature = "delta")]
+    mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -279,7 +284,23 @@ impl EngineRuntimeBuilder {
     /// cannot start; every startup refusal of a catalog declaration
     /// ([`Self::catalogs`]).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            #[cfg(feature = "delta")]
+            self.mv_store,
+        )
+    }
+
+    /// Where materialized view definitions and refresh history are kept; without one they stay
+    /// in memory and end with the process.
+    #[cfg(feature = "delta")]
+    pub fn mv_store(mut self, store: Arc<dyn crate::mv::store::MvStore>) -> Self {
+        self.mv_store = Some(store);
+        self
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -347,6 +368,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(feature = "delta")]
+            mv_store: None,
         }
     }
 
@@ -354,6 +377,13 @@ impl EngineRuntime {
     #[must_use]
     pub fn compute_id(&self) -> &str {
         self.history.events().compute_id()
+    }
+
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
     }
 
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
@@ -396,7 +426,15 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(
+            pairs,
+            executor,
+            true,
+            None,
+            Vec::new(),
+            #[cfg(feature = "delta")]
+            None,
+        )
     }
 
     fn new(
@@ -405,6 +443,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        #[cfg(feature = "delta")] mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -501,7 +540,7 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks)?);
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let interval = config
             .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
             .and_then(krishiv_common::config::ConfigValue::as_duration)
@@ -575,6 +614,8 @@ impl EngineRuntime {
             catalogs,
             private,
             delta,
+            #[cfg(feature = "delta")]
+            mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
@@ -1079,11 +1120,12 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        catalogs: &crate::catalog_registry::CatalogRegistry,
     ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
@@ -1122,7 +1164,10 @@ impl EngineRuntime {
             )));
         }
         Self::register_http_sender(config, &bus)?;
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
         Ok(bus)

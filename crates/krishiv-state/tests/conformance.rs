@@ -2,7 +2,7 @@
 //! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory` and `SlateDb`.
 //! SlateDB's fencing and durability tests are in `src/slate/tests.rs` (they need crate-private access).
 
-#![cfg(feature = "slatedb")]
+#![cfg(feature = "test-store")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
@@ -17,7 +17,7 @@ use futures::TryStreamExt as _;
 use krishiv_state::key::{encode_key, encode_window_key, group_start, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot,
+    StateNamespace, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -45,7 +45,11 @@ fn b(s: &str) -> Bytes {
 
 fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
     let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
-    SlateDbBackend::new(store, Path::from(root), &SlateDbOptions::default())
+    SlateDbBackend::new(
+        StateStore::for_tests(store),
+        Path::from(root),
+        &SlateDbOptions::default(),
+    )
 }
 
 /// The backends under test, by name.

@@ -708,7 +708,8 @@ fn delta_write_allowed_features() {
         // The generator marks every writer 3 to 6 table refused; a `legacy-*` one uses none of its
         // version's features, so it is written, on Krishiv's own commit path. So is
         // `check-constraints`, a writer 3 table without a constraint (`check-on-1-2` has one).
-        if t["refused"].as_bool().unwrap() && !uses_no_feature(name) {
+        // `clustering` is written since D3: the fixture records that the oracle refused it.
+        if t["refused"].as_bool().unwrap() && !uses_no_feature(name) && name != "clustering" {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -728,9 +729,14 @@ fn delta_write_refusals() {
     let features = expected("write-features/FEATURES.json");
     let mut refused = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
-        // `column-defaults` is written since D5 (DF-7): the session fills the defaults first. A
-        // table that uses none of its version's features is too (`delta_write_allowed_features`).
-        if !t["refused"].as_bool().unwrap() || name == "column-defaults" || uses_no_feature(name) {
+        // `column-defaults` is written since D5 (DF-7): the session fills the defaults first.
+        // `clustering` is written since D3. A table that uses none of its version's features is
+        // written too (`delta_write_allowed_features`).
+        if !t["refused"].as_bool().unwrap()
+            || name == "column-defaults"
+            || name == "clustering"
+            || uses_no_feature(name)
+        {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -1211,8 +1217,10 @@ fn column_mapping_writes_physical_names_and_field_ids() {
 mod checkpoint;
 mod dml;
 mod dvs;
+mod layout;
 mod lifecycle;
 mod merge;
+mod optimize;
 mod options;
 mod readback;
 mod replace;

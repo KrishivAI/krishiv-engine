@@ -54,9 +54,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{Array as _, BooleanArray, RecordBatch};
+use delta_kernel::EvaluationHandler;
 use delta_kernel::expressions::{PredicateRef, Scalar};
 use delta_kernel::schema::{DataType, StructField, StructType};
-use delta_kernel::{EvaluationHandler, Snapshot};
 use krishiv_common::error::{
     DeltaConcurrentAppendWithPartitionHint, DeltaConcurrentAppendWithoutHint,
     DeltaConcurrentDeleteDeleteWithPartitionHint, DeltaConcurrentDeleteDeleteWithoutHint,
@@ -104,10 +104,16 @@ pub struct CurrentTxn {
     pub changes_metadata: bool,
     /// Whether it writes a `protocol` action.
     pub changes_protocol: bool,
+    /// The `metaData` of the table as read: a winner that writes the same one again changes
+    /// nothing (delta-spark resolves such a conflict: the field diff is empty).
+    pub read_metadata: Value,
     /// The domains it writes.
     pub domains: Vec<String>,
     /// Whether it is a blind append (only adds, no read of the table).
     pub blind_append: bool,
+    /// Whether it commits at `SnapshotIsolation` (it changes no data: `OPTIMIZE`, `REORG`): a
+    /// winner's added files never conflict with it.
+    pub snapshot_isolation: bool,
     /// A streaming sink's `txn` app id: its winners are checked by the sink's rule (module
     /// docs) instead of the append and delete-read steps.
     pub sink_app_id: Option<String>,
@@ -167,25 +173,11 @@ impl Checker {
             read_files: index(&txn.read_set.files),
             removed: index(&txn.removes),
             read_features,
-            read_metadata: None,
+            read_metadata: txn.read_metadata.as_object().map(normalised),
             partition_schema,
             handler: KrishivEvaluationHandler::new(txn.limits),
             txn,
         }
-    }
-
-    /// The checker of a transaction that read `snapshot`: a winner that writes the snapshot's
-    /// `metaData` again unchanged is then no metadata conflict. Without this call every winner
-    /// `metaData` is one.
-    #[must_use]
-    pub fn reading(mut self, snapshot: &Snapshot) -> Self {
-        let read = serde_json::to_value(snapshot.table_configuration().metadata());
-        // Metadata that is no JSON object cannot be compared: every winner `metaData` conflicts.
-        self.read_metadata = match read {
-            Ok(Value::Object(m)) => Some(normalised(&m)),
-            _ => None,
-        };
-        self
     }
 
     /// The transaction.
@@ -327,7 +319,7 @@ impl Checker {
 
     fn check_appends(&self, winner: &WinningCommit) -> Result<(), KrishivError> {
         let txn = &self.txn;
-        if txn.blind_append || winner.adds.is_empty() {
+        if txn.blind_append || txn.snapshot_isolation || winner.adds.is_empty() {
             return Ok(());
         }
         let conflicting = if txn.read_set.whole_table || txn.partition_columns.is_empty() {

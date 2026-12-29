@@ -205,6 +205,8 @@ pub struct FormatOptions {
     values: BTreeMap<&'static str, Value>,
     ignored: Vec<String>,
     write_seed: Option<String>,
+    unknown_fields_error: bool,
+    columns_by_header: bool,
     /// The per-read `ignoreCorruptFiles` and `ignoreMissingFiles` options,
     /// when given: they take precedence over the session conf
     /// ([`crate::ScanOptions::for_read`]), as Spark's `FileSourceOptions`.
@@ -227,6 +229,8 @@ impl fmt::Debug for FormatOptions {
             .field("values", &self.values)
             .field("ignored", &self.ignored)
             .field("write_seed", &self.write_seed)
+            .field("unknown_fields_error", &self.unknown_fields_error)
+            .field("columns_by_header", &self.columns_by_header)
             .field("file_source", &self.file_source)
             .finish()
     }
@@ -240,6 +244,25 @@ impl FormatOptions {
             && self.values == other.values
             && self.ignored == other.ignored
             && self.file_source == other.file_source
+            && self.unknown_fields_error == other.unknown_fields_error
+            && self.columns_by_header == other.columns_by_header
+    }
+}
+
+/// The option that says what a read does with a record it cannot decode.
+pub const ON_BAD_RECORD: &str = "onBadRecord";
+
+/// The [`ON_BAD_RECORD`] option of a format that also has a `mode` option:
+/// [`OptionSchema::parse`] sets `mode` from it.
+#[must_use]
+pub fn on_bad_record_spec() -> OptionSpec {
+    OptionSpec {
+        name: ON_BAD_RECORD,
+        kind: OptionKind::Enum(&["fail", "skip", "dead_letter"]),
+        default: OptionDefault::None,
+        conf_fallback: None,
+        metadata_key: false,
+        doc: "What a read does with a malformed record: `fail` stops the query, `skip` drops the record and counts it in the scan's `scan_bad_records` metric, `dead_letter` drops and counts it too and writes it to the table `<target>__bad` with the reason (only for a query that writes a table). Not together with `mode`; unset, `mode` decides.",
     }
 }
 
@@ -317,6 +340,7 @@ impl OptionSchema {
                 ignored.push(key.clone());
             }
         }
+        self.bad_record_mode(&mut values)?;
         for spec in self.options {
             if values.contains_key(spec.name) {
                 continue;
@@ -343,6 +367,8 @@ impl OptionSchema {
                 values,
                 ignored,
                 write_seed: None,
+                unknown_fields_error: false,
+                columns_by_header: false,
                 file_source,
             },
             warnings,
@@ -533,6 +559,29 @@ impl OptionSchema {
         }
     }
 
+    /// Turns `onBadRecord` into the `mode` the decoders read. `values` holds
+    /// only what the caller set, so a `mode` in it was set by the caller too:
+    /// the two together are refused, also when they agree.
+    fn bad_record_mode(&self, values: &mut BTreeMap<&'static str, Value>) -> Result<()> {
+        let Some(Value::Str(action)) = values.get(ON_BAD_RECORD) else {
+            return Ok(());
+        };
+        if values.contains_key("mode") {
+            return Err(self.invalid(
+                ON_BAD_RECORD,
+                action,
+                "it cannot be set together with the option \"mode\"; set one of the two",
+            ));
+        }
+        let mode = if action == "fail" {
+            "FAILFAST"
+        } else {
+            "DROPMALFORMED"
+        };
+        values.insert("mode", Value::Str(mode.to_owned()));
+        Ok(())
+    }
+
     fn invalid(&self, key: &str, value: &str, reason: &str) -> krishiv_common::error::KrishivError {
         KrishivInvalidFormatOptionValue {
             value: format!("'{value}'"),
@@ -630,6 +679,8 @@ impl FormatOptions {
             values,
             ignored: Vec::new(),
             write_seed: None,
+            unknown_fields_error: false,
+            columns_by_header: false,
             file_source: FileSourceFlags::default(),
         }
     }
@@ -662,6 +713,44 @@ impl FormatOptions {
     #[must_use]
     pub fn write_seed(&self) -> Option<&str> {
         self.write_seed.as_deref()
+    }
+
+    /// These options for a read that fails with
+    /// `KRISHIV_UNKNOWN_FIELD_IN_RECORD` at a record with a field the table
+    /// schema does not have, when `on`; off by default, as Spark ignores such
+    /// a field. The JSON reader checks every record, the CSV reader each file's
+    /// first record: its header, or without one its number of values. For
+    /// Parquet, Avro and ORC the schema of each file is checked.
+    #[must_use]
+    pub fn with_unknown_fields_error(mut self, on: bool) -> Self {
+        self.unknown_fields_error = on;
+        self
+    }
+
+    /// Whether the read fails at a field the table schema does not have (see
+    /// [`Self::with_unknown_fields_error`]).
+    #[must_use]
+    pub fn unknown_fields_error(&self) -> bool {
+        self.unknown_fields_error
+    }
+
+    /// These options for a CSV read with a header that finds each column by
+    /// its name in the file's header, when `on`: a column the header does not
+    /// have is null, and inference joins the columns of all headers by name.
+    /// Off by default, as Spark reads CSV columns by position.
+    /// A stream whose schema gains columns needs it, as its files have
+    /// different headers.
+    #[must_use]
+    pub fn with_columns_by_header(mut self, on: bool) -> Self {
+        self.columns_by_header = on;
+        self
+    }
+
+    /// Whether CSV columns are found by their header names (see
+    /// [`Self::with_columns_by_header`]).
+    #[must_use]
+    pub fn columns_by_header(&self) -> bool {
+        self.columns_by_header
     }
 
     /// The schema these options were parsed with.

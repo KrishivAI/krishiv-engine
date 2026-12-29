@@ -103,6 +103,11 @@ change-data-feed table).
 whose files were written without statistics (`spark.databricks.delta.stats.collect = false`):
 delta-spark keeps a file whose every row goes with a vector of all its rows and gives each file a
 new vector with statistics computed from the file.
+`dvs-shapes/` (`gen_delta_fixtures.py /out dvs-shapes`, `SHAPES.json`) is the same for two more tables. `nested` has
+array, map, struct and array-of-struct columns under column mapping mode `name`, one of them renamed. `inline` has a
+deletion vector stored in the log itself: delta-spark's commands write only on-disk vectors, so the generator rewrites
+that one descriptor as an inline one (`storageType` `i`) before Spark first reads the table; every recorded row and
+commit after that is Spark's own.
 
 DML oracle (PR-37b part 2; `gen_delta_fixtures.py /out dml`, run as the session probes are): `dml/<scenario>/before` is a
 table set up by delta-spark (`unpartitioned`, `partitioned` by `p`, `column-mapping` (mode `name`, a renamed column),
@@ -155,6 +160,16 @@ and nullability, extra columns allowed; a NULL field is an error only in a row t
 wins; a non-empty directory stays; **a path through `..` deletes the file outside the table**; `//` after the table path
 and the table path itself abort the job; the keyword `LITE` with an
 inventory is a parse error, while the `LITE` setting is ignored.
+
+Layout oracle (D3; `tests/scripts/gen_delta_optimize_goldens.py`, Spark 4.2.0 + delta-spark 4.4.1): `OPTIMIZE.json`
+records `OPTIMIZE`, `ZORDER BY`, `REORG TABLE .. APPLY (PURGE)` and `CLUSTER BY` tables. `cases` holds one table each:
+per statement its error, or its output, the commits it wrote and the rows of each file it added. `races` holds one
+`OPTIMIZE` or `REORG` each with another commit landing between its scan and its own commit. As it ran: a winner that
+removed one of the rewritten files (also by a deletion vector, or by another `OPTIMIZE`) fails it with
+`DELTA_CONCURRENT_DELETE_READ`; an append, or a delete in another partition, does not, and it commits with its first
+`readVersion`; after a metadata change (a table property, a new column) it commits with the winner's version as
+`readVersion`, but after a protocol upgrade or a change of clustering columns with its first. `delta.targetFileSize` is an unknown property in
+open-source Delta.
 
 Schema-evolution oracle (D4, DF-6; `gen_delta_fixtures.py /out schema-evolution`, run as the DDL oracle is): `SCHEMA-EVOLUTION.json`,
 the same case format as `DDL.json`. Column mapping, `RENAME` / `DROP COLUMN`, column positions, `CHANGE` / `REPLACE COLUMNS`,

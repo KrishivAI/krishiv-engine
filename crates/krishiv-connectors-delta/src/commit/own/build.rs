@@ -294,7 +294,8 @@ fn commit_info(
     let read_version = i64::try_from(p.read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
     put("readVersion", DataType::LONG, Scalar::Long(read_version));
-    put("isolationLevel", DataType::STRING, text("Serializable"));
+    let isolation = text(staged.operation.isolation_level());
+    put("isolationLevel", DataType::STRING, isolation);
     let blind = Scalar::Boolean(is_blind_append(p, injected));
     put("isBlindAppend", DataType::BOOLEAN, blind);
     put("engineInfo", DataType::STRING, text(&p.engine_info));

@@ -20,7 +20,7 @@ use krishiv_common::error::{
     KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
 };
 
-use super::actions::{self, OnIct, SchemaOp};
+use super::actions::{self, OnIct};
 use super::committer::{KrishivCommitter, Marked};
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::own::{
@@ -28,7 +28,9 @@ use super::own::{
 };
 use super::winner::{self, FileAction, Walk, WinningCommit};
 use super::writer::WriterTxn;
-use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
+use super::{
+    Committed, ReadSet, RetryLimits, SERIALIZABLE, StagedCommit, StagedRemoves, WRITE_ID_TAG,
+};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -191,8 +193,12 @@ async fn run(
         && staged.actions.is_empty();
     let mut read_set = staged.read_set.clone();
     // Files read with no partition predicate and no whole-table read: as a whole-table read
-    // (wider is safe; Delta's scans always register a predicate).
-    if !read_set.files.is_empty() && read_set.predicates.is_empty() {
+    // (wider is safe; Delta's scans always register a predicate). Not for OPTIMIZE and REORG:
+    // they read exactly the files they rewrite, and a removal elsewhere is no conflict.
+    if !staged.operation.rearranges()
+        && !read_set.files.is_empty()
+        && read_set.predicates.is_empty()
+    {
         read_set.whole_table = true;
     }
     let checker = Arc::new(
@@ -204,8 +210,10 @@ async fn run(
             removes,
             changes_metadata: injected.changes_metadata,
             changes_protocol: injected.changes_protocol,
+            read_metadata: read_metadata(&snapshot, &staged.table)?,
             domains: Vec::new(),
             blind_append,
+            snapshot_isolation: staged.operation.rearranges(),
             limits: *engine.limits(),
             sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
         })
@@ -486,8 +494,8 @@ impl Prepared {
 /// Krishiv's own actions ([`actions`]) are prepared again on the attempt's snapshot: a retry
 /// runs only after the conflict checker cleared every winner (a winner's `metaData` or
 /// `protocol` conflicts with ours, §3.4), so this changes nothing but keeps the closure and
-/// feature checks honest against the protocol the commit lands on. When anything is injected,
-/// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
+/// feature checks honest against the protocol the commit lands on. When anything is injected
+/// or the commit only rearranges files, the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
 /// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
 /// from it. Never read a post-commit snapshot after an injected commit.
 ///
@@ -496,10 +504,11 @@ impl Prepared {
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
     let injected = actions::prepare(&snapshot, &p.staged, OnIct::Refuse)?;
-    let committer: Box<dyn Committer> = if injected.writes_nothing() {
+    let rearranges = p.staged.operation.rearranges();
+    let committer: Box<dyn Committer> = if injected.writes_nothing() && !rearranges {
         Box::new(FileSystemCommitter::new())
     } else {
-        Box::new(KrishivCommitter::new(injected))
+        Box::new(KrishivCommitter::new(injected, rearranges))
     };
     let called = Arc::new(AtomicBool::new(false));
     let marked = Box::new(Marked::new(committer, Arc::clone(&called)));
@@ -553,7 +562,7 @@ fn commit_path(
             Path::Kernel
         })
     } else if refuses {
-        Err(table_operation(&staged.table, "ALTER TABLE columns"))
+        Err(table_operation(&staged.table, "adding or changing columns"))
     } else {
         Ok(Path::Kernel)
     }
@@ -718,15 +727,7 @@ pub(super) fn transaction(
     if p.blind_append {
         builder = builder.with_blind_append();
     }
-    for op in &p.staged.actions.schema_ops {
-        builder = match op {
-            SchemaOp::AddColumn(field) => builder.add_column(field.clone()),
-            SchemaOp::AddColumnAt { parent, field } => {
-                builder.add_column_at(parent.clone(), field.clone())
-            }
-            SchemaOp::SetNullable(column) => builder.set_nullable(column.clone()),
-        };
-    }
+    builder = crate::write::evolve::apply_ops(builder, &p.staged.actions.schema_ops);
     let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
@@ -742,7 +743,7 @@ pub(super) fn transaction(
     }
     for r in &p.staged.removes {
         let rows = FilteredEngineData::try_new(
-            Box::new(KrishivEngineData::new(r.scan_rows.clone())),
+            Box::new(KrishivEngineData::new(with_record_counts(&r.scan_rows)?)),
             r.selection.clone(),
         )
         .map_err(|err| kernel(&err))?;
@@ -944,6 +945,7 @@ fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
     commit_info_tagged(
         &p.staged.table,
         &p.staged.write_id,
+        p.staged.operation.isolation_level(),
         extra,
         p.read_version,
         p.staged.user_metadata.as_deref(),
@@ -958,13 +960,21 @@ pub(crate) fn commit_info(
     read_version: u64,
     user_metadata: Option<&str>,
 ) -> Result<RecordBatch, KrishivError> {
-    commit_info_tagged(table, write_id, &[], read_version, user_metadata)
+    commit_info_tagged(
+        table,
+        write_id,
+        SERIALIZABLE,
+        &[],
+        read_version,
+        user_metadata,
+    )
 }
 
 /// [`commit_info`] with `extra` tags after the write id's.
 fn commit_info_tagged(
     table: &str,
     write_id: &str,
+    isolation_level: &str,
     extra: &[(String, String)],
     read_version: u64,
     user_metadata: Option<&str>,
@@ -979,7 +989,7 @@ fn commit_info_tagged(
     let read_version = i64::try_from(read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
     let mut row = vec![
-        Scalar::String("Serializable".to_owned()),
+        Scalar::String(isolation_level.to_owned()),
         Scalar::Long(read_version),
         Scalar::Map(tags),
     ];
@@ -1033,6 +1043,7 @@ pub(crate) fn replace_lost(
     let checker = Checker::new(CurrentTxn {
         table: table.to_owned(),
         read_protocol: WriteProtocol::of(snapshot),
+        read_metadata: read_metadata(snapshot, table)?,
         partition_columns: partition_columns(snapshot, table)?,
         read_set: ReadSet {
             whole_table: true,
@@ -1047,6 +1058,7 @@ pub(crate) fn replace_lost(
         changes_protocol: false,
         domains: Vec::new(),
         blind_append: false,
+        snapshot_isolation: false,
         limits: *e.limits(),
         sink_app_id: None,
     });
@@ -1096,6 +1108,15 @@ pub(crate) fn write_id_row(
         .map_err(|e| from_kernel(&e, table))
 }
 
+/// The `metaData` action of `snapshot`, as the conflict checker compares it with a winner's.
+pub(super) fn read_metadata(
+    snapshot: &Snapshot,
+    table: &str,
+) -> Result<serde_json::Value, KrishivError> {
+    serde_json::to_value(snapshot.table_configuration().metadata())
+        .map_err(|e| internal(&format!("the metadata of the Delta table {table}: {e}")))
+}
+
 /// The partition columns of `snapshot`, in schema order.
 pub(super) fn partition_columns(
     snapshot: &Snapshot,
@@ -1121,6 +1142,28 @@ pub(super) fn partition_columns(
             })
         })
         .collect()
+}
+
+/// `rows` (scan rows of files to remove) with each file's statistics cut to its record count,
+/// which is all delta-spark writes in a `remove` action.
+pub(crate) fn with_record_counts(rows: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+    let Ok(at) = rows.schema_ref().index_of("stats") else {
+        return Ok(rows.clone());
+    };
+    let kind = rows.column(at).data_type().clone();
+    let counts: arrow_array::StringArray = strings(rows.column(at))?
+        .into_iter()
+        .map(|stats| {
+            let stats: serde_json::Value = serde_json::from_str(&stats?).ok()?;
+            let n = stats.get("numRecords")?.as_u64()?;
+            Some(format!("{{\"numRecords\":{n}}}"))
+        })
+        .collect();
+    let mut columns = rows.columns().to_vec();
+    columns[at] = arrow_cast::cast(&counts, &kind)
+        .map_err(|e| internal(&format!("a remove's statistics: {e}")))?;
+    RecordBatch::try_new(rows.schema(), columns)
+        .map_err(|e| internal(&format!("a remove's scan rows: {e}")))
 }
 
 /// The removed files of `r`: their paths and partition values.

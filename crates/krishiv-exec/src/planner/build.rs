@@ -38,7 +38,7 @@ use super::properties::{Distribution, Placement, range_keys};
 use super::python_udf::has_python_udf;
 use super::runtime_filter::{Settings, Site, column_type, kept, key_source, renamed};
 pub(crate) use super::subquery::has_subquery;
-use super::subquery::{ByPlan, Found, SubqueryValue, subqueries, with_subquery_columns};
+use super::subquery::{ByPlan, SubqueryValue, subqueries, with_subquery_columns};
 use crate::error::Result;
 use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
@@ -1075,8 +1075,10 @@ impl<'a> Planner<'a> {
     /// Plans the uncorrelated subqueries `exprs` read and replaces each by
     /// the column of its value.
     pub(crate) fn prepare(&mut self, exprs: &[&Expr]) -> Result<Prepared> {
+        // The keys hold addresses: `roots` is read here and replaced below.
+        let roots: Vec<_> = exprs.iter().map(|e| Arc::new((*e).clone())).collect();
         let mut found = Vec::new();
-        for e in exprs {
+        for e in &roots {
             subqueries(e, &mut found);
         }
         let mut by_plan: ByPlan = HashMap::new();
@@ -1086,11 +1088,8 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for Found { kind, plan, site } in found {
-            let key = (
-                kind == SubqueryValueKind::Scalar,
-                Arc::as_ptr(&plan) as usize,
-            );
+        for f in found {
+            let (key, kind, plan, site) = (f.key, f.kind, f.plan, f.site);
             if by_plan.contains_key(&key) {
                 continue;
             }
@@ -1154,8 +1153,7 @@ impl<'a> Planner<'a> {
                 },
             );
         }
-        for e in exprs {
-            let e = Arc::new((*e).clone());
+        for e in roots {
             prepared.exprs.push(if by_plan.is_empty() {
                 e
             } else {

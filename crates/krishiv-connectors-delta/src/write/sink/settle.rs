@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use object_store::path::Path;
 
 use super::{DeltaWriteSink, Failure, Mode, internal, select_removes};
+use crate::commit::actions::SchemaOp;
 use crate::commit::prepared::{CommitKey, Pairs, PreparedCommit};
 use crate::commit::{CommitOperation, ReadSet, StagedCommit, StagedRemoves};
 use crate::engine::DeltaEngine;
@@ -20,6 +21,7 @@ use crate::error::from_kernel;
 use crate::table::{DeltaTable, partition_scalar};
 use crate::write::committer::DeltaCommitter;
 use crate::write::files::Written;
+use crate::write::outcome::{self, FileCounts};
 
 fn pair(name: &str, value: impl Into<String>) -> (String, Option<String>) {
     (name.to_owned(), Some(value.into()))
@@ -91,8 +93,21 @@ impl DeltaWriteSink {
         // DataFrame append, a dynamic `INSERT OVERWRITE`; probe
         // `ops/reports/2026-11-18-o2-empty-append.md` in krishiv-internal), and the kernel refuses
         // a blind append without files. A truncate or `replaceWhere` still commits its removes.
-        if matches!(self.mode, Mode::Append | Mode::Dynamic) && all.adds().is_empty() {
+        // An append that adds a column still commits its metadata (delta-spark 4.4.1 writes one
+        // version with `metaData` and no `add`).
+        let adds_column = matches!(self.mode, Mode::Append)
+            && self.options.evolution.as_ref().is_some_and(|e| {
+                e.ops
+                    .iter()
+                    .any(|op| matches!(op, SchemaOp::AddColumn(_) | SchemaOp::AddColumnAt { .. }))
+            });
+        if matches!(self.mode, Mode::Append | Mode::Dynamic)
+            && all.adds().is_empty()
+            && !adds_column
+        {
             release();
+            self.outcome
+                .set(outcome::skipped(table.snapshot().version()));
             return Ok(false);
         }
         let name = table.name().to_owned();
@@ -101,7 +116,11 @@ impl DeltaWriteSink {
         let mut read_set = ReadSet::default();
         // The files to remove: none, all (`Some(None)`), or those of a predicate.
         let predicate: Option<Option<PredicateRef>> = match &self.mode {
-            Mode::RowLevel(_) => return Err(Failure::NotCommitted(internal("a row-level mode"))),
+            Mode::RowLevel(_) | Mode::Stage(..) => {
+                return Err(Failure::NotCommitted(internal(
+                    "a write whose commit is made elsewhere",
+                )));
+            }
             Mode::Append => {
                 read_set.whole_table = self.reads_target;
                 None
@@ -123,6 +142,8 @@ impl DeltaWriteSink {
                 Some(Some(Arc::clone(pred)))
             }
         };
+        let added = all.adds().iter().map(RecordBatch::num_rows).sum();
+        let mut removed = 0;
         let mut part = match predicate {
             None => all,
             Some(predicate) => {
@@ -133,6 +154,7 @@ impl DeltaWriteSink {
                     .await
                     .and_then(|r| r)
                     .map_err(Failure::NotCommitted)?;
+                removed = files;
                 let mut metrics: Pairs = vec![
                     pair("numRemovedFiles", files.to_string()),
                     pair("numRemovedBytes", bytes.to_string()),
@@ -152,11 +174,17 @@ impl DeltaWriteSink {
         };
         part.files.extend(release());
         // The committer deletes the files that no commit can hold.
-        let outcome = DeltaCommitter::new(engine, table.name(), table.snapshot(), self.limits)
-            .commit(key, vec![part], read_set)
+        let ops = self.options.evolution.as_ref().map(|e| e.ops.clone());
+        let committed = DeltaCommitter::new(engine, table.name(), table.snapshot(), self.limits)
+            .commit_evolving(key, vec![part], read_set, ops.unwrap_or_default())
             .await
-            .map_err(|f| Failure::Unknown(f.error))?;
-        Ok(outcome.committed.deduplicated || outcome.committed.found_by_landed_check)
+            .map_err(|f| Failure::Unknown(f.error))?
+            .committed;
+        self.outcome.set(outcome::committed(
+            &committed,
+            FileCounts::new(added, removed),
+        ));
+        Ok(committed.deduplicated || committed.found_by_landed_check)
     }
 }
 

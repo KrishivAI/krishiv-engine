@@ -4,10 +4,14 @@
 
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::Alg;
+use super::jose::{self, ClaimRules, JoseError};
 use super::oidc_config::OidcConfig;
 
 const ISSUER: &str = "https://idp.example.test/";
+const NOW: u64 = 1_800_000_000;
 
 fn parse(kv: &[(&str, &str)]) -> Result<OidcConfig, String> {
     let mut c = OidcConfig::default();
@@ -18,6 +22,66 @@ fn parse(kv: &[(&str, &str)]) -> Result<OidcConfig, String> {
     }
     c.validate_values().map_err(|e| e.to_string())?;
     Ok(c)
+}
+
+/// A control plane's issuer may be a name (`iss = platform`), with its keys at `jwksUri`.
+#[test]
+fn a_named_issuer_needs_a_key_location() {
+    let with = |issuer: &str, more: &[(&str, &str)]| {
+        let mut kv = vec![
+            ("krishiv.auth.oidc.issuer", issuer),
+            ("krishiv.auth.oidc.audience", "krishiv"),
+        ];
+        kv.extend_from_slice(more);
+        parse(&kv)
+    };
+    let keys = (
+        "krishiv.auth.oidc.jwksUri",
+        "https://platform.example.test/api/v1/auth/keys",
+    );
+    let c = with("platform", &[keys]).expect("a name with a key location");
+    assert_eq!(c.discovery_uri(), None, "a name is never fetched");
+    let named = ClaimRules {
+        issuer: c.issuer.as_deref().expect("issuer"),
+        audience: "krishiv",
+        compute_audience: None,
+        principal_claim: "sub",
+        role_claim: "groups",
+        skew_secs: 60,
+        max_lifetime_secs: 24 * 3600,
+    };
+    let check = |iss: &str| {
+        let token = json!({"iss": iss, "aud": "krishiv", "sub": "alice", "exp": NOW + 10});
+        let claims = serde_json::from_value(token).expect("object");
+        jose::check_claims(&claims, &named, NOW)
+    };
+    assert!(check("platform").is_ok());
+    for other in ["Platform", "platform/", "https://platform", ISSUER] {
+        assert_eq!(
+            check(other).unwrap_err(),
+            JoseError::Invalid("issuer"),
+            "{other}"
+        );
+    }
+
+    let e = with("platform", &[]).expect_err("no key location");
+    assert!(e.contains("krishiv.auth.oidc.jwksUri"), "{e}");
+    // The key location keeps its own rule, and anything that is not a name stays a location.
+    let http_keys = ("krishiv.auth.oidc.jwksUri", "http://platform.test/keys");
+    assert!(with("platform", &[http_keys]).is_err());
+    for bad in [
+        "http://platform.test",
+        "ftp://platform.test",
+        "https:/platform.test",
+        "https//platform.test",
+        "platform:8443",
+        "user@platform",
+        "plat form",
+        "plat\nform",
+        "plätform",
+    ] {
+        assert!(with(bad, &[keys]).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

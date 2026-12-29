@@ -260,6 +260,8 @@ fn class_of(
         | Statement::Update(_)
         | Statement::Merge(_)
         | Statement::Truncate(_)
+        | Statement::Optimize(_)
+        | Statement::Reorg(_)
         | Statement::LoadData(_)
         | Statement::InsertDirectory(_)
         | Statement::Analyze(_)
@@ -415,6 +417,19 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         // standalone query to analyze.
         Statement::Delete(d) => {
             if d.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
+        // Their predicate reads the target's partitions, as a `DELETE`'s does.
+        Statement::Optimize(o) => {
+            if o.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
+        Statement::Reorg(r) => {
+            if r.where_clause.is_some() {
                 return None;
             }
             Vec::new()
@@ -745,6 +760,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 }
                 AlterTableAction::AddColumns(..)
                 | AlterTableAction::DropColumns(..)
+                | AlterTableAction::ClusterBy(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }
@@ -794,6 +810,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         Statement::Delete(d) => vec![t(O::Table(&d.table), Modify)],
         Statement::Update(u) => vec![t(O::Table(&u.table), Modify)],
         Statement::Truncate(u) => vec![t(O::Table(&u.table), Modify)],
+        Statement::Optimize(o) => vec![t(O::Table(&o.table), Modify)],
+        Statement::Reorg(r) => vec![t(O::Table(&r.table), Modify)],
         Statement::Merge(m) => {
             let mut out = vec![t(O::Table(&m.target), Modify)];
             match &m.source {

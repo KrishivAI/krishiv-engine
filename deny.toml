@@ -33,11 +33,10 @@ ignore = [
     # humantime was declared unmaintained in the same announcement as chrono
     # (chronotope/chrono#1768); it has no dependencies of its own. It is in default
     # builds through krishiv-store's `cloud` feature (HTTP client duration
-    # settings), object_store 0.14's cloud features and sqllogictest 0.29
-    # (krishiv-testkit), and with all features also through console-subscriber
+    # settings) and object_store 0.14's cloud features, and with all features also through console-subscriber
     # behind krishiv-exec's `tokio-console`. Unmaintained, not a vulnerability.
     # Revisit when those drop it and krishiv-store moves to a maintained parser.
-    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
 ]
 
 [licenses]
@@ -182,16 +181,11 @@ deny = [
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
 # Arrow 58, the major iceberg-rust 0.11 is on (`^58.4`), is allowed beside the
-# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge only, which
-# moves C Data Interface values 58 -> 60. Remove with that crate when
-# iceberg-rust is on the workspace major (apache/iceberg-rust#3257). The
-# iceberg dependency itself is covered by the skip-tree below.
-skip = [
-    { crate = "arrow-array@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58 (ADR 0029 update 2026-11-13)" },
-    { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-]
+# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge, which moves
+# C Data Interface values 58 -> 60. Remove that crate when iceberg-rust is on
+# the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
+# covers the duplicate versions.
+#
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data
 # path). It brings Arrow and parquet 58.4 beside the workspace's 60, reqwest 0.12

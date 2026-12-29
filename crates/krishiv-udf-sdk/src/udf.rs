@@ -279,6 +279,9 @@ impl From<&str> for UdfError {
 /// path) goes through this, so a panicking UDF becomes an error
 /// (eventually Spark's `FAILED_EXECUTE_UDF`) rather than unwinding the
 /// engine.
+///
+/// # Errors
+/// `f` panicked; the error names the UDF, the method and the panic message.
 pub fn guard_call<T>(
     udf_name: &str,
     method: &'static str,

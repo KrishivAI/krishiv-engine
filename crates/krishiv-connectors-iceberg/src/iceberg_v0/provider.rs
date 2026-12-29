@@ -33,6 +33,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{FieldRef, SchemaRef};
+use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
@@ -40,7 +41,7 @@ use krishiv_common::config::{
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteClustering, WriteMode, WriteRequest,
+    TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -108,6 +109,41 @@ pub struct IcebergTableProvider {
     /// Where an append goes: set when the table has a committer and the
     /// provider reads its current state ([`super::sink`]).
     write: Option<Arc<WriteTarget>>,
+    /// The branch or tag the snapshot was found by, when it was found by one.
+    reference: Option<String>,
+    /// The table's root, as its metadata has it.
+    location: String,
+    /// Set with `write`: what opens another snapshot of the same table.
+    source: Option<Arc<SnapshotSource>>,
+}
+
+/// The table, settings and drivers a provider was opened with.
+#[derive(Debug)]
+pub(super) struct SnapshotSource {
+    table: IcebergTable,
+    config: Config,
+    worker_slots: u64,
+}
+
+impl SnapshotSource {
+    /// The provider of snapshot `id` of `metadata`, a load of the table that holds it.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`].
+    pub(super) async fn open(
+        &self,
+        metadata: TableMetadata,
+        id: i64,
+    ) -> Result<IcebergTableProvider, KrishivError> {
+        let table = self.table.at_metadata(metadata)?;
+        IcebergTableProvider::open(
+            &table,
+            &VersionSpec::Id(id),
+            &self.config,
+            self.worker_slots,
+        )
+        .await
+    }
 }
 
 impl IcebergTableProvider {
@@ -131,8 +167,17 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
+        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
+        let reference = match version {
+            VersionSpec::Ref(name) => Some(name.clone()),
+            VersionSpec::Current => snapshot
+                .snapshot_id
+                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
+            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
+        };
         let (plan, index) = table.plan_files(&snapshot).await?;
         let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
             let max_open_files = config
@@ -151,6 +196,11 @@ impl IcebergTableProvider {
                 })
                 .unwrap_or(false);
             let base = table.table.metadata();
+            provider.source = Some(Arc::new(SnapshotSource {
+                table: table.at_metadata(base.clone())?,
+                config: config.clone(),
+                worker_slots,
+            }));
             provider.write = Some(Arc::new(WriteTarget {
                 committer: Arc::clone(committer),
                 statistics: statistics_enabled(statistics, base.properties()),
@@ -227,6 +277,9 @@ impl IcebergTableProvider {
         Ok(Self {
             scan: Arc::new(scan),
             write: None,
+            reference: None,
+            location: table.table.metadata().location().to_owned(),
+            source: None,
         })
     }
 
@@ -262,6 +315,9 @@ impl IcebergTableProvider {
     /// scan, or with `lineage` its lineage scan; restricted to `files` (values
     /// of `_krishiv_row_file`) when given.
     ///
+    /// It reads with `ignoreCorruptFiles` and `ignoreMissingFiles` off: the commit removes
+    /// the files the statement read, so a skipped file would lose its rows.
+    ///
     /// # Errors
     /// [`Self::lineage_scan`]'s; `INTERNAL_ERROR` for a file value that does
     /// not decode or a file the snapshot does not hold.
@@ -270,11 +326,16 @@ impl IcebergTableProvider {
         lineage: bool,
         files: Option<&[Vec<u8>]>,
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut scan = (*self.scan).clone();
+        scan.parts.scan_options.ignore_corrupt_files = false;
+        scan.parts.scan_options.ignore_missing_files = false;
+        scan.base = scan.parts.file_scan(scan.files.to_vec());
+        scan.planned = Arc::default();
         let scan = if lineage {
-            lineage::check_table(self.scan.snapshot.format_version, &self.scan.parts.table)?;
-            self.scan.with_lineage()
+            lineage::check_table(scan.snapshot.format_version, &scan.parts.table)?;
+            scan.with_lineage()
         } else {
-            (*self.scan).clone()
+            scan
         };
         let scan = match files {
             None => scan,
@@ -313,6 +374,32 @@ impl IcebergTableProvider {
         &self,
         paths: &[&str],
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        Ok(Arc::new(self.scan.restricted(&self.ordinals_at(paths)?)))
+    }
+
+    /// The rows of the data files at the Iceberg paths `paths` that equality deletes delete and
+    /// no position delete or deletion vector does, as batches of the file's ordinal
+    /// ([`Self::entry_at`], `INT`) and the row's position (`BIGINT`).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold; the delete assignment's and the
+    /// equality columns' errors.
+    pub(super) fn equality_deleted_rows(
+        &self,
+        paths: &[&str],
+    ) -> krishiv_exec::Result<Arc<dyn Source>> {
+        self.scan
+            .restricted(&self.ordinals_at(paths)?)
+            .build_equality_deleted()
+    }
+
+    /// The data file of an ordinal of [`Self::equality_deleted_rows`].
+    pub(super) fn entry_at(&self, ordinal: usize) -> Option<&Arc<DataFileEntry>> {
+        self.scan.entries.get(ordinal)
+    }
+
+    /// The ordinals of the data files at the Iceberg paths `paths`, sorted.
+    fn ordinals_at(&self, paths: &[&str]) -> Result<Vec<usize>, KrishivError> {
         let mut ordinals = paths
             .iter()
             .map(|path| {
@@ -326,7 +413,7 @@ impl IcebergTableProvider {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         ordinals.sort_unstable();
         ordinals.dedup();
-        Ok(Arc::new(self.scan.restricted(&ordinals)))
+        Ok(ordinals)
     }
 
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
@@ -446,6 +533,11 @@ impl IcebergTableProvider {
         self
     }
 
+    /// What opens another snapshot of a provider that has a write target.
+    pub(super) fn snapshot_source(&self) -> Option<&Arc<SnapshotSource>> {
+        self.source.as_ref()
+    }
+
     /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
@@ -537,6 +629,16 @@ impl IcebergTableProvider {
 impl TableProvider for IcebergTableProvider {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
+    }
+
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.scan.snapshot;
+        let mut id = TableIdentity::of_format("iceberg");
+        id.table_uuid = Some(snapshot.table_uuid.clone());
+        id.snapshot_id = snapshot.snapshot_id.map(|s| s.to_string());
+        id.reference.clone_from(&self.reference);
+        id.location = Some(self.location.clone());
+        Some(id)
     }
 
     /// From the manifests (`stats.rs`), worked out once.
@@ -1224,6 +1326,11 @@ impl ScanPushdown for IcebergScan {
         Ok(Arc::new(scan))
     }
 
+    /// The snapshot's data files; a task finds each one's deletes by its path.
+    fn deal(&self) -> Option<krishiv_exec::physical::ScanDeal> {
+        self.base.deal()
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
         if !self.parts.lineage {
             return self.inner_output_schema(pushdowns);
@@ -1286,6 +1393,35 @@ impl IcebergScan {
         let (inner, output) = self.with_equality_columns(p, columns);
         let source = scan.build(inner)?;
         let eq = EqProjection::new(&source.schema(), output)?;
+        Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
+    }
+
+    /// The source of [`IcebergTableProvider::equality_deleted_rows`]: the positions already
+    /// deleted are left out by the selection, and the equality deletes' mask is inverted.
+    fn build_equality_deleted(&self) -> krishiv_exec::Result<Arc<dyn Source>> {
+        if self.parts.ordinal.is_none() {
+            return Err(internal("the snapshot has no equality deletes".to_owned()));
+        }
+        let planned = self.planned(&[])?;
+        let state = Arc::new(DeleteState::new(
+            Arc::clone(&self.env),
+            planned.tasks.clone(),
+        ));
+        let mut p = self.mapped(ScanPushdowns {
+            projection: Some(Vec::new()),
+            row_id: true,
+            ..ScanPushdowns::default()
+        });
+        if state.has_positions() {
+            p.selection = Some(Arc::new(LazySelections(Arc::clone(&state))));
+        }
+        let (inner, _) = self.with_equality_columns(p, &planned.columns);
+        let source = planned.scan.build(inner)?;
+        let output = vec![
+            ColumnPath::new(FILE_ORDINAL),
+            ColumnPath::new(ROW_POSITION_COLUMN),
+        ];
+        let eq = EqProjection::dropped(&source.schema(), output)?;
         Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
     }
 }

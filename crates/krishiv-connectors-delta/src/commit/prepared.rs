@@ -176,8 +176,15 @@ impl PreparedCommit {
             metadata,
             protocol,
             cdc,
+            cubes,
         } = actions;
-        if sink.is_some() || !schema_ops.is_empty() || metadata.is_some() || protocol.is_some() {
+        // Only a rearranging commit has cubes, and it is not prepared.
+        if sink.is_some()
+            || !schema_ops.is_empty()
+            || metadata.is_some()
+            || protocol.is_some()
+            || !cubes.is_empty()
+        {
             return Err(internal(
                 "a prepared Delta commit holds no sink mark and no metadata or protocol change",
             ));

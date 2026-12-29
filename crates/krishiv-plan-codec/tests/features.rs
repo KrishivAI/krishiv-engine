@@ -173,6 +173,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
@@ -899,14 +900,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
-    // and its source (batch instantiation would refuse them anyway).
-    for name in ["stream_exchange", "stream_exchange_source"] {
+    // and its source (batch instantiation would refuse them anyway), and one
+    // without `stream_join_v1` a stream join.
+    for (name, feature) in [
+        ("stream_exchange", "stream_exchange"),
+        ("stream_exchange_source", "stream_exchange"),
+        ("stream_join_window", "stream_join_v1"),
+    ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
         assert_eq!(
             err,
             CodecError::UnsupportedFeatures {
-                missing: vec!["stream_exchange".to_owned()]
+                missing: vec![feature.to_owned()]
             },
             "{name}"
         );
@@ -3167,6 +3173,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 k,
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3374,6 +3381,112 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// Every join type a stream join has survives the codec.
+#[test]
+fn stream_join_types_round_trip() {
+    use krishiv_exec::physical::StreamJoinType;
+    for join_type in [
+        StreamJoinType::Inner,
+        StreamJoinType::LeftOuter,
+        StreamJoinType::RightOuter,
+        StreamJoinType::FullOuter,
+        StreamJoinType::LeftSemi,
+    ] {
+        let plan = plan_of(PhysNode::StreamSymmetricJoin(Box::new(
+            inventory::stream_join_unbounded(join_type),
+        )));
+        assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+    }
+}
+
+/// A stream join no operator can run is refused both ways, by the same rule: no key, a bound that names a key it does
+/// not have, a bound by an event time a side lacks. The wire can also leave parts out, which the plan cannot.
+#[test]
+fn malformed_stream_joins_are_refused() {
+    use krishiv_exec::physical::{StreamJoinBound, StreamSymmetricJoinPlan};
+    use pb::stream_symmetric_join_node::Bound;
+    type Wire = pb::StreamSymmetricJoinNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamSymmetricJoin(j) => change(j),
+            other => panic!("not a stream join: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |mut j: StreamSymmetricJoinPlan,
+                change: fn(&mut StreamSymmetricJoinPlan),
+                expected: &str| {
+        change(&mut j);
+        let e = encode(&plan_of(PhysNode::StreamSymmetricJoin(Box::new(j)))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream join without a key";
+    wire("stream_join_time", |j| j.keys.clear(), no_key);
+    wire("stream_join_window", |j| j.keys.clear(), no_key);
+    plan(inventory::stream_join(), |j| j.keys.clear(), no_key);
+
+    let missing_key = "a stream join bounded by a key it does not have";
+    wire(
+        "stream_join_window",
+        |j| j.bound = Some(Bound::Key(2)),
+        missing_key,
+    );
+    plan(
+        inventory::stream_join_window(),
+        |j| j.bound = StreamJoinBound::Key(2),
+        missing_key,
+    );
+
+    let no_time = "a stream join bounded by an event time a side does not have";
+    wire(
+        "stream_join_time",
+        |j| j.left.as_mut().unwrap().time = None,
+        no_time,
+    );
+    wire(
+        "stream_join_window",
+        |j| j.right.as_mut().unwrap().time = None,
+        no_time,
+    );
+    plan(inventory::stream_join(), |j| j.right.time = None, no_time);
+    plan(
+        inventory::stream_join_window(),
+        |j| j.left.time = None,
+        no_time,
+    );
+
+    wire(
+        "stream_join_time",
+        |j| j.operator_id = 0,
+        "a stream operator with id 0",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 0,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 99,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.keys[0].left = None,
+        "a stream join key without a column",
+    );
+    wire(
+        "stream_join_time",
+        |j| {
+            if let Some(Bound::Time(t)) = &mut j.bound {
+                t.right = None;
+            }
+        },
+        "a stream join's time bound without a side",
+    );
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.
@@ -3769,6 +3882,62 @@ fn a_pinned_table_write_needs_its_feature() {
             "{name}: {features:?}"
         );
     }
+}
+
+/// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
+/// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
+#[test]
+fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
+    use krishiv_exec::physical::TableWriteRequest;
+    assert_eq!(
+        Feature::TableWriteConflict.kind(),
+        FeatureKind::Optimization
+    );
+    assert_eq!(
+        feature_of(Construct::TableWriteConflict),
+        Some(Feature::TableWriteConflict)
+    );
+    let id = "table_write_conflict".to_owned();
+    assert!(message("table_write_conflict").features.contains(&id));
+    assert!(!message("table_write_row_level").features.contains(&id));
+    let case = |name: &str| cases().into_iter().find(|(n, _)| *n == name).unwrap().1;
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TableWriteConflict),
+    );
+    let root = case("table_write_conflict");
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &older).unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec![id]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+
+    let mut node = root.root().clone();
+    let PhysNode::TableWrite {
+        request: TableWriteRequest::RowLevel(r),
+        ..
+    } = &mut node
+    else {
+        panic!("{node:?}");
+    };
+    *r = r.clone().with_conflict_filter(None, Vec::new());
+    let root = krishiv_exec::physical::PhysicalPlan::new(
+        node,
+        std::sync::Arc::clone(root.schema()),
+        root.explain().clone(),
+        root.env().clone(),
+    )
+    .with_warnings(root.warnings().to_vec());
+    let masked = encode(&root).unwrap();
+    assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
+    assert_eq!(
+        decode_with(&masked, &Limits::default(), &older).unwrap(),
+        root
+    );
 }
 
 /// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
@@ -4180,6 +4349,21 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
             CodecError::UnsupportedFeatures {
                 missing: vec![feature.to_owned()]
             },
+        );
+    }
+}
+
+#[test]
+fn an_unknown_binary_output_style_is_refused_at_encode() {
+    for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {
+        let plan = plan_of_env(inventory::scan(), {
+            let mut env = inventory::env();
+            env.binary_output_style = Some(std::sync::Arc::from(style));
+            env
+        });
+        assert!(
+            matches!(to_message(&plan), Err(CodecError::Unsupported(_))),
+            "{style:?}"
         );
     }
 }
