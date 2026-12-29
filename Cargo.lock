@@ -3701,6 +3701,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]
@@ -4120,6 +4121,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-connector-sdk",
  "krishiv-connectors-delta",
+ "krishiv-connectors-jdbc",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
@@ -4306,6 +4308,7 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
