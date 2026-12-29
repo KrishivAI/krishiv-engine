@@ -778,6 +778,7 @@
  {"name":"SparkSession.clear_cache","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.clear_trace_context","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.clone","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"SparkSession.clone_read_only","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.clone_session","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.close","kind":"method","python":"no","rust":"yes","js":"yes"},
  {"name":"SparkSession.config","kind":"method","python":"no","rust":"yes","js":"no"},
