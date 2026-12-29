@@ -276,6 +276,7 @@ fn task() -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: krishiv_stream::WriterId::random(),
         conf: Arc::default(),
         key_groups: 0..1,
         released: Default::default(),

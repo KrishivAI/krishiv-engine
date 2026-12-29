@@ -28,9 +28,10 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::write::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
-use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::analyzer::{Privilege, Securable, TableColumn};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
+use super::column_mapping::{Assigned, write_lineage};
 use crate::dataframe::DataFrame;
 use crate::delta::DELTA;
 use crate::functions::col;
@@ -208,7 +209,22 @@ impl Session {
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
-        let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
+        // A frame's write by path is in no statement, so no check of one listed it.
+        let listed = analysis.env.used.writes_a_path()
+            || crate::session::command_uses().is_some_and(|u| u.writes_a_path());
+        let path = quoted
+            .strip_prefix("delta.`")
+            .and_then(|q| q.strip_suffix('`'))
+            .filter(|_| !listed)
+            .map(|q| Securable::Path(OptionValue::from_user("path", q.replace("``", "`"))));
+        let env = match path {
+            Some(path) => Arc::new(crate::session::QueryEnv {
+                used: Arc::new(analysis.env.used.with_write(&path, Privilege::Modify)),
+                ..(*analysis.env).clone()
+            }),
+            None => Arc::clone(&analysis.env),
+        };
+        let mut stream = Box::pin(self.run(&plan, &env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
@@ -291,7 +307,9 @@ impl Session {
             )),
         );
         hidden.keep.push(entry);
-        let fresh = DataFrame::new(self.clone(), Arc::clone(&df.plan)).union(&hidden.limit(0));
+        let fresh = DataFrame::new(self.clone(), Arc::clone(&df.plan))
+            .union(&hidden.limit(0))
+            .with_write_row_of(df);
         Ok((scan, fresh, None))
     }
 
@@ -519,7 +537,6 @@ impl Session {
         let name = Some(format!("{}.{}", table.namespace, table.name));
         let env = self.query_env();
         let columns = env.catalog.delta.columns(&source, name.clone()).await?;
-        drop(env);
         let schema = df.schema().await?;
         let same = schema.fields().len() == columns.len()
             && schema.fields().iter().zip(&columns).all(|(f, c)| {
@@ -531,7 +548,19 @@ impl Session {
             // (`tests/fixtures/delta-4.4.1/WRITES.json` `save_as_table_overwrite_other_schema`).
             return Err(DeltaMetadataMismatch {}.into());
         }
-        let aligned = self.delta_by_name(df, &columns, &quoted).await?;
+        let (aligned, row) = self.delta_by_name(df, &columns, &quoted).await?.for_write();
+        // The frame's columns are the table's, one for one and of the same types (checked above).
+        let lineage = write_lineage(&env, &df.analysis().await?.analyzed, || {
+            let columns = columns.iter().enumerate().map(|(ordinal, c)| {
+                let gets = Assigned::Output {
+                    ordinal,
+                    cast: false,
+                };
+                (c.name.clone(), gets)
+            });
+            columns.collect()
+        });
+        drop(env);
         self.write_delta(
             &aligned,
             DeltaTarget::Existing { source, name },
@@ -541,6 +570,7 @@ impl Session {
         )
         .await?;
         self.state.catalog.store.bump();
+        self.record_lineage(row.id(), lineage);
         Ok(())
     }
 }

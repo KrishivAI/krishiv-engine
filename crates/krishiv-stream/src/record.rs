@@ -16,7 +16,7 @@ use krishiv_types::stream::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError, Decoded, WriterId, hex, unhex};
+use crate::checkpoint_file::{self, CheckpointFileError, Decoded, RawFile, WriterId, hex, unhex};
 
 /// The record format version this build writes; it reads this one and the one before (ADR 0026).
 pub const RECORD_FORMAT_VERSION: u16 = 1;
@@ -83,18 +83,77 @@ pub fn cut_path(epoch: EpochId) -> String {
     format!("epochs/{}.cut.json", epoch.0)
 }
 
+/// What a record's header line says besides its kind, version and writer: a start judges by it
+/// which records count and in which order they are replayed, also when the body is damaged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordHeader {
+    /// The slot of the log entry of the start that wrote the record.
+    pub start_slot: u64,
+    /// The record's own id, made when it is written: two records of one epoch are told apart by it.
+    pub record_id: String,
+    /// The epoch this one follows: the one before it, or a lower one when a start skipped records;
+    /// `None` for a query's first epoch.
+    pub prev_epoch: Option<EpochId>,
+}
+
+impl RecordHeader {
+    /// The header of a new record, with a new id.
+    #[must_use]
+    pub fn new(start_slot: u64, prev_epoch: Option<EpochId>) -> Self {
+        Self {
+            start_slot,
+            record_id: uuid::Uuid::new_v4().simple().to_string(),
+            prev_epoch,
+        }
+    }
+
+    /// Reads the header of `epoch`'s record file; the body is not looked at.
+    ///
+    /// # Errors
+    /// [`CheckpointFileError`] for a damaged header, another kind of file, an unreadable version, or
+    /// a header that lacks a field or whose `prev_epoch` is not below `epoch`.
+    pub fn decode(epoch: EpochId, bytes: &[u8]) -> Result<Self, CheckpointFileError> {
+        let file = RawFile::open(bytes)?;
+        file.check(
+            RECORD_KIND,
+            &(RECORD_MIN_FORMAT_VERSION..=RECORD_FORMAT_VERSION),
+        )?;
+        let fields: wire::RecordFields = file.fields(RECORD_KIND)?;
+        if let Some(prev) = fields.prev_epoch
+            && prev >= epoch.0
+        {
+            return Err(CheckpointFileError::Body {
+                kind: RECORD_KIND,
+                message: format!("the record of epoch {} follows epoch {prev}", epoch.0),
+                written_by: None,
+            });
+        }
+        Ok(Self {
+            start_slot: fields.start_slot,
+            record_id: fields.record_id,
+            prev_epoch: fields.prev_epoch.map(EpochId),
+        })
+    }
+}
+
 /// The record file's bytes, at [`RECORD_FORMAT_VERSION`], written by the generation's `writer`.
 ///
 /// # Errors
-/// Only when the body cannot be serialized (a bug).
+/// Only when the file cannot be serialized (a bug).
 pub fn encode_record(
     record: &EpochRecord,
+    header: &RecordHeader,
     writer: WriterId,
 ) -> Result<Vec<u8>, CheckpointFileError> {
-    checkpoint_file::encode(
+    checkpoint_file::encode_with(
         RECORD_KIND,
         RECORD_FORMAT_VERSION,
         writer,
+        &wire::RecordFields {
+            start_slot: header.start_slot,
+            record_id: header.record_id.clone(),
+            prev_epoch: header.prev_epoch.map(|e| e.0),
+        },
         &wire::RecordJson::from_record(record),
     )
 }
@@ -149,17 +208,35 @@ pub struct EpochCut {
 }
 
 impl EpochCut {
-    /// The cut file's bytes, at [`CUT_FORMAT_VERSION`].
+    /// The cut file's bytes, at [`CUT_FORMAT_VERSION`]; `start_slot` is the slot of the log entry
+    /// of the start that writes it.
     ///
     /// # Errors
-    /// Only when the body cannot be serialized (a bug).
-    pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
+    /// Only when the file cannot be serialized (a bug).
+    pub fn encode(
+        &self,
+        start_slot: u64,
+        writer: WriterId,
+    ) -> Result<Vec<u8>, CheckpointFileError> {
         let body = wire::CutJson {
             epoch: self.epoch.0,
             positions: wire::offsets_json(&self.positions),
             ended: wire::splits_json(&self.ended),
         };
-        checkpoint_file::encode(CUT_KIND, CUT_FORMAT_VERSION, writer, &body)
+        let fields = wire::CutFields { start_slot };
+        checkpoint_file::encode_with(CUT_KIND, CUT_FORMAT_VERSION, writer, &fields, &body)
+    }
+
+    /// The `start_slot` in a cut file's header; the body is not looked at.
+    ///
+    /// # Errors
+    /// [`CheckpointFileError`] for a damaged header, another kind of file, an unreadable version or
+    /// a header without the field.
+    pub fn decode_start_slot(bytes: &[u8]) -> Result<u64, CheckpointFileError> {
+        let file = RawFile::open(bytes)?;
+        file.check(CUT_KIND, &(CUT_FORMAT_VERSION..=CUT_FORMAT_VERSION))?;
+        let fields: wire::CutFields = file.fields(CUT_KIND)?;
+        Ok(fields.start_slot)
     }
 
     /// Reads the cut file of `epoch` (its path's epoch).
@@ -199,6 +276,20 @@ mod wire {
     use super::*;
 
     type Parse<T> = Result<T, String>;
+
+    /// The record's own fields of the header line.
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct RecordFields {
+        pub(super) start_slot: u64,
+        pub(super) record_id: String,
+        pub(super) prev_epoch: Option<u64>,
+    }
+
+    /// The cut's own field of the header line.
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct CutFields {
+        pub(super) start_slot: u64,
+    }
 
     /// The entries as a map; a repeated key is an error.
     fn unique<K: Ord + std::fmt::Debug, V>(
@@ -424,4 +515,4 @@ mod wire {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

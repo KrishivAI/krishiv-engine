@@ -1,0 +1,1418 @@
+{
+"label_only_projection": [
+"1.0",
+"-0.0",
+"10000000000.0",
+"nan"
+],
+"reads": [
+{
+"lines": [
+"1.0 1:1.5 3:-2.0",
+"0.0 2:4.0"
+],
+"name": "basic",
+"options": {},
+"rows": [
+{
+"features": {
+"indices": [
+0,
+2
+],
+"size": 3,
+"sparse": true,
+"values": [
+"1.5",
+"-2.0"
+]
+},
+"label": "1.0"
+},
+{
+"features": {
+"indices": [
+1
+],
+"size": 3,
+"sparse": true,
+"values": [
+"4.0"
+]
+},
+"label": "0.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"# head",
+"",
+"   ",
+"  1 1:2   2:3  ",
+"  # indented",
+"-1 3:1e3"
+],
+"name": "comments-blanks-spaces",
+"options": {},
+"rows": [
+{
+"features": {
+"indices": [
+0,
+1
+],
+"size": 3,
+"sparse": true,
+"values": [
+"2.0",
+"3.0"
+]
+},
+"label": "1.0"
+},
+{
+"features": {
+"indices": [
+2
+],
+"size": 3,
+"sparse": true,
+"values": [
+"1000.0"
+]
+},
+"label": "-1.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"1",
+"0 1:1"
+],
+"name": "label-only",
+"options": {},
+"rows": [
+{
+"features": {
+"indices": [],
+"size": 1,
+"sparse": true,
+"values": []
+},
+"label": "1.0"
+},
+{
+"features": {
+"indices": [
+0
+],
+"size": 1,
+"sparse": true,
+"values": [
+"1.0"
+]
+},
+"label": "0.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 1
+},
+"numFeatures": 1
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"NaN 1:Infinity 2:-Infinity 3:NaN",
+"1e300 1:-0.0 2:0 3:1d"
+],
+"name": "special-values",
+"options": {},
+"rows": [
+{
+"features": {
+"indices": [
+0,
+1,
+2
+],
+"size": 3,
+"sparse": true,
+"values": [
+"inf",
+"-inf",
+"nan"
+]
+},
+"label": "nan"
+},
+{
+"features": {
+"indices": [
+2
+],
+"size": 3,
+"sparse": true,
+"values": [
+"1.0"
+]
+},
+"label": "1e+300"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"1 1:1"
+],
+"name": "num-features-larger",
+"options": {
+"numFeatures": "4"
+},
+"rows": [
+{
+"features": {
+"indices": [
+0
+],
+"size": 4,
+"sparse": true,
+"values": [
+"1.0"
+]
+},
+"label": "1.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 4
+},
+"numFeatures": 4
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.IllegalArgumentException: requirement failed: Index 4 out of bounds for vector of size 2",
+"type": "SparkException"
+},
+"lines": [
+"1 5:1"
+],
+"name": "num-features-smaller",
+"options": {
+"numFeatures": "2"
+},
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 2
+},
+"numFeatures": 2
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"1 3:1"
+],
+"name": "num-features-zero",
+"options": {
+"numFeatures": "0"
+},
+"rows": [
+{
+"features": {
+"indices": [
+2
+],
+"size": 3,
+"sparse": true,
+"values": [
+"1.0"
+]
+},
+"label": "1.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"lines": [
+"1 1:1.5 3:2",
+"0"
+],
+"name": "dense",
+"options": {
+"vectorType": "dense"
+},
+"rows": [
+{
+"features": {
+"sparse": false,
+"values": [
+"1.5",
+"0.0",
+"2.0"
+]
+},
+"label": "1.0"
+},
+{
+"features": {
+"sparse": false,
+"values": [
+"0.0",
+"0.0",
+"0.0"
+]
+},
+"label": "0.0"
+}
+],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+},
+{
+"error": {
+"condition": null,
+"message": "Invalid value `Dense` for parameter `vectorType`. Expected types are `sparse` and `dense`.\n\n",
+"type": "IllegalArgumentException"
+},
+"lines": [
+"1 1:1"
+],
+"name": "vector-type-bad",
+"options": {
+"vectorType": "Dense"
+}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.IllegalArgumentException: requirement failed: indices should be one-based and in ascending order; found current=-1, previous=-1; line=\"1 0:1\"",
+"type": "SparkException"
+},
+"lines": [
+"1 0:1"
+],
+"name": "index-zero",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.IllegalArgumentException: requirement failed: indices should be one-based and in ascending order; found current=0, previous=1; line=\"1 2:1 1:1\"",
+"type": "SparkException"
+},
+"lines": [
+"1 2:1 1:1"
+],
+"name": "index-descending",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.IllegalArgumentException: requirement failed: indices should be one-based and in ascending order; found current=1, previous=1; line=\"1 2:1 2:1\"",
+"type": "SparkException"
+},
+"lines": [
+"1 2:1 2:1"
+],
+"name": "index-repeated",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.ArrayIndexOutOfBoundsException: Index 1 out of bounds for length 1",
+"type": "SparkException"
+},
+"lines": [
+"1 5"
+],
+"name": "no-colon",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.NumberFormatException: For input string: \"a\"",
+"type": "SparkException"
+},
+"lines": [
+"a 1:1"
+],
+"name": "bad-label",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.NumberFormatException: For input string: \"x\"",
+"type": "SparkException"
+},
+"lines": [
+"1 1:x"
+],
+"name": "bad-value",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.NumberFormatException: For input string: \"1\t1:1\"",
+"type": "SparkException"
+},
+"lines": [
+"1\t1:1"
+],
+"name": "tab-separated",
+"options": {}
+},
+{
+"error": {
+"condition": null,
+"message": "java.lang.NumberFormatException: For input string: \"#\"",
+"type": "SparkException"
+},
+"lines": [
+"1 1:1 # note"
+],
+"name": "trailing-comment",
+"options": {}
+},
+{
+"error": {
+"condition": "_LEGACY_ERROR_TEMP_3014",
+"message": "empty collection\n\n",
+"type": "UnsupportedOperationException"
+},
+"lines": [],
+"name": "empty-file",
+"options": {}
+},
+{
+"lines": [],
+"name": "empty-file-num-features",
+"options": {
+"numFeatures": "3"
+},
+"rows": [],
+"schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {
+"ml_attr": {
+"num_attrs": 3
+},
+"numFeatures": 3
+},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+}
+}
+],
+"spark_version": "4.2.0",
+"writes": [
+{
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+},
+"lines": [
+"1.0 1:1.5 3:0.0",
+"-0.0 1:0.0 2:2.0 3:-0.0",
+"1.0E10 1:1.0E-7 2:1.0E7 3:NaN 4:Infinity",
+"NaN"
+],
+"name": "vectors",
+"suffixes": [
+".libsvm"
+]
+},
+{
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "y",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {},
+"name": "x",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+},
+"lines": [
+"1.0 1:1.5 3:0.0",
+"-0.0 1:0.0 2:2.0 3:-0.0",
+"1.0E10 1:1.0E-7 2:1.0E7 3:NaN 4:Infinity",
+"NaN"
+],
+"name": "other-names",
+"suffixes": [
+".libsvm"
+]
+},
+{
+"error": {
+"condition": null,
+"message": "(java.io.IOException) Illegal schema for libsvm data, schema=StructType(StructField(label,DoubleType,true))\n\n",
+"type": "UnknownException"
+},
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+}
+],
+"type": "struct"
+},
+"name": "one-column"
+},
+{
+"error": {
+"condition": null,
+"message": "(java.io.IOException) Illegal schema for libsvm data, schema=StructType(StructField(label,DoubleType,true),StructField(features,org.apache.spark.ml.linalg.VectorUDT@3bfc3ba7,true),StructField(z,IntegerType,false))\n\n",
+"type": "UnknownException"
+},
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+},
+{
+"metadata": {},
+"name": "z",
+"nullable": false,
+"type": "integer"
+}
+],
+"type": "struct"
+},
+"name": "three-columns"
+},
+{
+"error": {
+"condition": null,
+"message": "(java.io.IOException) Illegal schema for libsvm data, schema=StructType(StructField(label,IntegerType,false),StructField(features,org.apache.spark.ml.linalg.VectorUDT@3bfc3ba7,true))\n\n",
+"type": "UnknownException"
+},
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": false,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+},
+"name": "int-label"
+},
+{
+"error": {
+"condition": null,
+"message": "(java.io.IOException) Illegal schema for libsvm data, schema=StructType(StructField(features,org.apache.spark.ml.linalg.VectorUDT@3bfc3ba7,true),StructField(label,DoubleType,true))\n\n",
+"type": "UnknownException"
+},
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+},
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+}
+],
+"type": "struct"
+},
+"name": "swapped"
+},
+{
+"error": {
+"condition": null,
+"message": "(java.io.IOException) Illegal schema for libsvm data, schema=StructType(StructField(label,DoubleType,false),StructField(features,ArrayType(DoubleType,false),false))\n\n",
+"type": "UnknownException"
+},
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": false,
+"type": "double"
+},
+{
+"metadata": {},
+"name": "features",
+"nullable": false,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"name": "array-features"
+},
+{
+"input_schema": {
+"fields": [
+{
+"metadata": {},
+"name": "label",
+"nullable": true,
+"type": "double"
+},
+{
+"metadata": {},
+"name": "features",
+"nullable": true,
+"type": {
+"class": "org.apache.spark.ml.linalg.VectorUDT",
+"pyClass": "pyspark.ml.linalg.VectorUDT",
+"sqlType": {
+"fields": [
+{
+"metadata": {},
+"name": "type",
+"nullable": false,
+"type": "byte"
+},
+{
+"metadata": {},
+"name": "size",
+"nullable": true,
+"type": "integer"
+},
+{
+"metadata": {},
+"name": "indices",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "integer",
+"type": "array"
+}
+},
+{
+"metadata": {},
+"name": "values",
+"nullable": true,
+"type": {
+"containsNull": false,
+"elementType": "double",
+"type": "array"
+}
+}
+],
+"type": "struct"
+},
+"type": "udt"
+}
+}
+],
+"type": "struct"
+},
+"lines": [
+"0.0 1:1.5 3:0.0",
+"0.0 1:0.0 2:2.0 3:-0.0",
+"0.0 1:1.0E-7 2:1.0E7 3:NaN 4:Infinity",
+"0.0"
+],
+"name": "null-label",
+"suffixes": [
+".libsvm"
+]
+}
+]
+}
