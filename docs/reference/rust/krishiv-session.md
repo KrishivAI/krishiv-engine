@@ -13427,6 +13427,12 @@ pub struct Pipelines<'s> {
   Lets a paused or stopped pipeline run again. After a transfer only the new owner can.
 
 - ```rust
+  pub async fn transfer(self: &Self, key: &PipelineKey, kind: PrincipalKind, owner: &str) -> Result<PipelineStatus, KrishivError> { /* ... */ }
+  ```
+  Gives the pipeline to another owner: it stops, and no run starts until the new owner
+  resumes it. The new owner keeps the tenant of the old one.
+
+- ```rust
   pub async fn status(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
   ```
   The state of one pipeline.

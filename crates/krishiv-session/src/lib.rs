@@ -143,6 +143,8 @@ mod system;
 mod system_ai_calls;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;

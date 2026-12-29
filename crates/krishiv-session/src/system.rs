@@ -46,15 +46,19 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 18] = [
     "capabilities",
     "caches",
     "catalogs",
     "materialized_view_checks",
+    "materialized_views",
     "memory",
     "metrics",
+    "mv_refreshes",
     "operators",
     "partition_advice",
+    "pipeline_runs",
+    "pipelines",
     "queries",
     "query_history",
     "resource_groups",
@@ -165,6 +169,8 @@ pub(crate) enum Kind {
     Buckets,
     /// `ARRAY<STRUCT<code: STRING, node_id: INT, operator_id: INT, message: STRING>>`.
     Hints,
+    TextList,
+    MemberRuns,
     /// `ARRAY<STRUCT<kind: STRING, name: STRING, privilege: STRING, columns: ARRAY<STRING>>>`.
     Objects,
 }
@@ -312,6 +318,10 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
         "materialized_view_checks" => crate::mv::checks::layout(),
+        "pipelines" => crate::system_pipelines::layout(),
+        "pipeline_runs" => crate::system_pipelines::run_layout(),
+        "materialized_views" => crate::system_mvs::layout(),
+        "mv_refreshes" => crate::system_mvs::refresh_layout(),
         _ => return None,
     })
 }
@@ -348,6 +358,8 @@ fn described(layout: Vec<(&'static str, Kind, bool)>) -> Vec<TableColumn> {
                 }
                 Kind::Buckets => columns::buckets_type(),
                 Kind::Hints => columns::hints_type(),
+                Kind::TextList => columns::text_list_type(),
+                Kind::MemberRuns => columns::member_runs_type(),
                 Kind::Objects => columns::objects_type(),
             },
             nullable,
@@ -560,6 +572,18 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
     }
+    if table.eq_ignore_ascii_case("pipelines") {
+        return crate::system_pipelines::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("pipeline_runs") {
+        return crate::system_pipelines::run_columns(sources);
+    }
+    if table.eq_ignore_ascii_case("materialized_views") {
+        return crate::system_mvs::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("mv_refreshes") {
+        return crate::system_mvs::refresh_columns(sources);
+    }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
     }
@@ -720,7 +744,8 @@ pub(crate) struct Sources {
     pub(crate) catalogs: crate::catalog_registry::DeclaredView,
     /// What lists the session catalog for `information_schema` (`None` in unit tests).
     pub(crate) information: Option<crate::information_schema::Source>,
-    /// The materialized views (`None` in unit tests and in a build without Delta).
+    /// The materialized views (`system.materialized_views`, `system.mv_refreshes`,
+    /// `system.materialized_view_checks`; `None` in unit tests and in a build without Delta).
     pub(crate) mvs: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
@@ -1599,6 +1624,8 @@ pub(crate) fn provider(
                     .to_arrow(),
                     Kind::Buckets => columns::buckets_type().to_arrow(),
                     Kind::Hints => columns::hints_type().to_arrow(),
+                    Kind::TextList => columns::text_list_type().to_arrow(),
+                    Kind::MemberRuns => columns::member_runs_type().to_arrow(),
                     Kind::Objects => columns::objects_type().to_arrow(),
                 };
                 Field::new(*name, ty, *nullable)
@@ -1713,6 +1740,17 @@ impl Catalog for SystemCatalog {
             // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
                 return Ok(None);
+            }
+            if [
+                "pipelines",
+                "pipeline_runs",
+                "materialized_views",
+                "mv_refreshes",
+            ]
+            .iter()
+            .any(|t| id.name.eq_ignore_ascii_case(t))
+            {
+                self.monitor.decide_manage().await;
             }
             if [
                 "queries",
@@ -1986,7 +2024,7 @@ impl Session {
 mod columns;
 #[cfg(test)]
 mod tests;
-pub(crate) use columns::HintRow;
+pub(crate) use columns::{HintRow, member_runs_column, text_list_column};
 
 mod caches;
 mod capabilities;

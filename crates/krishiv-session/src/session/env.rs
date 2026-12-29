@@ -81,7 +81,11 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
 /// ([`ParserOptions::for_release`]).
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    ParserOptions::from_conf(|k| values.get(k).map(String::as_str)).for_release(profile.code())
+    ParserOptions {
+        stream_relations: profile >= SparkProfile::V4_1,
+        ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+            .for_release(profile.code())
+    }
 }
 
 /// The values of `keys` that are set or have a default.
