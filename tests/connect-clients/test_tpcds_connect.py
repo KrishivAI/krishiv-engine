@@ -48,17 +48,15 @@ def test_check_rows_holds_every_statement_to_the_reference():
     sql = ["select a from t order by a", "select a from t"]
     reference = [[(1,), (2,)], [(1,), (2,)]]
     assert check_rows(sql, [[(1,), (2,)], [(2,), (1,)]], reference) == "ok"
-    assert check_rows(sql, [[(2,), (1,)], [(1,), (2,)]], reference) != "ok"
-    assert check_rows(sql, [[(1,), (2,)], [(1,)]], reference) != "ok"
+    assert check_rows(sql, [[(2,), (1,)], [(1,), (2,)]], reference) == "ORDER differs at row 0 (same rows as a set)"
+    assert check_rows(sql, [[(1,), (2,)], [(1,)]], reference) == "row count 1 != 2"
 
 
 def test_duckdb_rows_sorts_nulls_as_spark_does(tmp_path, monkeypatch):
     import duckdb
     import tpcds_connect
 
-    duckdb.sql(
-        f"copy (select * from (values (1), (null)) t(a)) to '{tmp_path / 't.parquet'}' (format parquet)"
-    )
+    duckdb.sql(f"copy (select * from (values (1), (null)) t(a)) to '{tmp_path / 't.parquet'}' (format parquet)")
     (tmp_path / "q01.sql").write_text("select a from t order by a;")
     monkeypatch.setattr(tpcds_connect, "QUERIES", tmp_path)
     assert duckdb_rows(tmp_path, ["q01"]) == {"q01": [[(None,), (1,)]]}
