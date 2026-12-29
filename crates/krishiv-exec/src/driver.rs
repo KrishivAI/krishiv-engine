@@ -5,10 +5,10 @@
 //! A driver is an async task that owns one local state per operator. It
 //! pulls a batch from the source, pushes it through the operators into the
 //! sink, and yields; at every batch boundary it checks, in order, the
-//! memory arbitrator's abort, the query's cancellation and its
-//! [`SpillOwner`]'s spill requests. Every await is raced against
-//! cancellation. When its source is exhausted it combines its sink state;
-//! the last driver of the pipeline finalizes the sink.
+//! memory arbitrator's abort, the query's cancellation and the spill
+//! requests of its [`SpillOwner`](krishiv_memory::SpillOwner). Every await is
+//! raced against cancellation. When its source is exhausted it combines its
+//! sink state; the last driver of the pipeline finalizes the sink.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -18,10 +18,11 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_memory::{MemoryError, SpillOwner, Spillable};
+use krishiv_memory::{MemoryError, Spillable};
 use krishiv_types::batch::Batch;
 
 use crate::context::{QueryContext, TaskContext};
+use crate::cores::DriverGate;
 use crate::error::{Result, internal};
 use crate::executor::{Executor, TaskHandle};
 use crate::input_coalesce::{InputCoalesce, held_max_bytes};
@@ -101,13 +102,26 @@ enum Wake<T> {
 /// cancellation, a memory abort of the query (failing it with the abort
 /// error) and, given `spill`, spill requests for its own consumers.
 /// Returns the output and how long `f` was pending.
+///
+/// In a poll without a core of the query ([`DriverGate`]) `f` waits: the
+/// driver is polled for its spill requests alone. Two kinds of `f` go on: a
+/// spill itself (no `spill` is given), and the step of an operator that is
+/// asked to spill, which can begin only once that step ended.
 async fn pause<F: Future>(
     run: &PipelineRun,
-    spill: Option<(&SpillOwner, &tokio::sync::Mutex<Slots>)>,
+    spill: Option<(&DriverGate, &tokio::sync::Mutex<Slots>)>,
     f: F,
 ) -> Result<(F::Output, Duration)> {
     let mut f = pin!(f);
-    let first = poll_fn(|cx| Poll::Ready(f.as_mut().poll(cx))).await;
+    let has_core = || spill.is_none_or(|(gate, _)| gate.has_core());
+    let first = poll_fn(|cx| {
+        Poll::Ready(if has_core() {
+            f.as_mut().poll(cx)
+        } else {
+            Poll::Pending
+        })
+    })
+    .await;
     if let Poll::Ready(out) = first {
         return Ok((out, Duration::ZERO));
     }
@@ -117,16 +131,27 @@ async fn pause<F: Future>(
     let mut abort = query.pool().aborted();
     loop {
         // Listen before checking, so a request in between is not missed.
-        let mut requested = pin!(spill.map(|(owner, _)| owner.requested()));
+        let mut requested = pin!(spill.map(|(gate, _)| gate.owner().requested()));
         // Service once, then always wait on `f`, cancel and abort too: a
         // request the pass could not clear must not starve them.
-        if let Some((owner, slots)) = spill
-            && owner.pending()
+        let mut in_step = false;
+        if let Some((gate, slots)) = spill
+            && gate.owner().pending()
         {
-            service(run, &mut *slots.lock().await).await?;
+            in_step = service(run, &mut *slots.lock().await).await?;
         }
         let wake = poll_fn(|cx| {
-            if let Poll::Ready(out) = f.as_mut().poll(cx) {
+            let mut asked = |cx: &mut Context<'_>| {
+                let requested = requested.as_mut().as_pin_mut();
+                requested.is_some_and(|r| r.poll(cx).is_ready())
+            };
+            let has_core = has_core();
+            if !has_core && asked(cx) {
+                return Poll::Ready(Wake::Spill);
+            }
+            if (has_core || in_step)
+                && let Poll::Ready(out) = f.as_mut().poll(cx)
+            {
                 return Poll::Ready(Wake::Done(out));
             }
             if cancel.as_mut().poll(cx).is_ready() {
@@ -135,10 +160,10 @@ async fn pause<F: Future>(
             if let Poll::Ready(e) = abort.as_mut().poll(cx) {
                 return Poll::Ready(Wake::Aborted(e));
             }
-            match requested.as_mut().as_pin_mut().map(|r| r.poll(cx)) {
-                Some(Poll::Ready(())) => Poll::Ready(Wake::Spill),
-                _ => Poll::Pending,
+            if asked(cx) {
+                return Poll::Ready(Wake::Spill);
             }
+            Poll::Pending
         })
         .await;
         match wake {
@@ -175,9 +200,11 @@ pub(crate) fn spawn_driver(run: Arc<PipelineRun>, partition: u32, base: u32) -> 
         baton: Arc::clone(baton),
         member: *member,
     });
+    let gate = DriverGate::new();
+    let driver = Arc::clone(&gate);
     let body = async move {
         let _turn = turn;
-        if let Err(e) = drive(run, partition, base).await {
+        if let Err(e) = drive(run, partition, base, driver).await {
             q.fail(e);
         }
     };
@@ -194,11 +221,17 @@ pub(crate) fn spawn_driver(run: Arc<PipelineRun>, partition: u32, base: u32) -> 
         executor: Arc::clone(&executor),
     };
     let name = crate::console::driver_task_name(query.id(), pipeline, partition);
-    crate::console::spawn_named(&executor, &query, query.class(), &name, Box::pin(timed))
+    let (executor, task) = crate::cores::gate_driver(&executor, gate, Box::pin(timed));
+    crate::console::spawn_named(executor, &query, query.class(), &name, task)
 }
 
-async fn drive(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<()> {
-    Driver::new(run, partition, base)?.run().await
+async fn drive(
+    run: Arc<PipelineRun>,
+    partition: u32,
+    base: u32,
+    gate: Arc<DriverGate>,
+) -> Result<()> {
+    Driver::new(run, partition, base, gate)?.run().await
 }
 
 /// Times every poll of a driver: the stall detector. A poll is a
@@ -552,7 +585,7 @@ enum Blocked {
 
 struct Driver {
     run: Arc<PipelineRun>,
-    owner: Arc<SpillOwner>,
+    gate: Arc<DriverGate>,
     source_local: LocalState,
     slots: tokio::sync::Mutex<Slots>,
     /// Inputs in flight, by operator index (`n` = the sink).
@@ -578,13 +611,17 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<Self> {
-        let owner = SpillOwner::new();
+    fn new(
+        run: Arc<PipelineRun>,
+        partition: u32,
+        base: u32,
+        gate: Arc<DriverGate>,
+    ) -> Result<Self> {
         let ctx = |id, name| {
             TaskContext::new(
                 Arc::clone(&run.query),
                 Arc::clone(&run.executor),
-                Arc::clone(&owner),
+                Arc::clone(gate.owner()),
                 id,
                 name,
             )
@@ -667,7 +704,7 @@ impl Driver {
             position: None,
             turn: run.turn.clone(),
             partition,
-            owner,
+            gate,
             run,
         })
     }
@@ -710,7 +747,7 @@ impl Driver {
             let ran = ctx.blocking_time();
             let (next, waited) = pause(
                 &run,
-                Some((&self.owner, &self.slots)),
+                Some((&self.gate, &self.slots)),
                 source.get_data(&mut self.source_local, &run.source_global),
             )
             .await?;
@@ -726,7 +763,7 @@ impl Driver {
                 finish_from = from;
                 break;
             }
-            self.yield_now().await;
+            self.yield_now().await?;
         }
         self.finish_operators(finish_from).await?;
         let sink = &run.pipeline.sink.1;
@@ -742,7 +779,7 @@ impl Driver {
                 // The sink state stays in its slot while this lane waits, and spill
                 // requests are still served, so a lane waiting here can free memory
                 // for the lane it waits on.
-                pause(&run, Some((&self.owner, &self.slots)), order.wait(lane)).await?;
+                pause(&run, Some((&self.gate, &self.slots)), order.wait(lane)).await?;
                 Some(LanePass {
                     order: Arc::clone(order),
                     lane,
@@ -760,7 +797,7 @@ impl Driver {
             let ctx = Arc::clone(&self.slots.get_mut().slot(k)?.ctx);
             let ran = ctx.blocking_time();
             let finalize = sink.finalize(&run.sink_global, &ctx);
-            let (out, waited) = pause(&run, Some((&self.owner, &self.slots)), finalize).await?;
+            let (out, waited) = pause(&run, Some((&self.gate, &self.slots)), finalize).await?;
             let elapsed = since(&*run.executor, start);
             self.metrics(k)
                 .step(elapsed, waited, ctx.blocking_time().saturating_sub(ran));
@@ -775,12 +812,7 @@ impl Driver {
             return Ok(());
         };
         let run = Arc::clone(&self.run);
-        let (held, _) = pause(
-            &run,
-            Some((&self.owner, &self.slots)),
-            baton.acquire(member),
-        )
-        .await?;
+        let (held, _) = pause(&run, Some((&self.gate, &self.slots)), baton.acquire(member)).await?;
         if held {
             Ok(())
         } else {
@@ -812,9 +844,10 @@ impl Driver {
         Ok(())
     }
 
-    async fn yield_now(&mut self) {
+    async fn yield_now(&mut self) -> Result<()> {
         self.yields += 1;
         tokio::task::yield_now().await;
+        self.on_core().await
     }
 
     /// The batch-boundary checks: abort, cancel, spill requests.
@@ -825,9 +858,20 @@ impl Driver {
         // Under memory pressure, return this thread's freed memory to the
         // OS (the host's release hook; see `krishiv_memory::set_release_hook`).
         krishiv_memory::release_if_pressured_here();
-        if self.owner.pending() {
+        if self.gate.owner().pending() {
             let serviced = service(&run, self.slots.get_mut());
             pause(&run, None, serviced).await?.0?;
+            self.on_core().await?;
+        }
+        Ok(())
+    }
+
+    /// Goes on only on a core of the query, wherever a poll without one may
+    /// have come this far; until then it still answers spill requests.
+    async fn on_core(&mut self) -> Result<()> {
+        if !self.gate.has_core() {
+            let run = Arc::clone(&self.run);
+            pause(&run, Some((&self.gate, &self.slots)), self.gate.core()).await?;
         }
         Ok(())
     }
@@ -875,7 +919,7 @@ impl Driver {
                 if let Some(next) = self.push(i + 1, b).await? {
                     from = next;
                 }
-                self.yield_now().await;
+                self.yield_now().await?;
             }
             if let Some(barrier) = run.barriers.get(i).filter(|_| op.needs_flush()) {
                 let barrier = Arc::clone(barrier);
@@ -942,7 +986,7 @@ impl Driver {
             return Ok(from);
         }
         let (ctx, mut local) = self.take_local(i)?;
-        let spill = Some((&*self.owner, &self.slots));
+        let spill = Some((&*self.gate, &self.slots));
         let ended = pause(&run, spill, op.end_input(&mut local, &ctx)).await;
         self.put_local(i, local)?;
         ended?.0?;
@@ -955,20 +999,22 @@ impl Driver {
             baton.pass(*member, Arc::clone(barrier));
             self.take_turn().await?;
         }
-        pause(&run, Some((&self.owner, &self.slots)), barrier.wait()).await?;
+        pause(&run, Some((&self.gate, &self.slots)), barrier.wait()).await?;
         while i >= from {
             self.boundary().await?;
             let start = run.executor.now();
             let (ctx, mut local) = self.take_local(i)?;
             let ran = ctx.blocking_time();
-            let spill = Some((&*self.owner, &self.slots));
+            let spill = Some((&*self.gate, &self.slots));
             let out = pause(&run, spill, op.flush(&mut local, &ctx)).await;
             self.put_local(i, local)?;
             let (out, waited) = out?;
             let elapsed = since(&*run.executor, start);
             self.metrics(i + 1)
                 .step(elapsed, waited, ctx.blocking_time().saturating_sub(ran));
-            match out? {
+            let out = out?;
+            self.on_core().await?;
+            match out {
                 FlushOutput::Done => break,
                 FlushOutput::Continue => {}
                 FlushOutput::NeedMemory { bytes } => {
@@ -981,7 +1027,7 @@ impl Driver {
                     }
                 }
             }
-            self.yield_now().await;
+            self.yield_now().await?;
         }
         Ok(from)
     }
@@ -1073,7 +1119,7 @@ impl Driver {
                     outputs += 1;
                     if outputs.is_multiple_of(YIELD_EVERY_OUTPUTS) {
                         self.boundary().await?;
-                        self.yield_now().await;
+                        self.yield_now().await?;
                     }
                 }
                 OperatorOutput::Finished(b) => {
@@ -1171,7 +1217,7 @@ impl Driver {
                     if turn {
                         source.parked(&self.source_local, true);
                     }
-                    let waited = pause(&run, Some((&self.owner, &self.slots)), space).await;
+                    let waited = pause(&run, Some((&self.gate, &self.slots)), space).await;
                     if turn {
                         source.parked(&self.source_local, false);
                     }
@@ -1243,7 +1289,7 @@ impl Driver {
                 run_ref.query.fail(e);
             }
         };
-        let owner = &self.owner;
+        let owner = self.gate.owner();
         let reserved = async move {
             if may_abort {
                 owner.reserve_for(&consumer, bytes, service).await
@@ -1260,6 +1306,7 @@ impl Driver {
         // rounds of the query's other drivers see the abort first.
         let granted = reserved?.0;
         run.query.check_cancelled()?;
+        self.on_core().await?;
         Ok(granted)
     }
 }
@@ -1299,9 +1346,11 @@ fn start_coalescing(run: &PipelineRun, slots: &mut [Slot]) {
 /// Spills every slot whose consumer has a pending request, on the owning
 /// driver, and completes every request it finds: one pass over every
 /// consumer the driver owns, so no request is left pending (a source has no
-/// spill hook and frees 0).
-async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
+/// spill hook and frees 0), except one to an operator whose step is in
+/// progress. Returns whether it left such a request.
+async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<bool> {
     let n = run.pipeline.operators.len();
+    let mut in_step = false;
     for k in 0..=n + 1 {
         let slot = slots.slot(k)?;
         let Some(m) = slot.ctx.registered() else {
@@ -1315,6 +1364,7 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
         // next batch boundary, once the step ended (not begun until then,
         // so the arbitrator's wait for it stays bounded).
         if slot.local.is_none() && slot.busy && op.is_some() {
+            in_step = true;
             continue;
         }
         // From here the request is being serviced: the arbitrator awaits
@@ -1345,7 +1395,7 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
         metrics.spills += 1;
         metrics.spilled_bytes += freed as u64;
     }
-    Ok(())
+    Ok(in_step)
 }
 
 impl Drop for Driver {
