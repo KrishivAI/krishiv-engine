@@ -495,9 +495,11 @@ pub async fn execute_plan(
                 ));
             }
             // A root `spark.sql` relation: Spark runs a command in it once, as `session.sql`
-            // does, and answers its rows; a query goes on as a relation, analyzed again below. The
-            // check carries no operation id: a query's frame below takes it, a command's rows frame
-            // has none (the id would be taken twice).
+            // does, and answers its rows; a query goes on as a relation, analyzed again below. An
+            // operation id can be taken once, so one handle holds it for the check and for a
+            // query's frame, and a statement is recorded under the request's id. A command's rows
+            // are read without it (it named the command's own statement).
+            let mut held = None;
             let root_plan = unpacked.as_ref().unwrap_or(plan);
             let command_rows = match sql_command::of_root(root_plan) {
                 Some(command) => {
@@ -505,7 +507,7 @@ pub async fn execute_plan(
                     // `SqlCommand` path and in `execution_plan`: load them before it is analyzed.
                     load_persisted_udfs(entry).await;
                     let answer = sql_command::run(
-                        session,
+                        held.insert(session.for_request(query_options.clone())?),
                         &command,
                         helper_options.clone(),
                         limits.max_batch_size,
@@ -517,11 +519,12 @@ pub async fn execute_plan(
                 }
                 None => None,
             };
-            // The operation id named the command's own statement: its rows are read without it.
-            let frame_options = if command_rows.is_some() {
-                helper_options.clone()
-            } else {
-                query_options.clone()
+            // The id named the command's own statement: its rows are read without it. A query
+            // checked above is framed on the handle that already holds the id.
+            let (frame_session, frame_options) = match (&command_rows, &held) {
+                (Some(_), _) => (session, helper_options.clone()),
+                (None, Some(held)) => (held, helper_options.clone()),
+                (None, None) => (session, query_options.clone()),
             };
             // Decompression (up to `maxPlanSize`) runs off the async workers.
             match Box::pin(execution_plan(
@@ -534,7 +537,7 @@ pub async fn execute_plan(
             .await?
             {
                 Executed::Relation(requested) => {
-                    let df = requested.frame(session, frame_options).await?;
+                    let df = requested.frame(frame_session, frame_options).await?;
                     let schema = df.schema_boxed().await?;
                     let schema_response = schema::proto_schema(&schema)?;
                     Ok(Prepared::Rows(

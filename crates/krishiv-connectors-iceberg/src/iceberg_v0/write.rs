@@ -780,7 +780,10 @@ impl Drop for FileGuard {
             return;
         }
         let io = self.io.clone();
+        // A statement that is cancelled is not ended while its files go.
+        let kept = krishiv_exec::kept();
         let delete = async move {
+            let _kept = kept;
             for (at, store) in files {
                 delete_finished(&io, &store, &at).await;
             }
