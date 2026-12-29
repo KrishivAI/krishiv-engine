@@ -43,6 +43,32 @@ fn step_reads(step: &Step) -> HashSet<AttrId> {
     ids
 }
 
+/// The rows `EXPLAIN` says a model call may be made for: the estimate of the
+/// scan below, when its table reports statistics and only nodes that add no
+/// rows are in between. `None` when nothing better than a default is known.
+fn known_rows(input: &ExplainNode) -> Option<f64> {
+    if let Some(facts) = &input.facts
+        && let Some(rows) = facts.estimated_rows
+        && input.children.is_empty()
+    {
+        return facts.tables_without_stats.is_empty().then_some(rows);
+    }
+    match (input.name.as_str(), input.children.as_slice()) {
+        // A `LocalLimit` holds per partition, so its number bounds no total; an
+        // `Exchange` moves rows (a broadcast, which repeats them, has another name).
+        (
+            "Filter" | "Project" | "AiEval" | "PythonEval" | "Sort" | "LocalLimit" | "Exchange",
+            [below],
+        ) => known_rows(below),
+        // The detail starts with the limit, or with `offset` when there is none.
+        ("Limit", [below]) => {
+            let limit = input.detail.split(' ').next().and_then(|n| n.parse().ok());
+            known_rows(below).map(|rows| limit.map_or(rows, |n: f64| rows.min(n)))
+        }
+        _ => None,
+    }
+}
+
 impl Planner<'_> {
     /// `exprs` with every model call and Python call replaced by a column of
     /// the returned input.
@@ -158,6 +184,9 @@ impl Planner<'_> {
             let when = when.unwrap_or_default();
             details.push(format!("{} AS {}{when}", plan.call, column.name));
             plans.push(plan);
+        }
+        if let Some(rows) = known_rows(&input.explain) {
+            details.push(format!("up to about {rows:.0} rows"));
         }
         let schema = output_schema(&input.schema, &named);
         let mut layout = input.layout.clone();

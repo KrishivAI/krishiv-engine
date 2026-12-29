@@ -1660,6 +1660,8 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::misc::specs());
     out.extend(super::geo::specs());
     out.extend(super::url::specs());
+    out.extend(super::chunk::specs());
+    out.extend(super::ai::specs());
     out.extend(super::csv::specs());
     out.extend(super::xml::specs());
     out.extend(super::vector::specs());

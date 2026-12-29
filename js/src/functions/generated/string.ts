@@ -62,6 +62,16 @@ export function chr(n: ColumnOrName): Column {
   return s.call("chr", callArgs);
 }
 
+/** Spark's `chunk_text`. */
+export function chunkText(text: ColumnOrName, max_chars: Column | number | bigint, overlap?: Column | number | bigint, separators?: Column): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(text));
+  callArgs.push(s.int(max_chars));
+  callArgs.push(overlap === undefined ? s.int(0) : s.int(overlap));
+  if (separators !== undefined) callArgs.push(s.column(separators));
+  return s.call("chunk_text", callArgs);
+}
+
 /** Spark's `collation`. */
 export function collation(col: ColumnOrName): Column {
   const callArgs: Column[] = [];

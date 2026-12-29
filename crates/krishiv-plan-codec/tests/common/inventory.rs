@@ -3019,6 +3019,38 @@ pub(crate) fn ai_eval() -> PhysNode {
     }
 }
 
+/// A call of every task function (`ai_tasks`; the `AiEval` node itself needs `ai_functions`).
+pub(crate) fn ai_tasks() -> PhysNode {
+    use krishiv_plan::{AiCall, AiFunction};
+    let calls = [
+        (AiFunction::Classify, DataType::String),
+        (AiFunction::Extract, DataType::String),
+        (AiFunction::Summarize, DataType::String),
+        (AiFunction::Translate, DataType::String),
+        (AiFunction::Sentiment, DataType::String),
+        (AiFunction::Redact, DataType::String),
+        (AiFunction::Filter, DataType::Boolean),
+    ];
+    PhysNode::AiEval {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        calls: calls
+            .into_iter()
+            .zip(9..)
+            .map(|((function, t), output)| {
+                let mut call = AiCall::new(function, "small");
+                call.template_version = 1;
+                krishiv_exec::physical::AiCallPlan {
+                    call: Arc::new(model_call(call, t)),
+                    ansi: None,
+                    guard: None,
+                    output: AttrId(output),
+                }
+            })
+            .collect(),
+    }
+}
+
 /// An embedding (`ai_functions` and, for its array of floats, `nested_types`).
 pub(crate) fn ai_embed() -> PhysNode {
     use krishiv_plan::{AiCall, AiFunction};
@@ -3491,6 +3523,7 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         "python_udf_named_args".to_owned(),
         plan_of(python_eval_named()),
     ));
+    out.push(("ai_tasks".to_owned(), plan_of(ai_tasks())));
     out.push(("observe".to_owned(), plan_of(collect_metrics())));
     out.extend(
         python_relations()

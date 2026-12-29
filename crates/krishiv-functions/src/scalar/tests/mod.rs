@@ -605,6 +605,7 @@ mod avro;
 mod bitmap;
 mod bitwise;
 mod calendar;
+mod chunk;
 mod csv;
 mod datetime_format;
 mod element;

@@ -7,21 +7,26 @@
 //! krishiv.ai.models.<name>.model      = the provider's own name     (default <name>)
 //! krishiv.ai.models.<name>.version    = a pinned version
 //! krishiv.ai.models.<name>.dimension  = 768                         (embedding models)
+//! krishiv.ai.models.<name>.price.input  = 0.15                      (for a million input tokens)
+//! krishiv.ai.models.<name>.price.output = 0.60                      (for a million output tokens)
 //! krishiv.ai.provider.<id>.url        = http://localhost:11434/v1
 //! krishiv.ai.provider.<id>.credential = env:NAME | file:/path
 //! krishiv.ai.provider.gateway.url          = https://gateway.example/v1
 //! krishiv.ai.provider.gateway.exchange_url = https://platform.example   (default the access check's host)
 //! ```
 //!
-//! A model's name may hold dots (`gpt-4.1`): the field is what follows the last one.
+//! A model's name may hold dots (`gpt-4.1`): the field is the end of the key that matches one of the
+//! fields.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use krishiv_ai_sdk::ModelRef;
+use krishiv_common::config::parse_millionths;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::REDACTED;
 use krishiv_common::secret_ref::{SecretRef, invalid};
+use krishiv_common::token_price::TokenPrice;
 use url::{Host, Url};
 
 /// The prefix of the keys that declare a model.
@@ -41,7 +46,7 @@ pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 pub const GATEWAY: &str = "gateway";
 
 const PROVIDERS: [&str; 3] = [LOCAL, OPENAI_COMPATIBLE, GATEWAY];
-const MODEL_FIELDS: &str = "provider, model, version, dimension";
+const MODEL_FIELDS: &str = "provider, model, version, dimension, price.input, price.output";
 const PROVIDER_FIELDS: &str = "url, credential";
 const GATEWAY_FIELDS: &str = "url, exchange_url";
 /// The largest dimension a model can declare. The largest models in use have a few thousand.
@@ -64,6 +69,39 @@ pub fn is_server_only_key(key: &str) -> bool {
     strip_prefix_ci(key, PROVIDER_PREFIX).is_some()
 }
 
+/// Checks one declaration by itself, as `SET` gets them one at a time: the key's form and the value. That a
+/// model's provider has an address, or that the default model is declared, is for [`AiDeclarations::parse`].
+/// Any other key passes.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for an unknown field or provider, or a value that cannot be used. An address
+/// with a password in it is refused here, before a session stores it.
+pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
+    let value = value.trim();
+    let field = if key.eq_ignore_ascii_case(DEFAULT_MODEL_KEY) {
+        ""
+    } else if let Some(rest) = strip_prefix_ci(key, MODELS_PREFIX) {
+        split(key, rest, MODEL_FIELDS)?.1
+    } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
+        let (id, field) = split(key, rest, provider_fields(rest))?;
+        if !PROVIDERS.contains(&id) {
+            return Err(unknown_provider(key));
+        }
+        field
+    } else {
+        return Ok(());
+    };
+    set(&mut None, key, value)?;
+    match field {
+        "provider" if !PROVIDERS.contains(&value) => Err(unknown_provider(key)),
+        "dimension" => dimension(key, value).map(drop),
+        "price.input" | "price.output" => amount(key, value).map(drop),
+        "url" | "exchange_url" => address(key, value).map(drop),
+        "credential" => SecretRef::parse(key, value, false).map(drop),
+        _ => Ok(()),
+    }
+}
+
 /// A declared model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -72,6 +110,8 @@ pub struct ModelDecl {
     pub model: ModelRef,
     /// The id of the provider that serves it.
     pub provider: String,
+    /// What its tokens cost, when declared.
+    pub price: Option<TokenPrice>,
 }
 
 /// A declared provider.
@@ -116,11 +156,7 @@ impl AiDeclarations {
                 let (name, field) = split(key, rest, MODEL_FIELDS)?;
                 models.entry(name).or_default().set(field, key, value)?;
             } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
-                let fields = match rest.split_once('.') {
-                    Some((GATEWAY, _)) => GATEWAY_FIELDS,
-                    _ => PROVIDER_FIELDS,
-                };
-                let (id, field) = split(key, rest, fields)?;
+                let (id, field) = split(key, rest, provider_fields(rest))?;
                 if !PROVIDERS.contains(&id) {
                     return Err(unknown_provider(key));
                 }
@@ -214,17 +250,28 @@ fn set<'a>(
 }
 
 /// `<name>.<field>` in two, when `field` is one of `fields`.
-fn split<'a>(key: &str, rest: &'a str, fields: &str) -> Result<(&'a str, &'a str), KrishivError> {
-    match rest.rsplit_once('.') {
-        Some((name, field)) if !name.is_empty() && fields.split(", ").any(|f| f == field) => {
-            Ok((name, field))
-        }
-        _ => Err(invalid(
-            key,
-            REDACTED,
-            &format!("the key must be a name, a dot and one of {fields}"),
-        )),
+/// The settings the provider named at the start of `rest` takes.
+fn provider_fields(rest: &str) -> &'static str {
+    match rest.split_once('.') {
+        Some((GATEWAY, _)) => GATEWAY_FIELDS,
+        _ => PROVIDER_FIELDS,
     }
+}
+
+fn split<'a>(key: &str, rest: &'a str, fields: &str) -> Result<(&'a str, &'a str), KrishivError> {
+    fields
+        .split(", ")
+        .find_map(|field| {
+            let name = rest.strip_suffix(field)?.strip_suffix('.')?;
+            (!name.is_empty()).then(|| (name, &rest[name.len() + 1..]))
+        })
+        .ok_or_else(|| {
+            invalid(
+                key,
+                REDACTED,
+                &format!("the key must be a name, a dot and one of {fields}"),
+            )
+        })
 }
 
 fn model(
@@ -253,6 +300,41 @@ fn model(
     Ok(ModelDecl {
         model,
         provider: provider.to_owned(),
+        price: price(fields)?,
+    })
+}
+
+/// The price of a model. An output price needs an input price: every request has input tokens, so its cost would
+/// stay unknown.
+fn price(fields: &Fields<'_>) -> Result<Option<TokenPrice>, KrishivError> {
+    let read = |field| {
+        fields
+            .get(field)
+            .map(|(key, value)| amount(key, value).map(|amount| (key, amount)))
+            .transpose()
+    };
+    match (read("price.input")?, read("price.output")?) {
+        (Some((_, input)), output) => Ok(Some(TokenPrice {
+            input,
+            output: output.map(|(_, amount)| amount),
+        })),
+        (None, Some((key, _))) => Err(invalid(
+            key,
+            "",
+            "the model needs price.input as well; it may be 0",
+        )),
+        (None, None) => Ok(None),
+    }
+}
+
+/// An amount in millionths. Zero is a price: a server the user runs may cost nothing for a token.
+fn amount(key: &str, value: &str) -> Result<u64, KrishivError> {
+    parse_millionths(value).ok_or_else(|| {
+        invalid(
+            key,
+            value,
+            "an amount such as 0.15 is required, with at most six digits after the point",
+        )
     })
 }
 
@@ -417,6 +499,75 @@ mod tests {
         assert!(is_server_only_key(
             "krishiv.ai.provider.gateway.exchange_url"
         ));
+    }
+
+    #[test]
+    fn one_setting_is_checked_by_itself() {
+        for (key, value) in [
+            ("krishiv.ai.model.default", "not-declared-yet"),
+            ("krishiv.ai.models.gpt-4.1.provider", "openai-compatible"),
+            ("krishiv.ai.models.e.dimension", "768"),
+            ("krishiv.ai.models.gpt-4.1.price.input", "0"),
+            ("krishiv.ai.models.gpt-4.1.price.output", "0.60"),
+            LOCAL_URL,
+            ("krishiv.ai.provider.local.credential", "env:NAME"),
+            ("spark.sql.ansi.enabled", "anything"),
+        ] {
+            check_setting(key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
+        for (key, value) in [
+            ("krishiv.ai.model.default", " "),
+            ("krishiv.ai.models.e.provider", "elsewhere"),
+            ("krishiv.ai.models.e.colour", "red"),
+            ("krishiv.ai.models.e.dimension", "0"),
+            ("krishiv.ai.models.e.price", "1"),
+            ("krishiv.ai.models.e.price.input", "-1"),
+            ("krishiv.ai.models.e.price.output", "1e3"),
+            ("krishiv.ai.provider.elsewhere.url", "http://localhost"),
+            (
+                "krishiv.ai.provider.local.url",
+                "http://u:hunter2@localhost",
+            ),
+            ("krishiv.ai.provider.local.credential", "hunter2"),
+        ] {
+            let e = check_setting(key, value).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_INVALID_CONFIG_VALUE",
+                "{key}"
+            );
+            assert!(!e.to_string().contains("hunter2"), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_model_has_the_declared_price() {
+        let d = AiDeclarations::parse([
+            LOCAL_URL,
+            ("krishiv.ai.models.gpt-4.1.price.input", "0.15"),
+            ("krishiv.ai.models.gpt-4.1.price.output", "0.60"),
+            ("krishiv.ai.models.e.price.input", "0"),
+            ("krishiv.ai.models.free.provider", "local"),
+        ])
+        .unwrap();
+        let price = |name| d.model(name).unwrap().price;
+        assert_eq!(
+            price("gpt-4.1"),
+            Some(TokenPrice {
+                input: 150_000,
+                output: Some(600_000)
+            })
+        );
+        assert_eq!(
+            price("e"),
+            Some(TokenPrice {
+                input: 0,
+                output: None
+            })
+        );
+        assert_eq!(price("free"), None);
+        let text = error(&[LOCAL_URL, ("krishiv.ai.models.m.price.output", "1")]);
+        assert!(text.contains("price.input"), "{text}");
     }
 
     #[test]

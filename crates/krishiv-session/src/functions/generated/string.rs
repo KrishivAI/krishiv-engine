@@ -58,6 +58,28 @@ pub fn chr(n: Column) -> Column {
     support::call("chr", vec![n])
 }
 
+/// Spark's `chunk_text` (`docs/reference/sql/functions/chunk_text.md`).
+#[must_use]
+pub fn chunk_text(
+    text: Column,
+    max_chars: impl IntOrColumn,
+    overlap: Option<Column>,
+    separators: Option<Column>,
+) -> Column {
+    let mut call_args = vec![
+        text,
+        max_chars.into_column(),
+        match overlap {
+            Some(value) => value,
+            None => support::int_lit(0),
+        },
+    ];
+    if let Some(value) = separators {
+        call_args.push(value);
+    }
+    support::call("chunk_text", call_args)
+}
+
 /// Spark's `collation` (`docs/reference/sql/functions/collation.md`).
 #[must_use]
 pub fn collation(col: Column) -> Column {

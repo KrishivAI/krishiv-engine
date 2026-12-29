@@ -33,6 +33,7 @@
   "asof-join": "As-of joins",
   "openlineage": "OpenLineage events",
   "python-udf-tenants": "Python UDFs per tenant",
+  "ai-functions": "Call language models from SQL",
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",

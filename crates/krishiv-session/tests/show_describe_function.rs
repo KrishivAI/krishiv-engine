@@ -82,7 +82,8 @@ fn show_functions_lists_builtins_sorted_and_filters_like_spark() -> R {
     assert!(all.len() > 300);
     assert!(all.windows(2).all(|w| w[0] <= w[1]), "sorted");
     assert!(all.iter().any(|f| f == "abs"));
-    // Every row is a name in Spark's own catalog (the vendored Spark 4.2.0 list): no internal helper.
+    // Every row is a name in Spark's own catalog (the vendored Spark 4.2.0 list) or
+    // a function of Krishiv's own: no internal helper.
     let catalog = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../krishiv-functions/vendored/spark-functions.tsv"
@@ -92,8 +93,16 @@ fn show_functions_lists_builtins_sorted_and_filters_like_spark() -> R {
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| l.split('\t').next())
         .collect();
-    let unknown: Vec<&String> = all.iter().filter(|f| !spark.contains(f.as_str())).collect();
+    let unknown: Vec<&String> = all
+        .iter()
+        .filter(|f| !spark.contains(f.as_str()) && !krishiv_functions::registry::is_krishiv_only(f))
+        .collect();
     assert!(unknown.is_empty(), "not Spark functions: {unknown:?}");
+    assert_eq!(rows(&s, "SHOW FUNCTIONS LIKE 'chunk*'")?, ["chunk_text"]);
+    let described = rows(&s, "DESCRIBE FUNCTION chunk_text")?;
+    assert_eq!(described.len(), 2, "{described:?}");
+    assert_eq!(described[0], "Function: chunk_text");
+    assert_eq!(rows(&s, "DESCRIBE FUNCTION EXTENDED chunk_text")?.len(), 3);
     // The legacy form names the pattern as a bare word.
     assert_eq!(rows(&s, "SHOW FUNCTIONS abs")?, ["abs"]);
     assert!(rows(&s, "SHOW USER FUNCTIONS")?.is_empty());

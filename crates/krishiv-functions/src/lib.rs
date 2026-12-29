@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ai_tasks;
 pub mod registry;
 pub mod scalar;
 pub mod signature;

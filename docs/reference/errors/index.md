@@ -1853,6 +1853,7 @@ Krishiv raises.
 | [`KRISHIV_INVALID_ARROW_DATA`](krishiv.md#krishiv_invalid_arrow_data) | `22000` |
 | [`KRISHIV_INVALID_ARTIFACT_TRANSFER`](krishiv.md#krishiv_invalid_artifact_transfer) | `22023` |
 | [`KRISHIV_INVALID_BASE64_INPUT`](krishiv.md#krishiv_invalid_base64_input) | `22018` |
+| [`KRISHIV_INVALID_CHUNK_SIZE`](krishiv.md#krishiv_invalid_chunk_size) | `22023` |
 | [`KRISHIV_INVALID_CONFIG_VALUE`](krishiv.md#krishiv_invalid_config_value) | `22023` |
 | [`KRISHIV_INVALID_FORMAT_OPTION_VALUE`](krishiv.md#krishiv_invalid_format_option_value) | `22023` |
 | [`KRISHIV_INVALID_FORMAT_STRING`](krishiv.md#krishiv_invalid_format_string) | `22023` |

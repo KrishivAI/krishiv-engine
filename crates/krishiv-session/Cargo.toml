@@ -22,6 +22,8 @@ arrow-schema.workspace = true
 thiserror = { workspace = true, optional = true }
 # `executor`: file footers are read on a thread of their own (catalog.rs).
 futures = { workspace = true, features = ["alloc", "executor"] }
+krishiv-ai = { path = "../krishiv-ai", version = "=0.3.0" }
+krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-connector-sdk = { path = "../krishiv-connector-sdk", version = "=0.0.2" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
@@ -89,6 +91,7 @@ rustix.workspace = true
 iana-time-zone.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 # Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
 aws-lc-rs.workspace = true
 bytes.workspace = true

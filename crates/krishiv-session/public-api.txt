@@ -1459,6 +1459,11 @@ pub fn krishiv_session::events::SecurableRef::fmt(&self, &mut core::fmt::Formatt
 impl core::marker::StructuralPartialEq for krishiv_session::events::SecurableRef
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
 pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
+pub krishiv_session::events::UsageRecord::ai_cache_hits: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_calls: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_cost: core::option::Option<f64>
+pub krishiv_session::events::UsageRecord::ai_tokens_in: core::option::Option<i64>
+pub krishiv_session::events::UsageRecord::ai_tokens_out: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_by_location: alloc::vec::Vec<krishiv_io::io::location::LocationBytes>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>

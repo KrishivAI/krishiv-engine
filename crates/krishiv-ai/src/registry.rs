@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use krishiv_ai_sdk::{ModelProvider, ModelRef, ProviderError, ProviderErrorKind};
+use krishiv_common::token_price::TokenPrice;
 
 use crate::{AiDeclarations, ModelDecl};
 
@@ -17,6 +18,8 @@ pub struct Resolved {
     pub model: ModelRef,
     /// Its provider.
     pub provider: Arc<dyn ModelProvider>,
+    /// What its tokens cost, when declared.
+    pub price: Option<TokenPrice>,
 }
 
 impl fmt::Debug for Resolved {
@@ -24,6 +27,7 @@ impl fmt::Debug for Resolved {
         f.debug_struct("Resolved")
             .field("model", &self.model)
             .field("provider", &self.provider.id())
+            .field("price", &self.price)
             .finish()
     }
 }
@@ -60,7 +64,11 @@ impl Providers {
         declared: &AiDeclarations,
         name: Option<&str>,
     ) -> Result<Resolved, ProviderError> {
-        let ModelDecl { model, provider } = match name {
+        let ModelDecl {
+            model,
+            provider,
+            price,
+        } = match name {
             Some(name) => declared.model(name).ok_or_else(|| {
                 refuse(
                     ProviderErrorKind::InvalidRequest,
@@ -83,6 +91,7 @@ impl Providers {
         Ok(Resolved {
             model: model.clone(),
             provider: Arc::clone(provider),
+            price: *price,
         })
     }
 }

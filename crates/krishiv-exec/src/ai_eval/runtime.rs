@@ -8,9 +8,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use krishiv_ai_sdk::{Completion, Embedding, ModelProvider, ModelRef};
+use krishiv_common::token_price::TokenPrice;
 use krishiv_plan::AiFunction;
 use tokio::sync::Semaphore;
 
+use super::usage::QueryUsage;
 use crate::error::Result;
 
 /// The limits on the requests of AI function calls.
@@ -48,13 +50,26 @@ pub struct ResolvedModel {
     pub model: ModelRef,
     /// The provider that serves it.
     pub provider: Arc<dyn ModelProvider>,
+    /// What the model's tokens cost, when it was declared with a price.
+    pub price: Option<TokenPrice>,
 }
 
 impl ResolvedModel {
     /// The model `model`, served by `provider`.
     #[must_use]
     pub fn new(model: ModelRef, provider: Arc<dyn ModelProvider>) -> Self {
-        Self { model, provider }
+        Self {
+            model,
+            provider,
+            price: None,
+        }
+    }
+
+    /// The model with the price of its tokens.
+    #[must_use]
+    pub fn with_price(mut self, price: Option<TokenPrice>) -> Self {
+        self.price = price;
+        self
     }
 }
 
@@ -91,6 +106,12 @@ pub trait AiRuntime: Send + Sync + fmt::Debug {
 
     /// The log of answers, when the query keeps one.
     fn call_log(&self) -> Option<Arc<dyn CallLog>> {
+        None
+    }
+
+    /// Where the query counts its requests, with the limits on them. Every
+    /// call returns the same one.
+    fn usage(&self) -> Option<Arc<QueryUsage>> {
         None
     }
 }

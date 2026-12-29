@@ -11,7 +11,7 @@ use krishiv_common::error::{KrishivAiFunctionCallFailed, KrishivError, KrishivUn
 use krishiv_plan::{AiCall, AiFunction, ai_call};
 use krishiv_types::DataType;
 
-use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, ResolvedModel};
+use crate::ai_eval::{AiEvalCall, AiEvalSink, AiRuntime, QueryUsage, ResolvedModel, TypedAnswer};
 use crate::operators::ScalarExpr;
 use crate::physical::AiCallPlan;
 
@@ -39,6 +39,12 @@ impl WorkerContext {
     pub fn with_ai(mut self, runtime: Arc<dyn AiRuntime>) -> Self {
         self.ai = Some(runtime);
         self
+    }
+
+    /// What the queries run with this context have used of models, when its runtime counts it.
+    #[must_use]
+    pub fn ai_usage(&self) -> Option<Arc<QueryUsage>> {
+        self.ai.as_ref()?.usage()
     }
 }
 
@@ -93,9 +99,6 @@ impl Instantiation<'_> {
     ) -> Result<AiEvalCall> {
         let (call, f) = ai_call(&plan.call)
             .ok_or_else(|| internal("an AiEval call is not an AI function".to_owned()))?;
-        if call.response_format.is_some() {
-            return Err(unsupported("the response_format of ai_complete"));
-        }
         let args = plan.arguments()?;
         let [arg] = args.as_slice() else {
             return Err(internal("an AI function takes one input".to_owned()));
@@ -122,13 +125,59 @@ impl Instantiation<'_> {
             name: call.name(),
             is_try: call.is_try,
             identity: call.identity().into(),
-            params: complete_params(call)?,
+            template_version: call.template_version,
+            params: complete_params(call, &resolved)?,
+            typed: self.typed_answer(call, &f.data_type)?,
+            labels: labels(call)?,
             resolved,
             guard: compiled.next(),
             input,
             output: f.data_type.to_arrow(),
         })
     }
+}
+
+impl Instantiation<'_> {
+    /// How the answers of a call with a `response_format` are read; `output` is
+    /// the type of the call.
+    fn typed_answer(&self, call: &AiCall, output: &DataType) -> Result<Option<TypedAnswer>> {
+        // The answers of these are read by `krishiv_functions::ai_tasks`.
+        let read_as_text = matches!(
+            call.function,
+            AiFunction::Classify | AiFunction::Sentiment | AiFunction::Filter
+        );
+        if call.response_format.is_none() || read_as_text {
+            return Ok(None);
+        }
+        let answer = match output {
+            DataType::Struct(fields) if call.is_try => fields
+                .fields()
+                .first()
+                .map(krishiv_types::StructField::data_type)
+                .ok_or_else(|| internal("a try_ AI call without a result field".to_owned()))?,
+            other => other,
+        };
+        let target = krishiv_types::arrow::client_arrow_type(&answer.as_nullable().to_arrow());
+        let before_4_3 = self.env.kernels.spark_version() < krishiv_kernels::SparkVersion::V4_3;
+        Ok(Some(TypedAnswer::new(
+            target,
+            before_4_3,
+            self.env.zone_rules()?,
+            self.env.query_start_micros,
+        )))
+    }
+}
+
+/// The labels an answer may be, for a function that answers one of a set.
+fn labels(call: &AiCall) -> Result<Option<Vec<String>>> {
+    if !matches!(call.function, AiFunction::Classify | AiFunction::Sentiment) {
+        return Ok(None);
+    }
+    call.response_format
+        .as_deref()
+        .and_then(krishiv_functions::ai_tasks::format_labels)
+        .map(Some)
+        .ok_or_else(|| internal(format!("{} without its labels", call.name())))
 }
 
 fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
@@ -139,7 +188,7 @@ fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
         ..
     } = resolved.provider.capabilities(&resolved.model);
     let can = match call.function {
-        AiFunction::Complete => complete,
+        f if f.is_completion() => complete,
         AiFunction::Embed => embed,
         AiFunction::CountTokens => count_tokens,
         _ => false,
@@ -157,26 +206,33 @@ fn check_capability(call: &AiCall, resolved: &ResolvedModel) -> Result<()> {
 
 /// The options of a completion. An option Krishiv does not know is refused, so
 /// that a misspelt one is not paid for.
-fn complete_params(call: &AiCall) -> Result<CompleteParams> {
+fn complete_params(call: &AiCall, resolved: &ResolvedModel) -> Result<CompleteParams> {
     let mut params = CompleteParams::default();
+    // A DDL type is only checked here; a JSON schema is also sent to a provider that takes one.
+    if let Some(format) = &call.response_format
+        && format.trim_start().starts_with('{')
+        && resolved.provider.capabilities(&resolved.model).json_schema
+    {
+        params.json_schema = Some(format.clone());
+    }
     for (key, value) in &call.options {
         let bad = || refused(call, &format!("the option {key} cannot be {value:?}"));
         match (call.function, key.as_str()) {
-            (AiFunction::Complete, "temperature") => {
+            (f, "temperature") if f.is_completion() => {
                 let t: f64 = value.trim().parse().map_err(|_| bad())?;
                 if !t.is_finite() || t < 0.0 {
                     return Err(bad());
                 }
                 params.temperature = Some(t);
             }
-            (AiFunction::Complete, "max_tokens") => {
+            (f, "max_tokens") if f.is_completion() => {
                 let n: u32 = value.trim().parse().map_err(|_| bad())?;
                 if n == 0 {
                     return Err(bad());
                 }
                 params.max_tokens = Some(n);
             }
-            (AiFunction::Complete, "system") => params.system = Some(value.clone()),
+            (f, "system") if f.is_completion() => params.system = Some(value.clone()),
             _ => return Err(refused(call, &format!("there is no option {key:?}"))),
         }
     }
