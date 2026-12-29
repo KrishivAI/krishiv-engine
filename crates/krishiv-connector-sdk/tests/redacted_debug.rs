@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Debug` of the values a connector fills with its own bytes shows lengths only.
+//! `Debug` of the values a connector fills with its own bytes shows lengths only, and of its
+//! options the keys only.
 
 use krishiv_connector_sdk::{
-    CommitMessage, Partition, PushdownResult, ReadTask, ScanPlan, ScanRequest, WriteHandle,
+    CommitMessage, OptionValue, Options, Partition, PushdownResult, ReadTask, ScanPlan,
+    ScanRequest, WriteHandle,
 };
+
+#[test]
+fn options_print_keys_only() {
+    let mut options = Options::new();
+    options.insert("Memo", OptionValue::Plain("CANARY".to_owned()));
+    let text = format!("{options:?}");
+    assert!(!text.contains("CANARY"), "{text}");
+    assert!(text.contains("memo"), "{text}");
+}
 
 #[test]
 fn connector_bytes_are_never_printed() {

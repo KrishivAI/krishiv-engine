@@ -491,13 +491,29 @@ fn the_option_table_decides_what_a_plan_hides() {
     let marked = super::mark_sensitive(&Tabled, &options);
     assert_eq!(hidden(&marked), ["code", "other"]);
     assert!(!format!("{marked:?}").contains("v-other"));
-    // The connector reads what no table describes as the ordinary option it is.
-    assert_eq!(hidden(&super::handed_options(&Tabled, &marked)), ["code"]);
+    // A connector with a table is never handed an unknown key as plain text: a newer version
+    // of it may have marked that key sensitive. One without a table reads ordinary options.
+    assert_eq!(
+        hidden(&super::handed_options(&Tabled, &marked)),
+        ["code", "other"]
+    );
+    assert!(hidden(&super::handed_options(&Named("x"), &marked)).is_empty());
     // Without a table every option is hidden, the paths too.
     assert_eq!(
         hidden(&super::mark_sensitive(&Named("x"), &options)),
         ["N", "code", "other", "path"]
     );
+}
+
+#[test]
+fn keys_differing_only_in_case_are_refused() {
+    let options: BTreeMap<String, OptionValue> = ["Password", "password"]
+        .into_iter()
+        .map(|k| (k.to_owned(), OptionValue::from_user(k, "CANARY")))
+        .collect();
+    let error = super::sdk_options("x", &options).unwrap_err().to_string();
+    assert!(error.contains("different cases"), "{error}");
+    assert!(!error.contains("CANARY"), "{error}");
 }
 
 #[test]

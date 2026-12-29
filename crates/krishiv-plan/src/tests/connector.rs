@@ -98,6 +98,15 @@ fn debug_never_prints_a_secret_option() {
     assert!(!p.to_string().contains("hunter2-canary"));
 }
 
+/// A key only the connector's option table calls sensitive looks ordinary before analysis.
+#[test]
+fn debug_of_a_connector_read_prints_option_keys_only() {
+    let p = read("range", options(&[("memo", "hunter2-canary")]));
+    let text = format!("{p:?}");
+    assert!(!text.contains("hunter2-canary"), "{text}");
+    assert!(text.contains("memo"), "{text}");
+}
+
 /// A read the user wrote has no version and no snapshot, and keeps the bytes it had before the
 /// two fields; each of them, once set, tells the plans apart.
 #[test]

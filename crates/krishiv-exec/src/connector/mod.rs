@@ -120,8 +120,9 @@ impl ConnectorRegistry {
 /// The plan's read options as the SDK's.
 ///
 /// # Errors
-/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference: 0.4 has no
-/// secret provider to resolve it.
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference (0.4 has no
+/// secret provider to resolve it), and for two keys that differ only in case: the SDK's keys
+/// ignore case, so one value would silently replace the other.
 pub fn sdk_options(
     connector: &str,
     options: &BTreeMap<String, OptionValue>,
@@ -142,6 +143,13 @@ pub fn sdk_options(
                 .into());
             }
         };
+        if out.get(key).is_some() {
+            return Err(KrishivConnectorInvalidOption {
+                connector: connector.to_owned(),
+                message: format!("option `{key}` is given twice, in different cases"),
+            }
+            .into());
+        }
         out.insert(key, v);
     }
     Ok(out)
@@ -199,18 +207,21 @@ pub fn mark_sensitive(
     options.iter().map(mark).collect()
 }
 
-/// Marked `options` as `connector` is given them: a value is a secret when the option table says
-/// so, or when its key or its text does. A value that [`mark_sensitive`] hid only because no table
-/// describes it arrives as plain text, which is how a connector reads an ordinary option.
+/// Marked `options` as `connector` is given them. A connector with an option table gets every
+/// hidden value as a secret, except its paths: a key its table does not know may be one a newer
+/// version marks sensitive. A connector without a table gets a value as plain text unless its key
+/// or its text says it is a secret, which is how it reads an ordinary option.
 #[must_use]
 pub fn handed_options(
     connector: &dyn Connector,
     options: &BTreeMap<String, OptionValue>,
 ) -> BTreeMap<String, OptionValue> {
+    let untabled = connector.options().is_none();
+    let is_path = |key: &str| key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("paths");
     let hand = |(key, value): (&String, &OptionValue)| {
         let value = match value {
             OptionValue::Secret(SecretValue::Inline(s))
-                if declared(connector, key) != Some(true) =>
+                if untabled || (is_path(key) && declared(connector, key) != Some(true)) =>
             {
                 OptionValue::from_user(key, s.expose_secret())
             }
