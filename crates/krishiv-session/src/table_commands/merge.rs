@@ -1281,10 +1281,20 @@ impl Session {
             #[cfg(feature = "delta")]
             {
                 use crate::store::CatalogStore as _;
-                // A target named by path has no entry.
-                let entry = self.state.catalog.store.table(&name.namespace, &name.name);
-                if let Some(entry) = entry {
-                    self.follow_logged_columns(&entry).await?;
+                // Every catalog table at the target's location follows the log: a target named
+                // by path has no entry of its own, and others may name the same location.
+                let location = match self.state.catalog.store.table(&name.namespace, &name.name) {
+                    Some(entry) => Some(entry.location.display().to_string()),
+                    None => match crate::access::ddl_parts(&m.target, &env)?.as_slice() {
+                        [format, path] if format.eq_ignore_ascii_case("delta") => {
+                            Some(path.clone())
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(location) = location {
+                    self.follow_path_write(&self.qualify_path(&location)?)
+                        .await?;
                 }
             }
             return Ok(done);
