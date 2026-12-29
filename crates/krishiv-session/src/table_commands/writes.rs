@@ -5,15 +5,12 @@ mod checks;
 use super::column_mapping::{Assigned, write_lineage};
 use super::declared_writes::DeclaredMode;
 use super::view_insert::Target;
+use super::write_helpers::*;
 use super::*;
 use crate::dead_letters::DeadLetters;
 pub(super) use checks::StaticOverwrite;
 use checks::*;
 use krishiv_common::error::LegacyErrorTemp1012;
-#[cfg(feature = "delta")]
-use krishiv_common::error::{
-    DeltaMetadataMismatch, DeltaNonPartitionColumnAbsent, DeltaPartitionColumnNotFound,
-};
 
 /// Spark's `DataFrameWriterV2` refuses `partitionedBy` with `clusterBy` in the builder, so for
 /// every mode.
@@ -507,6 +504,16 @@ impl Session {
         let options: Vec<(String, String)> = super::options_of(&c.target_options, original)
             .into_iter()
             .collect();
+        // Of the session's tables only Delta evolves on a write: Spark ignores the clause on a
+        // file table (`Analyzer.ResolveInsertInto` reads it for v2 tables only).
+        #[cfg(feature = "delta")]
+        let options = {
+            let mut options = options;
+            if c.with_schema_evolution && declared.is_none() && is_delta_table(&table) {
+                super::delta_evolution::request(&mut options);
+            }
+            options
+        };
         self.insert_rows(
             &name,
             &table,
@@ -551,6 +558,8 @@ impl Session {
             ..
         } = *target;
         let env = self.query_env();
+        #[cfg(feature = "delta")]
+        let entry = table;
         // The defaults are the table's now, on every write path (`writeTo` and `insertInto`
         // included), not the entry's copy.
         let table = &match target.declared {
@@ -597,15 +606,11 @@ impl Session {
                 )
             })
             .collect();
-        // The query provides every column but the static partition columns.
-        let assigned: CatalogTable = if statics.is_empty() {
-            (**table).clone()
-        } else {
-            let mut t = (**table).clone();
-            t.columns
-                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
-            t
-        };
+        // Read once: the arity and type checks below and the Delta write must agree.
+        #[cfg(feature = "delta")]
+        let merges = delta && super::delta_evolution::insert_evolves(target, &env.config);
+        #[cfg(feature = "delta")]
+        let evolves = merges && target.declared.is_none() && listed.is_empty();
         // delta-spark's arity check of an insert by position (`DeltaAnalysis`), before Spark's.
         #[cfg(feature = "delta")]
         if delta && listed.is_empty() && !by_name {
@@ -622,14 +627,40 @@ impl Session {
             );
             // Spark adds a static partition's values to the query before delta-spark's check, so
             // they count as data columns (`INSERT-PATH.json` `static_partition_arity*`).
-            if let Some(refusal) = super::delta_writes::delta_insert_arity(
-                &shown,
-                table.columns.len(),
-                output.len() + statics.len(),
-            ) {
+            // A write that evolves the schema appends the columns past the table's.
+            let provided = output.len() + statics.len();
+            if !(evolves && provided > table.columns.len())
+                && let Some(refusal) =
+                    super::delta_writes::delta_insert_arity(&shown, table.columns.len(), provided)
+            {
                 return Err(refusal);
             }
         }
+        #[cfg(feature = "delta")]
+        let evolved =
+            if delta && target.declared.is_none() && listed.is_empty() && (evolves || by_name) {
+                super::delta_evolution::insert_columns(
+                    table,
+                    statics,
+                    by_name,
+                    evolves,
+                    &output,
+                    &name.quoted(),
+                )?
+            } else {
+                None
+            };
+        #[cfg(feature = "delta")]
+        let table = evolved.as_ref().unwrap_or(table);
+        // The query provides every column but the static partition columns.
+        let assigned: CatalogTable = if statics.is_empty() {
+            (**table).clone()
+        } else {
+            let mut t = (**table).clone();
+            t.columns
+                .retain(|c| !statics.iter().any(|(k, _)| *k == c.name));
+            t
+        };
         // Spark's own errors name a Delta table by path as its v2 identifier, the two parts
         // quoted (`INSERT-PATH.json` `arity_column_list`): `delta`.`file:/p`.
         let spark_name = target
@@ -824,9 +855,22 @@ impl Session {
             if dry {
                 return Ok(());
             }
+            // A write by path has no entry of its own to follow the log.
+            let path = match target.delta_name {
+                Some(_) => Some(self.qualify_path(&table.location.display().to_string())?),
+                None => None,
+            };
             let written = self
-                .insert_delta(name, table, &df, target, reads_target)
+                .insert_delta(name, table, &df, target, reads_target, merges)
                 .await;
+            // The log has the new columns; the catalog entries that read it follow.
+            let written = match written {
+                Ok(()) if evolved.is_some() => match &path {
+                    Some(path) => self.follow_path_write(path).await,
+                    None => self.follow_logged_columns(entry).await,
+                },
+                written => written,
+            };
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);

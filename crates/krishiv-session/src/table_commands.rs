@@ -1851,6 +1851,7 @@ pub(crate) use declared_writes::wap_branch;
 mod insert_parameters;
 mod view_insert;
 mod view_query;
+mod write_helpers;
 mod writes;
 
 mod create;
@@ -1866,6 +1867,8 @@ pub(crate) use delta::{delta_write_refused, is_delta_table};
 mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
+#[cfg(feature = "delta")]
+mod delta_evolution;
 #[cfg(feature = "delta")]
 mod delta_optimize;
 #[cfg(feature = "delta")]
