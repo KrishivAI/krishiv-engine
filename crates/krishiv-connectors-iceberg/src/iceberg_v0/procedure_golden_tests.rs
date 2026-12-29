@@ -78,7 +78,7 @@ impl Hadoop {
 #[async_trait]
 impl CommitTable for Hadoop {
     fn name(&self) -> String {
-        "ns.t".to_owned()
+        "cat.ns.t".to_owned()
     }
 
     async fn commit(

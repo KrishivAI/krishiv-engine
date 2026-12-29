@@ -42,6 +42,11 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/iceberg-1.12.0/cherrypick")
 }
 
+fn wall_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_millis()).unwrap()
+}
+
 struct Replay {
     env: Arc<Env>,
     catalog: Arc<Hadoop>,
@@ -62,7 +67,9 @@ impl Replay {
             env: Arc::clone(&env),
             catalog: Arc::clone(&catalog),
             clock: Arc::new(TestClock {
-                now: AtomicI64::new(run_time_ms(&base)),
+                // iceberg-rust stamps a fast-forward with the wall clock, so a fixture's
+                // older clock would put the next snapshot before it.
+                now: AtomicI64::new(run_time_ms(&base).max(wall_ms())),
                 waits: Mutex::new(Vec::new()),
                 max_jitter: AtomicBool::new(false),
             }),
@@ -365,17 +372,15 @@ fn race(t: &Replay, wap_id: &str, first: &'static str) -> Result<(i64, i64), Kri
     got
 }
 
-/// A pick that loses its race is checked again on the table as it is then: the same id published
-/// by the other writer is a duplicate, never a second copy of the rows.
+/// A pick that loses its race is checked again on the table as it is then: the snapshot the other
+/// writer copied is refused, never copied a second time. Java's `CherryPickOperation.validate`
+/// looks for that copy before it looks at the WAP id.
 #[test]
 fn a_wap_id_published_by_another_writer_first_is_refused() {
     let mut t = Replay::open("staged_appends");
     t.call("CALL cat.system.publish_changes($n, 'w1')").unwrap();
     let e = race(&t, "w2", "w2").unwrap_err().to_string();
-    assert!(
-        e.contains("Duplicate request to cherry pick wap id that was published already: w2"),
-        "{e}"
-    );
+    assert!(e.contains("already picked to create ancestor"), "{e}");
     // S1, the two staged ones and the other writer's copy.
     assert_eq!(t.catalog.metadata().snapshots().count(), 4);
 }

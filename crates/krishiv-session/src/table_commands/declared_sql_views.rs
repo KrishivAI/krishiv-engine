@@ -241,8 +241,15 @@ impl Session {
         original: &str,
         env: &QueryEnv,
     ) -> Result<Option<DataFrame>, KrishivError> {
+        // A global temporary view belongs to the session, whatever catalog is current.
+        let parts = crate::access::ddl_parts(&a.name, env)?;
+        if let [first, _] = parts.as_slice()
+            && first.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
+        {
+            return Ok(None);
+        }
         let Some(id) = self
-            .declared_write_parts(&a.name, env)?
+            .declared_parts(parts, env)
             .and_then(|parts| ident(&parts))
         else {
             return Ok(None);

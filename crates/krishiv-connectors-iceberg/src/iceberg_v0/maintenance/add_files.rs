@@ -754,6 +754,16 @@ async fn data_files(
 /// The error of a file whose footer does not read, in the words of the format's Java reader.
 fn unreadable(format: DataFileFormat, uri: &str, cause: &KrishivError) -> KrishivError {
     argument(match format {
+        // parquet-java's words for a wrong magic number, which a caller may match on.
+        DataFileFormat::Parquet
+            if cause
+                .cause()
+                .is_some_and(|c| c.message().contains("no Parquet magic")) =>
+        {
+            format!(
+                "{uri} is not a Parquet file. Expected magic number at tail, but found other bytes. {cause}"
+            )
+        }
         DataFileFormat::Parquet => format!("{uri} is not a Parquet file. {cause}"),
         DataFileFormat::Orc => {
             format!("Unable to read the metrics of the Orc file: {uri}: {cause}")

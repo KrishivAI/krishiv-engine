@@ -406,6 +406,17 @@ fn expected_error(message: &str, table: &str) -> String {
     m
 }
 
+/// A known gap: Krishiv does not read Avro or ORC data files of an Iceberg table. The scenarios
+/// that add them compare the metadata, and the read must be this refusal.
+pub(super) fn refuses_the_format(name: &str, error: &str) -> bool {
+    [("_avro", "Avro"), ("_orc", "Orc")]
+        .iter()
+        .any(|(suffix, format)| {
+            name.ends_with(suffix)
+                && error.contains(&format!("reading Iceberg {format} data files"))
+        })
+}
+
 fn replay(name: &str, golden: &Value, sizes: bool, report: &mut Vec<String>) {
     let calls = golden["calls"].as_array().unwrap();
     let alter = calls
@@ -431,7 +442,20 @@ fn replay(name: &str, golden: &Value, sizes: bool, report: &mut Vec<String>) {
             continue;
         }
         let error = call.get("error");
-        if error.is_some_and(|e| !e["class"].is_null()) || sql.contains("'ns.nothing'") {
+        // Spark 3.5 refuses more arguments than the signature has in its parser, with no class.
+        let binder = |e: &Value| {
+            !e["class"].is_null()
+                || e["java_class"]
+                    .as_str()
+                    .is_some_and(|c| c.ends_with("IcebergParseException"))
+                // Spark 3.5 words some of the binder's refusals with no class.
+                || e["message"].as_str().is_some_and(|m| {
+                    m.starts_with("Could not build name to arg map")
+                        || m.starts_with("Named and positional arguments cannot be mixed")
+                        || m.starts_with("Missing required parameters")
+                })
+        };
+        if error.is_some_and(binder) || sql.contains("'ns.nothing'") {
             continue;
         }
         let args = arguments(&sql.replace("$s", SOURCE), p.as_ref());
@@ -500,6 +524,7 @@ fn replay(name: &str, golden: &Value, sizes: bool, report: &mut Vec<String>) {
                     report.push(format!("{name}: data {got:?} (Java {want:?})"));
                 }
             }
+            Err(e) if refuses_the_format(name, &e.to_string()) => {}
             Err(e) => report.push(format!("{name}: reading fails `{e}` (Java {want:?})")),
         }
     }

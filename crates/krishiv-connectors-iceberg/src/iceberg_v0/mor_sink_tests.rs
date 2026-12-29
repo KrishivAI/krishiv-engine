@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::Schema;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::{ROW_WRITE_COLUMN, RowLevelOperation};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
@@ -557,7 +558,11 @@ fn a_failed_or_cancelled_merge_leaves_nothing() {
             let mut columns = good.columns().to_vec();
             let at = columns.len() - 2;
             columns[at] = Arc::new(Int64Array::from(vec![None; good.num_rows()]));
-            batches.push(RecordBatch::try_new(good.schema(), columns).unwrap());
+            // The query declares the column non-null; the bad driver does not.
+            let mut fields = good.schema().fields().to_vec();
+            fields[at] = Arc::new(fields[at].as_ref().clone().with_nullable(true));
+            let lax = Arc::new(Schema::new(fields));
+            batches.push(RecordBatch::try_new(lax, columns).unwrap());
         }
         let stop: Option<Box<dyn Fn() -> bool + Send>> = cancelled.then(|| Box::new(|| true) as _);
         let rows = input(schema, batches, cancelled);

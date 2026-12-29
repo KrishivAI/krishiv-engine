@@ -441,6 +441,7 @@ async fn copy(
         new.removals = Some(Removals {
             data_files: removed,
             replace_partitions: true,
+            picked: true,
             ..Removals::default()
         });
     }

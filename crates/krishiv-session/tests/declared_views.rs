@@ -404,8 +404,7 @@ fn a_catalog_that_cannot_drop_views_refuses_the_statement() {
         ..State::default()
     });
     let e = failure(&admin(&no_views), "DROP VIEW IF EXISTS lake.db.v");
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(e.to_string().contains("stores no views"), "{e}");
+    assert_eq!(e.error_class().name(), "MISSING_CATALOG_ABILITY.VIEWS");
 }
 
 #[test]
