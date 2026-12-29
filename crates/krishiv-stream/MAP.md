@@ -5,7 +5,20 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 ## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
 - `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
 - `context.rs`: `StreamTaskContext` (identity, generation, the run's `WriterId` that staged names carry, fixed confs, key-group range, exec `TaskContext`).
-- `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `operator.rs` (+ `operator/tests.rs`): `StreamStateOp`, `PrefetchStep` (a batch may be processed in budgeted slices),
+  `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `join.rs` + `join/` (S13): `bounds.rs` (a side's state bound and probe range), `config.rs` (`stateBucketMs`),
+  `layout.rs` (state keys, buckets, `join_meta`), `lower.rs` (`join_spec`: the plan node to a `SymmetricJoinSpec`), `overlay.rs` (writes held until the next checkpoint, read merged with
+  the committed state),
+  `symmetric.rs` (`SymmetricJoin`, the inner, outer or left semi join of two streams bounded on both ends: probe in budgeted slices, store,
+  evict whole buckets at every barrier, commit at a checkpoint) with `symmetric/input.rs` (a side's key, event time and
+  late rows; a window key is its start and end columns, and so must the exchange in front of it be keyed).
+  `symmetric/outer.rs`: the matched markers' use at a barrier, which rows of a preserved side are returned with NULLs
+  before they are evicted (in steps: the driver calls `emit` again after `Batch` and `Continue`).
+  `symmetric/tests/goldens.rs` replays the runs of `tests/spark-golden/streaming/join/spark-4.2.0.json` batch by
+  batch (rows, late, stored, removed); the key-first conditions are skipped by name until that layout exists.
+  `symmetric/tests/outer.rs`: outer and semi joins over barriers, restores, more tasks and a full pool.
+  `symmetric/tests/recovery.rs`: restores, more tasks over the same state, a hot key larger than memory, an hour of rows.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
@@ -91,7 +104,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   filter, sweep over a `StateHandle`); the manifest's operator entry holds the TTL, with the checkpoint-only plan
   feature `state-ttl` (`manifest::STATE_TTL_FEATURE`). `ttl/check.rs`: `TtlQuery` and `StateTtl::of_query`, the confs
   read at a query's start and the refusals there; `ttl/tests/model.rs`: the property test against a reference model.
-- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read); `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log, the `AvailableNow` listing included.
+- `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; `with_log` keeps its log durable and `open` reads it back at a start; without them it is in memory; an `AvailableNow` run cuts from the listing taken at its start and lists no more, so a file that vanishes fails its read), `source_log.rs` that log's entry format, `sources/<id>/<n>`, written before the cut returns and never rewritten, `cloud_files.rs` the options of the `cloudFiles` format (what is not supported is refused by name), `schema_evolution.rs` the `cloudFiles` evolution modes, `schemaHints` and the append-only merge of new columns, `schema_inference.rs` which files the first schema is inferred from, the all-strings default and the widest-type merge of Parquet, Avro and ORC file schemas, `schema_log.rs` the schema versions `_schemas/<k>` under `schemaLocation`, each owned by one query and source and stored before the query fails for a restart. `file/sink_log.rs` reads a directory through Spark's `_spark_metadata` sink log (not for `cloudFiles`), the `AvailableNow` listing included.
+- `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
+  patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
+  (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
   `file/log.rs` (+ `file/log/tests.rs`): the format of `_spark_metadata` (file names, compaction interval, compaction,
   expiry, Krishiv's commit mark and `krishiv.json`), a port of Spark's rules without I/O; change it only with a golden.

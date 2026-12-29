@@ -408,6 +408,9 @@ impl ScanStream {
         format
             .check_read(meta.as_ref(), req, o)
             .map_err(|e| e.into_error(&path))?;
+        if o.unknown_fields_error() && format.capabilities(o).self_describing {
+            crate::unknown_columns::check(req, &file_schema)?;
+        }
         let mapper = SchemaMapper::with_dates_as_numbers(
             req,
             file_schema,
