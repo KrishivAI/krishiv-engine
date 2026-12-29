@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::Int32Type;
+use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
@@ -591,4 +591,48 @@ fn unknown_mode_fails_with_invalid_save_mode() {
     assert_eq!(err.error_class().name(), "INVALID_SAVE_MODE");
     assert!(err.to_string().contains("\"bogus\""), "{err}");
     assert!(!dir.path().join("t").exists());
+}
+
+/// The MCAP format declares that it writes, so a session write is not refused
+/// before it reaches the writer.
+#[test]
+fn mcap_typed_messages_save_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    let path = out(&dir, "poses");
+    let poses = block_on(s.sql(
+        "SELECT CAST(id AS BIGINT) AS log_time, named_struct('x', 1.5D, 'frame', name) AS message FROM people",
+    ))
+    .unwrap();
+    block_on(
+        poses
+            .write()
+            .format("mcap")
+            .option("topic", "/pose")
+            .save(&path),
+    )
+    .unwrap();
+    let batches = block_on(
+        s.read()
+            .format("mcap")
+            .load([&path])
+            .select_expr(["log_time", "topic", "message_encoding"])
+            .unwrap()
+            .collect(),
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    for batch in &batches {
+        let times = batch.column(0).as_primitive::<Int64Type>();
+        for i in 0..batch.num_rows() {
+            rows.push((
+                times.value(i),
+                text(batch.column(1), i).unwrap(),
+                text(batch.column(2), i).unwrap(),
+            ));
+        }
+    }
+    rows.sort();
+    let row = |t| (t, "/pose".to_owned(), "protobuf".to_owned());
+    assert_eq!(rows, vec![row(1), row(2), row(3)]);
 }
