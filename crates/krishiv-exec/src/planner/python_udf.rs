@@ -401,6 +401,7 @@ fn conjoined(conjuncts: Vec<Arc<Expr>>) -> Option<Arc<Expr>> {
                 data_type: DataType::Boolean,
                 nullable,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     })

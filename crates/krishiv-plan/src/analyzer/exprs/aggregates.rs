@@ -331,6 +331,7 @@ impl Resolver<'_> {
             data_type: data_type.clone(),
             nullable: true,
             deterministic: entry.deterministic,
+            ansi: None,
         };
         let expr = Arc::new(
             Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))).with_origin(e.origin),
@@ -352,6 +353,7 @@ impl Resolver<'_> {
                 data_type,
                 nullable: true,
                 deterministic: entry.deterministic,
+                ansi: None,
             },
         )));
         let shown = Arc::new(shown.with_origin(e.origin));
@@ -627,6 +629,7 @@ impl Resolver<'_> {
             data_type: data_type.clone(),
             nullable: ty.nullable,
             deterministic: entry.deterministic,
+            ansi: None,
         };
         let expr = Arc::new(
             Expr::new(ExprNode::Resolved(ResolvedExpr::Function(call))).with_origin(e.origin),
@@ -648,6 +651,7 @@ impl Resolver<'_> {
                 data_type,
                 nullable: ty.nullable,
                 deterministic: entry.deterministic,
+                ansi: None,
             },
         )));
         let shown = Arc::new(shown.with_origin(e.origin));
@@ -1091,6 +1095,7 @@ impl Resolver<'_> {
                         data_type: DataType::Array(ArrayType::new(DataType::Double, false).into()),
                         nullable: false,
                         deterministic: true,
+                        ansi: None,
                     },
                 )))
                 .with_origin(origin),
@@ -1344,6 +1349,7 @@ impl Resolver<'_> {
                     data_type: data_type.clone(),
                     nullable,
                     deterministic: entry.deterministic,
+                    ansi: None,
                 },
             )))
             .with_origin(origin),

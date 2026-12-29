@@ -933,6 +933,7 @@ fn call(b: krishiv_plan::Builtin, args: Vec<Expr>) -> Expr {
             data_type: krishiv_types::DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     )))
 }

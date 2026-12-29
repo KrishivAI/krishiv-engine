@@ -1174,6 +1174,7 @@ impl Decoder {
             data_type: spark_type(required(&f.data_type, "a function type")?)?,
             nullable: f.nullable,
             deterministic: f.deterministic,
+            ansi: f.ansi,
         })
     }
 }
@@ -1511,6 +1512,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                 _ => return Err(corrupt("an aggregate element that is not one field")),
             }
         },
+        ansi: a.ansi,
     })
 }
 

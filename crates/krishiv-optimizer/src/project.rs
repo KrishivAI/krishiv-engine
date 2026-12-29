@@ -232,6 +232,7 @@ mod tests {
                 data_type: DataType::Long,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             }),
             columns: states.clone(),
             raw_type: DataType::Long,

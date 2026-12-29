@@ -1134,6 +1134,7 @@ mod tests {
         use krishiv_plan::{ExprNode, FunctionKind, ResolvedExpr, ResolvedFunction};
         Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
             ResolvedFunction {
+                ansi: None,
                 id,
                 kind: FunctionKind::Scalar,
                 args,
@@ -1332,6 +1333,7 @@ mod tests {
                     data_type: krishiv_types::DataType::Boolean,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
         };

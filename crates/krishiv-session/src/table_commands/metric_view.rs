@@ -285,6 +285,7 @@ impl Session {
                 definer: None,
                 cte_precedence: None,
                 timestamp_ntz: None,
+                ansi: None,
                 relation_precedence: None,
                 functions: None,
                 revision: 0,

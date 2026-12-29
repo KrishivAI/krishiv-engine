@@ -325,6 +325,7 @@ impl Freezer<'_> {
                 keeps,
                 binding,
                 collation,
+                ansi,
             } => {
                 // A SQL view follows the views it reads: its copy reads copies of them.
                 self.stack.push(key.to_owned());
@@ -351,6 +352,7 @@ impl Freezer<'_> {
                     new_pins = added;
                 }
                 TempTable::View {
+                    ansi: *ansi,
                     plan,
                     columns: columns.clone(),
                     pins,

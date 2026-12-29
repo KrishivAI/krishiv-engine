@@ -288,7 +288,8 @@ pub(super) struct Resolver<'a> {
     /// innermost view's where texts nest.
     pub(super) view_scope_nodes: HashMap<usize, super::views::ViewScope>,
     /// The queries (by address, each with its representative) of the views whose text runs in an ANSI mode of its own,
-    /// each with that mode: a resolved one is pinned to it ([`super::view_modes`]).
+    /// each with that mode: a resolved one is pinned to it ([`super::view_modes`]). Empty when they all run in the
+    /// query's mode, so that the plan of an ordinary view carries no marks.
     pub(super) view_mode_roots: HashMap<usize, bool>,
     /// The resolved texts pinned so far, by address: an enclosing text leaves them as they are.
     pinned_views: HashMap<usize, Arc<LogicalPlan>>,
@@ -761,7 +762,16 @@ impl Resolver<'_> {
                 self.view_scope_nodes.insert(addr(&**rep), scope);
             }
         }
-        for (scope, texts) in &self.ctx.view_scopes {
+        let query = self.ctx.conf.ansi;
+        let scopes = &self.ctx.view_scopes;
+        if !scopes
+            .iter()
+            .any(|(s, _)| s.ansi.is_some_and(|a| a != query))
+        {
+            return;
+        }
+        // One text of another mode is enough to pin them all: a text of the query's mode may be inside it.
+        for (scope, texts) in scopes {
             let Some(ansi) = scope.ansi else { continue };
             for root in texts.roots() {
                 self.view_mode_roots.insert(addr(&**root), ansi);

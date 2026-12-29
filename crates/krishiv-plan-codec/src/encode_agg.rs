@@ -15,6 +15,7 @@ use crate::proto as pb;
 
 pub(crate) fn aggregate_expr(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {
     let mut expr = aggregate_function(a, nested)?;
+    expr.ansi = a.ansi;
     if let Some(f) = &a.element {
         expr.result_element =
             flagged_schema_bytes(&arrow_schema::Schema::new(vec![Arc::clone(f)]), nested);

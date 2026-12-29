@@ -169,6 +169,7 @@ fn the_accumulator_merges_partial_states_like_the_golden() {
         name: "h".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let acc = || {
         let mut a = Accumulator::new(&expr, true).unwrap();

@@ -40,6 +40,7 @@ fn udf(name: &str, args: Vec<Arc<Expr>>, data_type: DataType) -> Arc<Expr> {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -176,6 +177,7 @@ fn guard(
                 data_type: DataType::Boolean,
                 nullable: false,
                 deterministic: true,
+                ansi: None,
             })),
         )))))
     })
@@ -978,6 +980,7 @@ fn builtin(op: Builtin, args: Vec<Arc<Expr>>, nullable: bool) -> Arc<Expr> {
             data_type: DataType::Boolean,
             nullable,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

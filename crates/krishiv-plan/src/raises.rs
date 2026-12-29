@@ -354,6 +354,7 @@ fn finalize_never_raises(f: &ResolvedFunction, raw: &DataType, ansi: bool) -> bo
     if f.kind != FunctionKind::Aggregate || f.distinct || f.filter.is_some() {
         return false;
     }
+    let ansi = f.ansi.unwrap_or(ansi);
     match f.id.name() {
         "min" | "max" => true,
         "count" => !ansi,
@@ -556,6 +557,7 @@ mod tests {
                 data_type: t,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     }
@@ -1116,6 +1118,7 @@ mod tests {
                     data_type: t,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 }),
                 columns: vec![Arc::new(state.clone())],
                 raw_type: raw,

@@ -181,6 +181,7 @@ impl Resolver<'_> {
                 data_type: ty.data_type.clone().unwrap_or(DataType::Null),
                 nullable: ty.nullable,
                 deterministic: entry.deterministic,
+                ansi: None,
             },
         )));
         let data_type = ty.data_type.clone().unwrap_or(DataType::Null);
@@ -197,6 +198,7 @@ impl Resolver<'_> {
                         data_type: data_type.clone(),
                         nullable: ty.nullable,
                         deterministic: entry.deterministic,
+                        ansi: None,
                     },
                 )))
             };
@@ -438,6 +440,7 @@ impl Resolver<'_> {
                     data_type: ty.data_type.clone().unwrap_or(DataType::Null),
                     nullable: ty.nullable,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
             .with_origin(origin),

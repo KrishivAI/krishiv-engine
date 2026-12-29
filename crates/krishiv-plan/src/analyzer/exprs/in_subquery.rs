@@ -400,6 +400,7 @@ impl Resolver<'_> {
                     data_type: DataType::Boolean,
                     nullable,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
             .with_origin(e.origin),
@@ -448,6 +449,7 @@ impl Resolver<'_> {
                     data_type: DataType::Boolean,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             )))
             .with_origin(e.origin),

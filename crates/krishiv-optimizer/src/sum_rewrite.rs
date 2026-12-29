@@ -112,7 +112,7 @@ fn rewrite_aggregate(p: Arc<LogicalPlan>, next: &mut u64) -> Arc<LogicalPlan> {
     let mut kept: Vec<Arc<Expr>> = Vec::new();
     let mut project: Vec<Arc<Expr>> = Vec::new();
     // The `sum(x)` and `count(x)` attributes of each distinct `x`.
-    let mut made: Vec<(Arc<Expr>, BoundColumn, BoundColumn)> = Vec::new();
+    let mut made: Vec<(Arc<Expr>, Option<bool>, BoundColumn, BoundColumn)> = Vec::new();
     let mut fresh = |name: &str, data_type: DataType, nullable: bool| -> Option<BoundColumn> {
         let id = *next;
         if id > MAX_ID {
@@ -137,11 +137,14 @@ fn rewrite_aggregate(p: Arc<LogicalPlan>, next: &mut u64) -> Arc<LogicalPlan> {
         let Some(count_id) = count_id.clone() else {
             return p;
         };
-        let (sum_col, count_col) = match made.iter().find(|(x, _, _)| same(x, s.x)) {
-            Some((_, a, b)) => (a.clone(), b.clone()),
+        let (sum_col, count_col) = match made
+            .iter()
+            .find(|(x, ansi, _, _)| *ansi == s.sum.ansi && same(x, s.x))
+        {
+            Some((_, _, a, b)) => (a.clone(), b.clone()),
             None => {
                 // An existing `sum(x)` item of the aggregate is reused.
-                let plain = plain_sum(aggregates, s.x);
+                let plain = plain_sum(aggregates, s.x, s.sum.ansi);
                 let (Some(sum_col), Some(count_col)) = (
                     match plain {
                         Some(c) => Some(c.clone()),
@@ -161,7 +164,12 @@ fn rewrite_aggregate(p: Arc<LogicalPlan>, next: &mut u64) -> Arc<LogicalPlan> {
                     count_call(count_id, vec![Arc::clone(s.x)]),
                     count_col.clone(),
                 ));
-                made.push((Arc::clone(s.x), sum_col.clone(), count_col.clone()));
+                made.push((
+                    Arc::clone(s.x),
+                    s.sum.ansi,
+                    sum_col.clone(),
+                    count_col.clone(),
+                ));
                 (sum_col, count_col)
             }
         };
@@ -338,8 +346,12 @@ fn bounds(e: &Expr) -> Option<(i128, i128)> {
     }
 }
 
-/// The output attribute of an item `sum(x) AS a` already in `aggregates`.
-fn plain_sum<'a>(aggregates: &'a [Arc<Expr>], x: &Arc<Expr>) -> Option<&'a BoundColumn> {
+/// The output attribute of an item `sum(x) AS a` already in `aggregates`, of the ANSI mode `ansi`.
+fn plain_sum<'a>(
+    aggregates: &'a [Arc<Expr>],
+    x: &Arc<Expr>,
+    ansi: Option<bool>,
+) -> Option<&'a BoundColumn> {
     aggregates.iter().find_map(|e| {
         let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &e.node else {
             return None;
@@ -352,6 +364,7 @@ fn plain_sum<'a>(aggregates: &'a [Arc<Expr>], x: &Arc<Expr>) -> Option<&'a Bound
             && f.kind == FunctionKind::Aggregate
             && !f.distinct
             && f.filter.is_none()
+            && f.ansi == ansi
             && f.data_type == DataType::Long
             && matches!(f.args.as_slice(), [a] if same(a, x));
         plain.then_some(output)
@@ -386,6 +399,7 @@ fn count_call(id: FunctionId, args: Vec<Arc<Expr>>) -> Arc<Expr> {
             data_type: DataType::Long,
             nullable: false,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

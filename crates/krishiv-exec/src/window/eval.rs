@@ -421,7 +421,7 @@ fn aggregate(
         return super::frames::aggregate(a, f, u.slices, &frames, ansi, moments);
     }
     if exact_decimal(a) {
-        return decimal_aggregate(a, f, shape, u, ansi);
+        return decimal_aggregate(a, f, shape, u, a.ansi_in(ansi));
     }
     if picks_bytes(a) {
         return byte_values(a, f, shape, u);

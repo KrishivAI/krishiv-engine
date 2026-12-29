@@ -1343,6 +1343,9 @@ pub struct AggregateExpr {
     /// In preorder: each entry is followed by its parts.
     #[prost(message, repeated, tag = "25")]
     pub mode_value: ::prost::alloc::vec::Vec<ModeValue>,
+    /// feature: aggregate_eval_mode (the aggregate's own ANSI mode; absent: its node's)
+    #[prost(bool, optional, tag = "26")]
+    pub ansi: ::core::option::Option<bool>,
 }
 /// How the value of a `mode` is made in its call: Spark hashes a struct or an
 /// array it has just made otherwise than one it reads. One entry of
@@ -2094,6 +2097,9 @@ pub struct Function {
     pub nullable: bool,
     #[prost(bool, tag = "9")]
     pub deterministic: bool,
+    /// feature: aggregate_eval_mode (an aggregate call's own ANSI mode; absent: the query's)
+    #[prost(bool, optional, tag = "12")]
+    pub ansi: ::core::option::Option<bool>,
     /// A canonical operator name (`==`, `and`, ...), a registry function, or
     /// a session UDF.
     #[prost(oneof = "function::Id", tags = "1, 2, 10, 11")]

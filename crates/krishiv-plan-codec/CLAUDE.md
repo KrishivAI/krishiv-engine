@@ -49,6 +49,7 @@ Feature `fixed_size_list_carrier` (Semantic, legacy level `POST_MIGRATION_READER
 Feature `theta_sketch_aggregates` (proto `AggregateFunction` values 55 to 57): a plan with a Theta aggregate needs it, an older reader refuses; golden `tests/golden/theta_sketch_aggregates/`.
 
 Feature `mode_built_values` (proto `AGGREGATE_FUNCTION_MODE_BUILT` with a `ModeValue`): a `mode` whose struct or array is made in the call; an older reader refuses. At most `BuiltValue::MAX_DEPTH` levels, and the value must fit its argument type (`BuiltValue::fits`, in both directions). Code in `src/encode_mode.rs` and `src/decode_aggregate.rs`; golden `tests/golden/nested_types/aggregate_mode_built.bin`.
+Feature `aggregate_eval_mode` (proto `AggregateExpr.ansi`, `Function.ansi`): a plan with an aggregate that runs in the ANSI mode of a view's text, not the query's, needs it, an older reader refuses; a plan without one encodes to the same bytes as before; golden `tests/golden/aggregate_eval_mode/`.
 
 Feature `table_write_base` (Semantic): a `TableWrite` request's pinned `TableBase` and `ReadContext` (proto `TableBase`, `ReadContext`; design 0.4-commit-protocol §4). An unpinned base (`TableVersion::Absent`, no ids) with no read context encodes as before; golden `tests/golden/table_write_base/`; code in `src/write_base.rs`.
 

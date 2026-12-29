@@ -52,6 +52,7 @@ fn call(b: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
             data_type: DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

@@ -379,6 +379,7 @@ mod tests {
                 data_type: DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     }
