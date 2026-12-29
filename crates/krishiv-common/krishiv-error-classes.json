@@ -1285,6 +1285,11 @@
           "the location is sealed, because the query moved to another one. Start the query on its new checkpoint location."
         ]
       },
+      "TOKEN_IN_USE" : {
+        "message" : [
+          "the writer token <token> already belongs to another request than <requestId>. Two requests cannot share a token: start with a higher \"krishiv.stream.writerToken\", or repeat the first request with its own \"krishiv.pipelines.requestId\"."
+        ]
+      },
       "TOKEN_REQUIRED" : {
         "message" : [
           "the location has the writer token <maxToken>, and this start has none. Set \"krishiv.stream.writerToken\" to <maxToken> or more."

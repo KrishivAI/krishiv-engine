@@ -261,3 +261,86 @@ async fn no_later_start_falls_back_below_the_rollback() {
     assert!(start(&log, &with_token(5), &Fake::default()).await.is_err());
     wrote_nothing(&log, &(0..=last).collect::<Vec<_>>(), 1).await;
 }
+
+pub(super) fn requested(token: u64, request: &str) -> StartConfig {
+    let mut c = with_token(token);
+    c.claim.update_id = Some(request.to_owned());
+    c
+}
+
+const IN_USE: &str = "KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE";
+
+#[tokio::test]
+async fn an_equal_token_starts_only_the_request_that_brought_it() {
+    let (store, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    let first = start(&log, &requested(5, "a"), &ok).await.unwrap();
+    super::rollback::checkpoint_of(&store, &log, first.start_slot, 2, 1).await;
+    refused_as(start(&log, &requested(5, "b"), &ok).await, IN_USE);
+    wrote_nothing(&log, &[0, 1, 2, 3], 1).await;
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+    // A start without an id does not take the token over from the request.
+    start(&log, &with_token(5), &ok).await.unwrap();
+    refused_as(start(&log, &requested(5, "b"), &ok).await, IN_USE);
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+    // A higher token is a new request's.
+    start(&log, &requested(6, "b"), &ok).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_token_brought_without_a_request_id_keeps_the_later_start() {
+    let (_, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    start(&log, &with_token(5), &ok).await.unwrap();
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+    refused_as(start(&log, &requested(5, "b"), &ok).await, IN_USE);
+}
+
+#[tokio::test]
+async fn a_fences_token_goes_only_to_the_start_that_names_its_checkpoint() {
+    let (_, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    operator(&log, 5, false).await;
+    refused_as(start(&log, &requested(5, "a"), &ok).await, IN_USE);
+    wrote_nothing(&log, &[0, 1, 2], 0).await;
+    let mut named = requested(5, "a");
+    named.claim.expected_checkpoint = Some(1);
+    start(&log, &named, &ok).await.unwrap();
+    // Later starts of the same request need not name it again; another request stays out.
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+    let mut other = requested(5, "b");
+    other.claim.expected_checkpoint = Some(1);
+    refused_as(start(&log, &other, &ok).await, IN_USE);
+}
+
+#[tokio::test]
+async fn an_in_run_restart_keeps_its_token_and_request() {
+    let (_, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    let first = start(&log, &requested(5, "a"), &ok).await.unwrap();
+    let mut again = requested(5, "a");
+    again.claim.restart_after = Some(first.start_slot);
+    start(&log, &again, &ok).await.unwrap();
+    refused_as(
+        start(&log, &again, &ok).await,
+        "KRISHIV_STREAM_WRITER_FENCED.REPLACED",
+    );
+}
+
+#[tokio::test]
+async fn a_listing_that_begins_at_a_hint_still_finds_the_request_that_brought_the_token() {
+    let (store, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    let first = start(&log, &requested(5, "a"), &ok).await.unwrap();
+    super::rollback::checkpoint_of(&store, &log, first.start_slot, 2, 1).await;
+    let checkpoint = first.start_slot + 1;
+    log.create_hint(checkpoint).await.unwrap();
+    // The start listed from here sees the checkpoint alone, not the start before it.
+    let view = log.view().await.unwrap();
+    assert_eq!(
+        view.entries().map(|(s, _)| s).collect::<Vec<_>>(),
+        [checkpoint]
+    );
+    refused_as(start(&log, &requested(5, "b"), &ok).await, IN_USE);
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+}

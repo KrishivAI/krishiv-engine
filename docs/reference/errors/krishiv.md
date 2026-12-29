@@ -1684,6 +1684,14 @@ SQLSTATE `40001`.
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location is sealed, because the query moved to another one. Start the query on its new checkpoint location.
 ~~~
 
+## KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the writer token <token> already belongs to another request than <requestId>. Two requests cannot share a token: start with a higher "krishiv.stream.writerToken", or repeat the first request with its own "krishiv.pipelines.requestId".
+~~~
+
 ## KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED
 
 SQLSTATE `40001`.

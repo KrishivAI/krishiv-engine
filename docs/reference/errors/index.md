@@ -1995,6 +1995,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.SEALED`](krishiv.md#krishiv_stream_writer_fencedsealed) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE`](krishiv.md#krishiv_stream_writer_fencedtoken_in_use) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_stream_writer_fencedtoken_required) | `40001` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
 | [`KRISHIV_SUBSTITUTION_LIMIT`](krishiv.md#krishiv_substitution_limit) | `54000` |
