@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `krishiv.exec.agg.directKeys` entry (kept out of `registry.rs`, which is at its size cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Grouped aggregations address the groups of a batch with single-byte keys
 /// directly (study 32 D1).
@@ -15,6 +15,7 @@ pub static EXEC_AGG_DIRECT_KEYS: ConfigEntry = ConfigEntry {
           the same either way; false hashes every row.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
