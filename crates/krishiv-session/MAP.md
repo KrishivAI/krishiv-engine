@@ -17,7 +17,7 @@ Paths are relative to this crate.
   modify such a table and that it exists. Each refresh asks the right again before the table is loaded; `declared_mv_sink` then
   refuses, before the query runs, a table that takes no writes or has a `NOT NULL` column (`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`).
   The commit frees the table's cached relations (`invalidate_table`, as the other write paths).
-  End to end over a fake REST catalog: `krishiv-catalogs` `src/declared/pipeline_tests.rs`
+  End to end over a fake REST catalog: `krishiv-catalogs` `src/declared/pipeline_tests.rs` A member the run planned as incremental is therefore recorded as `full`, reason `full_recompute_only` (`Refresher::effective`).
 - `src/pipeline_graph.rs` (P4-T044) the dataflow graph a Krishiv Pipelines client defines before it runs: `PipelineGraphBuilder`
   holds definitions (SQL text or relation bytes), never plans; `finish` finds duplicates and an empty graph at the start, as Spark
   does. `pipeline_graph/sql.rs` `register_sql` reads a pipeline's SQL file, `nodes.rs` names a refused statement's Spark plan,
