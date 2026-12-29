@@ -153,11 +153,14 @@ After any error, open the stream again and go on after `Opened.committed`.
 | Stream ids in an Iceberg table | 1,000 |
 
 - Every commit adds a table version and at least one file. Use a longer wait where the rows are not needed at once.
-- Streams that are open on one table at the same time share a commit, so ten producers do not add ten versions.
-- One producer at a time uses a stream id. A newer call ends the older one with `KRISHIV_INGEST_FENCED`.
+- Streams that are open on one table at the same time, on one server, share a commit when they have the same user,
+  session settings and Arrow schema, so ten such producers do not add ten versions.
+- One producer at a time uses a stream id. On the same server a newer call ends the older one at once with
+  `KRISHIV_INGEST_FENCED`; across servers the later commit of the two is the one that fails.
 - `system.ingest_streams` lists the open and recent streams with their offsets, rows and errors.
 - A batch without rows moves the offset on, but it is committed and answered only with the next rows.
-- A server that shuts down commits and answers the rows it has read, then ends the call with `UNAVAILABLE`.
+- A server that shuts down commits and answers the rows it has read, then ends the call with
+  `KRISHIV_SERVER_DRAINING` (gRPC `FAILED_PRECONDITION`).
 - The call needs the same access as an `INSERT`; a read-only session is refused.
 
 ## Not supported yet

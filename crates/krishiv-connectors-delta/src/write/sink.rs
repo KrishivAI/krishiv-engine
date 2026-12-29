@@ -20,8 +20,8 @@ use delta_kernel::transaction::{CommitResult, UpdateTableOperation};
 use delta_kernel::{EvaluationHandler as _, SnapshotRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{
-    DeltaCannotModifyAppendOnly, DeltaReplaceWhereMismatch, InternalError, KrishivError,
-    TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
+    DeltaCannotModifyAppendOnly, DeltaReplaceWhereMismatch, ErrorClass, InternalError,
+    KrishivError, TableOrViewAlreadyExists, UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
     IngestMarks, TableCapabilities, TableProvider, WriteMode, WriteRequest,
@@ -1612,7 +1612,11 @@ impl DeltaWriteSink {
         orphans.extend(g.release_writers());
         let committed = commit(engine, snapshot, staged, self.limits)
             .await
-            .map_err(Failure::Unknown)?;
+            .map_err(|e| match e.error_class() {
+                // Refused before the commit was tried, or after it was found not to have landed.
+                ErrorClass::KrishivIngestFenced => Failure::NotCommitted(e),
+                _ => Failure::Unknown(e),
+            })?;
         if committed.deduplicated {
             // An earlier attempt of this statement committed: this one's files are orphans.
             delete_files(engine, &orphans).await;

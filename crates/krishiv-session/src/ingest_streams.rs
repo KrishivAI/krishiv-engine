@@ -93,7 +93,9 @@ impl Record {
     pub(crate) fn failed(&self, error: &KrishivError) {
         let mut f = locked(&self.figures);
         if f.error.is_none() {
-            f.error = Some((error.error_class().name(), error.to_string()));
+            // The stream's owner reads this: no more than a client is told.
+            let told = error.for_client().error().to_string();
+            f.error = Some((error.error_class().name(), told));
         }
         f.ended_ms.get_or_insert_with(now_ms);
     }
@@ -134,12 +136,11 @@ impl IngestStreams {
         });
         let mut calls = locked(&self.calls);
         let (next, rows) = &mut *calls;
-        if rows.len() >= MAX_CALLS {
+        while rows.len() >= MAX_CALLS {
             let ended = |r: &Record| locked(&r.figures).ended_ms.is_some();
             let oldest = rows.iter().find(|(_, r)| ended(r)).map(|(id, _)| *id);
-            if let Some(id) = oldest {
-                rows.remove(&id);
-            }
+            let Some(id) = oldest else { break };
+            rows.remove(&id);
         }
         rows.insert(*next, Arc::clone(&record));
         *next += 1;
@@ -241,6 +242,11 @@ mod tests {
         // Nothing has ended: the listing grows rather than hide an open call.
         let _again = open(MAX_CALLS + 1);
         assert_eq!(calls.snapshot().len(), MAX_CALLS + 1);
+        // The excess goes once enough calls have ended.
         drop(first);
+        drop(_live);
+        drop(_again);
+        let _next = open(MAX_CALLS + 2);
+        assert_eq!(calls.snapshot().len(), MAX_CALLS);
     }
 }

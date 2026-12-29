@@ -57,15 +57,22 @@ because it was dropped and made again, the open fails with `KRISHIV_INGEST_MARK_
 ## Stream ids
 
 A stream id is 1 to 64 letters, digits, `_` or `-`. One program at a time uses it. When a second program opens the same
-id, the older stream ends with `KRISHIV_INGEST_FENCED`. Use one id per partition of the source, and keep it across
-restarts.
+id on the same server, the older stream ends at once with `KRISHIV_INGEST_FENCED`. On another server both stay open, and
+the one that commits second fails with that error. Use one id per partition of the source, and keep it across restarts.
+
+The offset is the last one committed, not the last one visible: after a table is rolled back, the rows the rollback
+removed are not sent again.
+
+Push ingest is refused while `krishiv.write.idempotencyKey` is set: the offsets already keep rows from being written
+twice.
 
 An Iceberg table holds the offsets of at most 1,000 stream ids.
 
 ## How often the server commits
 
 The server commits 5 seconds after the first row that waits, or at 128 MiB. `linger=` sets another time, at least 1
-second. Streams of one user into one table that wait at the same moment share a commit, each with its own offset; the
+second. Streams into one table on one server that wait at the same moment, with the same user, session settings and
+Arrow schema, share a commit, each with its own offset; the
 earliest deadline counts for all of them. A stream that closes while others wait gets its answer with that commit. A row
 that the table cannot take ends only its own stream.
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::analyzer::PolicyVersion;
@@ -378,13 +379,24 @@ fn a_new_call_ends_one_that_waits_for_its_commit() {
     block_on(async {
         let (mut old, mut b) = (open(&s, "a").await, open(&s, "b").await);
         let _clocks = (old.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
-        // The older call has handed its rows in and waits for `b`, which sends none.
-        let (handed_in, after) = futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            drop(handed_in.send(()));
-        });
-        let (waited, mut new) = futures::join!(append(&mut old, vec![9], 9), async {
+        // The older call spools its rows and waits for `b`, which sends none. Its source ends
+        // just before the rows are handed in; the delay covers the rest of the spool.
+        let (sent, after) = futures::channel::oneshot::channel();
+        let batch = RecordBatch::try_new(schema(), vec![Arc::new(Int64Array::from(vec![9]))]);
+        let batches =
+            futures::stream::iter([Ok((batch.unwrap(), 9))]).chain(futures::stream::poll_fn({
+                let mut sent = Some(sent);
+                move |_| {
+                    if let Some(sent) = sent.take() {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(500));
+                            let _ = sent.send(());
+                        });
+                    }
+                    std::task::Poll::Ready(None)
+                }
+            }));
+        let (waited, mut new) = futures::join!(old.append(batches), async {
             after.await.unwrap();
             open(&s, "a").await
         });
@@ -398,4 +410,66 @@ fn a_new_call_ends_one_that_waits_for_its_commit() {
     });
     assert_eq!(commits(dir.path()), [vec![mark("a", 1)]]);
     assert_eq!(ids(&s), [1]);
+}
+
+#[test]
+fn an_offset_below_zero_is_refused() {
+    let (s, _dir) = table();
+    block_on(async {
+        let mut a = open(&s, "a").await;
+        let refused = append(&mut a, vec![1], -1).await.unwrap_err();
+        assert_eq!(refused.error_class(), ErrorClass::KrishivIngestOffset);
+    });
+    assert_eq!(ids(&s), Vec::<i32>::new());
+}
+
+#[test]
+fn an_idempotency_key_is_refused_and_the_refused_open_is_listed() {
+    let (s, _dir) = table();
+    block_on(async {
+        s.sql("SET krishiv.write.idempotencyKey=k")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let target = PushTarget {
+            catalog: None,
+            schema: None,
+            table: "t".to_owned(),
+            stream: "a".to_owned(),
+        };
+        let refused = s.open_push(target, schema(), PushStart::New).await;
+        assert_eq!(
+            refused.unwrap_err().error_class(),
+            ErrorClass::KrishivUnsupportedFeature
+        );
+        assert_eq!(listed(&s).await.len(), 1);
+    });
+}
+
+#[test]
+fn a_write_refused_at_the_commit_leaves_no_data_file() {
+    let (s, dir) = table();
+    block_on(async {
+        // The table holds no offset 5 of the stream.
+        let refused = s
+            .sql("SELECT CAST(1 AS INT) AS id")
+            .await
+            .unwrap()
+            .write_to_table("t")
+            .option("krishiv.write.ingestMark", "a:5:6")
+            .append()
+            .await;
+        assert_eq!(
+            refused.unwrap_err().error_class(),
+            ErrorClass::KrishivIngestFenced
+        );
+    });
+    let files = std::fs::read_dir(dir.path().join("t")).unwrap();
+    let left: Vec<_> = files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".parquet"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
 }

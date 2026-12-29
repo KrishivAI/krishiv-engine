@@ -41,6 +41,7 @@ class Table(flight.FlightServerBase):
         self.before_commit: list[Callable[[], None]] = []
         self.before_answer: list[Callable[[], None]] = []
         self.at_open: list[Callable[[], None]] = []
+        self.after_answer: list[Callable[[], None]] = []
 
     def do_put(self, context, descriptor, reader, writer) -> None:
         any_message = _fields(descriptor.command)
@@ -83,6 +84,8 @@ class Table(flight.FlightServerBase):
         if self.before_answer:
             self.before_answer.pop(0)()
         writer.write(ingest._bytes(2, ingest._number(1, last) + ingest._number(2, len(staged))))
+        if self.after_answer:
+            self.after_answer.pop(0)()
 
 
 def fail(message: str, kind: type[Exception] = flight.FlightServerError) -> Callable[[], None]:
@@ -179,15 +182,22 @@ def test_a_restarted_producer_goes_on_after_the_committed_offset(table: Table) -
 
 
 def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table) -> None:
+    ended = threading.Event()
+
+    def idle() -> None:
+        ended.set()
+        raise flight.FlightServerError("[KRISHIV_INGEST_IDLE] No batch. SQLSTATE: HY008")
+
     with connect(table) as stream:
-        table.before_answer.append(fail("[KRISHIV_INGEST_IDLE] No batch. SQLSTATE: HY008"))
+        table.after_answer.append(idle)
         stream.append(rows(1), 1)
         stream.flush(20)
+        assert ended.wait(20)
         time.sleep(0.3)
-        opened = len(table.starts)
+        assert table.starts == [1]
         stream.append(rows(2), 2)
         stream.flush(20)
-    assert opened <= 2
+        assert table.starts == [1, 2]
     assert table.ids == [1, 2]
 
 
@@ -237,6 +247,19 @@ def test_the_retry_ends_after_its_time(table: Table) -> None:
         stream.flush(20)
 
 
+def test_a_reconnect_without_an_answer_ends_with_the_retry_time(table: Table) -> None:
+    answer = threading.Event()
+    stream = connect(table, retry_timeout=0.5)
+    table.at_open.append(lambda: answer.wait(60))
+    table.before_commit.append(fail("gone", flight.FlightUnavailableError))
+    stream.append(rows(1), 1)
+    try:
+        with pytest.raises(IngestException, match="did not answer"):
+            stream.flush(20)
+    finally:
+        answer.set()
+
+
 def test_the_first_connection_is_not_retried(table: Table) -> None:
     table.at_open.append(fail("[TABLE_OR_VIEW_NOT_FOUND] No t. SQLSTATE: 42P01"))
     with pytest.raises(IngestException) as raised:
@@ -253,8 +276,17 @@ def test_append_waits_while_too_much_is_not_committed(table: Table) -> None:
     stream.append(rows(1), 1)
     stream.append(rows(2), 2)
     third = threading.Thread(target=stream.append, args=(rows(3), 3))
+    full = threading.Event()
+    wait = stream._changed.wait
+
+    def seen(timeout: float | None = None) -> bool:
+        if threading.current_thread() is third:
+            full.set()
+        return wait(timeout)
+
+    stream._changed.wait = seen  # ty: ignore[invalid-assignment]
     third.start()
-    third.join(0.2)
+    assert full.wait(20)
     assert third.is_alive()
     table.gate.set()
     third.join(20)
@@ -268,6 +300,7 @@ def test_abort_does_not_wait(table: Table) -> None:
     stream = connect(table)
     stream.append(rows(1), 1)
     stream.__exit__(KeyError, KeyError(), None)
+    assert table.ids == [], "abort returned while the commit is still held"
     with pytest.raises(ValueError, match="closed"):
         stream.append(rows(2), 2)
 

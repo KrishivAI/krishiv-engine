@@ -153,12 +153,15 @@ impl IngestMarks {
     /// list of marks: a mark is never ignored, or rows would be committed
     /// without it.
     pub fn from_options(options: &BTreeMap<String, String>) -> Result<Self, KrishivError> {
-        let Some((_, value)) = options
+        let mut given = options
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(INGEST_MARK_OPTION))
-        else {
+            .filter(|(k, _)| k.eq_ignore_ascii_case(INGEST_MARK_OPTION));
+        let Some((_, value)) = given.next() else {
             return Ok(Self::default());
         };
+        if given.next().is_some() {
+            return Err(malformed("the option is given twice"));
+        }
         Self::new(
             value
                 .split(',')
@@ -267,6 +270,9 @@ mod tests {
 
     #[test]
     fn a_malformed_mark_is_an_error_not_a_missing_one() {
+        let twice = [INGEST_MARK_OPTION, &INGEST_MARK_OPTION.to_uppercase()]
+            .map(|k| (k.to_owned(), "a::1".to_owned()));
+        assert!(IngestMarks::from_options(&BTreeMap::from(twice)).is_err());
         for bad in [
             "",
             "a",

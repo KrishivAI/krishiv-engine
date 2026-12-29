@@ -16,7 +16,10 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
-use krishiv_common::error::{KrishivError, KrishivIngestMarkLost, KrishivIngestUnsupportedTable};
+use krishiv_common::error::{
+    KrishivError, KrishivIngestMarkLost, KrishivIngestOffset, KrishivIngestUnsupportedTable,
+    KrishivUnsupportedFeature,
+};
 use krishiv_exec::planner::check_stream_id;
 use krishiv_plan::analyzer::TableColumn;
 use tokio::sync::{oneshot, watch};
@@ -122,12 +125,14 @@ impl PushIngest {
     /// where `batches` ends. A group without a batch commits nothing.
     ///
     /// After an error, or when the returned future is dropped, the stream takes no more groups:
-    /// open it again to learn what the table holds.
+    /// open it again to learn what the table holds, and send what follows that offset. A commit
+    /// that had started can still land after the error.
     ///
     /// # Errors
-    /// The stream's first error, with nothing written; `KRISHIV_INGEST_FENCED` when another call
-    /// moved the mark or, in this runtime, opened the stream; `KRISHIV_INGEST_TABLE_CHANGED` when the table's columns are no longer those
-    /// the stream was opened on; the access and write errors of an `INSERT`.
+    /// The stream's first error; `KRISHIV_INGEST_OFFSET` for a negative offset;
+    /// `KRISHIV_INGEST_FENCED` when another call moved the mark or, in this runtime, opened the
+    /// stream; `KRISHIV_INGEST_TABLE_CHANGED` when the table's columns are no longer those the
+    /// stream was opened on; the access and write errors of an `INSERT`.
     pub async fn append(
         &mut self,
         batches: impl Stream<Item = Result<(RecordBatch, i64), KrishivError>> + Send + 'static,
@@ -167,6 +172,14 @@ impl PushIngest {
     }
 }
 
+impl PushIngest {
+    /// Records `error` as what ended the call, for a caller that ends it between groups:
+    /// `system.ingest_streams` shows the first one.
+    pub fn fail(&self, error: &KrishivError) {
+        self.listed.record().failed(error);
+    }
+}
+
 impl Drop for PushIngest {
     fn drop(&mut self) {
         if *self.call.watch().borrow() {
@@ -196,13 +209,19 @@ impl Group {
         batches: impl Stream<Item = Result<(RecordBatch, i64), KrishivError>> + Send + Unpin + 'static,
         member: Member,
     ) -> Result<Option<(u64, i64)>, KrishivError> {
+        // The group fills for as long as the caller takes: the runtime is not idle meanwhile.
+        let _work = self.session.state.runtime.begin_work();
         let (viewed, carry) = carried(Arc::clone(&self.schema))?;
         // Offsets are 0 or more, so a negative one says that no batch came.
         let last = Arc::new(AtomicI64::new(-1));
         let seen = Arc::clone(&last);
         let record = Arc::clone(&self.record);
+        let (stream, committed) = (self.stream.clone(), self.committed);
         let batches = batches.map(move |item| {
             let (batch, offset) = item?;
+            if offset < 0 {
+                return Err(negative_offset(&stream, committed, offset));
+            }
             let batch = carry(batch)?;
             seen.store(offset, Ordering::Relaxed);
             record.staged(batch.num_rows(), batch.get_array_memory_size());
@@ -290,7 +309,19 @@ impl Session {
         columns_of(&schema)?;
         let session = self.clone();
         self.on_executor(async move {
-            let mut found = session.push_table(&target.quoted(), &stream).await?;
+            let mut found = match session.push_table(&target.quoted(), &stream).await {
+                Ok(found) => found,
+                Err(e) => {
+                    // A refused call is listed too, under the name the caller gave.
+                    let listed = session.state.runtime.ingest_streams.open(
+                        &session.state.principal,
+                        target.quoted(),
+                        &stream,
+                    );
+                    listed.record().failed(&e);
+                    return Err(e);
+                }
+            };
             let table = krishiv_common::names::quote_parts(&found.name);
             let listed = session.state.runtime.ingest_streams.open(
                 &session.state.principal,
@@ -343,6 +374,19 @@ impl Session {
         stream: &str,
     ) -> Result<Found, KrishivError> {
         let env = self.query_env();
+        // The key would make every group after the first a duplicate that writes nothing.
+        if env
+            .config
+            .get(&krishiv_common::config::WRITE_IDEMPOTENCY_KEY)
+            .is_some()
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature: "krishiv.write.idempotencyKey with push ingest, which deduplicates by \
+                          offset; unset it"
+                    .to_owned(),
+            }
+            .into());
+        }
         if let Some(parts) = self.writer_declared_parts(quoted, &env)? {
             let text = format!(
                 "INSERT INTO {} SELECT 1",
@@ -392,6 +436,17 @@ impl Session {
         let _ = table;
         Err(unsupported(quoted))
     }
+}
+
+fn negative_offset(stream: &str, committed: Option<i64>, offset: i64) -> KrishivError {
+    let seen = committed.map_or_else(|| "none".to_owned(), |o| o.to_string());
+    KrishivIngestOffset {
+        stream_id: stream.to_owned(),
+        prev: seen.clone(),
+        last: offset.to_string(),
+        seen,
+    }
+    .into()
 }
 
 fn unsupported(table: &str) -> KrishivError {

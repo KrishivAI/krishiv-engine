@@ -23,7 +23,8 @@ use futures::future::{Either, select};
 use futures::stream::{self, Peekable, Stream};
 use futures::{StreamExt as _, TryStreamExt as _};
 use krishiv_common::error::{
-    KrishivError, KrishivIngestIdle, KrishivIngestLimit, KrishivIngestOffset, OperationCanceled,
+    KrishivError, KrishivIngestIdle, KrishivIngestLimit, KrishivIngestOffset,
+    KrishivServerDraining, OperationCanceled,
 };
 use krishiv_connect_server::{Operation, SessionEntry, SessionOwner};
 use krishiv_session::auth::Authenticated;
@@ -228,6 +229,8 @@ struct Source {
     /// Why the group being appended was given up: what the client is told instead of the append's
     /// own error.
     failed: Option<Status>,
+    /// The engine's form of the error that ends the stream, when there is one.
+    cause: Option<KrishivError>,
 }
 
 impl Source {
@@ -259,14 +262,22 @@ impl Source {
         Instant::now() + self.limits.idle_timeout
     }
 
-    fn idle(&self) -> Status {
-        flight_status(
-            &KrishivIngestIdle {
-                stream_id: self.offsets.stream.clone(),
-                timeout: format!("{:?}", self.limits.idle_timeout),
-            }
-            .into(),
-        )
+    fn idle(&mut self) -> Status {
+        let error: KrishivError = KrishivIngestIdle {
+            stream_id: self.offsets.stream.clone(),
+            timeout: format!("{:?}", self.limits.idle_timeout),
+        }
+        .into();
+        let status = flight_status(&error);
+        self.cause = Some(error);
+        status
+    }
+
+    /// The error that ended the stream, for its entry in `system.ingest_streams`.
+    fn cause(&mut self) -> KrishivError {
+        self.cause
+            .take()
+            .unwrap_or_else(|| OperationCanceled {}.into())
     }
 
     /// The schema message, which comes before every batch.
@@ -320,11 +331,11 @@ impl Source {
                     "the app_metadata of a record batch is no krishiv.ingest.v1.BatchOffsets ({e})"
                 ))
             })?;
-            if !self
-                .offsets
-                .accept(offsets)
-                .map_err(|e| flight_status(&e))?
-            {
+            if !self.offsets.accept(offsets).map_err(|e| {
+                let status = flight_status(&e);
+                self.cause = Some(e);
+                status
+            })? {
                 return Ok(Read::Dropped);
             }
             let bytes = message.inner.data_body.len() + message.inner.data_header.len();
@@ -411,7 +422,7 @@ fn group(
             Ok(None) => None,
             Err(status) => {
                 source.failed = Some(status);
-                Some((Err(OperationCanceled {}.into()), None))
+                Some((Err(source.cause()), None))
             }
         }
     })
@@ -442,6 +453,7 @@ impl Push {
         match filled {
             Ok(true) => {}
             Ok(false) if ended == Some(End::Draining) => {
+                self.ingest.fail(&KrishivServerDraining {}.into());
                 self.op.fail();
                 return Err(draining());
             }
@@ -450,6 +462,8 @@ impl Push {
                 return Ok(None);
             }
             Err(status) => {
+                let cause = source.cause();
+                self.ingest.fail(&cause);
                 self.op.fail();
                 return Err(status);
             }
@@ -579,6 +593,7 @@ impl FlightSqlServer {
             held: None,
             ended: None,
             failed: None,
+            cause: None,
         };
         let schema = source.schema().await.inspect_err(|_| op.fail())?;
         let stream = target.stream.clone();

@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::push_ingest::{count, with_table};
+use super::push_ingest::{count, values, with_table};
 use super::*;
 
 /// A TCP proxy in front of the server whose connections a test breaks.
@@ -137,7 +137,10 @@ async fn a_producer_that_starts_again_goes_on_after_the_last_commit() {
     stream.append(&numbered(0, 9), 9).await.expect("append");
     stream.append(&numbered(10, 11), 11).await.expect("append");
     assert_eq!(soon(stream.close()).await.expect("close"), Some(11));
-    assert_eq!(count(&mut h, &cookie).await, 12);
+    assert_eq!(
+        values(&mut h, &cookie, "SELECT n FROM t").await,
+        (0..12).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -165,7 +168,10 @@ async fn a_cut_connection_loses_no_row_and_doubles_none() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(soon(stream.close()).await.expect("close"), Some(119));
-    assert_eq!(count(&mut h, &cookie).await, 120);
+    assert_eq!(
+        values(&mut h, &cookie, "SELECT n FROM t").await,
+        (0..120).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -190,7 +196,10 @@ async fn a_commit_whose_answer_was_lost_is_not_sent_again() {
     soon(stream.flush()).await.expect("flush");
     assert_eq!(stream.committed(), Some(9));
     assert_eq!(soon(stream.close()).await.expect("close"), Some(9));
-    assert_eq!(count(&mut h, &cookie).await, 10);
+    assert_eq!(
+        values(&mut h, &cookie, "SELECT n FROM t").await,
+        (0..10).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

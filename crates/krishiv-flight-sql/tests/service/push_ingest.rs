@@ -188,6 +188,7 @@ pub(super) async fn with_table(push: PushLimits) -> (Harness, String, tempfile::
     };
     // One catalog for every caller, who may create the table; the manager makes a session read-only
     // when its caller asks for that.
+    let server_base = base.clone();
     let factory: Box<krishiv_connect_server::manager::SessionFactory> =
         Box::new(move |caller, _transport, _profile| {
             let all = Arc::new(krishiv_session::AllowAll);
@@ -195,6 +196,7 @@ pub(super) async fn with_table(push: PushLimits) -> (Harness, String, tempfile::
         });
     let setup = Setup {
         factory: Some(factory),
+        base: Some(server_base),
         ..Setup::default()
     };
     let mut h = start_with(config, setup).await;
@@ -209,11 +211,24 @@ pub(super) async fn with_table(push: PushLimits) -> (Harness, String, tempfile::
 }
 
 pub(super) async fn count(h: &mut Harness, cookie: &str) -> usize {
-    let (info, _) = info(h, OPS, Some(cookie), "SELECT n FROM t")
-        .await
-        .expect("select");
+    values(h, cookie, "SELECT n FROM t").await.len()
+}
+
+/// The BIGINT column `sql` answers, sorted.
+pub(super) async fn values(h: &mut Harness, cookie: &str, sql: &str) -> Vec<i64> {
+    use arrow_array::cast::AsArray as _;
+    let (info, _) = info(h, OPS, Some(cookie), sql).await.expect("select");
     let read = fetch(h, OPS, Some(cookie), ticket(&info)).await;
-    rows(&read.expect("rows"))
+    let mut values: Vec<i64> = read
+        .expect("rows")
+        .iter()
+        .flat_map(|b| {
+            let n = b.column(0).as_primitive::<arrow_array::types::Int64Type>();
+            n.values().to_vec()
+        })
+        .collect();
+    values.sort_unstable();
+    values
 }
 
 fn class(status: &Status) -> Option<&str> {
@@ -346,7 +361,14 @@ async fn a_drain_commits_and_answers_the_open_group() {
         .await
         .expect("open");
     push.send(None, 2, 3).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The server has the rows once the listing shows an uncommitted group.
+    let staged = "SELECT count(*) FROM system.ingest_streams \
+                  WHERE oldest_uncommitted_at IS NOT NULL";
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while values(&mut h, &cookie, staged).await != [1] {
+        assert!(std::time::Instant::now() < deadline, "nothing was staged");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     h.runtime.set_draining(true);
     h.draining.store(true, Release);
     let mut answered = 0;
@@ -364,7 +386,8 @@ async fn a_drain_commits_and_answers_the_open_group() {
     assert_eq!(class(&e), Some("KRISHIV_SERVER_DRAINING"), "{e:?}");
     h.runtime.set_draining(false);
     h.draining.store(false, Release);
-    assert_eq!(count(&mut h, &cookie).await, answered);
+    assert_eq!(answered, 3, "the staged group was committed and answered");
+    assert_eq!(count(&mut h, &cookie).await, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

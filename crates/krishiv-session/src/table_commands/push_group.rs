@@ -499,7 +499,10 @@ async fn write(groups: &[(Submission, IngestMark)]) -> Result<(), KrishivError> 
     let tables: Vec<_> = groups.iter().map(|(s, _)| Arc::clone(&s.spilled)).collect();
     let columns = columns_of(&first.schema)?;
     let quoted = first.table.clone();
-    let session = first.session.clone();
+    let mut session = first.session.clone();
+    // The rows were accepted before this commit, and a drain lets accepted work finish. The
+    // exemption is this clone's alone.
+    session.drain_exempt = true;
     first
         .session
         .on_executor(async move {

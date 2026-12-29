@@ -469,12 +469,18 @@ class IngestStream:
 
     _opened_at: int | None = None
 
-    def _open(self, start: int) -> _Call:
-        """A call the server has answered, with the pending batches behind the table's offset."""
+    def _open(self, start: int, wait: float | None = None) -> _Call:
+        """A call the server has answered, with the pending batches behind the table's offset.
+
+        ``wait`` bounds the wait for the answer, in seconds.
+        """
         call = _Call(self, start)
         try:
             with self._changed:
-                self._changed.wait_for(lambda: call.opened is not None or call.ended or self._aborted)
+                if not self._changed.wait_for(
+                    lambda: call.opened is not None or call.ended or self._aborted, wait
+                ):
+                    raise IngestException("The server did not answer the ingest call within the retry timeout")
                 if self._aborted:
                     raise IngestException("The ingest stream was aborted")
                 if call.opened is not None:
@@ -533,7 +539,10 @@ class IngestStream:
         while True:
             try:
                 if call is None:
-                    call = self._open(_START_NEW if self._committed is None else _START_RESUME)
+                    left = self._retry_timeout
+                    if failed_at is not None:
+                        left = max(0.0, left - (time.monotonic() - failed_at))
+                    call = self._open(_START_NEW if self._committed is None else _START_RESUME, left)
                 self._send(call)
                 with self._changed:
                     ended = call.ended
@@ -565,7 +574,7 @@ class IngestStream:
                         continue
                     now = time.monotonic()
                     failed_at = failed_at or now
-                    if not _can_try_again(error) or now - failed_at > self._retry_timeout:
+                    if not _can_try_again(error) or now - failed_at >= self._retry_timeout:
                         raise
                     self._changed.wait_for(lambda: self._aborted, pause * random.uniform(0.5, 1))
                     if self._aborted:

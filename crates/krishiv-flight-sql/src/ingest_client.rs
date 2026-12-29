@@ -22,7 +22,7 @@ use futures::stream;
 use prost::Message;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status, Streaming};
@@ -646,7 +646,14 @@ impl Sending {
                 sleep(jittered(pause)).await;
                 pause = (pause * 2).min(LONGEST_PAUSE);
             }
-            call = self.call_again().await;
+            // A server that takes the call and never answers must not outlast the retry time.
+            let left = failing_since.map_or(self.options.retry_timeout, |since: Instant| {
+                self.options.retry_timeout.saturating_sub(since.elapsed())
+            });
+            call = match timeout(left, self.call_again()).await {
+                Ok(call) => call,
+                Err(_) => return Err(error),
+            };
         }
     }
 
