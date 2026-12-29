@@ -257,8 +257,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
   the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
   `BarrierStep` over two refreshes, and the nodes it refuses.
-- `ivm_state.rs`: what these three share: `Table` (a namespace and its overlay, entries whose value is a weight), and the
-  changes of an epoch as one set of columns (`concat`).
+- `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
+  releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
+  `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace
+  (aggregate, top-N, window, limit, dedup) uses it too.
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).

@@ -36,7 +36,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
-use krishiv_types::stream::{EpochId, QueryId};
+use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
@@ -200,24 +200,20 @@ impl StreamDistinct {
         Ok(task_of(local)?.late_dropped)
     }
 
-    async fn open(&self, query: QueryId, name: &str, groups: &Range<u32>) -> Result<Table> {
+    async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.to_owned().into(),
         };
         let backend = self.spec.backend.as_ref();
-        Table::open(backend, &self.spec.restore, namespace, groups).await
+        Table::open(backend, &self.spec.restore, namespace, ctx).await
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DistinctTask> {
         let names = DistinctRows::new(self.spec.operator.0, &self.types)?;
-        let rows = self
-            .open(ctx.query, names.distinct_state_name(), &ctx.key_groups)
-            .await?;
-        let reps = self
-            .open(ctx.query, names.rep_state_name(), &ctx.key_groups)
-            .await?;
+        let rows = self.open(ctx, names.distinct_state_name()).await?;
+        let reps = self.open(ctx, names.rep_state_name()).await?;
         Ok(DistinctTask {
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),

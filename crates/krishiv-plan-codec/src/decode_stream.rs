@@ -18,9 +18,10 @@ use krishiv_plan::TableVersion;
 
 use crate::arrow::schema_from;
 use crate::decode::{
-    Decoder, aggregate, enum_map, join_type, rank_like, required, sort_keys, spark_type, usizes,
+    Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
     window_function,
 };
+use crate::decode_join::join_type;
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
 

@@ -20,7 +20,7 @@ use arrow_schema::{Field, SchemaRef};
 use futures::StreamExt as _;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, stream_targets};
 use krishiv_exec::physical::{
-    OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+    HashScheme, OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
     StreamDedupTime,
 };
 use krishiv_exec::testing::standalone_task_context;
@@ -274,7 +274,7 @@ fn deal(on: On, rows: &[Row], tasks: u32) -> Vec<Vec<Row>> {
     let keys = batches(on, rows).1;
     let columns: Vec<usize> = (0..keys.data().num_columns()).collect();
     let mut targets = Vec::new();
-    stream_targets(&keys, &columns, tasks, &mut targets).unwrap();
+    stream_targets(&keys, &columns, HashScheme::KeyGroupV1, tasks, &mut targets).unwrap();
     let mut dealt = vec![Vec::new(); usize::try_from(tasks).unwrap()];
     for (row, target) in rows.iter().zip(targets) {
         dealt[usize::try_from(target).unwrap()].push(*row);
@@ -306,8 +306,10 @@ impl Task {
                 partition,
             },
             generation: 1,
+            writer: krishiv_stream::WriterId([1; 16]),
             conf: Arc::default(),
             key_groups: key_group_range(partition, schedule.tasks),
+            released: krishiv_stream::ReleasedThrough::default(),
             exec: standalone_task_context().unwrap(),
         };
         let local = op.local_state(&context).await.unwrap();
@@ -357,7 +359,8 @@ async fn committed_entries(backend: &MemoryBackend, snapshots: &[Vec<StateSnapsh
     let mut entries = 0;
     for snapshot in snapshots.iter().flatten() {
         let groups = snapshot.groups.clone();
-        let state = backend.open(&snapshot.namespace, groups, Some(snapshot));
+        let from = std::slice::from_ref(snapshot);
+        let state = backend.open(&snapshot.namespace, 0, groups, from);
         let state = state.await.unwrap();
         // Above every key: they start with their key group.
         let end = [0xff; 64];

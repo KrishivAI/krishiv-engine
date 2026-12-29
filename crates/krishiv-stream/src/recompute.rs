@@ -43,7 +43,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
-use krishiv_types::stream::{EpochId, QueryId};
+use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
@@ -245,24 +245,20 @@ impl StreamRecomputeGroups {
         Ok(task_of(local)?.late_dropped)
     }
 
-    async fn open(&self, query: QueryId, name: &str, groups: &Range<u32>) -> Result<Table> {
+    async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.to_owned().into(),
         };
         let backend = self.spec.backend.as_ref();
-        Table::open(backend, &self.spec.restore, namespace, groups).await
+        Table::open(backend, &self.spec.restore, namespace, ctx).await
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<RecomputeTask> {
         let names = RecomputeGroups::new(self.spec.operator.0, &self.spec.key_types)?;
-        let rows = self
-            .open(ctx.query, names.groups_state_name(), &ctx.key_groups)
-            .await?;
-        let out = self
-            .open(ctx.query, names.out_state_name(), &ctx.key_groups)
-            .await?;
+        let rows = self.open(ctx, names.groups_state_name()).await?;
+        let out = self.open(ctx, names.out_state_name()).await?;
         Ok(RecomputeTask {
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),

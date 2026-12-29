@@ -38,8 +38,10 @@ use krishiv_types::stream::EpochId;
 
 use crate::columns::key_column;
 use crate::context::StreamTaskContext;
+use crate::ivm_state::sources;
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
 
 pub mod incremental;
 pub mod lower;
@@ -97,6 +99,7 @@ pub struct StreamAggregate {
 struct Task {
     groups: Range<u32>,
     handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     /// The state rows written since the last checkpoint.
     overlay: Overlay,
     /// Holds the bytes of `overlay` and `touched`.
@@ -194,23 +197,16 @@ impl StreamAggregate {
             name: self.state_name().into(),
         };
         let groups = ctx.key_groups.clone();
-        let from = self.spec.restore.iter().find(|s| {
-            s.namespace == namespace && s.groups.start <= groups.start && s.groups.end >= groups.end
-        });
-        if from.is_none() && !self.spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the stream aggregate state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
+        let from = sources(&self.spec.restore, &namespace, &groups)?;
         let handle = self
             .spec
             .backend
-            .open(&namespace, groups.clone(), from)
+            .open(&namespace, ctx.generation, groups.clone(), &from)
             .await?;
         Ok(Task {
             groups,
             handle,
+            released: ctx.released.clone(),
             overlay: Overlay::default(),
             memory: ctx.exec.consumer().reservation(),
             scratch: Scratch {
@@ -518,7 +514,8 @@ impl StreamAggregate {
             return Ok(EmitStep::Done(None));
         }
         task.overlay.drain_into(task.handle.as_mut());
-        let snapshot = task.handle.commit_epoch(frame.epoch).await?;
+        let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
+        let snapshot = commit.await?;
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }

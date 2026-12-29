@@ -161,13 +161,7 @@ impl StreamMatchJoin {
                 operator: spec.operator,
                 name: counts.state_name().to_owned().into(),
             };
-            let table = Table::open(
-                spec.backend.as_ref(),
-                &spec.restore,
-                namespace,
-                &ctx.key_groups,
-            )
-            .await?;
+            let table = Table::open(spec.backend.as_ref(), &spec.restore, namespace, ctx).await?;
             task.tables.push(table);
         }
         Ok(task)

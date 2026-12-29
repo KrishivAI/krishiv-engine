@@ -173,8 +173,10 @@ fn context() -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
+        released: crate::released::ReleasedThrough::default(),
         exec: standalone_task_context().unwrap(),
     }
 }
@@ -255,6 +257,7 @@ async fn refresh(
         let cut = StepInput {
             source_positions: &[],
             ended_splits: &[],
+            source_gaps: &[],
         };
         step.accept(edge, frame, &cut).await.unwrap();
         let mut ended = false;

@@ -150,6 +150,3 @@ mod tests;
 pub(crate) mod exports {
     pub use super::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 }
-
-#[cfg(test)]
-mod tests;

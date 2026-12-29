@@ -90,14 +90,16 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
         None => standalone_task_context(),
     };
     StreamTaskContext {
-        query: QueryId(1),
+        query: krishiv_types::stream::QueryId(1),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
+        released: crate::released::ReleasedThrough::default(),
         exec: exec.expect("a task context"),
     }
 }
@@ -519,10 +521,7 @@ async fn one_task_does_not_restore_the_state_of_two() {
     let op = StreamDedup::new(spec).expect("an operator");
     let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
     let error = started.expect_err("an error").to_string();
-    assert!(
-        error.contains("no snapshot of the deduplication state"),
-        "{error}"
-    );
+    assert!(error.contains("no snapshot of the state"), "{error}");
 }
 
 #[tokio::test]

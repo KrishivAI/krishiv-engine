@@ -19,7 +19,7 @@ use arrow_array::{ArrayRef, Float64Array, Int64Array, StructArray, TimestampMicr
 use arrow_schema::{Field, SchemaRef};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, stream_targets};
 use krishiv_exec::physical::{
-    OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupTime, StreamTopNOutput,
+    HashScheme, OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupTime, StreamTopNOutput,
     StreamTopNPlan,
 };
 use krishiv_exec::testing::standalone_task_context;
@@ -382,7 +382,14 @@ fn deal(schedule: &Schedule, rows: &[Row]) -> Vec<Vec<Row>> {
         By::KeyWindow => &[0, 1, 2],
     };
     let mut targets = Vec::new();
-    stream_targets(&flat, columns, schedule.tasks, &mut targets).unwrap();
+    stream_targets(
+        &flat,
+        columns,
+        HashScheme::KeyGroupV1,
+        schedule.tasks,
+        &mut targets,
+    )
+    .unwrap();
     assert_eq!(targets.len(), rows.len());
     let mut dealt = vec![Vec::new(); usize::try_from(schedule.tasks).unwrap()];
     for (row, target) in rows.iter().zip(targets) {
@@ -416,8 +423,10 @@ impl Task {
                 partition,
             },
             generation: 1,
+            writer: krishiv_stream::WriterId([1; 16]),
             conf: Arc::default(),
             key_groups: key_group_range(partition, schedule.tasks),
+            released: krishiv_stream::ReleasedThrough::default(),
             exec: standalone_task_context().unwrap(),
         };
         let local = op.local_state(&context).await.unwrap();

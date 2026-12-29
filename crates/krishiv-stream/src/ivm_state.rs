@@ -15,7 +15,9 @@ use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateNamespace, StateSn
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
+use crate::context::StreamTaskContext;
 use crate::join::overlay::{Overlay, Span};
+use crate::released::ReleasedThrough;
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
@@ -23,35 +25,58 @@ pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 /// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
 pub(crate) const NO_TTL: u8 = 0x00;
 
+/// The snapshots of `restore` that a task with the key groups `groups` opens `namespace` from: several after a
+/// rescale, none for a query that starts without a checkpoint. The backend checks that together they cover `groups`.
+///
+/// # Errors
+/// An internal error when the restore has snapshots, but none of `namespace` holds any of `groups`.
+pub(crate) fn sources(
+    restore: &[StateSnapshot],
+    namespace: &StateNamespace,
+    groups: &Range<u32>,
+) -> Result<Vec<StateSnapshot>> {
+    let from: Vec<StateSnapshot> = restore
+        .iter()
+        .filter(|snapshot| {
+            snapshot.namespace == *namespace
+                && snapshot.groups.start < groups.end
+                && snapshot.groups.end > groups.start
+        })
+        .cloned()
+        .collect();
+    if from.is_empty() && !restore.is_empty() {
+        return Err(internal(format!(
+            "no snapshot of the state `{}` covers key groups {}..{}",
+            namespace.name, groups.start, groups.end
+        )));
+    }
+    Ok(from)
+}
+
 /// One state namespace of a task: what is committed, and the writes since.
 pub(crate) struct Table {
     pub(crate) handle: Box<dyn StateHandle>,
     pub(crate) overlay: Overlay,
+    released: ReleasedThrough,
 }
 
 impl Table {
-    /// Opens `namespace` for the key groups of a task, from the snapshot of `restore` that covers them.
+    /// Opens `namespace` for the key groups of a task, from the snapshots of `restore` that hold some of them.
     pub(crate) async fn open(
         backend: &dyn StateBackend,
         restore: &[StateSnapshot],
         namespace: StateNamespace,
-        groups: &Range<u32>,
+        ctx: &StreamTaskContext,
     ) -> Result<Self> {
-        let from = restore.iter().find(|snapshot| {
-            snapshot.namespace == namespace
-                && snapshot.groups.start <= groups.start
-                && snapshot.groups.end >= groups.end
-        });
-        if from.is_none() && !restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the state `{}` covers key groups {}..{}",
-                namespace.name, groups.start, groups.end
-            )));
-        }
-        let handle = backend.open(&namespace, groups.clone(), from).await?;
+        let groups = &ctx.key_groups;
+        let from = sources(restore, &namespace, groups)?;
+        let handle = backend
+            .open(&namespace, ctx.generation, groups.clone(), &from)
+            .await?;
         Ok(Self {
             handle,
             overlay: Overlay::default(),
+            released: ctx.released.clone(),
         })
     }
 
@@ -98,7 +123,7 @@ impl Table {
     /// Writes what is held to the state and commits it.
     pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         self.overlay.drain_into(self.handle.as_mut());
-        self.handle.commit_epoch(epoch).await
+        self.released.commit(self.handle.as_mut(), epoch).await
     }
 }
 

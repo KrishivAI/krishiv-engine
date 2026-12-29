@@ -53,14 +53,16 @@ fn context(memory: Option<usize>) -> StreamTaskContext {
         None => standalone_task_context(),
     };
     StreamTaskContext {
-        query: QueryId(1),
+        query: krishiv_types::stream::QueryId(1),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
+        released: crate::released::ReleasedThrough::default(),
         exec: exec.expect("a task context"),
     }
 }
@@ -74,8 +76,17 @@ struct Run {
 
 impl Run {
     async fn new(spec: StreamDistinctSpec) -> Self {
+        Self::over(spec, 0..KEY_GROUPS).await
+    }
+
+    /// The task that owns `key_groups`.
+    async fn over(spec: StreamDistinctSpec, key_groups: Range<u32>) -> Self {
         let op = StreamDistinct::new(spec).expect("an operator");
-        let local = op.local_state(&context(None)).await.expect("a task");
+        let context = StreamTaskContext {
+            key_groups,
+            ..context(None)
+        };
+        let local = op.local_state(&context).await.expect("a task");
         Self {
             op,
             local,
@@ -226,6 +237,53 @@ async fn a_restored_task_holds_the_committed_rows() {
         .await
         .expect("the last copy");
     assert_eq!(out, [-1]);
+    assert_eq!(sink, Sink::new());
+}
+
+/// Two tasks checkpoint their halves of the key groups; one task goes on from the snapshots of both.
+#[tokio::test]
+async fn a_task_restores_from_the_snapshots_of_several_tasks() {
+    let backend = Arc::new(MemoryBackend::default());
+    let half = KEY_GROUPS / 2;
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+    let (mut low, mut high): (Vec<Change>, Vec<Change>) = (Vec::new(), Vec::new());
+    for name in names {
+        let change: Change = (Some(name), None, 1);
+        let groups = state_groups(spec(&Arc::new(MemoryBackend::default())), &[change]).await;
+        assert_eq!(groups.len(), 1);
+        let side = if groups[0] < half {
+            &mut low
+        } else {
+            &mut high
+        };
+        side.push(change);
+    }
+    assert!(!low.is_empty() && !high.is_empty(), "{low:?} {high:?}");
+
+    let mut sink = Sink::new();
+    let mut restore = Vec::new();
+    for (groups, changes) in [(0..half, &low), (half..KEY_GROUPS, &high)] {
+        let mut run = Run::over(spec(&backend), groups).await;
+        let (_, snapshots) = run
+            .epoch(&[changes], BarrierKind::Checkpoint, &mut sink)
+            .await
+            .expect("a checkpoint");
+        restore.extend(snapshots);
+    }
+    assert_eq!(sink.len(), names.len());
+
+    let mut run = Run::new(StreamDistinctSpec {
+        restore,
+        ..spec(&backend)
+    })
+    .await;
+    run.epoch = 1;
+    let gone: Vec<Change> = names.map(|name| (Some(name), None, -1)).to_vec();
+    let (out, _) = run
+        .epoch(&[&gone], BarrierKind::Checkpoint, &mut sink)
+        .await
+        .expect("every row is known");
+    assert_eq!(out, [-1; 12]);
     assert_eq!(sink, Sink::new());
 }
 

@@ -118,8 +118,10 @@ fn context(memory: Option<usize>) -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
+        released: crate::released::ReleasedThrough::default(),
         exec: exec.expect("a task context"),
     }
 }

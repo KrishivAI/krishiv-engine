@@ -294,8 +294,7 @@ impl StreamDeltaJoin {
                 name: arrangement.state_name().to_owned().into(),
             };
             let backend = self.spec.backend.as_ref();
-            tables
-                .push(Table::open(backend, &self.spec.restore, namespace, &ctx.key_groups).await?);
+            tables.push(Table::open(backend, &self.spec.restore, namespace, ctx).await?);
         }
         Ok(Task {
             groups: ctx.key_groups.clone(),

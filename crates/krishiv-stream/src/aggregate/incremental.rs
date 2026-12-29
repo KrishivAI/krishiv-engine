@@ -43,7 +43,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
-use krishiv_types::stream::{EpochId, QueryId};
+use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
@@ -205,9 +205,9 @@ impl StreamIncAggregate {
         Ok(task_of(local)?.range_guard_groups)
     }
 
-    async fn open(&self, query: QueryId, name: &str, groups: &Range<u32>) -> Result<Table> {
+    async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
         let namespace = StateNamespace {
-            query,
+            query: ctx.query,
             operator: self.spec.operator,
             name: name.to_owned().into(),
         };
@@ -215,7 +215,7 @@ impl StreamIncAggregate {
             self.spec.backend.as_ref(),
             &self.spec.restore,
             namespace,
-            groups,
+            ctx,
         )
         .await
     }
@@ -233,12 +233,10 @@ impl StreamIncAggregate {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<IncAggregateTask> {
-        let agg = self
-            .open(ctx.query, &self.agg_name(), &ctx.key_groups)
-            .await?;
+        let agg = self.open(ctx, &self.agg_name()).await?;
         let keys = if self.encoder.collated() {
             let name = self.variants()?.state_name().to_owned();
-            Some(self.open(ctx.query, &name, &ctx.key_groups).await?)
+            Some(self.open(ctx, &name).await?)
         } else {
             None
         };
