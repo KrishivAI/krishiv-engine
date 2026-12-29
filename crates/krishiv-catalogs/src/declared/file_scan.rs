@@ -25,7 +25,6 @@ use krishiv_exec::files::{FileReads, KnownPartitions, native_path};
 use krishiv_exec::planner::{FileTable, TableProvider};
 use krishiv_io::FormatRegistry;
 use krishiv_plan::analyzer::TableColumn;
-use krishiv_plan::{TableFormatIdentity, TableIdentity, TableStorage};
 use krishiv_session::catalog_registry::ScanInputs;
 use krishiv_types::DataType;
 use url::Url;
@@ -86,17 +85,6 @@ pub(super) async fn open_delta(
         ));
     }
     Ok(Arc::new(table))
-}
-
-/// The identity of an open Delta table.
-pub(super) fn delta_identity(table: &DeltaTable, storage: TableStorage) -> Arc<TableIdentity> {
-    Arc::new(TableIdentity::new(
-        TableFormatIdentity::Delta {
-            metadata_id: table.metadata_id().to_owned(),
-            root: OptionValue::from_user("root", table.root()),
-        },
-        storage,
-    ))
 }
 
 /// Whether `log` has exactly `columns`, by name and type (nullability aside: a catalog's columns

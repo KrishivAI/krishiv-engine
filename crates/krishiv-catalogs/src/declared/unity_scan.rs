@@ -35,8 +35,7 @@ use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
-use super::file_scan::delta_identity;
-use super::metastore::{block_on, on_io};
+use super::scan_io::{block_on, delta_identity, on_io};
 use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 

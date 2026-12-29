@@ -458,6 +458,12 @@ mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod metric_views;
+#[cfg(any(
+    feature = "hive-session",
+    feature = "glue-session",
+    feature = "unity-session"
+))]
+mod scan_io;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;

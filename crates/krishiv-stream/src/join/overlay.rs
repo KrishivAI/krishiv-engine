@@ -91,6 +91,18 @@ impl Overlay {
         self.set(key, None);
     }
 
+    /// The keys with a write waiting.
+    #[cfg(test)]
+    pub fn keys(&self) -> impl Iterator<Item = &Bytes> {
+        self.points.keys()
+    }
+
+    /// The write waiting at `key`: `None` when there is none and the committed entry stands, `Some(None)` for a delete.
+    #[must_use]
+    pub fn get(&self, key: &[u8]) -> Option<Option<&Bytes>> {
+        self.points.get(key).map(Option::as_ref)
+    }
+
     /// Drops a write that was never committed, leaving no delete behind.
     pub fn forget(&mut self, key: &[u8]) {
         if let Some((key, value)) = self.points.remove_entry(key) {
@@ -98,19 +110,21 @@ impl Overlay {
         }
     }
 
-    /// Drops the writes with `from <= key < to`. Committed entries in the range are the caller's to delete.
-    pub fn forget_range(&mut self, from: &[u8], to: &[u8]) {
+    /// Drops the writes with `from <= key < to` and returns their keys. Committed entries in the range are the
+    /// caller's to delete.
+    pub fn forget_range(&mut self, from: &[u8], to: &[u8]) -> Vec<Bytes> {
         if from >= to {
-            return;
+            return Vec::new();
         }
         let covered: Vec<Bytes> = self
             .points
             .range::<[u8], _>(span(from, to))
             .map(|(key, _)| key.clone())
             .collect();
-        for key in covered {
-            self.forget(&key);
+        for key in &covered {
+            self.forget(key);
         }
+        covered
     }
 
     /// Hands every write to `state`, for the caller to commit, and is empty afterwards.
