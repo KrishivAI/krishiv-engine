@@ -193,9 +193,9 @@ async fn a_run_records_why_each_member_was_refreshed_and_how() {
         events[0].message
     );
     let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
-    assert_eq!(runs[0].members[0].refresh_kind, RefreshKind::Full);
+    assert_eq!(runs[0].members[0].refresh_kind, Some(RefreshKind::Full));
     assert_eq!(runs[0].members[0].refresh_reasons, why);
-    assert_eq!(runs[1].members[0].refresh_kind, RefreshKind::Initial);
+    assert_eq!(runs[1].members[0].refresh_kind, Some(RefreshKind::Initial));
     assert!(runs[1].members[0].refresh_reasons.is_empty());
 }
 

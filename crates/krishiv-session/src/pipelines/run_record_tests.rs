@@ -34,7 +34,7 @@ pub(crate) fn finished() -> RunRecord {
                 status: RunStatus::Succeeded,
                 refresh_id: Some("h-7".to_owned()),
                 error: None,
-                kind: RefreshKind::Incremental,
+                kind: Some(RefreshKind::Incremental),
                 reasons: Vec::new(),
             },
             MemberOutcome {
@@ -45,7 +45,7 @@ pub(crate) fn finished() -> RunRecord {
                     class: "DIVIDE_BY_ZERO".to_owned(),
                     sqlstate: Some("22012".to_owned()),
                 }),
-                kind: RefreshKind::Full,
+                kind: Some(RefreshKind::Full),
                 reasons: vec!["definition_changed".to_owned()],
             },
         ],
@@ -61,6 +61,24 @@ fn the_golden_reads_and_writes_the_same_bytes() {
         String::from_utf8(encode(&finished()).unwrap()).unwrap(),
         golden
     );
+}
+
+#[test]
+fn a_record_without_refresh_kind_and_reasons_reads() {
+    let old = GOLDEN_V1
+        .trim_end()
+        .replace(",\"kind\":\"incremental\",\"reasons\":[]", "")
+        .replace(
+            ",\"kind\":\"full\",\"reasons\":[\"definition_changed\"]",
+            "",
+        );
+    assert!(!old.contains("\"reasons\""));
+    let mut expected = finished();
+    for member in &mut expected.members {
+        member.kind = None;
+        member.reasons.clear();
+    }
+    assert_eq!(decode(old.as_bytes()).unwrap(), expected);
 }
 
 #[test]

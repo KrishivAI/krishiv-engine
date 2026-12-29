@@ -646,7 +646,7 @@ async fn drive(
             },
             refresh_id: refreshed.as_ref().ok().cloned(),
             error: refreshed.as_ref().err().map(run_error),
-            kind,
+            kind: Some(kind),
             reasons: reasons.clone(),
         };
         store.change_pipelines(|catalog| {

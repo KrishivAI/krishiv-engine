@@ -133,8 +133,9 @@ pub struct MemberRun {
     pub status: RunStatus,
     /// The id of the refresh, when one committed.
     pub refresh_id: Option<String>,
-    /// How the member was brought up to its definition.
-    pub refresh_kind: RefreshKind,
+    /// How the member was brought up to its definition. `None` when the run
+    /// record does not say.
+    pub refresh_kind: Option<RefreshKind>,
     /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
     /// `decision_full_refresh` or `definition_changed`.
     pub refresh_reasons: Vec<String>,
