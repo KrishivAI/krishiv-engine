@@ -99,7 +99,8 @@ impl PhysNode {
             | Self::StreamDeltaJoin(_)
             | Self::StreamIncAggregate(_)
             | Self::StreamDistinct(_)
-            | Self::StreamRecomputeGroups(_) => false,
+            | Self::StreamRecomputeGroups(_)
+            | Self::StreamSymmetricJoin(_) => false,
         }
     }
 }

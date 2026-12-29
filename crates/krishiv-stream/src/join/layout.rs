@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The bytes of a stream-stream join's state (S13 D2, D8): bucket-first row keys, matched markers and the
+//! per-key-group meta record.
+//!
+//! ```text
+//! row     (key group u16 BE) (bucket end i64) (join key, norm v1) (event time i64) (epoch u64 BE) (counter u32 BE)
+//! marker  row key ++ 0x01, with an empty value
+//! meta    (key group u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE)
+//! ```
+//!
+//! `i64` fields of a key are stored sign-flipped, so bytes sort as the numbers do. A row value starts with its format
+//! byte, so it is never empty and a marker's value always is. The join key's bytes are prefix-free, so a marker sorts
+//! right after its row and equals no other row's key.
+
+use bytes::Bytes;
+use krishiv_state::KeyGroup;
+use krishiv_state::key::{
+    decode_ordered_i64, encode_key, encode_window_key, ordered_i64, window_bound,
+};
+
+use super::bounds::JoinSide;
+
+/// The bucket and event time of a row whose event time is NULL: never probed by time and never evicted.
+pub const NULL_TIME: i64 = i64::MAX;
+
+/// The bytes of a row key after its join key: event time, epoch and counter.
+pub const ROW_SUFFIX_LEN: usize = 20;
+
+/// The bytes of a row key before its join key: key group and bucket.
+pub const ROW_PREFIX_LEN: usize = 10;
+
+/// The last byte of a matched marker's key.
+pub const MARKER: u8 = 0x01;
+
+const META_V1: u8 = 0x01;
+
+/// The smallest default bucket.
+const MIN_BUCKET_US: i64 = 1_000_000;
+
+/// How a side's rows are cut into buckets by time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Buckets {
+    /// The time is a window end, which is the bucket itself.
+    WindowEnd,
+    /// Buckets of this many microseconds (at least 1); a bucket holds the times in `(end - width, end]`.
+    Width(i64),
+}
+
+impl Buckets {
+    /// The default for a side probed over `interval_us`: a quarter of it, at least one second.
+    #[must_use]
+    pub fn for_interval(interval_us: i64) -> Self {
+        Self::Width((interval_us / 4).max(MIN_BUCKET_US))
+    }
+
+    /// The end of the bucket that holds `time_us`.
+    #[must_use]
+    pub fn end_of(self, time_us: i64) -> i64 {
+        match self {
+            Self::WindowEnd => time_us.min(NULL_TIME - 1),
+            Self::Width(width) => {
+                let (time, width) = (i128::from(time_us), i128::from(width.max(1)));
+                let end = -((-time).div_euclid(width)) * width;
+                // The bucket of NULL times stays apart from the last real one.
+                i64::try_from(end).unwrap_or(NULL_TIME).min(NULL_TIME - 1)
+            }
+        }
+    }
+
+    /// The ends of the buckets that hold the times `from..=to`, in order. A window end names one bucket, so a range
+    /// over window ends is its two ends' buckets only when they are equal; ask for one time there.
+    pub fn ends_of(self, from: i64, to: i64) -> impl Iterator<Item = i64> {
+        let last = self.end_of(to);
+        let step = match self {
+            Self::WindowEnd => 1,
+            Self::Width(width) => width.max(1),
+        };
+        // The last bucket there is ends before `NULL_TIME`, which need not be a whole step after the one before it.
+        std::iter::successors(Some(self.end_of(from)), move |end| {
+            (*end < last).then(|| end.saturating_add(step).min(last))
+        })
+        .take_while(move |end| *end <= last)
+    }
+}
+
+/// The place of one stored row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowKey<'a> {
+    /// The key group of the join key.
+    pub group: KeyGroup,
+    /// The bucket's end.
+    pub bucket_end_us: i64,
+    /// The join key, `norm v1`.
+    pub join_key: &'a [u8],
+    /// The row's time ([`NULL_TIME`] for NULL).
+    pub event_us: i64,
+    /// The epoch the row arrived in.
+    pub epoch: u64,
+    /// The row's number among the rows its key group stored in that epoch.
+    pub counter: u32,
+}
+
+impl<'a> RowKey<'a> {
+    /// The key's bytes.
+    #[must_use]
+    pub fn encode(&self) -> Bytes {
+        let mut user = Vec::with_capacity(self.join_key.len() + ROW_SUFFIX_LEN);
+        user.extend_from_slice(self.join_key);
+        user.extend_from_slice(&ordered_i64(self.event_us));
+        user.extend_from_slice(&self.epoch.to_be_bytes());
+        user.extend_from_slice(&self.counter.to_be_bytes());
+        encode_window_key(self.group, self.bucket_end_us, &user)
+    }
+
+    /// Reads a row key (not a marker's) back; `None` when the bytes are not one.
+    #[must_use]
+    pub fn decode(key: &'a [u8]) -> Option<Self> {
+        let (group, rest) = key.split_first_chunk::<2>()?;
+        let (bucket, rest) = rest.split_first_chunk::<8>()?;
+        let (rest, counter) = rest.split_last_chunk::<4>()?;
+        let (rest, epoch) = rest.split_last_chunk::<8>()?;
+        let (join_key, event) = rest.split_last_chunk::<8>()?;
+        Some(Self {
+            group: KeyGroup::new(u32::from(u16::from_be_bytes(*group)))?,
+            bucket_end_us: decode_ordered_i64(*bucket),
+            join_key,
+            event_us: decode_ordered_i64(*event),
+            epoch: u64::from_be_bytes(*epoch),
+            counter: u32::from_be_bytes(*counter),
+        })
+    }
+}
+
+/// The key of the matched marker of the row stored at `row_key`.
+#[must_use]
+pub fn marker_key(row_key: &[u8]) -> Bytes {
+    let mut key = Vec::with_capacity(row_key.len() + 1);
+    key.extend_from_slice(row_key);
+    key.push(MARKER);
+    Bytes::from(key)
+}
+
+/// The half-open key range of the rows (and their markers) of `join_key` in one bucket with a time in
+/// `from_us..=to_us`.
+#[must_use]
+pub fn probe_scan(
+    group: KeyGroup,
+    bucket_end_us: i64,
+    join_key: &[u8],
+    from_us: i64,
+    to_us: i64,
+) -> (Bytes, Bytes) {
+    let at = |time: i64, past: bool| {
+        let mut user = Vec::with_capacity(join_key.len() + ROW_SUFFIX_LEN + 2);
+        user.extend_from_slice(join_key);
+        user.extend_from_slice(&ordered_i64(time));
+        if past {
+            // Above every epoch and counter, and above the marker of the last of them.
+            user.extend_from_slice(&[0xff; ROW_SUFFIX_LEN - 8 + 2]);
+        }
+        encode_window_key(group, bucket_end_us, &user)
+    };
+    (at(from_us, false), at(to_us, true))
+}
+
+/// The half-open key range of `group`'s buckets that hold only times up to `expired_us`.
+#[must_use]
+pub fn expired_buckets(group: KeyGroup, expired_us: i64) -> (Bytes, Bytes) {
+    // The bucket of NULL times never expires.
+    let end = expired_us.saturating_add(1);
+    (window_bound(group, i64::MIN), window_bound(group, end))
+}
+
+/// What a key group's state was written with, per side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinMeta {
+    /// The buckets of the side's keys, fixed when the query first started.
+    pub buckets: Buckets,
+    /// The state watermark up to which rows were evicted.
+    pub evicted_us: i64,
+}
+
+impl JoinMeta {
+    /// The record's key.
+    #[must_use]
+    pub fn key(group: KeyGroup, side: JoinSide) -> Bytes {
+        encode_key(
+            group,
+            &[match side {
+                JoinSide::Left => 0,
+                JoinSide::Right => 1,
+            }],
+        )
+    }
+
+    /// The record's value; a width of 0 stands for window ends.
+    #[must_use]
+    pub fn encode(&self) -> Bytes {
+        let width = match self.buckets {
+            Buckets::WindowEnd => 0,
+            Buckets::Width(width) => width,
+        };
+        let mut value = Vec::with_capacity(17);
+        value.push(META_V1);
+        value.extend_from_slice(&width.to_be_bytes());
+        value.extend_from_slice(&self.evicted_us.to_be_bytes());
+        Bytes::from(value)
+    }
+
+    /// Reads a record's value back; `None` when the bytes are not one.
+    #[must_use]
+    pub fn decode(value: &[u8]) -> Option<Self> {
+        let (&META_V1, rest) = value.split_first()? else {
+            return None;
+        };
+        let (width, rest) = rest.split_first_chunk::<8>()?;
+        let buckets = match i64::from_be_bytes(*width) {
+            0 => Buckets::WindowEnd,
+            width if width > 0 => Buckets::Width(width),
+            _ => return None,
+        };
+        Some(Self {
+            buckets,
+            evicted_us: i64::from_be_bytes(rest.try_into().ok()?),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

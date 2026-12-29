@@ -61,5 +61,10 @@ impl ReleasedThrough {
     }
 }
 
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::ReleasedThrough;
+}
+
 #[cfg(test)]
 mod tests;
