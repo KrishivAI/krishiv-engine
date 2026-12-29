@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use krishiv_common::error::{
-    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError, TableOrViewNotFound,
+    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError,
+    KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::mv_table::MvTarget;
@@ -476,7 +477,8 @@ impl Session {
     ///
     /// # Errors
     /// As [`Self::write_declared`]; `KRISHIV_UNSUPPORTED_FEATURE` for a table whose provider has
-    /// no refresh sink.
+    /// no refresh sink; `KRISHIV_MV_TABLE_METADATA_UNSUPPORTED` for a table with a `NOT NULL`
+    /// column, since a view's rows may hold nulls.
     pub(crate) async fn declared_mv_sink(
         &self,
         parts: &[String],
@@ -491,6 +493,13 @@ impl Session {
             .declared_provider(&name, version)
             .ok_or_else(|| no_writes(&loaded))?;
         check_mode(&loaded, provider.as_ref(), &WriteMode::Truncate)?;
+        if let Some(column) = required_column(&loaded.meta.columns) {
+            return Err(KrishivMvTableMetadataUnsupported {
+                mv_name: loaded.quoted(),
+                change: format!("NOT NULL constraint on {column}"),
+            }
+            .into());
+        }
         provider
             .mv_sink("main", Arc::clone(&self.state.memory))?
             .ok_or_else(|| no_writes(&loaded))
@@ -693,6 +702,32 @@ impl Session {
             Err(self.declared_not_found(parts))
         }
     }
+}
+
+/// The quoted path of the first column or nested field that takes no nulls. A map's key never
+/// does, so it does not count.
+fn required_column(columns: &[TableColumn]) -> Option<String> {
+    columns
+        .iter()
+        .find_map(|c| required_path(&c.name, &c.data_type, c.nullable))
+        .map(|path| krishiv_common::names::quote_parts(&path))
+}
+
+fn required_path(name: &str, data_type: &DataType, nullable: bool) -> Option<Vec<String>> {
+    if !nullable {
+        return Some(vec![name.to_owned()]);
+    }
+    let inner = match data_type {
+        DataType::Struct(fields) => fields
+            .fields()
+            .iter()
+            .find_map(|f| required_path(f.name(), f.data_type(), f.nullable())),
+        DataType::Array(a) => required_path("element", a.element_type(), a.contains_null()),
+        DataType::Map(m) => required_path("key", m.key_type(), true)
+            .or_else(|| required_path("value", m.value_type(), m.value_contains_null())),
+        _ => None,
+    }?;
+    Some(std::iter::once(name.to_owned()).chain(inner).collect())
 }
 
 #[cfg(test)]

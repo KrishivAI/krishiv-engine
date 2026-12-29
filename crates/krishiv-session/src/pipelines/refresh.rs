@@ -4,8 +4,11 @@
 //! A refresh runs the member's query as the pipeline's owner and replaces the whole table with
 //! its rows. The commit carries the member's mark ([`mark_id`]) and the next epoch, so a commit
 //! that is tried again is not made twice. The table must exist, in a declared catalog that takes
-//! writes. The rows are held in memory, charged to the engine's pool, until the commit. The query
-//! reads its sources and never a cached result, and a resource group's result caps do not stop it.
+//! writes, without a `NOT NULL` column; both are checked before the query runs. The owner's right
+//! to modify the table is asked again at each refresh, before the table is loaded. The rows are
+//! held in memory, charged to the session's pool, until the commit, which drops what the caches
+//! hold of the table. The query reads its sources and never a cached result, and a resource
+//! group's result caps do not stop it.
 //!
 //! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
 //! tables of the session catalog.
@@ -17,9 +20,10 @@ use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, commit_overwrite};
+use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
+use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
 use krishiv_memory::MemoryPool;
+use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
@@ -48,6 +52,7 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         kind,
     } = job;
     check(member)?;
+    may_modify(owner, member).await?;
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
     let graph = analysis::lower_graph(owner, &request, sensitive).await?;
@@ -91,15 +96,30 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
     // Held until the commit: the rows stay charged while they are written.
     let (schema, rows, _reservation) =
-        rows(&df, spec.schema.as_ref(), sensitive, &owner.state.memory).await?;
+        rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
-    let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await?;
-    let SinkCommit::Committed { version } = done else {
-        return Err(internal(format!(
-            "the refresh of {} was not committed: {done:?}",
-            quoted(&member.ident)
-        )));
+    let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
+    // As after the other write paths. Also after an error: the catalog may have taken the commit.
+    session
+        .state
+        .cache
+        .invalidate_table(&member.ident.join("."));
+    let version = match done? {
+        SinkCommit::Committed { version } => version,
+        SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
+            return Err(KrishivMvTableMetadataUnsupported {
+                mv_name: quoted(&member.ident),
+                change: change.to_string(),
+            }
+            .into());
+        }
+        other => {
+            return Err(internal(format!(
+                "the refresh of {} was not committed: {other:?}",
+                quoted(&member.ident)
+            )));
+        }
     };
     let refresh = crate::session::job_uuid();
     tracing::info!(
@@ -113,6 +133,22 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         "refreshed a pipeline dataset in full"
     );
     Ok(refresh)
+}
+
+/// Asks again what the deploy asked: the right may be revoked since, or the owner another.
+async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), KrishivError> {
+    let [catalog, namespace, name] = member.ident.as_slice() else {
+        return Err(internal(format!(
+            "{} is not a table of a catalog",
+            quoted(&member.ident)
+        )));
+    };
+    let table = Securable::Table(TableIdent {
+        catalog: catalog.clone(),
+        namespace: vec![namespace.clone()],
+        name: name.clone(),
+    });
+    super::deploy::require(owner, &table, Privilege::Modify).await
 }
 
 /// Refuses a member this refresher does not compute.

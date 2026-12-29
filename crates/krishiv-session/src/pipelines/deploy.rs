@@ -476,7 +476,8 @@ pub(super) async fn holds(session: &Session, securable: &Securable, privilege: P
     allowed
 }
 
-async fn require(
+/// Refuses unless the session's principal holds `privilege` on `securable`.
+pub(super) async fn require(
     session: &Session,
     securable: &Securable,
     privilege: Privilege,

@@ -3,15 +3,19 @@
 //! query's rows as one snapshot, and the next run replaces them (`krishiv_session::pipelines`
 //! over the fake catalog of `write_tests.rs`).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
-use krishiv_session::Session;
+use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::pipelines::{
     Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
     RunStatus, RunTrigger, Surface,
 };
+use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable, Session};
 
 use super::read_tests::{pairs, rows, session_under};
 use super::tests::path;
@@ -44,10 +48,21 @@ fn session_with(
     write: &str,
     more: &[(&str, &str)],
 ) -> Session {
+    session_of(None, server, warehouse, write, more)
+}
+
+/// [`session_with`] under `policy`.
+fn session_of(
+    policy: Option<Arc<dyn AccessPolicy>>,
+    server: &Server,
+    warehouse: &std::path::Path,
+    write: &str,
+    more: &[(&str, &str)],
+) -> Session {
     let mut config = vec![("spark.sql.warehouse.dir", warehouse.to_str().unwrap())];
     config.extend_from_slice(more);
     session_under(
-        None,
+        policy,
         DeclMode::Embedded,
         &[
             ("krishiv.catalog.lake.type", "iceberg-rest"),
@@ -184,4 +199,118 @@ fn a_read_only_catalog_is_refused() {
     );
     assert_eq!(snapshots(&server), 0);
     assert_eq!(rows(&s, TARGET), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+}
+
+/// Everything is allowed, until modifying the table `t` is revoked.
+struct Revocable(Arc<AtomicBool>);
+
+impl AccessPolicy for Revocable {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let target = matches!(securable, Securable::Table(t) if t.name == "t");
+        let denied = target && privilege == Privilege::Modify && self.0.load(Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "revoked".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })
+        })
+    }
+}
+
+/// The right to modify the table is asked at each run, before the table is loaded.
+#[test]
+fn a_run_after_the_right_to_modify_is_revoked_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let policy = Arc::new(Revocable(Arc::clone(&revoked)));
+    let s = session_of(Some(policy), &server, warehouse.path(), "true", &[]);
+    deploy(&s, "SELECT 1L AS id, 'x' AS name").unwrap();
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(snapshots(&server), 1);
+
+    revoked.store(true, Ordering::SeqCst);
+    let before = server.seen().len();
+    let error = run(&s).unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{error}"
+    );
+    assert_eq!(snapshots(&server), 1, "nothing more was committed");
+    let loads = server.seen()[before..]
+        .iter()
+        .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
+        .count();
+    assert_eq!(loads, 0, "the table was not loaded");
+
+    revoked.store(false, Ordering::SeqCst);
+    assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+}
+
+/// A run frees what the relation cache holds of its table, and a read after it sees the new rows, also with
+/// the result cache on (which keeps no result over a declared catalog's table).
+#[test]
+fn a_run_drops_what_the_caches_hold_of_its_table() {
+    for cached_relation in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let warehouse = tempfile::tempdir().unwrap();
+        let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+        let s = session(&server, warehouse.path(), "true");
+        if cached_relation {
+            sql(&s, "CACHE TABLE lake.db.t");
+        } else {
+            sql(&s, "SET krishiv.resultCache.enabled = true");
+        }
+        let old = pairs(&[(1, "a"), (2, "b"), (3, "c")]);
+        assert_eq!(rows(&s, TARGET), old);
+        assert_eq!(rows(&s, TARGET), old);
+        assert_eq!(s.cache_reserved() > 0, cached_relation);
+        deploy(&s, "SELECT 7L AS id, 'n' AS name").unwrap();
+        assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
+        assert_eq!(s.cache_reserved(), 0, "the old rows are freed");
+        assert_eq!(
+            rows(&s, TARGET),
+            pairs(&[(7, "n")]),
+            "cached relation: {cached_relation}"
+        );
+    }
+}
+
+/// A view's rows may hold nulls: a `NOT NULL` column is refused, by name, before the query runs.
+#[test]
+fn a_not_null_column_is_refused_before_the_query_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&write_table(dir.path()).unwrap(), &[]);
+    let s = session(&server, warehouse.path(), "true");
+    deploy(
+        &s,
+        "SELECT id, CAST(raise_error('the query ran') AS STRING) AS name FROM range(1)",
+    )
+    .unwrap();
+    let error = run(&s).unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivMvTableMetadataUnsupported,
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("NOT NULL constraint on `id`"),
+        "{error}"
+    );
+    assert_eq!(snapshots(&server), 0);
 }

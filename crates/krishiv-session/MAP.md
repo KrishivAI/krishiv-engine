@@ -12,8 +12,11 @@ Paths are relative to this crate.
   `commit_overwrite`; mark = pipeline id and dataset name, epoch = the newest own epoch + 1). Each member is analyzed in a session
   of its own as the owner, with the configuration of the deploy. Limits: only SQL materialized views in a declared Iceberg
   catalog (others `KRISHIV_UNSUPPORTED_FEATURE`); the table must exist already and have no `NOT NULL` column; the result is held
-  in memory until the commit, charged to the engine's pool (`rows_reservation.rs`). The query is read without the result cache and
-  as an internal run, so a resource group's result caps do not stop it. `deploy.rs` `check_targets` asks the owner's right to modify such a table and that it takes writes.
+  in memory until the commit, charged to the session's pool (`rows_reservation.rs`). The query is read without the result cache and
+  as an internal run, so a resource group's result caps do not stop it. `deploy.rs` `check_targets` asks the owner's right to
+  modify such a table and that it exists. Each refresh asks the right again before the table is loaded; `declared_mv_sink` then
+  refuses, before the query runs, a table that takes no writes or has a `NOT NULL` column (`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`).
+  The commit frees the table's cached relations (`invalidate_table`, as the other write paths).
   End to end over a fake REST catalog: `krishiv-catalogs` `src/declared/pipeline_tests.rs`
 - `src/pipeline_graph.rs` (P4-T044) the dataflow graph a Krishiv Pipelines client defines before it runs: `PipelineGraphBuilder`
   holds definitions (SQL text or relation bytes), never plans; `finish` finds duplicates and an empty graph at the start, as Spark
