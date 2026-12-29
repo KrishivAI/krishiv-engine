@@ -166,7 +166,13 @@ note = "Not provided."
 
 [[surface]]
 group = "Not covered"
-name = "JDBC data source and Hive support"
+name = "JDBC data source"
+status = "not yet"
+note = "In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust."
+
+[[surface]]
+group = "Not covered"
+name = "Hive support"
 status = "not yet"
 note = "Not provided."
 
