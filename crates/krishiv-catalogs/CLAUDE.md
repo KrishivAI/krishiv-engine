@@ -22,7 +22,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
 - `src/declared/rest_views.rs`, `src/declared/sql_views.rs` creating and changing the views of a declared REST or SQL catalog
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
-- `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns
+- `src/sqlite/` the embedded catalog: `mod.rs` `SqliteCatalog`, `store.rs` the schema, rows and their JSON columns, `mvs.rs` (feature `mv-store`) the materialized view store
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory

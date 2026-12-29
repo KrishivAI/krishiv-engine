@@ -9,7 +9,7 @@
 //!   it does not run inside a barrier, or runs there only the step it passes to
 //!   [`rewrite_up_inside`] (the rules that opted in, guarded where they move expressions);
 //! - a **lowering** ([`rewrite_up_lowering`]), a rewrite whose absence changes results or leaves a
-//!   plan the executor cannot run, runs inside with the same step (`collation_keys` alone today).
+//!   plan the executor cannot run, runs inside with the same step (`collation_keys` and `ivm::total_order`).
 
 use std::sync::Arc;
 
