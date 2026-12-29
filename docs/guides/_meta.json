@@ -35,5 +35,6 @@
   "python-udf-tenants": "Python UDFs per tenant",
   "vector-search": "Vector search with SQL",
   "python-table-functions": "Python table functions",
-  "incremental-views": "Incremental materialized views"
+  "incremental-views": "Incremental materialized views",
+  "late-rows": "Late rows in streaming queries"
 }

@@ -17,8 +17,9 @@ Status per surface. Anything not listed here is unknown and not supported.
 | JSON | supported |  |
 | Text | supported |  |
 | Avro | supported |  |
-| ORC | not yet on 0.3.2; reads on main | On 0.3.2 reads are refused. On main, `read.orc`, `format("orc")` and ``orc.`path` `` read. |
+| ORC | partial | Reads on main (`read.orc`, `format("orc")`, ``orc.`path` ``); 0.3.2 refuses them. |
 | Writing ORC (`df.write.orc`, `format("orc").save`) | not yet | Fails with KRISHIV_UNSUPPORTED_FEATURE; `df.write.orc` does not exist. |
+| XML file source (`format('xml')`) | supported | Main reads and writes XML files; 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. |
 
 ## Lakehouse tables
 
@@ -46,8 +47,8 @@ Status per surface. Anything not listed here is unknown and not supported.
 | `pyspark.ml` and MLlib | not yet | Not provided. |
 | `spark-submit` and cluster managers (`master('yarn')`, `spark.executor.*` keys) | not yet | Not provided; a script runs in-process. |
 | Spark Streaming and Structured Streaming APIs in Python | not yet | Not provided. |
-| XML file source (`format('xml')`) | not yet on 0.3.2; yes on main | 0.3.2 fails with DATA_SOURCE_NOT_FOUND: xml. Main reads and writes XML files. |
-| JDBC data source and Hive support | not yet | Not provided. |
+| JDBC data source | not yet | In no release artifact; a source build [writes to PostgreSQL](../connectors/jdbc.md) from Rust. |
+| Hive support | not yet | Not provided. |
 
 ## Object stores
 
