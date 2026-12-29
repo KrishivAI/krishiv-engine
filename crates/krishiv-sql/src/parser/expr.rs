@@ -1481,6 +1481,8 @@ impl Parser<'_> {
             };
             let expr = if table_args && p.kw_at(0, "TABLE") {
                 p.table_argument()?
+            } else if table_args && p.kw_at(0, "SELECT") {
+                p.select_argument()?
             } else {
                 p.expr()?
             };
@@ -1490,6 +1492,26 @@ impl Parser<'_> {
                 span: p.span_from(start),
             })
         })
+    }
+
+    /// An argument of a table function that starts with `SELECT`: a column of that name, never a
+    /// query, so in `f(SELECT 1)` the error is at the `1` (Spark 4.2.0 and 4.3.0 runs).
+    fn select_argument(&mut self) -> PR<Expr> {
+        let start = self.start();
+        let checkpoint = self.checkpoint();
+        match self.expr() {
+            Err(Fail::Syntax)
+                if self.far <= checkpoint.pos && !self.opts.enforce_reserved_keywords =>
+            {
+                self.restore(checkpoint);
+                let word = self.keyword_ident();
+                Ok(self.mk(ExprKind::Column(vec![word]), start))
+            }
+            expr => {
+                self.commit(checkpoint);
+                expr
+            }
+        }
     }
 
     /// `TABLE(name)`, `TABLE(query)` or the invalid `TABLE name`, with its

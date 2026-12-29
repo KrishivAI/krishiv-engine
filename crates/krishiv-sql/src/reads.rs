@@ -29,9 +29,10 @@
 use std::borrow::Cow;
 
 use crate::ast::{
-    AutoCdc, DdlName, Expr, ExprKind, FlowBody, FromClause, FromStatement, Ident, Insert, Literal,
-    Merge, MergeAction, MergeInsert, MergeSource, Query, Relation, Select, SelectItem, SetExpr,
-    SetExprKind, Span, Statement, TableAlias, TableFactor, TableFactorKind,
+    AutoCdc, ColumnSelection, DdlName, Expr, ExprKind, FlowBody, FromClause, FromStatement, Ident,
+    Insert, Literal, Merge, MergeAction, MergeInsert, MergeSource, ObjectName, Query, Relation,
+    Select, SelectItem, SetExpr, SetExprKind, Span, Statement, TableAlias, TableFactor,
+    TableFactorKind,
 };
 use crate::classify::statement_queries;
 
@@ -242,19 +243,53 @@ fn borrowed_queries(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
     statement_queries(statement).map(|q| q.into_iter().map(Cow::Borrowed).collect())
 }
 
-/// What an Auto CDC flow reads: its delete condition and its sequence over the source. A `STREAM`
-/// source is read as the relation it streams, which needs the same rights.
+/// What an Auto CDC flow reads: its delete condition, its sequence, its keys and the source columns the
+/// target gets or tracks (all of them without a `COLUMNS` list), so that a reader of a few columns
+/// cannot copy the others. A `STREAM` source is read as the relation it streams, which needs the same
+/// rights.
 fn auto_cdc_read(cdc: &AutoCdc) -> Query {
     let mut source = cdc.source.clone();
     if let TableFactorKind::Stream(stream) = &source.kind {
         source.kind = stream.relation.kind.clone();
     }
-    let items = cdc
+    let column = |name: &Ident| Expr {
+        kind: ExprKind::Column(vec![name.clone()]),
+        span: name.span,
+    };
+    let mut items: Vec<Expr> = cdc
         .delete_when
         .iter()
         .chain(&cdc.sequence_by)
         .cloned()
         .collect();
+    items.extend(cdc.keys.iter().map(column));
+    match &cdc.columns {
+        Some(ColumnSelection::Only(names)) => items.extend(names.iter().map(column)),
+        selection => {
+            let except = match selection {
+                Some(ColumnSelection::Except(names)) => names.as_slice(),
+                _ => &[],
+            };
+            items.push(Expr {
+                kind: ExprKind::Wildcard {
+                    qualifier: Vec::new(),
+                    except: except
+                        .iter()
+                        .map(|name| ObjectName {
+                            parts: vec![name.clone()],
+                            span: name.span,
+                        })
+                        .collect(),
+                    regex: None,
+                },
+                span: cdc.span,
+            });
+        }
+    }
+    // `* EXCEPT` tracks a part of the columns above.
+    if let Some(ColumnSelection::Only(names)) = &cdc.track_history {
+        items.extend(names.iter().map(column));
+    }
     select_from_factor(source, items, None)
 }
 

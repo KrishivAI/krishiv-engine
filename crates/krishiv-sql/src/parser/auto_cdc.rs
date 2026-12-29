@@ -4,7 +4,9 @@
 //! The behaviour is recorded from Spark's own parser by `tests/scripts/gen_auto_cdc_parser_goldens.py`.
 
 use super::*;
-use crate::ast::{AutoCdc, AutoCdcInto, ColumnSelection, StreamRelation, StreamWatermark};
+use crate::ast::{
+    AutoCdc, AutoCdcInto, ColumnSelection, FunctionArg, StreamRelation, StreamWatermark,
+};
 
 /// The words a join starts with, and the words that may follow one of them before the joined table.
 const JOIN_PREFIX: [&str; 9] = [
@@ -175,11 +177,35 @@ impl Parser<'_> {
         })
     }
 
+    /// The `)` of a table function's call, with the `extra input` hint Spark gives a token in the
+    /// way. `STREAM(name x)` and `STREAM(f(1) x)` have none: they may be a `STREAM` read as well.
+    fn close_table_function(&mut self, name: &DdlName, args: &[FunctionArg]) -> PR<()> {
+        if let ([arg], DdlName::Parts(name)) = (args, name)
+            && self.opts.stream_relations
+            && arg.name.is_none()
+            && matches!(
+                arg.expr.kind,
+                ExprKind::Column(_) | ExprKind::Function { .. }
+            )
+            && let [word] = name.parts.as_slice()
+            && !word.quoted
+            && word.value.eq_ignore_ascii_case("STREAM")
+        {
+            return self.expect_sym(Sym::RParen);
+        }
+        let how = if args.len() >= 2 || (args.len() == 1 && self.sym_at(1, Sym::Comma)) {
+            Close::Extra
+        } else {
+            Close::Drop
+        };
+        self.expect_closing(Sym::RParen, how)
+    }
+
     /// The call of a table function, from its `(`.
     pub(super) fn table_function_call(&mut self, name: DdlName) -> PR<TableFactorKind> {
         self.bump();
         let args = self.function_args(true)?;
-        self.expect_sym(Sym::RParen)?;
+        self.close_table_function(&name, &args)?;
         let (name, dynamic_name) = match name {
             DdlName::Parts(name) => (name, None),
             DdlName::Dynamic(d) => {

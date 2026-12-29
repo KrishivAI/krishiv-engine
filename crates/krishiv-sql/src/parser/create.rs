@@ -47,6 +47,28 @@ impl Parser<'_> {
         self.kw_at(n, "VIEW")
     }
 
+    /// A `CREATE` statement of a pipeline. Spark has these since 4.1; Krishiv reads them under every
+    /// profile, but a wrong one is an error at the word after `CREATE` where Spark has none.
+    fn pipeline_command(
+        &mut self,
+        command: impl FnOnce(&mut Self) -> PR<Statement>,
+    ) -> PR<Statement> {
+        if self.opts.stream_relations {
+            return command(self);
+        }
+        let checkpoint = self.checkpoint();
+        match command(self) {
+            Err(Fail::Syntax) => {
+                self.restore(checkpoint);
+                self.fail()
+            }
+            statement => {
+                self.commit(checkpoint);
+                statement
+            }
+        }
+    }
+
     pub(super) fn create_command_inner(&mut self) -> PR<Statement> {
         let start = self.start();
         self.expect_kw("CREATE")?;
@@ -75,7 +97,7 @@ impl Parser<'_> {
                 return self.create_function_command(start, true, false);
             }
             if self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW") {
-                return self.create_pipeline_dataset_command(start, true);
+                return self.pipeline_command(|p| p.create_pipeline_dataset_command(start, true));
             }
             return self.fail();
         }
@@ -84,13 +106,13 @@ impl Parser<'_> {
             return self.create_function_command(start, false, temporary);
         }
         if !temporary && self.kw_at(0, "FLOW") {
-            return self.create_flow_command(start);
+            return self.pipeline_command(|p| p.create_flow_command(start));
         }
         if !temporary
             && ((self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW"))
                 || (self.kw_at(0, "STREAMING") && self.kw_at(1, "TABLE")))
         {
-            return self.create_pipeline_dataset_command(start, false);
+            return self.pipeline_command(|p| p.create_pipeline_dataset_command(start, false));
         }
         let external = self.eat_kw("EXTERNAL");
         if self.kw_at(0, "TABLE") {

@@ -1804,6 +1804,32 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
+-- CreatePipelineDataset: CREATE STREAMING TABLE st FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","src"],"display":"table `spark_catalog`.`default`.`src`","privilege":"SELECT","columns":["id","ts"]},
+  {"kind":"namespace","name":["spark_catalog","default"],"display":"namespace `spark_catalog`.`default`","privilege":"CREATE","columns":[]},
+  {"kind":"table","name":["spark_catalog","default","st"],"display":"table `spark_catalog`.`default`.`st`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- CreateFlow: CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","src"],"display":"table `spark_catalog`.`default`.`src`","privilege":"SELECT","columns":["id","ts"]},
+  {"kind":"namespace","name":["spark_catalog","default"],"display":"namespace `spark_catalog`.`default`","privilege":"CREATE","columns":[]},
+  {"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"MODIFY","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
 -- LoadData: LOAD DATA LOCAL INPATH 'x' OVERWRITE INTO TABLE t
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"WRITE",
