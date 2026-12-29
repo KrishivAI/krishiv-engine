@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
-use krishiv_exec::physical::{PhysNode, PhysicalPlan};
+use krishiv_exec::physical::{PhysNode, PhysicalPlan, SharedId, SharedPlan};
+use krishiv_exec::planner::ExplainNode;
 use krishiv_plan::{ReadSource, TableStorage};
 use krishiv_plan_codec::features::{Construct, feature_of};
 use krishiv_plan_codec::proto as pb;
@@ -25,7 +26,7 @@ use prost::Message as _;
 
 use inventory::{
     cases, connector_options, connector_scan, connector_source, connector_write, delta_identity,
-    file_scan, plan_of,
+    file_scan, plan_of, scan_columns,
 };
 use secrets::{secret_cases, secret_options};
 
@@ -118,6 +119,39 @@ fn a_connector_scan_and_a_connector_write_need_only_their_own_feature() {
         let reader = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != other));
         decode_with_secrets(&m.encode_to_vec(), &Limits::default(), &reader, &secrets).unwrap();
     }
+}
+
+/// Slots are numbered over the one node table: a shared plan's come before the root's.
+#[test]
+fn a_shared_plan_and_the_root_number_their_secrets_in_node_order() {
+    let scan = |tag| PhysNode::Scan(connector_scan(connector_source(secret_options(tag))));
+    let plan = plan_of(PhysNode::Union {
+        inputs: vec![
+            PhysNode::SharedRead {
+                id: SharedId(2),
+                layout: scan_columns().iter().map(|c| c.id).collect(),
+            },
+            scan("root"),
+        ],
+    })
+    .with_shared(vec![SharedPlan {
+        id: SharedId(2),
+        plan: scan("shared"),
+        explain: ExplainNode::leaf("Scan", "t"),
+        deterministic: true,
+        ordered: false,
+    }])
+    .unwrap();
+    let (bytes, secrets) = encode_with_secrets(&plan).unwrap();
+    let expected: Vec<OptionValue> = ["shared", "root"]
+        .into_iter()
+        .flat_map(|tag| {
+            let options = secret_options(tag);
+            ["password", "url"].map(|k| options[k].clone())
+        })
+        .collect();
+    assert!(values(&secrets) == expected, "wrong order");
+    assert!(read(&parsed(&bytes), &secrets).unwrap() == plan);
 }
 
 #[test]
