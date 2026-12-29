@@ -28,9 +28,10 @@ use krishiv_common::error::{
 };
 
 use super::super::append::{NewManifests, WriteIds, prepare_attempt, write_new_manifests};
-use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use super::super::scan::snapshot_refs;
 use super::super::sink::{random_uuid, snapshot_id};
+use super::super::storage::delete_or_warn;
 
 /// The branch every table has (Java's `SnapshotRef.MAIN_BRANCH`).
 const MAIN: &str = "main";
@@ -201,7 +202,7 @@ fn with_retention(
 
 /// The snapshot ids from `from` back to the first ancestor the metadata still has, `from` first.
 /// A parent chain that repeats (broken metadata) ends at the repeat.
-fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
+pub(super) fn ancestors(meta: &TableMetadata, from: Option<i64>) -> Vec<i64> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut at = from.and_then(|id| meta.snapshot_by_id(id));
@@ -515,7 +516,7 @@ impl EmptyAppend {
             .and_then(|m| m.snapshot_by_id(self.new.snapshot_id))
             .map(|s| s.manifest_list());
         for list in self.lists.iter().filter(|l| Some(l.as_str()) != kept) {
-            let _ = io.delete(list).await;
+            delete_or_warn(io, list).await;
         }
     }
 }
@@ -609,6 +610,42 @@ async fn commit_op(
                 }
                 .into());
             }
+            CommitOutcome::Refused { class, status } => {
+                // A copy of the request may have landed before the refusal: the append's files
+                // may go only once the table was read without its snapshot.
+                if let Some(empty) = &empty {
+                    *unresolved = true;
+                    let read = table.load(true).await.map_err(|e| {
+                        KrishivError::from(KrishivIcebergRefsCommitStateUnknown {
+                            r#ref: op.target().to_owned(),
+                            table: name.clone(),
+                            reason: format!(
+                                "the catalog refused the change with {class} (HTTP {status}), and \
+                                 the table could not be read to see whether a copy of the request \
+                                 had landed: {e}"
+                            ),
+                        })
+                    })?;
+                    // Another table under the name says nothing about this one, which may
+                    // hold the snapshot under its new name.
+                    if read.uuid() != uuid {
+                        return Err(KrishivIcebergRefsCommitStateUnknown {
+                            r#ref: op.target().to_owned(),
+                            table: name,
+                            reason: format!(
+                                "the catalog refused the change with {class} (HTTP {status}), and \
+                                 another table had taken the name when the table was read"
+                            ),
+                        }
+                        .into());
+                    }
+                    *unresolved = false;
+                    if read.snapshot_by_id(empty.new.snapshot_id).is_some() {
+                        return Ok((Moved { before, after }, Some(read)));
+                    }
+                }
+                return Err(refused_error(table.name(), class, status));
+            }
             CommitOutcome::Failed(e) => return Err(e),
         }
         // A conflict may answer a duplicate of a request that applied: until the table is read,
@@ -621,8 +658,8 @@ async fn commit_op(
         }
         if !exhausted || empty.is_some() {
             meta = table.load(true).await?;
+            // `unresolved` stays set: the replaced table may hold the append under its new name.
             if meta.uuid() != uuid {
-                *unresolved = false;
                 let (catalog, relation) = name.split_once('.').unwrap_or(("", name.as_str()));
                 return Err(KrishivCatalogTableUnsupported {
                     catalog: catalog.to_owned(),

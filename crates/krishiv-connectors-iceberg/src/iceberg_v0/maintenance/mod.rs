@@ -2,8 +2,12 @@
 //! The Iceberg maintenance procedures behind `CALL cat.system.<name>(..)` (design P3-T027
 //! PR-36e): [`procedure`] gives the `system` procedures of this build, with Iceberg's
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
-//! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
+//! `rewrite_manifests` (`rewrite_manifests.rs`) and `rewrite_position_delete_files`
+//! (`rewrite_deletes.rs`) run here, as does `convert_equality_deletes` (`convert_deletes.rs`,
+//! Krishiv's own: Iceberg's Spark procedures have none); `rewrite_data_files` and
+//! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
+//! `register_table` makes a table from an existing metadata file (`register.rs`);
 //! a name outside this build is refused.
 
 use std::fmt;
@@ -19,18 +23,27 @@ use krishiv_plan::procedure::{
     Procedure, ProcedureContext, ProcedureParameter, ProcedureType, ProcedureValue,
 };
 
-use super::sink::io_clock;
-use super::table::IcebergTable;
+use super::sink::{WriteTarget, io_clock};
+use super::storage::StorageRegistration;
+use super::table::{IcebergMetadata, IcebergTable};
+use super::validate::DEFAULT_MAX_INTERVENING;
+use super::write::DEFAULT_MAX_OPEN_FILES;
 
 pub(crate) mod alter;
+pub(crate) mod convert_deletes;
+pub(crate) mod curve;
 pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
 pub(crate) mod refs;
+pub(crate) mod register;
+pub(crate) mod rewrite_deletes;
+pub(crate) mod rewrite_deletes_plan;
 pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
 pub(crate) mod sort_order;
+pub(crate) mod table_stats;
 
 /// `(name, location)` of each other table of a namespace.
 pub type SiblingLocations = Vec<(String, String)>;
@@ -56,6 +69,31 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<Option<SiblingLocations>, KrishivError>> {
         let _ = name;
         Box::pin(async { Ok(None) })
+    }
+
+    /// The storage `register_table` reads `name`'s metadata file through before the catalog is
+    /// asked, and the most bytes one metadata file may have (`krishiv.catalog.maxMetadataBytes`).
+    ///
+    /// # Errors
+    /// A name that cannot be a table of the catalog, or a catalog that registers no table.
+    fn register_storage(&self, name: &str) -> Result<(StorageRegistration, u64), KrishivError> {
+        let _ = name;
+        Err(unsupported("register_table"))
+    }
+
+    /// Makes the table `name` from the existing metadata file `metadata_file`, and returns the new
+    /// table's metadata as the catalog answered it. The table is not opened, so no write access is
+    /// needed. The request is never sent again after an answer that does not say whether it applied.
+    ///
+    /// # Errors
+    /// A table that exists, a namespace that does not, or the catalog's failure.
+    fn register<'a>(
+        &'a self,
+        name: &'a str,
+        metadata_file: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        let _ = (name, metadata_file);
+        Box::pin(async { Err(unsupported("register_table")) })
     }
 }
 
@@ -92,6 +130,14 @@ const REWRITE_MANIFESTS: &[ProcedureParameter] = &[
     opt("spec_id", T::Int),
     opt("sort_by", T::StringArray),
 ];
+const REWRITE_POSITION_DELETE_FILES: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("options", T::StringMap),
+    opt("where", T::String),
+];
+/// Krishiv's own procedure; it takes no `where`.
+const CONVERT_EQUALITY_DELETES: &[ProcedureParameter] =
+    &[req("table", T::String), opt("options", T::StringMap)];
 const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
     opt("strategy", T::String),
@@ -99,6 +145,11 @@ const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     opt("options", T::StringMap),
     opt("where", T::String),
     opt("branch", T::String),
+];
+const COMPUTE_TABLE_STATS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("snapshot_id", T::Long),
+    opt("columns", T::StringArray),
 ];
 const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
@@ -142,6 +193,8 @@ const ROLLBACK_TO_SNAPSHOT: &[ProcedureParameter] =
 const ROLLBACK_TO_TIMESTAMP: &[ProcedureParameter] =
     &[req("table", T::String), req("timestamp", T::Timestamp)];
 const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
+const REGISTER_TABLE: &[ProcedureParameter] =
+    &[req("table", T::String), req("metadata_file", T::String)];
 
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
 /// 2.13, printed by a Spark 4.1.0 + Iceberg 1.12.0 run, 2026-11-23, and checked through the
@@ -178,21 +231,29 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
     "older_than",
 ];
 
-/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`).
-const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] =
-    &[req("table", T::String), req("changes", T::String)];
+/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`); `case_sensitive` is how the
+/// names of columns match (default: ignoring case).
+const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("changes", T::String),
+    opt("case_sensitive", T::Boolean),
+];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 15] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
+    "rewrite_position_delete_files",
+    "convert_equality_deletes",
     "remove_orphan_files",
+    "compute_table_stats",
     "fast_forward",
     "set_current_snapshot",
     "rollback_to_snapshot",
     "rollback_to_timestamp",
     "ancestors_of",
+    "register_table",
     ALTER_REFS,
     ALTER_TABLE,
 ];
@@ -264,11 +325,15 @@ impl Procedure for Maintenance {
             "expire_snapshots" => EXPIRE_SNAPSHOTS,
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
+            "rewrite_position_delete_files" => REWRITE_POSITION_DELETE_FILES,
+            "convert_equality_deletes" => CONVERT_EQUALITY_DELETES,
+            "compute_table_stats" => COMPUTE_TABLE_STATS,
             "fast_forward" => FAST_FORWARD,
             "set_current_snapshot" => SET_CURRENT_SNAPSHOT,
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
+            "register_table" => REGISTER_TABLE,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
             ALTER_TABLE => ALTER_TABLE_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
@@ -285,11 +350,25 @@ impl Procedure for Maintenance {
     }
 
     fn modifies_table(&self) -> bool {
-        !matches!(self.name, "remove_orphan_files" | "ancestors_of")
+        !matches!(
+            self.name,
+            "remove_orphan_files" | "ancestors_of" | "register_table"
+        )
+    }
+
+    fn creates_table(&self) -> bool {
+        self.name == "register_table"
     }
 
     fn reads_table(&self) -> bool {
         self.name == "ancestors_of"
+    }
+
+    fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
+        if self.name != "register_table" {
+            return None;
+        }
+        register::metadata_file(args).ok().map(str::to_owned)
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -305,27 +384,19 @@ impl Procedure for Maintenance {
         args: Vec<ProcedureValue>,
     ) -> BoxFuture<'a, Result<RecordBatch, KrishivError>> {
         Box::pin(async move {
-            let Some(ProcedureValue::String(table)) = args.first() else {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            };
-            if table.is_empty() {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            }
+            let table = table_argument(self.name, &args)?;
             match self.name {
                 "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
-                "rewrite_data_files" => self.open_for_rewrite(table).await,
+                "rewrite_data_files" | "compute_table_stats" => self.open_for_rewrite(table).await,
                 "rewrite_manifests" => {
                     self.rewrite_manifests(table, &args, ctx.memory.as_ref())
                         .await
                 }
+                "rewrite_position_delete_files" => self.rewrite_deletes(table, &args, ctx).await,
+                "convert_equality_deletes" => self.convert_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                "register_table" => self.register(table, &args, ctx).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
                 ALTER_TABLE => self.alter_table(table, &args).await,
                 "fast_forward"
@@ -336,6 +407,29 @@ impl Procedure for Maintenance {
             }
         })
     }
+}
+
+/// The name in a call's `table` argument. `register_table` reads its arguments with another of
+/// Java's helpers than the older procedures, so its texts differ.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a `NULL` or empty name.
+pub(in crate::iceberg_v0) fn table_argument<'a>(
+    procedure: &str,
+    args: &'a [ProcedureValue],
+) -> Result<&'a str, KrishivError> {
+    let message = match args.first() {
+        Some(ProcedureValue::String(table)) if !table.is_empty() => return Ok(table),
+        Some(ProcedureValue::String(_)) if procedure == "register_table" => {
+            "Cannot handle an empty identifier for argument table"
+        }
+        _ if procedure == "register_table" => "Parameter 'table' is not set",
+        _ => "Cannot handle an empty identifier for parameter 'table'",
+    };
+    Err(KrishivIcebergProcedureArgument {
+        message: message.to_owned(),
+    }
+    .into())
 }
 
 impl Maintenance {
@@ -459,7 +553,8 @@ impl Maintenance {
             clock: clock.as_ref(),
             max_metadata_bytes: t.max_metadata_bytes(),
         };
-        alter::alter_table(committer.as_ref(), cx, &changes).await?;
+        let case_sensitive = matches!(args.get(2), Some(ProcedureValue::Boolean(true)));
+        alter::alter_table(committer.as_ref(), cx, &changes, case_sensitive).await?;
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
@@ -538,8 +633,9 @@ impl Maintenance {
         Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
-    /// `rewrite_data_files` runs in the session, which has the query context its scans and
-    /// writes need (`krishiv-session` `table_commands/row_level/rewrite_files.rs`); this call only
+    /// `rewrite_data_files` and `compute_table_stats` run in the session, which has the query
+    /// context their scans and writes need (`krishiv-session` `table_commands/row_level/`:
+    /// `rewrite_files.rs`, `table_stats.rs`); this call only
     /// opens the table for maintenance first, so the call gets the catalog's own refusals (a
     /// read-only catalog, vended credentials, a table the catalog does not know) exactly as
     /// `expire_snapshots` does, before any file is planned. No rows.
@@ -579,6 +675,82 @@ impl Maintenance {
         )
         .await?;
         rewrite_manifests_row(done)
+    }
+
+    /// `rewrite_position_delete_files`: one row, the files and bytes rewritten and added.
+    async fn rewrite_deletes(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        ctx: &ProcedureContext,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REWRITE_POSITION_DELETE_FILES`.
+        let options = match args.get(1) {
+            Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        // Never run without the filter that was asked for: it would rewrite the whole table.
+        if matches!(args.get(2), Some(ProcedureValue::String(_))) && ctx.filter.is_none() {
+            return Err(krishiv_common::error::InternalError {
+                message: format!("{}: the caller did not resolve where", self.name),
+            }
+            .into());
+        }
+        let t = self.tables.open(table).await?;
+        let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
+        let target = WriteTarget {
+            committer,
+            base: t.table.metadata().clone(),
+            registered: t.registered.clone(),
+            file_io,
+            max_metadata_bytes: t.max_metadata_bytes(),
+            max_open_files: DEFAULT_MAX_OPEN_FILES,
+            statistics: false,
+            max_intervening: DEFAULT_MAX_INTERVENING,
+        };
+        let done = rewrite_deletes::rewrite_position_delete_files(
+            &target,
+            clock.as_ref(),
+            &options,
+            ctx.filter.as_ref(),
+            ctx.memory.as_ref(),
+        )
+        .await?;
+        rewrite_deletes_row(&done)
+    }
+
+    /// `convert_equality_deletes`: one row, the delete files removed and added and the rows deleted.
+    async fn convert_deletes(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        ctx: &ProcedureContext,
+    ) -> Result<RecordBatch, KrishivError> {
+        let options = match args.get(1) {
+            Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, file_io, clock) = t.maintenance_parts(io_clock)?;
+        let target = WriteTarget {
+            committer,
+            base: t.table.metadata().clone(),
+            registered: t.registered.clone(),
+            file_io,
+            max_metadata_bytes: t.max_metadata_bytes(),
+            max_open_files: DEFAULT_MAX_OPEN_FILES,
+            statistics: false,
+            max_intervening: DEFAULT_MAX_INTERVENING,
+        };
+        let done = convert_deletes::convert_equality_deletes(
+            &target,
+            &t,
+            clock.as_ref(),
+            &options,
+            ctx.memory.as_ref(),
+        )
+        .await?;
+        convert_deletes_row(&done)
     }
 
     /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
@@ -685,6 +857,7 @@ impl Maintenance {
             },
             clean_expired_metadata: matches!(arg(6), ProcedureValue::Boolean(true)),
             max_concurrent_deletes: long(arg(3)).and_then(|n| usize::try_from(n).ok()),
+            automatic: false,
         };
         let t = self.tables.open(table).await?;
         let (committer, io, clock) = t.maintenance_parts(io_clock)?;
@@ -747,16 +920,68 @@ fn batch(
     })
 }
 
+/// A file count as the `int` column of a result row.
+fn int(n: usize) -> Result<ArrayRef, KrishivError> {
+    let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
+        message: format!("a file count of {n} exceeds the int range"),
+    })?;
+    Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
+}
+
+/// The result row of `rewrite_position_delete_files` (Java's two `int` and two `bigint` columns, not null).
+fn rewrite_deletes_row(
+    done: &rewrite_deletes::DeletesRewritten,
+) -> Result<RecordBatch, KrishivError> {
+    let long = |n: i64| -> ArrayRef { Arc::new(Int64Array::from(vec![n])) };
+    batch(
+        "rewrite_position_delete_files",
+        vec![
+            Field::new("rewritten_delete_files_count", DataType::Int32, false),
+            Field::new("added_delete_files_count", DataType::Int32, false),
+            Field::new("rewritten_bytes_count", DataType::Int64, false),
+            Field::new("added_bytes_count", DataType::Int64, false),
+        ],
+        vec![
+            int(done.rewritten_files)?,
+            int(done.added_files)?,
+            long(done.rewritten_bytes),
+            long(done.added_bytes),
+        ],
+    )
+}
+
+/// The result row of `convert_equality_deletes` (no column is null).
+fn convert_deletes_row(done: &convert_deletes::Converted) -> Result<RecordBatch, KrishivError> {
+    let rows = i64::try_from(done.rows).map_err(|_| krishiv_common::error::InternalError {
+        message: format!("convert_equality_deletes deleted {} rows", done.rows),
+    })?;
+    batch(
+        "convert_equality_deletes",
+        vec![
+            Field::new(
+                "converted_equality_delete_files_count",
+                DataType::Int32,
+                false,
+            ),
+            Field::new("added_deletion_vectors_count", DataType::Int32, false),
+            Field::new("replaced_delete_files_count", DataType::Int32, false),
+            Field::new("deleted_rows_count", DataType::Int64, false),
+            Field::new("failed_batches_count", DataType::Int32, false),
+        ],
+        vec![
+            int(done.equality_files)?,
+            int(done.added_dvs)?,
+            int(done.replaced_files)?,
+            Arc::new(Int64Array::from(vec![rows])),
+            int(done.failed_batches)?,
+        ],
+    )
+}
+
 /// The result row of `rewrite_manifests` (Java's two `int` columns, not null).
 fn rewrite_manifests_row(
     done: rewrite_manifests::ManifestsRewritten,
 ) -> Result<RecordBatch, KrishivError> {
-    let int = |n: usize| -> Result<ArrayRef, KrishivError> {
-        let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
-            message: format!("a manifest count of {n} exceeds the int range"),
-        })?;
-        Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
-    };
     let schema = Arc::new(Schema::new(vec![
         Field::new("rewritten_manifests_count", DataType::Int32, false),
         Field::new("added_manifests_count", DataType::Int32, false),
@@ -791,11 +1016,15 @@ mod order_tests {
         // Four names or fewer: Scala's `Set1`..`Set4` keep insertion order, the default.
         for signature in [
             REWRITE_MANIFESTS,
+            REWRITE_POSITION_DELETE_FILES,
+            CONVERT_EQUALITY_DELETES,
             FAST_FORWARD,
             SET_CURRENT_SNAPSHOT,
             ROLLBACK_TO_SNAPSHOT,
             ROLLBACK_TO_TIMESTAMP,
             ANCESTORS_OF,
+            COMPUTE_TABLE_STATS,
+            REGISTER_TABLE,
         ] {
             assert!(signature.len() <= 4);
         }

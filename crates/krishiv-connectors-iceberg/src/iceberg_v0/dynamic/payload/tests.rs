@@ -75,7 +75,12 @@ fn rows_are_grouped_by_their_schema() {
     assert_eq!(one.rows, [0, 2]);
     assert_eq!(longs(one, 0), [Some(1), Some(3)]);
     assert_eq!(two.rows, [1]);
-    assert!(two.schema.fields().iter().all(|f| f.nullable()));
+    assert!(
+        two.schema
+            .fields()
+            .iter()
+            .all(krishiv_types::StructField::nullable)
+    );
     let n = two.values.as_struct().column(1).as_primitive::<Int32Type>();
     assert_eq!(n.value(0), 7);
 }

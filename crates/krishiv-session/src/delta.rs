@@ -27,6 +27,8 @@ use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
 
 #[cfg(feature = "delta")]
+pub(crate) mod pins;
+#[cfg(feature = "delta")]
 mod reads;
 #[cfg(feature = "delta")]
 mod table_changes;
@@ -128,6 +130,14 @@ impl FileSchemaResolver for SessionFiles {
 
     fn qualify(&self, path: &OptionValue) -> Result<OptionValue, KrishivError> {
         self.files.qualify(path)
+    }
+
+    fn also_reads(
+        &self,
+        format: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Vec<OptionValue>, KrishivError> {
+        self.files.also_reads(format, options)
     }
 
     fn infer<'a>(

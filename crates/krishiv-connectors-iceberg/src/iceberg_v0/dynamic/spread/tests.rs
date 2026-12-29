@@ -100,13 +100,14 @@ fn nothing_is_resolved_when_no_table_is_large() {
 fn spellings_of_a_table_share_one_turn_and_the_name_cache_is_bounded() {
     let (router, spread) = (router(), Spread::after([wrote("large", 300 * MB)], 16));
     let mut salter = Salter::new(&router, &spread, 0);
-    let spellings = [Some("large"), Some("`large`"), Some("large")];
-    assert_eq!(salter.salts(spellings), [0, 1, 2]);
+    let spellings = [Some("large"), Some("`large`")];
+    assert_eq!(salter.salts(spellings), [0, 1]);
     assert_eq!(salter.turns.len(), 1);
     let names: Vec<String> = (0..=MAX_NAMES).map(|at| format!("t{at}")).collect();
     salter.salts(names.iter().map(|name| Some(name.as_str())));
     assert!(salter.names.len() <= MAX_NAMES);
-    assert_eq!(salter.salts([Some("large")]), [3]);
+    // The table keeps its turn when the names are forgotten.
+    assert_eq!(salter.salts([Some("large")]), [2]);
 }
 
 #[test]

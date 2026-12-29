@@ -168,6 +168,10 @@ impl Store {
         self.0.lock().unwrap().broken = broken;
     }
 
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test helper: a poisoned lock fails the test"
+    )]
     fn call<R>(&self, f: impl FnOnce(&mut Disk) -> R) -> Result<R, RecordsError> {
         let mut disk = self.0.lock().unwrap();
         if disk.broken {

@@ -13,8 +13,9 @@ use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_exec::Result as ExecResult;
+use krishiv_io::uri_path;
 use krishiv_stream::sources::file::{
     FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
 };
@@ -76,6 +77,14 @@ fn golden_message(id: &str) -> TestResult<String> {
         .as_str()
         .ok_or("no error")?
         .to_owned())
+}
+
+/// A read of a file that is gone, which fails as in a real store.
+fn missing(path: &str) -> KrishivError {
+    InternalError {
+        message: format!("no file {path}"),
+    }
+    .into()
 }
 
 #[derive(Debug, Default)]
@@ -141,7 +150,20 @@ impl FileStore for MemStore {
             .lock()
             .ok()
             .and_then(|f| f.get(path).map(|v| v.2));
-        ready(Ok(value.unwrap_or(-1).to_string().into_bytes())).boxed()
+        ready(match value {
+            Some(v) => Ok(v.to_string().into_bytes()),
+            None => Err(missing(path)),
+        })
+        .boxed()
+    }
+    fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Option<FileEntry>>> {
+        let found = self.files.lock().ok().and_then(|f| f.get(path).copied());
+        ready(Ok(found.map(|(size, modified_ms, _)| FileEntry {
+            path: path.to_owned(),
+            size,
+            modified_ms,
+        })))
+        .boxed()
     }
     fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
         if let Ok(mut f) = self.files.lock() {
@@ -592,8 +614,9 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
 fn sink_batch(paths: &[&str]) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
     let entries = paths.iter().map(|path| {
-        let uri = format!("file://{}", cwd.join(path).display());
-        format!("\n{{\"path\":\"{uri}\",\"action\":\"add\"}}")
+        let path = uri_path(&cwd.join(path).display().to_string());
+        let entry = serde_json::json!({"path": format!("file://{path}"), "action": "add"});
+        format!("\n{entry}")
     });
     format!("v1{}", entries.collect::<String>())
 }
@@ -612,6 +635,47 @@ fn a_sink_log_limits_the_stream_to_its_files() -> TestResult {
     store.put("w/out/stray-1", 10, 4, 9);
     store.put_text("w/out/_spark_metadata/1", &sink_batch(&["w/out/part-1"]));
     assert_eq!(run.drain()?, vec![vec![2]]);
+    Ok(())
+}
+
+/// Spark 4.2.0 (golden `foreign-hidden-staging-directory`): a logged file is read wherever it
+/// lies; the hidden-name rule is for plain listings. A missing one is an error.
+#[test]
+fn a_logged_file_under_a_hidden_directory_is_read() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/_stage/p=1/part-0", 10, 1, 1);
+    store.put("w/out/.staging/part-1", 10, 2, 2);
+    store.put("w/out/_stage/stray", 10, 3, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["w/out/_stage/p=1/part-0", "w/out/.staging/part-1"]),
+    );
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, vec![vec![1, 2]]);
+    store.put_text(
+        "w/out/_spark_metadata/1",
+        &sink_batch(&["w/out/_stage/gone"]),
+    );
+    let error = run
+        .drain()
+        .map_or_else(|e| e.to_string(), |d| format!("{d:?}"));
+    assert!(error.contains("FILE_NOT_EXIST"), "{error}");
+    Ok(())
+}
+
+/// A logged file that is missing was read only if its own path was, not another of its name.
+#[test]
+fn a_missing_logged_file_is_not_excused_by_a_namesake() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/a/part-0", 10, 1, 1);
+    store.put_text("w/out/_spark_metadata/0", &sink_batch(&["w/out/a/part-0"]));
+    let mut run = Run::new(source_at(&store, &[], "w/out")?)?;
+    assert_eq!(run.drain()?, vec![vec![1]]);
+    store.put_text("w/out/_spark_metadata/1", &sink_batch(&["w/out/b/part-0"]));
+    let error = run
+        .drain()
+        .map_or_else(|e| e.to_string(), |d| format!("{d:?}"));
+    assert!(error.contains("FILE_NOT_EXIST"), "{error}");
     Ok(())
 }
 
@@ -656,5 +720,140 @@ fn a_sink_log_refuses_clean_source() -> TestResult {
             .message()
             .contains("Clean up source files is not supported")
     );
+    Ok(())
+}
+
+/// S4 §3.2 (GOLD-S `4.availableNow_file_maxFiles1`: three files, `maxFilesPerTrigger=1`, three
+/// batches): `AvailableNow` reads the files listed at the run's start, by the read limit; a file
+/// added after the start is not read in the run. A cut before the listing is refused.
+#[test]
+fn available_now_reads_the_files_listed_at_the_start_by_the_limit() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    assert!(source.supports_available_now());
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    assert!(now(source.latest_offset_until(&offsets, &ReadLimit::All, &offsets)).is_err());
+    let targets = now(source.prepare_available_now(&offsets))?;
+    store.put("in/late.json", 100, 2000, 99);
+    let mut batches = Vec::new();
+    loop {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        now(source.committed(&end))?;
+        offsets = end;
+        assert!(batches.len() <= 3, "{batches:?}");
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    // The late file is still there for the next run.
+    let next = now(source.latest_offset(&offsets, &ReadLimit::All))?;
+    assert_ne!(next, offsets);
+    Ok(())
+}
+
+/// `AvailableNow` over a sink's output lists through the sink log: the logged files are read,
+/// also under a hidden directory, and visible files the log does not name are not.
+#[test]
+fn available_now_over_a_sink_output_reads_the_logged_files_only() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("w/out/_stage/part-0", 10, 1, 1);
+    store.put("w/out/.staging/part-1", 10, 2, 2);
+    store.put("w/out/stray", 10, 3, 9);
+    store.put_text(
+        "w/out/_spark_metadata/0",
+        &sink_batch(&["w/out/_stage/part-0", "w/out/.staging/part-1"]),
+    );
+    let source = source_at(&store, &[], "w/out")?;
+    let split = SplitId::new("0");
+    let offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    let targets = now(source.prepare_available_now(&offsets))?;
+    let end = now(source.latest_offset_until(&offsets, &ReadLimit::All, &targets))?;
+    let units = now(source.read_units(
+        split.clone(),
+        offsets[&split].clone(),
+        Some(end[&split].clone()),
+    ))?;
+    let paths: Vec<String> = source.log().into_iter().flatten().map(|f| f.path).collect();
+    assert_eq!(paths, ["w/out/_stage/part-0", "w/out/.staging/part-1"]);
+    assert_eq!(units.len(), 2);
+    Ok(())
+}
+
+/// The cuts of an `AvailableNow` run come from the files listed at its start, as Spark's
+/// `allFilesForTriggerAvailableNow`: a file deleted meanwhile is still cut and its read fails, so
+/// it is not dropped without a word.
+#[test]
+fn available_now_still_cuts_a_listed_file_that_vanished() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    for i in 0..3 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+    let source = source(&store, &[])?;
+    let split = SplitId::new("0");
+    let mut offsets = Offsets::from([(
+        split.clone(),
+        now(source.initial_offset(split.clone(), true))?,
+    )]);
+    let targets = now(source.prepare_available_now(&offsets))?;
+    now(store.delete("in/f1.json"))?;
+    let mut batches = Vec::new();
+    let mut failed = Vec::new();
+    while batches.len() <= 3 {
+        let end = now(source.latest_offset_until(&offsets, &ReadLimit::MaxFiles(1), &targets))?;
+        if end == offsets {
+            break;
+        }
+        let units = now(source.read_units(
+            split.clone(),
+            offsets[&split].clone(),
+            Some(end[&split].clone()),
+        ))?;
+        batches.push(units.len());
+        for unit in units {
+            let mut reader = now(source.reader(unit))?;
+            failed.push(now(reader.next()).is_err());
+        }
+        offsets = end;
+    }
+    assert_eq!(batches, [1, 1, 1]);
+    assert_eq!(failed, [false, true, false]);
+    Ok(())
+}
+
+/// A cut the read limit held back is not the head: files wait behind it.
+#[test]
+fn the_head_is_known_only_when_a_cut_took_every_listed_file() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let src = source(&store, &[("maxFilesPerTrigger", "3")])?;
+    let mut at = Offsets::new();
+    for split in now(src.splits())? {
+        let offset = now(src.initial_offset(split.clone(), true))?;
+        at.insert(split, offset);
+    }
+    let first = now(src.latest_offset(&at, &ReadLimit::All))?;
+    assert_eq!(src.head(&first), None);
+    let second = now(src.latest_offset(&first, &ReadLimit::All))?;
+    assert_eq!(src.head(&second), Some(second.clone()));
+    for (split, end) in &second {
+        assert!(src.reached(split, end, end) && !src.reached(split, &first[split], end));
+    }
     Ok(())
 }

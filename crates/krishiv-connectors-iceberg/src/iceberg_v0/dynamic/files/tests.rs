@@ -143,7 +143,9 @@ fn each_partition_gets_a_file_with_its_rows() {
     let t = table(&env, "parts", true);
     let mut files = TableFiles::default();
     add(&mut files, &env, 0, &t, None);
-    let batch = rows(0..9, |i| [Some("a"), Some("b"), None][(i % 3) as usize]);
+    let batch = rows(0..9, |i| {
+        [Some("a"), Some("b"), None][usize::try_from(i % 3).unwrap()]
+    });
     let out = env.rt.block_on(write(&mut files, 0, &batch));
     files.keep();
     let ids: Vec<Vec<i64>> = out.iter().map(|f| ids_in(&f[0])).collect();

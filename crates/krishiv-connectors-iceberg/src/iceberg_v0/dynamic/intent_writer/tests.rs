@@ -64,9 +64,9 @@ impl IntentStore for Arc<Memory> {
     }
 }
 
-fn table(uuid: impl ToString) -> TableIntent {
+fn table(uuid: impl std::fmt::Display) -> TableIntent {
     TableIntent {
-        uuid: uuid.to_string(),
+        uuid: format!("{uuid}"),
         branch: "main".into(),
         base: None,
         landed_through: Landed::None,

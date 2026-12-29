@@ -191,8 +191,8 @@ impl Parser<'_> {
             ));
         }
         let old = old.error_label();
-        let same =
-            old == new || (!self.opts.case_sensitive && old.to_lowercase() == new.to_lowercase());
+        let same = old == new
+            || (!self.opts.case_sensitive && krishiv_types::equals_ignore_case(&old, &new));
         if !same {
             return Self::fatal(error::legacy_error_temp_0034(
                 "Renaming column",

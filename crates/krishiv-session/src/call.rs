@@ -124,11 +124,14 @@ impl Session {
                 }
             });
         }
-        let ctx = ProcedureContext::new(
+        let mut ctx = ProcedureContext::new(
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
-        );
-        let privilege = if loaded.modifies_table() {
+        )
+        .with_confined(confines);
+        let privilege = if loaded.creates_table() {
+            Some(krishiv_plan::analyzer::Privilege::Create)
+        } else if loaded.modifies_table() {
             Some(krishiv_plan::analyzer::Privilege::Modify)
         } else if loaded.reads_table() {
             Some(krishiv_plan::analyzer::Privilege::Select)
@@ -144,29 +147,79 @@ impl Session {
             .transpose()?;
         // `CALL` itself needs `MANAGE` on the cluster (checked before dispatch); a procedure that
         // changes a table also needs the write privilege on it, and one that tells about a table
-        // the read privilege, asked before it opens the table.
+        // the read privilege, asked before it opens the table. One that creates its table needs
+        // the create privilege on the namespace, as `CREATE TABLE` does.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
+            let table = krishiv_plan::analyzer::Securable::Table(id.clone());
+            let securable = if loaded.creates_table() {
+                let mut parts = vec![id.catalog.clone()];
+                parts.extend(id.namespace.iter().cloned());
+                krishiv_plan::analyzer::Securable::Namespace(parts)
+            } else {
+                table.clone()
+            };
+            self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
+                .await?;
+            // The statement's own targets name the cluster only. With the table among its writes,
+            // each query a maintenance procedure runs reports the version it committed.
+            if privilege == krishiv_plan::analyzer::Privilege::Modify
+                && let Some(used) = crate::session::command_uses()
+            {
+                used.note_write(&table, privilege);
+            }
+        }
+        // A file the arguments name is read with the server's or the catalog's credentials, so it
+        // needs the read privilege on its path, in the qualified form a read by path asks.
+        if let Some(path) = loaded.read_path(&args) {
+            let qualified = self.qualify_path(&path)?;
             self.authorize_privilege(
-                &krishiv_plan::analyzer::Securable::Table(id.clone()),
-                privilege,
+                &krishiv_plan::analyzer::Securable::Path(
+                    krishiv_common::secret::OptionValue::from_user("path", qualified),
+                ),
+                krishiv_plan::analyzer::Privilege::Select,
                 krishiv_sql::StatementClass::Admin,
             )
             .await?;
         }
         // The table whose cached state the call makes stale.
-        let target = named.filter(|_| loaded.modifies_table());
+        let target = named.filter(|_| loaded.modifies_table() || loaded.creates_table());
+        if loaded.name() == "rewrite_position_delete_files"
+            && let Some(id) = &target
+            && let Some(ProcedureValue::String(text)) = args.get(2)
+        {
+            let quoted = quote_all(&name_parts(id));
+            ctx.filter = Some(self.procedure_filter(&quoted, loaded.name(), text).await?);
+        }
         let result = if loaded.name() == "rewrite_data_files"
             && let Some(id) = &target
         {
-            let mut quoted = vec![id.catalog.clone()];
-            quoted.extend(id.namespace.iter().cloned());
-            quoted.push(id.name.clone());
+            let quoted = name_parts(id);
             // The procedure opens the table for maintenance (its catalog's refusals), then the
             // session runs the rewrite.
             let rewrite = rewrite_args(&args);
             match loaded.call(&ctx, args).await {
                 Ok(_) => {
                     self.run_rewrite_data_files(&quote_all(&quoted), &quoted.join("."), &rewrite)
+                        .await
+                }
+                Err(e) => Err(e),
+            }
+        } else if loaded.name() == "compute_table_stats"
+            && let Some(id) = &target
+        {
+            let quoted = quote_all(&name_parts(id));
+            let snapshot_id = match args.get(1) {
+                Some(ProcedureValue::Long(id)) => Some(*id),
+                _ => None,
+            };
+            let columns = match args.get(2) {
+                Some(ProcedureValue::StringArray(names)) => Some(names.clone()),
+                _ => None,
+            };
+            // As above: the catalog's refusals first, then the session reads the snapshot.
+            match loaded.call(&ctx, args).await {
+                Ok(_) => {
+                    self.run_compute_table_stats(&quoted, snapshot_id, columns.as_deref())
                         .await
                 }
                 Err(e) => Err(e),
@@ -246,6 +299,14 @@ pub(crate) fn table_ident(
         namespace: parts,
         name,
     })
+}
+
+/// The parts of a table's name, catalog first.
+fn name_parts(id: &krishiv_plan::analyzer::TableIdent) -> Vec<String> {
+    let mut parts = vec![id.catalog.clone()];
+    parts.extend(id.namespace.iter().cloned());
+    parts.push(id.name.clone());
+    parts
 }
 
 /// The arguments of `rewrite_data_files`, in its signature's order (`table`, `strategy`,

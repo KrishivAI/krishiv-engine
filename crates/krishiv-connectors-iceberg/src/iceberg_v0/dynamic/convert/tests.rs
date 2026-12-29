@@ -66,7 +66,7 @@ fn columns_are_taken_by_position_widened_and_filled_with_null() {
         column(2, false, Convert::Cast),
         column(3, false, Convert::Cast),
     ];
-    let done = convert(&to, &columns, &rows).unwrap();
+    let done = convert(&to, &columns, &rows, "t").unwrap();
     assert!(done.refused.is_empty());
     let types: Vec<_> = done.batch.schema().fields().iter().cloned().collect();
     for (got, want) in types.iter().zip(to.iter()) {
@@ -97,7 +97,7 @@ fn a_null_in_a_required_column_refuses_only_its_row() {
         column(0, true, Convert::Keep),
         column(1, true, Convert::Keep),
     ];
-    let done = convert(&to, &columns, &rows).unwrap();
+    let done = convert(&to, &columns, &rows, "t").unwrap();
     // The first column of the table that forbids it is named.
     assert_eq!(refused(&done), [(1, "id"), (2, "name"), (3, "id")]);
     assert_eq!(done.refused[0].1.table, "NOT NULL");
@@ -109,7 +109,7 @@ fn a_null_in_a_required_column_refuses_only_its_row() {
 fn a_batch_of_refused_rows_only_is_empty() {
     let rows = batch(vec![Arc::new(Int64Array::from(vec![None, None]))]);
     let to = target(vec![Field::new("id", DataType::Int64, false)]);
-    let done = convert(&to, &[column(0, true, Convert::Keep)], &rows).unwrap();
+    let done = convert(&to, &[column(0, true, Convert::Keep)], &rows, "t").unwrap();
     assert_eq!(done.batch.num_rows(), 0);
     assert_eq!(done.refused.len(), 2);
 }
@@ -130,7 +130,7 @@ fn a_required_field_below_a_null_struct_is_not_a_null() {
         false,
         Convert::Struct(vec![column(0, true, Convert::Cast)]),
     )];
-    let done = convert(&to, &columns, &rows).unwrap();
+    let done = convert(&to, &columns, &rows, "t").unwrap();
     assert_eq!(refused(&done), [(2, "s.X")]);
     let s = done.batch.column(0).as_struct();
     assert_eq!((s.len(), s.is_null(0), s.is_null(1)), (2, false, true));
@@ -156,7 +156,7 @@ fn list_elements_are_checked_only_in_lists_that_rows_have() {
     let element = column(0, true, Convert::Cast);
     let columns = [column(0, false, Convert::List(Box::new(element)))];
 
-    let done = convert(&to, &columns, &batch(vec![Arc::new(lists())])).unwrap();
+    let done = convert(&to, &columns, &batch(vec![Arc::new(lists())]), "t").unwrap();
     assert_eq!(refused(&done), [(0, "l.element")]);
     let l = done.batch.column(0).as_list::<i32>();
     assert_eq!((l.len(), l.is_null(0)), (3, true));
@@ -165,7 +165,7 @@ fn list_elements_are_checked_only_in_lists_that_rows_have() {
 
     // The lists outside a slice hold NULLs too, and no row of the slice is refused for them.
     let sliced: ArrayRef = Arc::new(lists().slice(1, 3));
-    let done = convert(&to, &columns, &batch(vec![sliced])).unwrap();
+    let done = convert(&to, &columns, &batch(vec![sliced]), "t").unwrap();
     assert!(done.refused.is_empty());
     assert_eq!(done.batch.num_rows(), 3);
 }
@@ -185,7 +185,7 @@ fn a_list_below_a_null_struct_is_hidden_with_its_elements() {
     let element = column(0, true, Convert::Keep);
     let list = column(0, false, Convert::List(Box::new(element)));
     let columns = [column(0, false, Convert::Struct(vec![list]))];
-    let done = convert(&to, &columns, &batch(vec![Arc::new(s)])).unwrap();
+    let done = convert(&to, &columns, &batch(vec![Arc::new(s)]), "t").unwrap();
     assert!(done.refused.is_empty());
     assert_eq!(done.batch.column(0).null_count(), 1);
 }
@@ -215,7 +215,7 @@ fn map_values_are_checked_and_widened() {
             Box::new(column(1, true, Convert::Cast)),
         ),
     )];
-    let done = convert(&to, &columns, &rows).unwrap();
+    let done = convert(&to, &columns, &rows, "t").unwrap();
     assert_eq!(refused(&done), [(1, "m.value")]);
     let m = done.batch.column(0).as_map();
     assert_eq!((m.len(), m.is_null(1)), (2, true));
@@ -252,14 +252,14 @@ fn structs_in_lists_take_the_tables_names() {
         false,
         Convert::List(Box::new(column(0, false, element))),
     )];
-    let done = convert(&to, &columns, &rows).unwrap();
+    let done = convert(&to, &columns, &rows, "t").unwrap();
     assert_eq!(done.batch.column(0).data_type(), to[0].data_type());
 }
 
 #[test]
 fn a_table_without_columns_keeps_the_row_count() {
     let rows = batch(vec![Arc::new(Int32Array::from(vec![1, 2, 3]))]);
-    let done = convert(&Fields::empty(), &[], &rows).unwrap();
+    let done = convert(&Fields::empty(), &[], &rows, "t").unwrap();
     assert_eq!(done.batch.num_rows(), 3);
 }
 
@@ -267,6 +267,67 @@ fn a_table_without_columns_keeps_the_row_count() {
 fn a_fit_of_another_schema_is_an_error() {
     let rows = batch(vec![Arc::new(Int32Array::from(vec![1]))]);
     let to = target(vec![Field::new("a", DataType::Int32, true)]);
-    assert!(convert(&to, &[], &rows).is_err());
-    assert!(convert(&to, &[column(4, false, Convert::Keep)], &rows).is_err());
+    assert!(convert(&to, &[], &rows, "t").is_err());
+    assert!(convert(&to, &[column(4, false, Convert::Keep)], &rows, "t").is_err());
+}
+
+#[test]
+fn strings_and_bytes_of_every_layout_are_taken() {
+    let texts = [Some("a"), None, Some("a string that no view holds inline")];
+    let text: ArrayRef = Arc::new(StringArray::from(texts.to_vec()));
+    let layouts = [
+        DataType::Utf8,
+        DataType::LargeUtf8,
+        DataType::Utf8View,
+        DataType::Binary,
+        DataType::LargeBinary,
+        DataType::BinaryView,
+    ];
+    let to = target(vec![
+        Field::new("s", DataType::Utf8View, true),
+        Field::new("b", DataType::BinaryView, true),
+        Field::new(
+            "l",
+            list_of(Field::new("element", DataType::Utf8View, true)),
+            true,
+        ),
+    ]);
+    let cast = |array: &ArrayRef, t: &DataType| arrow_cast::cast(array, t).unwrap();
+    let columns = [
+        column(0, false, Convert::Keep),
+        column(0, false, Convert::Keep),
+        column(
+            1,
+            false,
+            Convert::List(Box::new(column(0, false, Convert::Keep))),
+        ),
+    ];
+    for layout in &layouts {
+        let from = cast(&text, layout);
+        let list = ListArray::new(
+            Arc::new(Field::new("element", layout.clone(), true)),
+            arrow_buffer::OffsetBuffer::from_lengths([1, 0, 2]),
+            Arc::clone(&from),
+            None,
+        );
+        let rows = batch(vec![from, Arc::new(list)]);
+        let made = super::convert(&to, &columns, &rows, "t").unwrap();
+        assert_eq!(
+            made.batch.column(0),
+            &cast(&text, &DataType::Utf8View),
+            "{layout}"
+        );
+        assert_eq!(
+            made.batch.column(1),
+            &cast(&text, &DataType::BinaryView),
+            "{layout}"
+        );
+        let values = made.batch.column(2).as_list::<i32>().values();
+        assert_eq!(values, &cast(&text, &DataType::Utf8View), "{layout}");
+    }
+
+    // Bytes that are no text are an error, never NULL.
+    let bytes: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![&[0xff_u8][..]]));
+    let to = target(vec![Field::new("s", DataType::Utf8View, true)]);
+    assert!(super::convert(&to, &columns[..1], &batch(vec![bytes]), "t").is_err());
 }

@@ -18,7 +18,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{Reservation, SpillFile, SpillReader, SpillScope, SpillSignal};
 use krishiv_types::batch::Batch;
 
-use crate::context::TaskContext;
+use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
@@ -314,6 +314,7 @@ struct Reading {
 struct ReadLocal {
     current: Option<Reading>,
     executor: Arc<dyn Executor>,
+    query: Arc<QueryContext>,
     consumer: Arc<krishiv_memory::ConsumerHandle>,
 }
 
@@ -340,6 +341,7 @@ impl Source for Buckets {
         Ok(Box::new(ReadLocal {
             current: None,
             executor: Arc::clone(ctx.executor()),
+            query: Arc::clone(ctx.query()),
             consumer: Arc::clone(ctx.consumer().consumer()),
         }))
     }
@@ -370,16 +372,20 @@ impl Source for Buckets {
                     && let Some(file) = reading.files.next()
                 {
                     let reservation = local.consumer.reservation();
-                    let reader = run_blocking(&*local.executor, move || {
-                        file.reader(reservation).map_err(KrishivError::from)
+                    // The query waits for the read: the closure holds a reservation.
+                    let in_flight = local.query.blocking_started();
+                    let (reader, _in_flight) = run_blocking(&*local.executor, move || {
+                        let reader = file.reader(reservation).map_err(KrishivError::from)?;
+                        Ok((reader, in_flight))
                     })
                     .await?;
                     reading.reader = Some(reader);
                 }
                 if let Some(mut reader) = reading.reader.take() {
-                    let (next, reader) = run_blocking(&*local.executor, move || {
+                    let in_flight = local.query.blocking_started();
+                    let (next, reader, _in_flight) = run_blocking(&*local.executor, move || {
                         let next = reader.next().transpose().map_err(KrishivError::from)?;
-                        Ok((next, reader))
+                        Ok((next, reader, in_flight))
                     })
                     .await?;
                     if let Some(batch) = next {

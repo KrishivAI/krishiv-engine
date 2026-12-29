@@ -83,7 +83,7 @@ impl TableFiles {
             .sections
             .get_mut(&section)
             .ok_or_else(|| unknown(section))?;
-        let batch = conform(&table.template.arrow, batch)?;
+        let batch = conform(&table.template.arrow, batch, &table.template.table)?;
         let mut out = Vec::new();
         for (key, values, rows) in table.template.split(&batch)? {
             if !table.keys.contains_key(&key) {

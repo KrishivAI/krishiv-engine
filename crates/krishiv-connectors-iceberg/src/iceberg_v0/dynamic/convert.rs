@@ -15,6 +15,7 @@ use arrow_array::{
     Array, ArrayRef, ListArray, MapArray, RecordBatch, RecordBatchOptions, StructArray,
     UInt32Array, new_null_array,
 };
+use arrow_cast::{CastOptions, cast_with_options};
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema};
 use arrow_select::take::take;
 use krishiv_common::error::{InternalError, KrishivError};
@@ -37,7 +38,7 @@ pub(crate) struct Converted {
 
 /// Converts `rows` to the columns `target`, the table's Arrow schema (`types::arrow_schema`).
 ///
-/// `columns` is the fit of the rows' type to the same schema of the table.
+/// `columns` is the fit of the rows' type to the same schema of the table, `at` the table's location.
 ///
 /// # Errors
 /// `columns`, `target` and `rows` do not belong together, or an Arrow kernel fails: both are bugs.
@@ -45,11 +46,12 @@ pub(crate) fn convert(
     target: &Fields,
     columns: &[Column],
     rows: &StructArray,
+    at: &str,
 ) -> Result<Converted, KrishivError> {
     let count = u32::try_from(rows.len())
         .ok()
         .filter(|n| *n < HIDDEN)
-        .ok_or_else(|| internal(format!("a batch of {} rows", rows.len())))?;
+        .ok_or_else(|| internal(&format!("a batch of {} rows", rows.len())))?;
     let mut refused = BTreeMap::new();
     if columns.iter().any(checks) {
         let owner: Vec<u32> = (0..count).collect();
@@ -66,7 +68,7 @@ pub(crate) fn convert(
         accepted = take(rows, &keep, None).map_err(arrow)?;
         accepted.as_struct()
     };
-    let arrays = children(target, columns, rows)?;
+    let arrays = children(target, columns, rows, at)?;
     // Nullable here: the writer checks the arrays against the table's schema once more.
     let fields: Fields = target
         .iter()
@@ -198,6 +200,7 @@ fn children(
     target: &Fields,
     columns: &[Column],
     rows: &StructArray,
+    at: &str,
 ) -> Result<Vec<ArrayRef>, KrishivError> {
     same_length(target, columns)?;
     // A NULL struct hides its fields. The kernel gives them NULLs and lists without elements there.
@@ -217,22 +220,35 @@ fn children(
         arrays.push(match &visible {
             Some(visible) if checks(column) => {
                 let array = take(array, visible, None).map_err(arrow)?;
-                values(field.data_type(), column, &array)?
+                values(field.data_type(), column, &array, at)?
             }
-            _ => values(field.data_type(), column, array)?,
+            _ => values(field.data_type(), column, array, at)?,
         });
     }
     Ok(arrays)
 }
 
 /// One column, as the type `target`. Its forbidden NULLs are only where no row can see them.
-fn values(target: &DataType, column: &Column, array: &ArrayRef) -> Result<ArrayRef, KrishivError> {
+fn values(
+    target: &DataType,
+    column: &Column,
+    array: &ArrayRef,
+    at: &str,
+) -> Result<ArrayRef, KrishivError> {
     match (&column.convert, target, array.data_type()) {
-        (Convert::Keep, _, _) => retype(array, target),
+        // The rows' strings and bytes may have any of Arrow's layouts, the table's have one.
+        (Convert::Keep, _, got) if got != target && is_bytes(got) && is_bytes(target) => {
+            let strict = CastOptions {
+                safe: false,
+                ..CastOptions::default()
+            };
+            cast_with_options(array, target, &strict).map_err(arrow)
+        }
+        (Convert::Keep, _, _) => retype(array, target, at),
         (Convert::Cast, _, _) => arrow_cast::cast(array, target).map_err(arrow),
         (Convert::Struct(columns), DataType::Struct(fields), DataType::Struct(_)) => {
             let rows = array.as_struct();
-            let arrays = children(fields, columns, rows)?;
+            let arrays = children(fields, columns, rows, at)?;
             let made = StructArray::try_new_with_length(
                 fields.clone(),
                 arrays,
@@ -244,7 +260,7 @@ fn values(target: &DataType, column: &Column, array: &ArrayRef) -> Result<ArrayR
         (Convert::List(element), DataType::List(field), DataType::List(_)) => {
             let array = seen_elements(array, checks(element))?;
             let list = array.as_list::<i32>();
-            let elements = values(field.data_type(), element, list.values())?;
+            let elements = values(field.data_type(), element, list.values(), at)?;
             let made = ListArray::try_new(
                 Arc::clone(field),
                 list.offsets().clone(),
@@ -263,8 +279,8 @@ fn values(target: &DataType, column: &Column, array: &ArrayRef) -> Result<ArrayR
             let pairs = StructArray::try_new(
                 fields.clone(),
                 vec![
-                    values(key_field.data_type(), key, map.keys())?,
-                    values(value_field.data_type(), value, map.values())?,
+                    values(key_field.data_type(), key, map.keys(), at)?,
+                    values(value_field.data_type(), value, map.values(), at)?,
                 ],
                 None,
             )
@@ -282,6 +298,19 @@ fn values(target: &DataType, column: &Column, array: &ArrayRef) -> Result<ArrayR
     }
 }
 
+/// Whether `t` is one of the layouts of a string or binary column.
+fn is_bytes(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Utf8
+            | DataType::LargeUtf8
+            | DataType::Utf8View
+            | DataType::Binary
+            | DataType::LargeBinary
+            | DataType::BinaryView
+    )
+}
+
 /// A list or map array with only the elements that its lists refer to, when `needed`: Arrow refuses a
 /// NULL among the elements of a NOT NULL element type also where no list has it.
 fn seen_elements(array: &ArrayRef, needed: bool) -> Result<ArrayRef, KrishivError> {
@@ -289,7 +318,7 @@ fn seen_elements(array: &ArrayRef, needed: bool) -> Result<ArrayRef, KrishivErro
         return Ok(Arc::clone(array));
     }
     let count = u32::try_from(array.len())
-        .map_err(|_| internal(format!("a column of {} lists", array.len())))?;
+        .map_err(|_| internal(&format!("a column of {} lists", array.len())))?;
     let all: UInt32Array = (0..count).map(Some).collect();
     take(array, &all, None).map_err(arrow)
 }
@@ -299,7 +328,7 @@ fn source<'a>(rows: &'a StructArray, column: &Column) -> Result<&'a ArrayRef, Kr
         .from
         .and_then(|i| rows.columns().get(i))
         .ok_or_else(|| {
-            internal(format!(
+            internal(&format!(
                 "column {:?} of rows with {} columns",
                 column.from,
                 rows.num_columns()
@@ -310,7 +339,7 @@ fn source<'a>(rows: &'a StructArray, column: &Column) -> Result<&'a ArrayRef, Kr
 fn key_value(entries: &Field) -> Result<(&Field, &Field), KrishivError> {
     match entries.data_type() {
         DataType::Struct(fields) if fields.len() == 2 => Ok((&fields[0], &fields[1])),
-        other => Err(internal(format!("map entries of type {other}"))),
+        other => Err(internal(&format!("map entries of type {other}"))),
     }
 }
 
@@ -318,7 +347,7 @@ fn same_length(target: &Fields, columns: &[Column]) -> Result<(), KrishivError> 
     if target.len() == columns.len() {
         return Ok(());
     }
-    Err(internal(format!(
+    Err(internal(&format!(
         "{} fitted columns for a table with {}",
         columns.len(),
         target.len()
@@ -331,10 +360,12 @@ fn range_end(offset: i32) -> usize {
 }
 
 fn mismatch(got: &DataType, target: &DataType) -> KrishivError {
-    internal(format!("a column of type {got} where {target} is expected"))
+    internal(&format!(
+        "a column of type {got} where {target} is expected"
+    ))
 }
 
-fn internal(what: String) -> KrishivError {
+fn internal(what: &str) -> KrishivError {
     InternalError {
         message: format!("dynamic sink, conversion: {what}"),
     }
@@ -343,7 +374,7 @@ fn internal(what: String) -> KrishivError {
 
 #[expect(clippy::needless_pass_by_value, reason = "it is used with map_err")]
 fn arrow(e: ArrowError) -> KrishivError {
-    internal(e.to_string())
+    internal(&e.to_string())
 }
 
 #[cfg(test)]

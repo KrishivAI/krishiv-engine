@@ -145,12 +145,7 @@ impl Reply {
     }
 
     /// The result of the commit and the table's newest intent.
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        Result<Vec<u64>, Failure<KrishivError>>,
-        Option<(IntentId, TableIntent)>,
-    ) {
+    pub(crate) fn into_parts(self) -> CommitParts {
         let result = match self.outcome {
             Outcome::Done { groups } => Ok(groups),
             Outcome::Passing { denied, error } => Err(Failure::Passing {
@@ -163,6 +158,12 @@ impl Reply {
         (result, self.intent.map(Into::into))
     }
 }
+
+/// The result of a commit, and the table's newest intent.
+pub(crate) type CommitParts = (
+    Result<Vec<u64>, Failure<KrishivError>>,
+    Option<(IntentId, TableIntent)>,
+);
 
 /// An error on its way to the coordinator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

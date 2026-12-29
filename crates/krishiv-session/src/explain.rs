@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
 use krishiv_optimizer::PlanStats;
-use krishiv_plan::analyzer::AnalyzedPlan;
+use krishiv_plan::analyzer::{AnalyzedPlan, SparkProfile};
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
@@ -38,8 +38,8 @@ impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
     }
 }
 
-/// Spark's text for a query that does not plan under the simple and
-/// formatted modes (its message is not part of it).
+/// The line Spark 4 prints above the reason a query does not plan under the
+/// simple and formatted modes.
 const PLANNING_ERROR: &str = "Error occurred during query planning: ";
 
 /// The stages of a query that planned.
@@ -127,7 +127,7 @@ impl Session {
         // Spark's planning failure is one row per line of its text (`ExplainCommand`), as the
         // metric-view refusals give it (`failed`).
         if let Some(rest) = text.strip_prefix(PLANNING_ERROR)
-            && rest.starts_with("\n[INTERNAL_ERROR]")
+            && rest.starts_with('\n')
         {
             let rows = std::iter::once(PLANNING_ERROR)
                 .chain(rest.lines().skip(1))
@@ -279,7 +279,8 @@ pub struct Estimate {
 
 impl Session {
     /// The estimate of what the SQL `query` would scan, before it runs anything (ADR 0041): for a query, the
-    /// query; for `INSERT ... SELECT`, the source query (the write itself is not planned, so nothing is written).
+    /// query; for `INSERT ... SELECT` and `CREATE TABLE ... AS`, the source query (the write itself is not planned, so
+    /// nothing is written).
     /// For `EXECUTE IMMEDIATE` of a literal text, the statement in that text. `None` for any other statement
     /// (DDL, commands, other writes): there is nothing to estimate.
     ///
@@ -324,6 +325,7 @@ impl Session {
                 Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
                     (&i.clauses[0].query, false)
                 }
+                Statement::CreateTable(t) if let Some(q) = &t.as_query => (q, false),
                 // Its text runs without variable substitution and without the script's variables.
                 Statement::ExecuteImmediate(e) if e.using.is_empty() => {
                     let Some(inner) = krishiv_sql::immediate_text(e) else {
@@ -428,8 +430,12 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    let rows = estimates
-        .has_statistics(root)
+    // Neither number for a read through a policy: both count the rows it hides (E14).
+    let guarded = root.reads_through_barrier();
+    if guarded {
+        scan_bytes = None;
+    }
+    let rows = (!guarded && estimates.has_statistics(root))
         .then(|| estimates.rows(root))
         .map(f64_to_u64);
     let plan = physical
@@ -458,7 +464,13 @@ impl DataFrame {
         let analysis = match self.analysis().await {
             Ok(a) => a,
             Err(e) if lenient && !self.session.refused_user_code(&e) => {
-                return Ok(failed(mode, &parsed, None, &e));
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -470,7 +482,15 @@ impl DataFrame {
             .await
         {
             Ok(()) => {}
-            Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    None,
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         }
         // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
@@ -478,7 +498,15 @@ impl DataFrame {
         self.session.register_pending_caches().await;
         let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
-            Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+            Err(e) if lenient => {
+                return Ok(failed(
+                    mode,
+                    &parsed,
+                    Some(&analysis),
+                    &e,
+                    Some(self.session.state.profile),
+                ));
+            }
             Err(e) => return Err(e),
         };
         let shown = substituted.as_ref().unwrap_or(&analysis.analyzed);
@@ -497,7 +525,15 @@ impl DataFrame {
                     }
                     (optimized, tree, scanned)
                 }
-                Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
+                Err(e) if lenient => {
+                    return Ok(failed(
+                        mode,
+                        &parsed,
+                        Some(&analysis),
+                        &e,
+                        Some(self.session.state.profile),
+                    ));
+                }
                 Err(e) => return Err(e),
             };
         let planned = Planned {
@@ -515,7 +551,13 @@ impl DataFrame {
         // Which estimates came from distinct-value samples and which stayed
         // the defaults (only when a table was sampled, so a query that
         // samples nothing prints Spark's text).
-        let samples = planned.analysis.env.catalog.sample_notes(false);
+        // A table read through a policy shows neither them nor the advice of other queries (E14).
+        let guarded = planned.optimized.root().reads_through_barrier();
+        let samples = if guarded {
+            Vec::new()
+        } else {
+            planned.analysis.env.catalog.sample_notes(false)
+        };
         if mode == ExplainMode::Cost && !samples.is_empty() {
             let _ = write!(
                 text,
@@ -529,7 +571,7 @@ impl DataFrame {
         }
         // Only with a history that has advice for a table the query reads (P3-T025); read here, after
         // planning, so no query's planning pays for it.
-        if let Some(section) = self.session.partition_advice_section(&scanned).await {
+        if !guarded && let Some(section) = self.session.partition_advice_section(&scanned).await {
             let _ = write!(text, "\n{section}");
         }
         Ok(text)
@@ -582,13 +624,13 @@ impl DataFrame {
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
             Err(e) if lenient && !self.session.refused_user_code(&e) => {
-                return Ok(failed(mode, &parsed, None, &e));
+                return Ok(failed(mode, &parsed, None, &e, None));
             }
             Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -600,7 +642,7 @@ impl DataFrame {
             .await
         {
             return if lenient {
-                Ok(failed(mode, &parsed, None, &e))
+                Ok(failed(mode, &parsed, None, &e, None))
             } else {
                 Err(e)
             };
@@ -614,7 +656,7 @@ impl DataFrame {
             Err(e) => {
                 let e = withheld_error(&e);
                 return if lenient {
-                    Ok(failed(mode, &parsed, Some(&analysis), &e))
+                    Ok(failed(mode, &parsed, Some(&analysis), &e, None))
                 } else {
                     Err(e)
                 };
@@ -638,7 +680,7 @@ impl Session {
     /// Whether `e` refuses a query of a built-ins-only session. `EXPLAIN` gives it as the error,
     /// as running the query does, not as a line of the plan text.
     fn refused_user_code(&self, e: &KrishivError) -> bool {
-        self.state.mode == crate::session::SessionMode::ReadOnlyBuiltins
+        self.state.mode.builtins_only()
             && matches!(e.error_class(), ErrorClass::KrishivMcpStatementNotAllowed)
     }
 }
@@ -678,7 +720,12 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 /// selectivities and sizes by Spark's default column widths.
 fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
-    let note = |p: &LogicalPlan| estimates.describe(p);
+    // At and above a security barrier the numbers come from the rows its policy hides (E14).
+    let note = |p: &LogicalPlan| {
+        (!p.reads_through_barrier())
+            .then(|| estimates.describe(p))
+            .flatten()
+    };
     optimized.root().display_with(&note).to_string()
 }
 
@@ -755,12 +802,15 @@ fn subtree_size(node: &ExplainNode) -> usize {
 }
 
 /// What Spark prints for a query that failed: `analysis` is `Some` when
-/// the failure came after analysis.
+/// the failure came after analysis. `reason` is the profile to tell the
+/// failure as; `None` for a withheld explain, whose simple and formatted
+/// texts do not say why.
 fn failed(
     mode: ExplainMode,
     parsed: &str,
     analysis: Option<&Arc<Analysis>>,
     error: &KrishivError,
+    reason: Option<SparkProfile>,
 ) -> String {
     // A metric-view read or `measure(..)` left in the plan: Spark's planner fails before any
     // section prints, and `ExplainCommand` gives the failure's lines whatever the mode.
@@ -793,7 +843,14 @@ fn failed(
         _ if error.error_class() == ErrorClass::KrishivInsufficientPermissions => {
             format!("{PLANNING_ERROR}\n{error}")
         }
-        _ => PLANNING_ERROR.to_owned(),
+        // Spark 3.5 prints the exception under the plan's header; 4.0 on, under its own line.
+        _ => match reason {
+            Some(SparkProfile::V3_5) => {
+                format!("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: {error}\n")
+            }
+            Some(_) => format!("{PLANNING_ERROR}\n{error}"),
+            None => PLANNING_ERROR.to_owned(),
+        },
     }
 }
 

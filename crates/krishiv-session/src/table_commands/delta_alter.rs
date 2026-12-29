@@ -7,7 +7,6 @@
 //! ([`krishiv_connectors_delta::table::DeltaTable::alter`]); every other `ALTER` stays refused by
 //! name. The oracle is `tests/fixtures/delta-4.4.1/DDL.json`.
 
-use krishiv_common::error::UnsupportedDefaultValueWithoutSuggestion;
 use krishiv_connectors_delta::alter::{
     AlterAction, AlterRequest, ColumnChange, NewColumn, Position, names_match,
 };
@@ -52,6 +51,14 @@ const COLUMN_MAPPING_KEYS: [&str; 3] = [
     "delta.minWriterVersion",
 ];
 
+/// Delta reads its property keys without regard to case; the log stores Delta's spelling.
+fn property_key(key: String) -> String {
+    COLUMN_MAPPING_KEYS
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(&key))
+        .map_or(key, |known| (*known).to_owned())
+}
+
 /// The name and type of the column `path` of `table` (through structs), as the entry has it.
 fn column_type(
     table: &CatalogTable,
@@ -79,6 +86,7 @@ fn column_type(
 pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
     match action {
         AlterTableAction::AddColumns(..)
+        | AlterTableAction::ClusterBy(_)
         | AlterTableAction::SetComment(_)
         | AlterTableAction::SetTblProperties(_)
         | AlterTableAction::RenameColumn { .. }
@@ -98,8 +106,6 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
                 | AlterColumnAction::SetDefault(_)
                 | AlterColumnAction::DropDefault
         ),
-        // Only to refuse the default as Spark does.
-        AlterTableAction::ReplaceColumns(defs) => defs.iter().any(|d| d.default.is_some()),
         _ => false,
     }
 }
@@ -140,13 +146,35 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let refused = |what: &str| delta_write_refused(name.quoted(), what);
+        if let AlterTableAction::ClusterBy(columns) = &a.action {
+            let columns = columns.iter().map(path_of).collect::<Result<Vec<_>, _>>()?;
+            let source = crate::catalog::table_source(table);
+            let label = Some(format!("{}.{}", table.namespace, table.name));
+            let user = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
+            env.catalog
+                .delta
+                .open(&source, label)
+                .await?
+                .cluster_by(
+                    &name.quoted(),
+                    &columns,
+                    env.analysis.conf.case_sensitive,
+                    user,
+                )
+                .await?;
+            self.refresh_files();
+            return self.empty_frame().await;
+        }
         let ask = match &a.action {
             AlterTableAction::SetComment(comment) => {
                 // `COMMENT ON TABLE .. IS NULL` writes an empty description.
                 Ask::Comment(Some(comment.clone().unwrap_or_default()))
             }
             AlterTableAction::SetTblProperties(props) => {
-                let props = options_of(props, original);
+                let props: BTreeMap<String, String> = options_of(props, original)
+                    .into_iter()
+                    .map(|(k, v)| (property_key(k), v))
+                    .collect();
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
                     [(k, v)]
@@ -250,10 +278,8 @@ impl Session {
                 };
                 Ask::Column { path, change }
             }
-            // Spark refuses a default here before it looks at the table (`DEFAULTS.json`).
-            AlterTableAction::ReplaceColumns(defs) if defs.iter().any(|d| d.default.is_some()) => {
-                return Err(UnsupportedDefaultValueWithoutSuggestion {}.into());
-            }
+            AlterTableAction::AddConstraint(_) => return Err(refused("ADD CONSTRAINT")),
+            AlterTableAction::DropConstraint { .. } => return Err(refused("DROP CONSTRAINT")),
             _ => return Err(refused("ALTER TABLE")),
         };
         let request = AlterRequest {

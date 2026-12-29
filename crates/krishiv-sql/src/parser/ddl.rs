@@ -11,19 +11,20 @@
 //! `DESCRIBE` classes, `_LEGACY_ERROR_TEMP_0035`, ...) are raised here or
 //! in validation with Spark's class and SQLSTATE.
 
+use super::create::AlteredColumn;
 use super::metric_view::ViewHead;
 use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
-    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call,
-    ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName, Delete, Describe,
-    DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert,
-    InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
-    MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec,
-    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh,
-    RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding,
-    SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement,
-    Truncate, Update, UpdateAssignment,
+    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call, ColumnDef,
+    ColumnName, CreatePermanentView, DdlName, Delete, Describe, DescribeKind, DescribeMode,
+    DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert, InsertClause,
+    InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause, MergeInsert,
+    MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec, PartitionSpecPart,
+    PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh, RefreshKind,
+    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
+    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, TableAlias, Truncate,
+    Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -341,6 +342,9 @@ impl<'s> Parser<'s> {
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_add_columns();
             }
+            if self.at_constraint() {
+                return self.table_constraint().map(AlterTableAction::AddConstraint);
+            }
             let if_not_exists = self.eat_if_not_exists();
             let mut parts = Vec::new();
             loop {
@@ -367,6 +371,15 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.kw_at(0, "CLUSTER") && self.kw_at(1, "BY") {
+            self.pos += 2;
+            if self.eat_kw("NONE") {
+                return Ok(AlterTableAction::ClusterBy(Vec::new()));
+            }
+            return Ok(AlterTableAction::ClusterBy(
+                self.paren_list(Self::column_path)?,
+            ));
+        }
         if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
             return self.alter_create_ref(start);
         }
@@ -390,6 +403,17 @@ impl<'s> Parser<'s> {
             // ..., PARTITION ... [PURGE]`.
             if self.eat_kw("COLUMN") || self.eat_kw("COLUMNS") {
                 return self.alter_drop_columns();
+            }
+            if self.opts.table_constraints && self.eat_kw("CONSTRAINT") {
+                let if_exists = self.eat_if_exists();
+                let name = self.name_part(true)?;
+                // No constraint depends on another here, so both words mean the same.
+                let _ = self.eat_kw("RESTRICT") || self.eat_kw("CASCADE");
+                return Ok(AlterTableAction::DropConstraint {
+                    name,
+                    if_exists,
+                    span: self.span_from(start),
+                });
             }
             let if_exists = self.eat_if_exists();
             let specs = self.comma_sep(Self::partition_spec)?;
@@ -593,18 +617,18 @@ impl<'s> Parser<'s> {
         } else {
             self.comma_sep(Self::positioned_column)?
         };
-        let (defs, positions) = columns.into_iter().unzip();
+        let (defs, positions) = columns.into_iter().map(|(d, a)| (d, a.position)).unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))
     }
 
-    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// A column of `ADD COLUMNS` or `REPLACE COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
     /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
-    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, AlteredColumn)> {
         let start = self.start();
-        let mut position = None;
-        let mut def = self.table_column_at(Some(&mut position))?;
+        let mut altered = AlteredColumn::default();
+        let mut def = self.table_column_at(Some(&mut altered))?;
         def.span = self.span_from(start);
-        Ok((def, position))
+        Ok((def, altered))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized

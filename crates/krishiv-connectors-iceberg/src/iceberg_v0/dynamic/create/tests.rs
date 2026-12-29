@@ -21,6 +21,8 @@ enum Answer {
     Applied,
     /// Neither done nor answered.
     Dropped,
+    /// Refused with a class of the catalog.
+    Refused,
     /// Another writer creates a table with the column `id` first.
     Faster,
     /// Another writer replaces the table, and the request does not match any more.
@@ -77,18 +79,35 @@ impl CommitTable for Table {
         let answer = self.answers.lock().unwrap().pop_front();
         let mut metadata = self.metadata.lock().unwrap();
         match answer {
-            Some(Answer::Conflict) => return CommitOutcome::Conflict { stale: true },
+            Some(Answer::Conflict) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
             Some(Answer::Dropped) => return CommitOutcome::Unknown("timed out".into()),
             Some(Answer::Replaced) => {
                 *metadata = self::metadata(&plain(&[("id", DataType::Long)]));
-                return CommitOutcome::Conflict { stale: true };
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
+            Some(Answer::Refused) => {
+                return CommitOutcome::Refused {
+                    class: "LOCATION_REFUSED".into(),
+                    status: 400,
+                };
             }
             Some(Answer::Applied) | None => {}
             Some(Answer::Faster) => unreachable!("for creations only"),
         }
         for requirement in &requirements {
             if requirement.check(Some(&metadata)).is_err() {
-                return CommitOutcome::Conflict { stale: true };
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
             }
         }
         let mut builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
@@ -428,7 +447,7 @@ async fn what_the_user_does_not_allow_is_a_conflict() {
 #[tokio::test]
 async fn a_partition_column_that_the_rows_lack_is_a_conflict() {
     let s = setup(1, |p| {
-        p.partition_by = partition_by::parse("days(ts)").unwrap()
+        p.partition_by = partition_by::parse("days(ts)").unwrap();
     });
     conflicts(s.change(&[ID]).await, "Cannot find field 'ts'");
     assert!(s.asked().is_empty());
@@ -470,6 +489,16 @@ async fn a_schema_change_with_a_lost_answer_is_never_sent_again() {
     let table = s.table(&[ID]);
     table.answers.lock().unwrap().push_back(Answer::Dropped);
     fails(s.change(&[ID, NAME]).await, "timed out");
+    assert_eq!(table.commits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_schema_change_that_the_catalog_refuses_is_final() {
+    let s = setup(1, |_| {});
+    let table = s.table(&[ID]);
+    table.answers.lock().unwrap().push_back(Answer::Refused);
+    fails(s.change(&[ID, NAME]).await, "LOCATION_REFUSED");
+    assert_eq!(table.columns(), ["id"]);
     assert_eq!(table.commits.load(Ordering::SeqCst), 1);
 }
 

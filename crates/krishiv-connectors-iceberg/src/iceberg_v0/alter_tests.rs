@@ -34,6 +34,7 @@ use super::commit_tests::TestClock;
 use super::maintenance::alter::alter_table;
 
 mod fields;
+mod name_tests;
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
@@ -82,7 +83,10 @@ impl Memory {
 }
 
 fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
-    let odd = two_times_of_a_column(
+    let refused = |spec: &UnboundPartitionSpec| {
+        two_times_of_a_column(spec) || void_under_a_column_name(meta, spec)
+    };
+    let odd = refused(
         &meta
             .default_partition_spec()
             .as_ref()
@@ -90,7 +94,7 @@ fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
             .into_unbound(),
     ) || updates
         .iter()
-        .any(|u| matches!(u, TableUpdate::AddSpec { spec } if two_times_of_a_column(spec)));
+        .any(|u| matches!(u, TableUpdate::AddSpec { spec } if refused(spec)));
     if odd {
         return updated_past_the_builder(meta, updates);
     }
@@ -99,6 +103,14 @@ fn updated(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
         b = u.apply(b).unwrap();
     }
     b.build().unwrap().metadata
+}
+
+/// Whether iceberg-rust's builder refuses a `void` field named as a column (a dropped v1 identity field); Java's
+/// catalogs take it.
+fn void_under_a_column_name(meta: &TableMetadata, spec: &UnboundPartitionSpec) -> bool {
+    spec.fields().iter().any(|f| {
+        f.transform == Transform::Void && meta.current_schema().field_by_name(&f.name).is_some()
+    })
 }
 
 /// Whether iceberg-rust's builder refuses the spec as redundant; Java's catalogs take it.
@@ -115,7 +127,7 @@ fn two_times_of_a_column(spec: &UnboundPartitionSpec) -> bool {
         .any(|f| time(f.transform) && !seen.insert(f.source_id))
 }
 
-/// `updated` for a table that has, or gets, a spec with two time transforms of one column. The builder checks the
+/// `updated` for a table that has, or gets, a spec the builder refuses. The builder checks the
 /// default spec whenever it builds, so it works on an unpartitioned stand-in, and the specs are written into the JSON
 /// form of its result.
 fn updated_past_the_builder(meta: &TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
@@ -188,7 +200,10 @@ impl CommitTable for Memory {
             }
         }
         if requirements.iter().any(|r| r.check(Some(&meta)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         *meta = updated(&meta, updates);
         CommitOutcome::Committed(Box::new(meta.clone()))
@@ -200,6 +215,14 @@ impl CommitTable for Memory {
 }
 
 fn run(on: &Memory, changes: &[TableChange]) -> Result<(), KrishivError> {
+    run_with(on, changes, false)
+}
+
+fn run_with(
+    on: &Memory,
+    changes: &[TableChange],
+    case_sensitive: bool,
+) -> Result<(), KrishivError> {
     let clock = TestClock {
         now: AtomicI64::new(0),
         waits: Mutex::default(),
@@ -210,7 +233,7 @@ fn run(on: &Memory, changes: &[TableChange]) -> Result<(), KrishivError> {
         clock: &clock,
         max_metadata_bytes: 1 << 20,
     };
-    futures::executor::block_on(alter_table(on, cx, changes))
+    futures::executor::block_on(alter_table(on, cx, changes, case_sensitive))
 }
 
 /// Table metadata of a golden state, which records only what `ALTER TABLE` can change.
@@ -652,7 +675,7 @@ fn base() -> TableMetadata {
 
 /// The updates another writer's `changes` would commit on `meta`.
 fn others(meta: &TableMetadata, changes: &[TableChange]) -> Before {
-    let request = super::maintenance::alter::resolve("cat.db.t", meta, changes).unwrap();
+    let request = super::maintenance::alter::resolve("cat.db.t", meta, changes, false).unwrap();
     Before::Other(request.unwrap().1)
 }
 

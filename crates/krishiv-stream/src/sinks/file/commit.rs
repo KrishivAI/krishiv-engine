@@ -169,7 +169,7 @@ pub struct FileCommitter {
 
 impl FileCommitter {
     /// A committer for the run `writer`. `base` is the sink's path, URI-encoded. `ancestors` are the earlier runs this
-    /// one continues; a mark of any other run stops the query.
+    /// one continues, each at its highest generation. A mark of any other run, or of a later generation, stops the query.
     #[must_use]
     pub fn new(
         store: Arc<dyn FileLogStore>,
@@ -186,6 +186,18 @@ impl FileCommitter {
             options,
             interval: OnceLock::new(),
         }
+    }
+
+    /// Whether `stored` is this run or one it continues, up to the generation named for it. The same rule as the
+    /// table sinks' `SinkLineage::admit`.
+    fn admits(&self, stored: &MarkWriter) -> bool {
+        std::iter::once(&self.writer)
+            .chain(&self.ancestors)
+            .any(|run| {
+                run.cluster_id == stored.cluster_id
+                    && run.incarnation == stored.incarnation
+                    && stored.generation <= run.generation
+            })
     }
 
     /// Commits `files`, the entries of the group's data files, at the time `now_ms`.
@@ -245,7 +257,7 @@ impl FileCommitter {
         };
         let mark = newest_mark(&entries, key.query_id, &key.sink_id)?;
         if let Some(mark) = &mark {
-            if mark.writer != self.writer && !self.ancestors.contains(&mark.writer) {
+            if !self.admits(&mark.writer) {
                 return Err(FileCommitError::ForeignWriter(Box::new(mark.clone())));
             }
             if mark.commit >= key.c.0 {

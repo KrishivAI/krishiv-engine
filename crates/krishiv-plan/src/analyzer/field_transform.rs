@@ -110,10 +110,11 @@ impl fmt::Display for TransformArg {
     }
 }
 
-/// Spark's `quoteIfNeeded`: a part is bare when it is letters, digits and `_`, and not digits alone.
+/// Spark's `quoteIfNeeded` (4.0 and later): a part is bare when it is letters, digits and `_` and does not start with
+/// a digit. Spark 3.5 quotes only a part of digits alone.
 fn write_part(f: &mut fmt::Formatter<'_>, part: &str) -> fmt::Result {
     let word = part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if word && !part.chars().all(|c| c.is_ascii_digit()) {
+    if word && part.starts_with(|c: char| !c.is_ascii_digit()) {
         f.write_str(part)
     } else {
         write!(f, "`{}`", part.replace('`', "``"))
@@ -138,6 +139,15 @@ mod tests {
         );
         assert_eq!(t.to_string(), "bucket(16, p.`a b`.`1`.`x```, 's')");
         assert_eq!(t.columns().count(), 1);
+        for (part, printed) in [
+            ("1abc", "`1abc`"),
+            ("_abc", "_abc"),
+            ("abc1", "abc1"),
+            ("", "``"),
+        ] {
+            let t = FieldTransform::new("days", vec![column(&[part])]);
+            assert_eq!(t.to_string(), format!("days({printed})"));
+        }
         assert_eq!(
             FieldTransform::identity(vec!["id".into()]),
             FieldTransform::new("identity", vec![column(&["id"])])

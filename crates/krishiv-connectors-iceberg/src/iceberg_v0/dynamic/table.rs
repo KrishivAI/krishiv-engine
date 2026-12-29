@@ -21,7 +21,7 @@ use krishiv_io::IoContext;
 use super::super::append::{
     NewManifests, QUERY_ID_PROP, WriteIds, prepare_attempt, write_new_manifests,
 };
-use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use super::super::data_file::data_file;
 use super::super::sink::{random_uuid, snapshot_id};
 use super::attempt::{History, Refused, Table};
@@ -422,17 +422,32 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
                 }
             };
         let list = attempt.snapshot.manifest_list().to_owned();
+        let snapshot = attempt.snapshot.snapshot_id();
+        let unusable = |e| match e {
+            Failure::Passing { error, .. }
+            | Failure::Lasting(error)
+            | Failure::Undecided(error) => Refused::Unknown(error),
+        };
         let outcome = self
             .catalog
             .commit(attempt.requirements, attempt.updates)
             .await;
         match outcome {
             // The commit is in the table. If its answer cannot be used, the next load decides.
-            CommitOutcome::Committed(after) => self.keep(*after).map_err(|e| match e {
-                Failure::Passing { error, .. }
-                | Failure::Lasting(error)
-                | Failure::Undecided(error) => Refused::Unknown(error),
-            }),
+            CommitOutcome::Committed(after) => self.keep(*after).map_err(unusable),
+            // Final: never sent again. One look, as an earlier copy of the request may be in the
+            // table; without an answer to it the files stay.
+            CommitOutcome::Refused { class, status } => {
+                match self.catalog.load(true).await {
+                    Ok(now) if now.snapshot_by_id(snapshot).is_some() => {
+                        return self.keep(now).map_err(unusable);
+                    }
+                    Ok(_) => delete_attempt(io, &new, Some(&list)).await,
+                    Err(_) => {}
+                }
+                let refused = refused_error(self.catalog.name(), class, status);
+                Err(Refused::Failed(Failure::Undecided(refused)))
+            }
             // The files stay: the answer may be to a retried copy of a request that committed,
             // and the table then reads them.
             CommitOutcome::Conflict { .. } => Err(Refused::Conflict(internal(format!(

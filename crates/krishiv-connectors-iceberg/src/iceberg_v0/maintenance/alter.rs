@@ -22,7 +22,7 @@ use krishiv_common::error::{
 };
 use krishiv_plan::analyzer::TableChange;
 
-use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use columns::Columns;
 pub(crate) use partition::{is_partition_term, new_spec};
 
@@ -61,6 +61,7 @@ pub(crate) async fn alter_table(
     table: &dyn CommitTable,
     cx: CommitContext<'_>,
     changes: &[TableChange],
+    case_sensitive: bool,
 ) -> Result<(), KrishivError> {
     let mut meta = table.load(true).await?;
     let started = cx.clock.now_ms();
@@ -71,7 +72,7 @@ pub(crate) async fn alter_table(
         .or_else(|_| Budget::from_properties(&HashMap::new()))?;
     let mut attempts = 0_u32;
     loop {
-        let Some((requirements, updates)) = resolve(&name, &meta, changes)? else {
+        let Some((requirements, updates)) = resolve(&name, &meta, changes, case_sensitive)? else {
             return Ok(());
         };
         attempts = attempts.saturating_add(1);
@@ -84,6 +85,9 @@ pub(crate) async fn alter_table(
                     reason,
                 }
                 .into());
+            }
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(name, class, status));
             }
             CommitOutcome::Failed(e) => return Err(e),
         }
@@ -109,13 +113,19 @@ pub(crate) async fn alter_table(
     }
 }
 
-/// Resolves `changes` against `meta`; `None` when they change nothing.
+/// Resolves `changes` against `meta`; `None` when they change nothing. `case_sensitive` is how column names match.
 pub(crate) fn resolve(
     table: &str,
     meta: &TableMetadata,
     changes: &[TableChange],
+    case_sensitive: bool,
 ) -> Result<Option<Change>, KrishivError> {
-    let mut columns = Columns::new(table, meta.current_schema(), meta.last_column_id());
+    let mut columns = Columns::new(
+        table,
+        meta.current_schema(),
+        meta.last_column_id(),
+        case_sensitive,
+    );
     let mut properties = Properties {
         table,
         meta,
@@ -140,11 +150,22 @@ pub(crate) fn resolve(
                 fields,
                 case_sensitive,
                 ..
-            } => order = Some(order::change(table, meta, fields, *case_sensitive)?),
+            } => {
+                if order.is_some() {
+                    let message = "more than one change of the write order in one statement";
+                    return Err(unsupported_change(table, message));
+                }
+                order = Some(order::change(table, meta, fields, *case_sensitive)?);
+            }
             TableChange::SetProperty { key, value } => properties.set(key, value)?,
             TableChange::RemoveProperty { key } => properties.remove(key),
             other => columns.apply(other)?,
         }
+    }
+    // Partition fields and the write order are read against the table as it is, not as the other changes leave it.
+    if (spec.is_some() || order.is_some()) && (columns.touched() || properties.format.is_some()) {
+        let message = "partition fields or write order together with a schema or format change";
+        return Err(unsupported_change(table, message));
     }
     if properties.edited {
         columns::check_metrics_columns(table, meta.current_schema(), &properties.values)?;

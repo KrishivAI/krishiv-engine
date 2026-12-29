@@ -14,7 +14,7 @@ use krishiv_common::error::{FailedReadFileFileNotExist, LegacyErrorTemp2261};
 use krishiv_exec::Result;
 use krishiv_io::spark_sink_log;
 
-use super::{CleanSource, FileEntry, FileSource, is_hidden_path, path_parts};
+use super::{CleanSource, FileEntry, FileSource, is_hidden_name, is_hidden_path, path_parts};
 
 /// Whether the source reads through a sink log.
 #[derive(Debug)]
@@ -27,16 +27,17 @@ pub(super) struct SinkLog {
 }
 
 impl SinkLog {
-    pub(super) fn new(input_path: &str) -> Self {
+    /// `never` for a `cloudFiles` source, which lists the files itself.
+    pub(super) fn new(input_path: &str, never: bool) -> Self {
         let glob = input_path.contains(['{', '}', '[', ']', '*', '?', '\\']);
         Self {
             input_path: input_path.to_owned(),
             compact_interval: spark_sink_log::DEFAULT_COMPACT_INTERVAL,
-            used: Mutex::new(glob.then_some(false)),
+            used: Mutex::new((glob || never).then_some(false)),
         }
     }
 
-    fn used(&self) -> Option<bool> {
+    pub(super) fn used(&self) -> Option<bool> {
         *self.used.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -136,7 +137,7 @@ impl FileSource {
             }
             match files.remove(&rel) {
                 Some(file) => kept.push(file),
-                None if is_hidden_path(&rel, &[]) || self.was_read(&entry) => {}
+                None if is_hidden_name(&rel) || self.was_read(&rel) => {}
                 None => return Err(FailedReadFileFileNotExist { path: entry }.into()),
             }
         }

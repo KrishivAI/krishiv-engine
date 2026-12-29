@@ -170,7 +170,16 @@ fn compaction_keeps_newest_marks_and_retained_files() {
         ]
     );
     let all = compact(log, i64::MAX, None).unwrap();
-    assert_eq!(all.len(), 5);
+    assert_eq!(
+        all,
+        [
+            file("old", 10),
+            entry("b", 1),
+            file("edge", 50),
+            entry("a", 2),
+            file("new", 90)
+        ]
+    );
 }
 
 #[test]
@@ -212,6 +221,14 @@ fn intervals() {
         );
     }
     assert_eq!(LogListing::new([], 0), Err(FileLogError::ZeroInterval));
+    // A name above the signed 64-bit range is no log file, so it sets no interval.
+    for only in [1 << 40, i64::MAX.unsigned_abs()] {
+        let name = format!("{only}.compact");
+        assert_eq!(
+            LogListing::new([name.as_str()], 10),
+            Err(FileLogError::IdTooLarge(only))
+        );
+    }
 }
 
 #[test]

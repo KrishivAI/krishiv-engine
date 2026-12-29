@@ -81,17 +81,19 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, PlanSchemas, SpillScopes, TaskSpec, WorkerContext, exchange_schemas,
-    instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
+    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext,
+    exchange_schemas, instantiate, instantiate_task, plan_schemas, planned_exchange_schemas,
+    stream_join_predicates,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
-    ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
-    partitions_of, plan_file_partitions,
+    ScanDeal, ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges,
+    files_of, partitions_of, plan_file_partitions,
 };
 pub use stream::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamSymmetricJoinPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -244,21 +246,41 @@ pub enum HashScheme {
     Unpinned,
     /// Key-group ranges of the routing hash `H_kg` version 1
     /// (`krishiv_kernels::hash::routing`): XXH64, seed 0, of the normalized
-    /// key bytes, folded over several key columns. Every exchange the
-    /// planner places uses it.
+    /// key bytes, folded over several key columns. Every exchange on keys
+    /// that version 1 covers uses it.
     KeyGroupV1,
+    /// Key-group ranges of `H_kg` version 2: version 1, bit for bit, on the
+    /// keys version 1 covers, and also `time` and nested keys (array, map,
+    /// struct). Only an exchange with such a key uses it, so the plans of
+    /// other queries are what an older worker reads.
+    KeyGroupV2,
 }
 
 impl HashScheme {
-    /// Whether [`partitions`](Self::partitions) routes a key column of type
-    /// `t`: `false` for [`Unpinned`](Self::Unpinned), and for
-    /// [`KeyGroupV1`](Self::KeyGroupV1) the types its hash refuses (nested,
-    /// 256-bit decimal, time of day, day-time and month-day-nano intervals).
+    /// The scheme of an exchange on key columns of `types`: the lowest
+    /// version of `H_kg` that covers them
+    /// ([`key_group_version`](routing::key_group_version)). A key no version
+    /// covers gets version 1: the plan runs on one worker, where no row is
+    /// routed, and splitting it across workers is refused
+    /// ([`routes`](Self::routes)).
+    #[must_use]
+    pub fn of_keys<'t>(types: impl IntoIterator<Item = &'t DataType>) -> Self {
+        match routing::key_group_version(types) {
+            Some(2..) => Self::KeyGroupV2,
+            _ => Self::KeyGroupV1,
+        }
+    }
+
+    /// Whether the scheme covers a key column of type `t`: `false` for
+    /// [`Unpinned`](Self::Unpinned), for [`KeyGroupV1`](Self::KeyGroupV1)
+    /// the types that need version 2, and for both versions the types `H_kg`
+    /// refuses ([`routable`](routing::routable)).
     #[must_use]
     pub fn routes(self, t: &DataType) -> bool {
         match self {
             Self::Unpinned => false,
-            Self::KeyGroupV1 => routing::routable(t),
+            Self::KeyGroupV1 => routing::key_group_version([t]) == Some(1),
+            Self::KeyGroupV2 => routing::routable(t),
         }
     }
 
@@ -274,7 +296,9 @@ impl HashScheme {
             Self::Unpinned => Err(crate::error::internal(
                 "an exchange without a routing function cannot route rows".to_owned(),
             )),
-            Self::KeyGroupV1 => {
+            // One function computes both versions: they differ in the keys
+            // they cover, never in a key's hash.
+            Self::KeyGroupV1 | Self::KeyGroupV2 => {
                 let mut h = Vec::new();
                 routing::hash_columns(keys, &mut h)?;
                 out.clear();
@@ -311,7 +335,7 @@ pub struct ExchangePlan {
 /// come, to the tasks of the next stream stage over a
 /// [`StreamChannel`](crate::exchange::stream::StreamChannel) edge, with the
 /// epoch's barriers and watermarks to every task. Rows go to the task that
-/// owns their key group ([`HashScheme::KeyGroupV1`] over `keys`), so one
+/// owns their key group ([`scheme`](Self::scheme) over `keys`), so one
 /// key group has one writer; with no keys every row goes to the owner of
 /// the empty key's group ([`route`](crate::exchange::stream::route)).
 ///
@@ -329,6 +353,21 @@ pub struct StreamExchangePlan {
     /// The columns of its input, as the planner typed them: what a
     /// fragmenter gives the [`PhysNode::StreamExchangeSource`] in its place.
     pub schema: SchemaRef,
+}
+
+impl StreamExchangePlan {
+    /// The function its rows are routed by: the lowest version of `H_kg`
+    /// that covers the key columns.
+    #[must_use]
+    pub fn scheme(&self) -> HashScheme {
+        let fields = self.schema.fields();
+        HashScheme::of_keys(
+            self.keys
+                .iter()
+                .filter_map(|&k| fields.get(k))
+                .map(|f| f.data_type()),
+        )
+    }
 }
 
 /// A runtime filter an exchange collects from the rows it writes, in place
@@ -833,6 +872,8 @@ pub enum PhysNode {
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
     StreamRecomputeGroups(StreamAggregatePlan),
+    /// The join of two append-only streams (`stream_join_v1`).
+    StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
@@ -1467,8 +1508,9 @@ impl PhysicalPlan {
         }
     }
 
-    /// The scans planned under a security barrier, sorted. Read on the coordinator only (the
-    /// profile's scan entries); the plan codec does not carry them.
+    /// The scans planned under a security barrier, sorted: the profile leaves their entries out,
+    /// and instantiation withholds their errors. The plan codec does not carry them, so whoever
+    /// runs a decoded plan restores them with [`PhysicalPlan::with_guarded_of`].
     pub fn guarded(&self) -> &[ScanId] {
         &self.guarded
     }
@@ -1478,6 +1520,13 @@ impl PhysicalPlan {
         guarded.sort_unstable();
         guarded.dedup();
         self.guarded = guarded;
+        self
+    }
+
+    /// The same plan with the guarded scans of `planned`, the plan it was decoded from.
+    #[must_use]
+    pub fn with_guarded_of(mut self, planned: &Self) -> Self {
+        self.guarded.clone_from(&planned.guarded);
         self
     }
 

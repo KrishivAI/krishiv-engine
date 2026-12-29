@@ -43,10 +43,15 @@ impl Term {
         let mut columns = written.columns();
         let column = match (columns.next(), columns.next()) {
             (Some(path), None) => path.join("."),
-            _ if written.name == "zorder" => String::new(),
+            _ if written.name.eq_ignore_ascii_case("zorder") => String::new(),
             _ => return refuse("Cannot convert transform with more than one column reference"),
         };
         let name = written.name.to_ascii_lowercase();
+        let takes = match name.as_str() {
+            "bucket" | "truncate" => 2,
+            "zorder" => written.args.len(),
+            _ => 1,
+        };
         let transform = match name.as_str() {
             "identity" => Transform::Identity,
             "bucket" | "truncate" => {
@@ -74,6 +79,9 @@ impl Term {
             "zorder" => return Err(unsupported(table, "Term must be unbound".to_owned())),
             _ => return refuse("Transform is not supported"),
         };
+        if written.args.len() != takes {
+            return refuse("Wrong number of arguments for transform");
+        }
         Ok(Self { transform, column })
     }
 

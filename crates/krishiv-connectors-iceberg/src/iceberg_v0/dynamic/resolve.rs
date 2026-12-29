@@ -157,6 +157,10 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
         } = &mut *kept;
         *epoch = now;
         tables.retain(|_, t| now.saturating_duration_since(t.loaded) < self.refresh);
+        // A refusal holds for one epoch: the table may have been changed to fit since.
+        for table in tables.values_mut() {
+            table.answers.retain(|(_, answer)| answer.is_ok());
+        }
         uuids.retain(|_, uuid| tables.contains_key(uuid));
         turns.retain(|_, turn| Arc::strong_count(turn) > 1);
     }

@@ -42,7 +42,7 @@ use crate::plan::types::{
 };
 
 /// Manifests read at once by one plan.
-const MANIFEST_CONCURRENCY: usize = 8;
+pub(crate) const MANIFEST_CONCURRENCY: usize = 8;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -102,6 +102,26 @@ pub(crate) fn schema_fields(schema: &Schema) -> Vec<SchemaField> {
                 }),
                 Type::Struct(s) => walk(s.fields(), &path, out),
                 Type::List(_) | Type::Map(_) | Type::Variant(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema.as_struct().fields(), &[], &mut out);
+    out
+}
+
+/// The `variant` columns reachable through structs, as field id and path.
+/// [`schema_fields`] leaves them out: they are not primitive, so nothing
+/// prunes or partitions on them.
+pub(crate) fn variant_fields(schema: &Schema) -> Vec<(i32, ColumnPath)> {
+    fn walk(fields: &[Arc<NestedField>], prefix: &[String], out: &mut Vec<(i32, ColumnPath)>) {
+        for f in fields {
+            let mut path = prefix.to_vec();
+            path.push(f.name.clone());
+            match f.field_type.as_ref() {
+                Type::Variant(_) => out.push((f.id, ColumnPath(path))),
+                Type::Struct(s) => walk(s.fields(), &path, out),
+                Type::Primitive(_) | Type::List(_) | Type::Map(_) => {}
             }
         }
     }

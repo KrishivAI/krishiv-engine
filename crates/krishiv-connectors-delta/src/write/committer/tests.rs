@@ -93,6 +93,17 @@ fn abort_deletes_only_the_files_of_its_parts() {
 }
 
 #[test]
+fn abort_keeps_the_files_of_a_part_read_back_from_bytes() {
+    let env = Env::new();
+    let snapshot = env.snapshot();
+    let committer = DeltaCommitter::new(&env.engine, "t", &snapshot, limits());
+    let (x, x_file) = file(&env, "x.parquet");
+    let (_, _, part) = committer.prepare(keyed("w", &x), vec![x_file]).unwrap();
+    env.rt.block_on(committer.abort(vec![recovered(&part)]));
+    assert!(env.dir.join(&x).exists());
+}
+
+#[test]
 fn abort_leaves_the_log_and_other_tables_alone() {
     let env = Env::new();
     let snapshot = env.snapshot();
@@ -108,7 +119,6 @@ fn abort_leaves_the_log_and_other_tables_alone() {
         x_file,
     ];
     let (_, _, part) = committer.prepare(staged("w", &x, 3), files).unwrap();
-    let part = PreparedCommit::from_bytes(&part.to_bytes().unwrap()).unwrap();
     env.rt.block_on(committer.abort(vec![part]));
     assert!(commit_file.exists() && other.exists());
     assert!(!env.dir.join(&x).exists());

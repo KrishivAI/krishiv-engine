@@ -15,7 +15,7 @@ use krishiv_exec::mv_table::{
 };
 
 use super::mv_race_tests::{in_the_window, staged};
-use super::mv_sink_tests::{Fixture, commit, files_settled_at, own, snapshot_of, summary};
+use super::mv_sink_tests::{Fixture, commit, files_settled_at, foreign, own, snapshot_of, summary};
 use super::provider_tests::ixn_schema;
 use super::sink_tests::{expected, input_schema, parquet_files, range, read_back};
 
@@ -91,6 +91,29 @@ fn another_runs_table_is_refused_before_anything_is_written() {
     }
     assert_eq!(f.head("main"), head, "nothing was committed");
     assert_eq!(parquet_files(&f.env, false).len(), files);
+}
+
+#[test]
+fn an_overwrite_is_refused_when_the_other_runs_commit_is_below_the_head() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    f.append(&sink, &by(run(8, 1), 2), vec![range(0, 2)])
+        .unwrap();
+    // Another sink's commit on top: this sink's newest snapshot is no ref's head.
+    let head = f
+        .append(&sink, &commit(foreign(), 1), vec![range(2, 3)])
+        .unwrap();
+    let uuid = f.uuid();
+    let mine = by(run(7, 1), 3);
+    let out = f.env.rt.block_on(commit_overwrite(
+        &sink,
+        &mine,
+        &uuid,
+        input_schema(),
+        vec![range(5, 6)],
+    ));
+    conflict(&out.unwrap_err());
+    assert_eq!(f.head("main"), head, "nothing was committed");
 }
 
 #[test]

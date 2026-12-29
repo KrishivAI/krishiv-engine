@@ -5,7 +5,7 @@
 
 use krishiv_common::error::{
     InvalidPartitionOperationPartitionManagementIsUnsupported, KrishivError,
-    NotSupportedChangeSameColumn, UnsupportedDefaultValueWithoutSuggestion,
+    NotSupportedChangeSameColumn,
 };
 use krishiv_common::names::{check_column_name_duplication, quote_parts};
 use krishiv_plan::analyzer::{FieldTransform, TableChange, TransformArg, WriteOrderField};
@@ -26,10 +26,6 @@ pub(super) fn replace_columns(
     defs: &[ColumnDef],
     statement: &Statement<'_>,
 ) -> Result<Vec<TableChange>, KrishivError> {
-    // Spark's order: defaults are refused before a repeated name.
-    if defs.iter().any(|def| def.default.is_some()) {
-        return Err(UnsupportedDefaultValueWithoutSuggestion {}.into());
-    }
     let names = defs
         .iter()
         .map(|def| Ok(path_of(&def.name)?.join(".")))

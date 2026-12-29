@@ -25,6 +25,10 @@ enum Answer {
     /// Neither applied nor answered.
     Dropped,
     Refused(KrishivError),
+    /// Refused with a class of the catalog; `applied`: an earlier copy of the request was not.
+    Classed {
+        applied: bool,
+    },
 }
 
 struct Catalog {
@@ -33,6 +37,9 @@ struct Catalog {
     answers: Mutex<VecDeque<Answer>>,
     /// Whether each load asked for all snapshots.
     loads: Mutex<Vec<bool>>,
+    /// Loads fail after the next request.
+    cut: AtomicBool,
+    down: AtomicBool,
 }
 
 impl Catalog {
@@ -95,18 +102,37 @@ impl CommitTable for Catalog {
         updates: Vec<TableUpdate>,
     ) -> CommitOutcome {
         let answer = self.answers.lock().unwrap().pop_front();
+        self.down
+            .store(self.cut.load(Ordering::SeqCst), Ordering::SeqCst);
+        let refused = || CommitOutcome::Refused {
+            class: "LOCATION_REFUSED".into(),
+            status: 400,
+        };
         match answer {
-            Some(Answer::Conflict) => return CommitOutcome::Conflict { stale: true },
+            Some(Answer::Conflict) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
             Some(Answer::Dropped) => return CommitOutcome::Unknown("timed out".into()),
             Some(Answer::Refused(e)) => return CommitOutcome::Failed(e),
-            Some(Answer::Applied) | None => {}
+            Some(Answer::Classed { applied: false }) => return refused(),
+            Some(Answer::Applied | Answer::Classed { applied: true }) | None => {}
         }
         let mut metadata = self.metadata.lock().unwrap();
         match apply(&metadata, &requirements, updates) {
             Ok(after) => *metadata = after,
-            Err(_) => return CommitOutcome::Conflict { stale: true },
+            Err(_) => {
+                return CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                };
+            }
         }
-        if answer.is_some() {
+        if matches!(answer, Some(Answer::Classed { .. })) {
+            refused()
+        } else if answer.is_some() {
             CommitOutcome::Unknown("timed out".into())
         } else {
             CommitOutcome::Committed(Box::new(metadata.clone()))
@@ -115,6 +141,9 @@ impl CommitTable for Catalog {
 
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
         self.loads.lock().unwrap().push(all_snapshots);
+        if self.down.load(Ordering::SeqCst) {
+            return Err(internal("no catalog".into()));
+        }
         let metadata = self.now();
         Ok(if all_snapshots {
             metadata
@@ -189,6 +218,8 @@ impl World {
                 metadata: Mutex::new(metadata),
                 answers: Mutex::default(),
                 loads: Mutex::default(),
+                cut: AtomicBool::default(),
+                down: AtomicBool::default(),
             },
             closed: ClosedBelow(AtomicU64::new(0)),
             intents: IntentWriter::new(Memory::default(), 1),
@@ -449,6 +480,48 @@ fn only_an_attempt_known_to_be_out_loses_its_metadata_files() {
     assert!(matches!(attempt(Answer::Dropped), Refused::Unknown(_)));
     assert_eq!(world.avro_files().len(), before.len() + 4);
     assert_eq!(world.data_files(), 4);
+}
+
+#[test]
+fn a_refusal_with_a_class_is_final_after_one_look() {
+    let world = World::new();
+    world.append("q", 1);
+    let before = world.avro_files().len();
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    let sections = [world.files(2)];
+    let attempt = |mark, applied| {
+        world.catalog.script([Answer::Classed { applied }]);
+        world.env.rt.block_on(async {
+            let on = table.load().await.unwrap();
+            world.catalog.take_loads();
+            table.append(&on, mark, &sections).await
+        })
+    };
+    let undecided = |answer: Result<Loaded, Refused<KrishivError>>| match answer {
+        Err(Refused::Failed(Failure::Undecided(e))) => {
+            assert!(e.to_string().contains("LOCATION_REFUSED"), "{e}");
+        }
+        Err(_) => panic!("another failure"),
+        Ok(_) => panic!("committed"),
+    };
+
+    // Not in the table: its metadata files go, the rows' files stay.
+    undecided(attempt(2, false));
+    assert_eq!(world.catalog.take_loads(), [true]);
+    assert_eq!(world.avro_files().len(), before);
+    assert_eq!(world.data_files(), 4);
+    assert_eq!(world.catalog.history().len(), 1);
+
+    // An earlier copy of the request is in the table.
+    assert!(attempt(3, true).is_ok());
+    assert_eq!(world.catalog.history()[0].0.as_deref(), Some("3"));
+    assert_eq!(world.avro_files().len(), before + 2);
+
+    // Nobody knows: everything stays.
+    world.catalog.cut.store(true, Ordering::SeqCst);
+    undecided(attempt(4, false));
+    assert_eq!(world.avro_files().len(), before + 4);
 }
 
 #[test]

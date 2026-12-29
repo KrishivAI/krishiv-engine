@@ -62,6 +62,53 @@ fn adaptive_epoch_entries_parse_and_default() {
 }
 
 #[test]
+fn join_state_bucket_parses_and_has_no_default() {
+    let key = "krishiv.stream.join.stateBucketMs";
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_JOIN_STATE_BUCKET_MS), None);
+    c.set(key, "2500").unwrap();
+    assert_eq!(
+        c.get(&STREAM_JOIN_STATE_BUCKET_MS),
+        Some(&ConfigValue::Int(2500))
+    );
+    for bad in ["0", "-1", "wide"] {
+        assert!(c.set(key, bad).is_err(), "{bad}");
+    }
+    assert!(lookup(key).is_some());
+}
+
+#[test]
+fn future_row_entries_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_FUTURE_ROWS_MAX_AHEAD), None);
+    assert_eq!(
+        c.get(&STREAM_FUTURE_ROWS_ACTION)
+            .and_then(ConfigValue::as_str),
+        Some("ignore")
+    );
+    c.set("krishiv.stream.futureRows.maxAhead", "10m").unwrap();
+    assert_eq!(
+        c.get(&STREAM_FUTURE_ROWS_MAX_AHEAD),
+        Some(&ConfigValue::Duration(Duration::from_mins(10)))
+    );
+    for action in ["cap", "side_output", "ignore"] {
+        c.set("krishiv.stream.futureRows.action", action).unwrap();
+    }
+    assert!(c.set("krishiv.stream.futureRows.action", "drop").is_err());
+    assert!(
+        c.set("krishiv.stream.futureRows.maxAhead", "later")
+            .is_err()
+    );
+    for key in [
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    ] {
+        assert!(lookup(key).is_some(), "{key}");
+    }
+}
+
+#[test]
 fn coordinator_cadence_entries_parse_and_default() {
     use std::time::Duration;
     let mut c = Config::new();

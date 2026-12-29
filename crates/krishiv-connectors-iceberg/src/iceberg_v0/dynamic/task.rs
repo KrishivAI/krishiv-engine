@@ -232,7 +232,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             let section = usize::try_from(part.section)
                 .ok()
                 .and_then(|at| self.sections.get(at))
-                .ok_or_else(|| internal(format!("no section {}", part.section)))?;
+                .ok_or_else(|| internal(&format!("no section {}", part.section)))?;
             let metadata = &section.open.metadata;
             let target = match section.open.target {
                 Some(target) => target,
@@ -381,14 +381,19 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         table: &Resolved<OpenTable>,
     ) -> Result<Vec<(u32, KrishivError)>, KrishivError> {
         let (section, schema) = self.section(&group.target, table)?;
-        let converted = convert(schema.fields(), &table.columns, &group.values)?;
+        let converted = convert(
+            schema.fields(),
+            &table.columns,
+            &group.values,
+            table.table.metadata.location(),
+        )?;
         let name = full_name(&group.target);
         let mut refused = Vec::with_capacity(converted.refused.len());
         for (at, conflict) in converted.refused {
             let row = usize::try_from(at)
                 .ok()
                 .and_then(|at| group.rows.get(at))
-                .ok_or_else(|| internal(format!("no row {at} in a group")))?;
+                .ok_or_else(|| internal(&format!("no row {at} in a group")))?;
             refused.push((*row, conflict.into_error(&name)));
         }
         for (partition, rows) in self.writer.files().split(section, &converted.batch)? {
@@ -413,11 +418,11 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             let section = usize::try_from(id)
                 .ok()
                 .and_then(|at| self.sections.get(at))
-                .ok_or_else(|| internal(format!("no section {id}")))?;
+                .ok_or_else(|| internal(&format!("no section {id}")))?;
             return Ok((id, Arc::clone(&section.schema)));
         }
         let id = u32::try_from(self.sections.len())
-            .map_err(|_| internal("more sections than a u32 counts".to_owned()))?;
+            .map_err(|_| internal("more sections than a u32 counts"))?;
         let schema = arrow_schema(open.metadata.current_schema())?;
         self.writer.files().add_section(
             id,
@@ -469,9 +474,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
         mut dead: Vec<Dead>,
     ) -> Result<(), KrishivError> {
         let Some(target) = self.settings.dead_letter.clone() else {
-            return Err(internal(
-                "refused rows without a dead-letter table".to_owned(),
-            ));
+            return Err(internal("refused rows without a dead-letter table"));
         };
         dead.sort_by_key(|dead| dead.row);
         let source = match &self.input.rows {
@@ -544,14 +547,14 @@ fn column_name(schema: &Schema, at: usize) -> Result<String, KrishivError> {
     let field = schema.fields().get(at);
     field
         .map(|field| field.name().clone())
-        .ok_or_else(|| internal(format!("no column {at} in the input")))
+        .ok_or_else(|| internal(&format!("no column {at} in the input")))
 }
 
 pub(super) fn column(batch: &RecordBatch, at: usize) -> Result<&ArrayRef, KrishivError> {
     batch
         .columns()
         .get(at)
-        .ok_or_else(|| internal(format!("no column {at} in the input")))
+        .ok_or_else(|| internal(&format!("no column {at} in the input")))
 }
 
 /// A string column as `Utf8`.
@@ -566,10 +569,10 @@ fn structs(values: &ArrayRef) -> Result<StructArray, KrishivError> {
     values
         .as_struct_opt()
         .cloned()
-        .ok_or_else(|| internal(format!("rows of type {}", values.data_type())))
+        .ok_or_else(|| internal(&format!("rows of type {}", values.data_type())))
 }
 
-fn internal(what: String) -> KrishivError {
+fn internal(what: &str) -> KrishivError {
     InternalError {
         message: format!("dynamic sink, task: {what}"),
     }

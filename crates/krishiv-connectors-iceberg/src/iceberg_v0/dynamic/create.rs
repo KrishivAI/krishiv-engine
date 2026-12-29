@@ -18,7 +18,7 @@ use krishiv_common::error::{
 use krishiv_plan::analyzer::{FieldTransform, TableChange};
 use krishiv_types::StructType;
 
-use super::super::commit::{Budget, CommitClock, CommitOutcome, CommitTable};
+use super::super::commit::{Budget, CommitClock, CommitOutcome, CommitTable, refused_error};
 use super::super::maintenance::alter::{new_spec, resolve};
 use super::super::types::new_schema;
 use super::evolve::{Fit, Rules, created, fit};
@@ -253,7 +253,9 @@ impl<C: Catalog> TableChanger<C> {
             let Some(changes) = self.missing(name, &meta, rows)? else {
                 return Ok(true);
             };
-            let change = resolve(name, &meta, &changes).map_err(Refusal::Conflict)?;
+            let case_sensitive = self.policy.rules.case_sensitive;
+            let change =
+                resolve(name, &meta, &changes, case_sensitive).map_err(Refusal::Conflict)?;
             let Some((requirements, updates)) = change else {
                 // The rows do not fit, yet there is nothing to change: never go on as if they did.
                 return Err(conflict(
@@ -265,6 +267,10 @@ impl<C: Catalog> TableChanger<C> {
             let lost = match table.commit(requirements, updates).await {
                 CommitOutcome::Committed(_) => return Ok(true),
                 CommitOutcome::Failed(error) => return Err(Refusal::Failed(error)),
+                CommitOutcome::Refused { class, status } => {
+                    let refused = refused_error(name.to_owned(), class, status);
+                    return Err(Refusal::Failed(refused));
+                }
                 CommitOutcome::Conflict { .. } => {
                     let elapsed = self.clock.now_ms().saturating_sub(started);
                     let elapsed = u64::try_from(elapsed).unwrap_or(0);

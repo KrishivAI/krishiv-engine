@@ -4,7 +4,10 @@
 //! "scan_all_files":B}`. A start with `scan_all_files` reads every data file of snapshot `S`
 //! (path order), then each later snapshot's added files; a snapshot-less table starts at
 //! `snapshot_id = -1`. `replace` snapshots are skipped, `delete` and `overwrite` snapshots refuse
-//! unless `streaming-skip-delete-snapshots` / `streaming-skip-overwrite-snapshots`. Each data
+//! unless `streaming-skip-delete-snapshots` / `streaming-skip-overwrite-snapshots`. The one
+//! snapshot a start reads whole is a read of the table's state, not a change, so its operation
+//! is not checked (iceberg-spark, which reads only that snapshot's added files, refuses it
+//! there too). Each data
 //! file is one read unit, read through the provider's delete-aware scan of the snapshot that
 //! holds it. The caller runs the scans ([`ScanRunner`]) and says how to reload the table.
 
@@ -59,9 +62,11 @@ pub type TableLoader =
 pub struct IcebergStreamOptions {
     /// `stream-from-timestamp`: start at the oldest snapshot committed at or after this time (ms).
     pub from_timestamp_ms: Option<i64>,
-    /// `streaming-skip-delete-snapshots`.
+    /// `streaming-skip-delete-snapshots`: pass over a `delete` snapshot and go on with the next
+    /// one; the deleted rows are not taken back from earlier batches. Without it the query fails.
     pub skip_delete: bool,
-    /// `streaming-skip-overwrite-snapshots`.
+    /// `streaming-skip-overwrite-snapshots`: pass over an `overwrite` snapshot, so the rows it
+    /// added or rewrote are never read. Without it the query fails.
     pub skip_overwrite: bool,
     /// `streaming-max-files-per-micro-batch`.
     pub max_files: Option<u64>,
@@ -577,6 +582,11 @@ impl StreamSource for IcebergStreamSource {
 
     fn replayable(&self) -> bool {
         true
+    }
+
+    /// Skipped overwrites drop the rows they rewrote or added.
+    fn may_lose(&self) -> bool {
+        self.options.skip_overwrite
     }
 
     fn splits(&self) -> BoxFuture<'_, krishiv_exec::Result<Vec<SplitId>>> {

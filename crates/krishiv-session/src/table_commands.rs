@@ -186,7 +186,7 @@ impl TableName {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let (namespace, name, bare) = match parts {
@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -781,6 +784,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -809,6 +813,10 @@ impl Session {
             self.state
                 .cache
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
+            return self.empty_frame().await;
+        }
+        if let Some(name) = self.declared_parts(parts, &env) {
+            self.drop_declared_view(&name, d.if_exists, &env).await?;
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
@@ -1143,6 +1151,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
+        self.refuse_declared_alter_view(a, &env).await?;
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1365,6 +1374,7 @@ impl Session {
                 .alter_delta_table(a, &name, &table, original, &env)
                 .await;
         }
+        refuse_constraint(&a.action, &name, self.state.profile)?;
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1447,7 +1457,32 @@ impl Session {
                 action,
                 ..
             } => {
-                for change in column_changes(action)? {
+                let typed = |t: &krishiv_sql::ast::DataTypeSpec| {
+                    t.to_column_type()
+                        .map(|(ty, declared)| ColumnChange::Type(ty, declared))
+                };
+                let changes = match action {
+                    ChangeColumnAction::Type(t) => vec![typed(t)?],
+                    ChangeColumnAction::Comment(c) => vec![ColumnChange::Comment(Some(c.clone()))],
+                    ChangeColumnAction::First | ChangeColumnAction::After(_) => {
+                        vec![ColumnChange::Position]
+                    }
+                    ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
+                        vec![ColumnChange::Nullability]
+                    }
+                    ChangeColumnAction::Hive {
+                        data_type,
+                        comment,
+                        position,
+                    } => {
+                        let mut changes = vec![typed(data_type)?];
+                        changes.extend(comment.clone().map(|c| ColumnChange::Comment(Some(c))));
+                        changes.extend(position.as_ref().map(|_| ColumnChange::Position));
+                        changes
+                    }
+                    _ => return Err(unsupported("this CHANGE COLUMN")),
+                };
+                for change in changes {
                     self.change_column(&mut changed, column, change, &env)?;
                 }
             }
@@ -1574,62 +1609,6 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `ALTER TABLE ... CHANGE | ALTER COLUMN` on a file-source table (`ResolveSessionCatalog` and
-    /// `AlterTableChangeColumnCommand`): only the comment changes, and the default can be dropped; the type
-    /// must stay the same, positions and nullability are refused, and partition columns cannot change.
-    fn change_column(
-        &self,
-        table: &mut CatalogTable,
-        column: &ColumnName,
-        change: ColumnChange,
-        env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
-        let at = resolve_column(table, column, env)?;
-        let name = TableName {
-            namespace: table.namespace.clone(),
-            name: table.name.clone(),
-            written: String::new(),
-            bare: false,
-            session_view: false,
-        };
-        match change {
-            ColumnChange::Position => {
-                return Err(table_operation(&name, "ALTER COLUMN ... FIRST | AFTER"));
-            }
-            ColumnChange::Nullability => {
-                return Err(table_operation(&name, "ALTER COLUMN ... SET NOT NULL"));
-            }
-            _ => {}
-        }
-        let written = match column {
-            ColumnName::Ident(i) => i.value.clone(),
-            _ => table.columns[at].name.clone(),
-        };
-        if table
-            .layout
-            .partition_columns
-            .contains(&table.columns[at].name)
-        {
-            return Err(krishiv_common::error::CannotAlterPartitionColumn {
-                table_name: name.quoted(),
-                column_name: format!("`{}`", written.replace('`', "``")),
-            }
-            .into());
-        }
-        let current = &mut table.columns[at];
-        match change {
-            ColumnChange::Type(t, declared)
-                if t != current.data_type || declared != current.char_varchar =>
-            {
-                return Err(current.change_type_error(name.quoted(), &t, declared.as_deref()));
-            }
-            ColumnChange::Comment(c) => current.comment = c,
-            ColumnChange::DropDefault => current.default = None,
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The table an `ALTER TABLE` changes, and its name: a view is refused (`ALTER VIEW` changes it), as
     /// is a temporary view or a missing table (`table_for_write`). The run's first step, and analyze's.
     pub(super) fn altered_table(
@@ -1681,6 +1660,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
+                AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
                 _ => None,
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
@@ -1733,6 +1713,11 @@ impl Session {
             }
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
+        } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
+            // Its own operation also gives the missing table the full search path (Spark 4.2.0).
+            "ALTER TABLE ... ADD CONSTRAINT"
+        } else if matches!(a.action, AlterTableAction::DropConstraint { .. }) {
+            "ALTER TABLE ... DROP CONSTRAINT"
         } else {
             "ALTER TABLE"
         };
@@ -1782,17 +1767,6 @@ impl Session {
         }
         Ok(to)
     }
-}
-
-/// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
-enum ColumnChange {
-    /// The type and the `CHAR(n)` / `VARCHAR(n)` string the new type was written with.
-    Type(DataType, Option<String>),
-    /// The new comment; `None` removes it.
-    Comment(Option<String>),
-    Position,
-    Nullability,
-    DropDefault,
 }
 
 fn explicit_key<'a, V: 'a>(
@@ -1856,10 +1830,16 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
     }
 }
 
-/// The `PARTITIONED BY` column names and `CLUSTERED BY` of a new table.
+/// The `PARTITIONED BY` column names, `CLUSTERED BY` and `CLUSTER BY` of a new table.
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
+    /// The `CLUSTER BY` columns (name parts), Delta tables only.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "read by the Delta write path only")
+    )]
+    cluster_by: &'a [Vec<String>],
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and
@@ -1903,10 +1883,12 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod change_column;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
+use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
@@ -1937,17 +1919,18 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
-mod column_changes;
-use column_changes::column_changes;
+pub(crate) mod column_mapping;
 mod connector_writes;
 mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
+mod declared_views;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 mod create;
@@ -1955,6 +1938,8 @@ pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
+#[cfg(not(feature = "delta"))]
+mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
@@ -1962,12 +1947,16 @@ mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
 #[cfg(feature = "delta")]
+mod delta_evolution;
+#[cfg(feature = "delta")]
+mod delta_optimize;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;

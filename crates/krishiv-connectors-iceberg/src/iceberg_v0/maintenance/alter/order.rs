@@ -7,6 +7,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::WriteOrderField;
 use krishiv_plan::{NullOrdering, SortDirection as WrittenDirection};
 
+use super::columns::collection_around;
 use super::terms::Term;
 use super::{Change, unsupported};
 
@@ -26,6 +27,10 @@ pub(super) fn change(
         .map(|field| {
             let bound =
                 Term::read(table, &field.transform)?.bind(table, schema, case_sensitive, "sort")?;
+            if let Some(collection) = collection_around(schema, bound.source_id) {
+                let message = format!("Invalid sort field parent: {collection}");
+                return Err(unsupported(table, message));
+            }
             Ok(SortField {
                 source_id: bound.source_id,
                 transform: bound.transform,

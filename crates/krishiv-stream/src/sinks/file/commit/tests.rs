@@ -225,7 +225,17 @@ async fn commits_and_compacts() {
     assert_eq!(store.names(), ["0", "1", "2.compact", "3"]);
     assert_eq!(store.visible(), paths(&["f0", "f1", "f2", "f3"]));
     // The compaction keeps only the newest mark.
-    assert_eq!(store.entries("2.compact").len(), 4);
+    let mark = CommitMark {
+        query: QUERY,
+        sink: sink("0"),
+        commit: 2,
+        writer: writer(1),
+    };
+    let mark = mark.to_entry(BASE, 0).unwrap();
+    assert_eq!(
+        store.entries("2.compact"),
+        [file("f0"), file("f1"), file("f2"), mark]
+    );
 }
 
 #[tokio::test]
@@ -327,6 +337,24 @@ async fn another_runs_mark_stops_the_query() {
         assert!(matches!(result, Err(FileCommitError::ForeignWriter(m)) if m.writer == writer(5)));
     }
     assert_eq!(store.names(), ["0"]);
+}
+
+#[tokio::test]
+async fn a_run_accepts_its_own_earlier_generations() {
+    let store = Arc::new(MemStore::default());
+    let first = committer(&store, 1, options());
+    assert_eq!(ok(&first, &fresh(0, None), &[file("a")]).await, Committed);
+    let later = FileCommitter::new(
+        Arc::clone(&store) as Arc<dyn FileLogStore>,
+        BASE.to_owned(),
+        writer(3),
+        Vec::new(),
+        options(),
+    );
+    assert_eq!(
+        ok(&later, &fresh(1, Some(0)), &[file("b")]).await,
+        Committed
+    );
 }
 
 #[tokio::test]
@@ -464,7 +492,7 @@ async fn expired_files_are_deleted() {
 }
 
 #[tokio::test]
-async fn the_directorys_interval_wins() {
+async fn the_interval_of_the_directory_wins() {
     let store = Arc::new(MemStore::default());
     // Another writer creates the config file first.
     store.before(CONFIG_FILE, |s| {

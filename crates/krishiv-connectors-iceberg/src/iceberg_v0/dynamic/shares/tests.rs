@@ -75,6 +75,10 @@ fn a_request_survives_the_way() {
     assert_eq!(read, request);
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test helper: the result is the value under test"
+)]
 fn sent(
     result: Result<Vec<u64>, Failure<KrishivError>>,
 ) -> Result<Vec<u64>, Failure<KrishivError>> {

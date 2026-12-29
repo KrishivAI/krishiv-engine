@@ -8,10 +8,13 @@ use super::*;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
+/// A table's uuid and columns.
+type Entry = (String, Vec<(String, PrimitiveType)>);
+
 /// The catalog's tables: a uuid and columns per name.
 #[derive(Default)]
 struct Catalog {
-    tables: Mutex<HashMap<String, (String, Vec<(String, PrimitiveType)>)>>,
+    tables: Mutex<HashMap<String, Entry>>,
     loads: Mutex<Vec<String>>,
     changes: Mutex<Vec<String>>,
     /// Whether changes are answered but not made.
@@ -239,6 +242,30 @@ async fn a_conflict_from_the_catalog_is_kept() {
         assert!(is_conflict(&tables.resolve(&target("t"), &wider).await));
     }
     assert_eq!((catalog.loads(), catalog.changes()), (1, 1));
+    // The catalog is asked once more in the next epoch.
+    tables.start_epoch(Instant::now());
+    for _ in 0..3 {
+        assert!(is_conflict(&tables.resolve(&target("t"), &wider).await));
+    }
+    assert_eq!(catalog.changes(), 2);
+}
+
+#[tokio::test]
+async fn a_conflict_ends_when_the_table_is_changed_to_fit() {
+    let catalog = Arc::new(Catalog::default());
+    catalog.put("t", "u", &[("a", PrimitiveType::Long)]);
+    let tables = resolver(&catalog, HOUR);
+    let bad = rows(&[("a", DataType::Boolean)]);
+    for loads in 1..=3 {
+        for _ in 0..3 {
+            assert!(is_conflict(&tables.resolve(&target("t"), &bad).await));
+        }
+        assert_eq!((catalog.loads(), catalog.changes()), (loads, 0));
+        tables.start_epoch(Instant::now());
+    }
+    catalog.put("t", "u", &[("a", PrimitiveType::Boolean)]);
+    tables.resolve(&target("t"), &bad).await.unwrap();
+    assert_eq!((catalog.loads(), catalog.changes()), (4, 0));
 }
 
 #[tokio::test]
