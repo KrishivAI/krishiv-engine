@@ -17,6 +17,7 @@ fn linear() -> Linear {
         finished: false,
         next_record: Some(8),
         plain_checked: None,
+        copies: 0,
     }
 }
 
@@ -200,5 +201,30 @@ fn catalog_batches_stop_at_the_row_limit() {
         }
         assert_eq!(sizes, [BATCH_ROWS, BATCH_ROWS, 5], "{table:?}");
         assert_eq!(ids, (1..=i32::from(total)).collect::<Vec<_>>(), "{table:?}");
+    }
+}
+
+#[test]
+fn a_catalog_batch_of_few_rows_stays_within_its_reservation() {
+    let mut one = Catalog::default();
+    one.add_schema(1, "s", "jsonschema", b"{}", true).unwrap();
+    one.add_channel(mcap::records::Channel {
+        id: 1,
+        schema_id: 1,
+        topic: "/t".into(),
+        message_encoding: "json".into(),
+        metadata: BTreeMap::from([("k".into(), "v".into())]),
+    })
+    .unwrap();
+    for catalog in [Catalog::default(), one] {
+        for table in [Table::Channels, Table::Schemas] {
+            let (columns, ..) = catalog_columns(table, &catalog, &BTreeMap::new(), 0).unwrap();
+            let held: usize = columns
+                .iter()
+                .map(|(_, a)| a.to_data().get_buffer_memory_size())
+                .sum();
+            let need = catalog_batch_need(table, &catalog, 0);
+            assert!(held <= need, "{table:?}: {held} held, {need} reserved");
+        }
     }
 }

@@ -17,18 +17,20 @@ use super::{
     AdminError, AdminService, AdminServiceServer, Call, CancelQueriesByTagRequest,
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, DrainRequest,
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
-    GetConfigResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
-    GetLoadResponse, GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
+    GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
+    GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
     GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
     KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListStreamsRequest, ListStreamsResponse, ReloadResourceGroupConfigRequest,
+    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PipelineStateResponse,
+    RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumeServingRequest, ResumeServingResponse,
-    RevokeCredentialsRequest, RevokeCredentialsResponse, SetConfigDefaultsRequest,
-    SetConfigDefaultsResponse, ValidateResourceGroupConfigRequest,
-    ValidateResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumeServingRequest,
+    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -109,6 +111,27 @@ impl AdminService for Service {
         self.run("ListQueries", request).await
     }
 
+    async fn pause_pipeline(
+        &self,
+        request: tonic::Request<PausePipelineRequest>,
+    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
+        self.run("PausePipeline", request).await
+    }
+
+    async fn resume_pipeline(
+        &self,
+        request: tonic::Request<ResumePipelineRequest>,
+    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
+        self.run("ResumePipeline", request).await
+    }
+
+    async fn refresh_pipeline(
+        &self,
+        request: tonic::Request<RefreshPipelineRequest>,
+    ) -> Result<tonic::Response<RefreshPipelineResponse>, Status> {
+        self.run("RefreshPipeline", request).await
+    }
+
     async fn cancel_query(
         &self,
         request: tonic::Request<CancelQueryRequest>,
@@ -186,6 +209,13 @@ impl AdminService for Service {
         self.run("ReloadResourceGroupConfig", request).await
     }
 
+    async fn get_diagnostic_bundle(
+        &self,
+        request: tonic::Request<GetDiagnosticBundleRequest>,
+    ) -> Result<tonic::Response<GetDiagnosticBundleResponse>, Status> {
+        self.run("GetDiagnosticBundle", request).await
+    }
+
     async fn get_config(
         &self,
         request: tonic::Request<GetConfigRequest>,
@@ -198,6 +228,13 @@ impl AdminService for Service {
         request: tonic::Request<SetConfigDefaultsRequest>,
     ) -> Result<tonic::Response<SetConfigDefaultsResponse>, Status> {
         self.run("SetConfigDefaults", request).await
+    }
+
+    async fn set_log_level(
+        &self,
+        request: tonic::Request<SetLogLevelRequest>,
+    ) -> Result<tonic::Response<SetLogLevelResponse>, Status> {
+        self.run("SetLogLevel", request).await
     }
 
     async fn revoke_credentials(

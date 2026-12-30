@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, StructArray};
-use krishiv_types::DataType;
+use krishiv_types::{DataType, MapType, StructField, StructType};
 
 use super::{Call, DescriptorArg, DescriptorSet, ParseMode, ProtoOptions};
 
@@ -867,6 +867,47 @@ fn the_memory_bound_counts_each_piece_of_a_singular_message() {
 }
 
 #[test]
+fn the_memory_bound_counts_the_buffers_merged_pieces_are_joined_in() {
+    // `message N { N n = 1; bytes b = 2; }`: each level comes in two pieces, the second empty or a level of its own, so
+    // each level's merge buffer holds all that is under it while that is decoded.
+    let n = build::field("n", 1, 1, 11, ".t.N");
+    let b = build::field("b", 2, 1, 12, "");
+    let m = build::message("N", &[n, b], &[], false);
+    let set = DescriptorSet::parse(&build::file("a.proto", &[], &[m])).unwrap();
+    let d = super::Decoder::new(&set, "N", [("recursive.fields.max.depth", "10")]).unwrap();
+    let (levels, size) = (8, 100_000);
+    let leaf = build::len(2, &vec![7u8; size]);
+    let single = (0..levels).fold(leaf.clone(), |under, _| build::len(1, &under));
+    let split = (0..levels).fold(leaf.clone(), |under, _| {
+        [build::len(1, &under), build::len(1, &[])].concat()
+    });
+    // Each parent piece holds one piece of the child: the child has two only once the parents merge.
+    let across = (0..levels - 1).fold(
+        [build::len(1, &leaf), build::len(1, &build::len(1, &[]))].concat(),
+        |under, _| build::len(1, &under),
+    );
+    for payload in [&split, &across] {
+        d.decode(&[Some(payload)]).unwrap();
+    }
+    assert!(
+        d.decode_bytes(&split) >= levels * size,
+        "{}",
+        d.decode_bytes(&split)
+    );
+    assert!(
+        d.decode_bytes(&across) >= 3 * size,
+        "{}",
+        d.decode_bytes(&across)
+    );
+    // A single piece is read in place.
+    assert!(
+        d.decode_bytes(&single) < 3 * size,
+        "{}",
+        d.decode_bytes(&single)
+    );
+}
+
+#[test]
 fn the_memory_bound_counts_a_default_a_map_value_takes() {
     // proto2 `message I { optional string s = 1 [default = "<5000 bytes>"]; } message M { map<string, I> m = 1; }`:
     // an entry with no value reads a whole default `I`.
@@ -934,4 +975,83 @@ fn the_memory_bound_counts_the_values_of_a_field_cut_from_the_schema() {
     let bytes = d.decode_bytes(&payload);
     assert!(bytes >= n * raw, "{bytes}");
     assert_eq!(d.decode(&[Some(&payload)]).unwrap().len(), 1);
+}
+
+/// The bodies of the length-delimited fields `number` of the message `bytes`.
+fn bodies(bytes: &[u8], number: u64) -> Vec<&[u8]> {
+    fn varint(b: &[u8], at: &mut usize) -> u64 {
+        let (mut v, mut shift) = (0, 0);
+        loop {
+            let byte = b[*at];
+            *at += 1;
+            v |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte < 0x80 {
+                return v;
+            }
+        }
+    }
+    let (mut at, mut out) = (0, Vec::new());
+    while at < bytes.len() {
+        let key = varint(bytes, &mut at);
+        let value = varint(bytes, &mut at);
+        if key & 7 == 2 {
+            let end = at + usize::try_from(value).unwrap();
+            if key >> 3 == number {
+                out.push(&bytes[at..end]);
+            }
+            at = end;
+        }
+    }
+    out
+}
+
+/// The `DescriptorProto` of `t.M` built for rows of `fields`.
+fn built(fields: Vec<StructField>) -> Result<Vec<u8>, String> {
+    let set = super::build::descriptor_set("t", "M", &StructType::new(fields), "data")?;
+    let file = bodies(&set, 1).pop().unwrap();
+    Ok(bodies(file, 4)[0].to_vec())
+}
+
+fn field_of(name: &str, ty: DataType) -> StructField {
+    StructField::new(name, ty, true)
+}
+
+#[test]
+fn a_built_map_of_structs_declares_the_value_beside_its_entry() {
+    let value = DataType::Struct(StructType::new(vec![field_of("v", DataType::Integer)]));
+    let map = DataType::Map(MapType::new(DataType::String, value, true).into());
+    let m = built(vec![field_of("m", map)]).unwrap();
+    let nested = bodies(&m, 3);
+    let names: Vec<&[u8]> = nested.iter().map(|n| bodies(n, 1)[0]).collect();
+    assert_eq!(names, [&b"MType"[..], b"MEntry"]);
+    assert!(bodies(nested[1], 3).is_empty());
+    assert_eq!(bodies(bodies(nested[1], 2)[1], 6), [&b".t.M.MType"[..]]);
+}
+
+#[test]
+fn a_built_map_whose_entry_name_a_field_has_is_refused() {
+    let map = DataType::Map(MapType::new(DataType::String, DataType::Integer, true).into());
+    let err = built(vec![
+        field_of("x", map),
+        field_of("XEntry", DataType::Integer),
+    ])
+    .unwrap_err();
+    assert!(err.contains("XEntry") && err.contains("data.x"), "{err}");
+}
+
+#[test]
+fn a_built_message_skips_the_field_numbers_protobuf_keeps() {
+    let fields = (0..19_001)
+        .map(|i| field_of(&format!("f{i}"), DataType::Integer))
+        .collect();
+    let m = built(fields).unwrap();
+    let fields = bodies(&m, 2);
+    // Field 3 of a `FieldDescriptorProto` is its number.
+    for (at, number) in [(18_998, 18_999), (18_999, 20_000)] {
+        let mut want = vec![0x18];
+        build::varint(&mut want, number);
+        let field = fields[at];
+        assert!(field.windows(want.len()).any(|w| w == want), "{field:?}");
+    }
 }

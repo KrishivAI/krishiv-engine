@@ -1,0 +1,1235 @@
+{
+ "spark": "4.3.0",
+ "cases": {
+  "boolean": {
+   "BOOLEAN": [
+    "true",
+    "false",
+    "true",
+    "false"
+   ],
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/boolean.vortex stores column v as boolean, which cannot be read as timestamp_ntz"
+   }
+  },
+  "tinyint": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as boolean"
+   },
+   "TINYINT": [
+    "-20",
+    "-19",
+    "-18",
+    "-17"
+   ],
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/tinyint.vortex stores column v as tinyint, which cannot be read as timestamp_ntz"
+   }
+  },
+  "smallint": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as tinyint"
+   },
+   "SMALLINT": [
+    "-16000",
+    "-15200",
+    "-14400",
+    "-13600"
+   ],
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/smallint.vortex stores column v as smallint, which cannot be read as timestamp_ntz"
+   }
+  },
+  "int": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as smallint"
+   },
+   "INT": [
+    "-2000000000",
+    "-1900000000",
+    "-1800000000",
+    "-1700000000"
+   ],
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as binary"
+   },
+   "DATE": [
+    "-5473845-12-27",
+    "-5200054-09-09",
+    "-4926263-05-22",
+    "-4652472-02-03"
+   ],
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/int.vortex stores column v as int, which cannot be read as timestamp_ntz"
+   }
+  },
+  "bigint": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as int"
+   },
+   "BIGINT": [
+    "-9000000000000000000",
+    "-8550000000000000000",
+    "-8100000000000000000",
+    "-7650000000000000000"
+   ],
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/bigint.vortex stores column v as bigint, which cannot be read as timestamp_ntz"
+   }
+  },
+  "float": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as bigint"
+   },
+   "FLOAT": [
+    "0.0",
+    "NaN",
+    "-Infinity",
+    "3.75"
+   ],
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/float.vortex stores column v as float, which cannot be read as timestamp_ntz"
+   }
+  },
+  "double": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as float"
+   },
+   "DOUBLE": [
+    "0.0",
+    "NaN",
+    "-Infinity",
+    "3.3"
+   ],
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/double.vortex stores column v as double, which cannot be read as timestamp_ntz"
+   }
+  },
+  "decimal_9_2": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as double"
+   },
+   "DECIMAL(9,2)": [
+    "-200000.00",
+    "-187654.33",
+    "-175308.66",
+    "-162962.99"
+   ],
+   "DECIMAL(12,2)": [
+    "-200000.00",
+    "-187654.33",
+    "-175308.66",
+    "-162962.99"
+   ],
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": [
+    "-200000.0000000000",
+    "-187654.3300000000",
+    "-175308.6600000000",
+    "-162962.9900000000"
+   ],
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_9_2.vortex stores column v as decimal(9,2), which cannot be read as timestamp_ntz"
+   }
+  },
+  "decimal_38_10": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": [
+    "-1.0000000000",
+    "1234567890123456788.0123460000",
+    "2469135780246913577.0246910000",
+    "3703703670370370366.0370370000"
+   ],
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/decimal_38_10.vortex stores column v as decimal(38,10), which cannot be read as timestamp_ntz"
+   }
+  },
+  "string": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as decimal(38,10)"
+   },
+   "STRING": [
+    "value 0",
+    "",
+    "é😀",
+    "value 3"
+   ],
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/string.vortex stores column v as string, which cannot be read as timestamp_ntz"
+   }
+  },
+  "binary": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as string"
+   },
+   "BINARY": [
+    "00FF00",
+    "00FF01",
+    "00FF02",
+    "00FF03"
+   ],
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/binary.vortex stores column v as binary, which cannot be read as timestamp_ntz"
+   }
+  },
+  "date": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as smallint"
+   },
+   "INT": [
+    "-12",
+    "-11",
+    "-10",
+    "-9"
+   ],
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as binary"
+   },
+   "DATE": [
+    "1969-12-20",
+    "1969-12-21",
+    "1969-12-22",
+    "1969-12-23"
+   ],
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/date.vortex stores column v as date, which cannot be read as timestamp_ntz"
+   }
+  },
+  "timestamp": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as int"
+   },
+   "BIGINT": [
+    "1710034200123456",
+    "1710037800123456",
+    "1710041400123456",
+    "1710045000123456"
+   ],
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp.vortex stores column v as timestamp, which cannot be read as date"
+   },
+   "TIMESTAMP": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456"
+   ],
+   "TIMESTAMP_NTZ": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456"
+   ]
+  },
+  "timestamp_ntz": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as int"
+   },
+   "BIGINT": [
+    "1710034200123456",
+    "1710037800123456",
+    "1710041400123456",
+    "1710045000123456"
+   ],
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/timestamp_ntz.vortex stores column v as timestamp_ntz, which cannot be read as date"
+   },
+   "TIMESTAMP": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456"
+   ],
+   "TIMESTAMP_NTZ": [
+    "2024-03-10 01:30:00.123456",
+    "2024-03-10 02:30:00.123456",
+    "2024-03-10 03:30:00.123456",
+    "2024-03-10 04:30:00.123456"
+   ]
+  },
+  "array": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v as array<bigint>, which cannot be read as timestamp_ntz"
+   },
+   "ARRAY<BIGINT>": [
+    "{\"v\":[0,null,1]}",
+    "{\"v\":[]}",
+    "{\"v\":[2,null,3]}",
+    "{\"v\":[3,null,4]}"
+   ],
+   "ARRAY<INT>": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v.element as bigint, which cannot be read as int"
+   },
+   "ARRAY<STRING>": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/array.vortex stores column v.element as bigint, which cannot be read as string"
+   }
+  },
+  "struct": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v as struct<a:bigint,b:string>, which cannot be read as timestamp_ntz"
+   },
+   "STRUCT<a: BIGINT, b: STRING>": [
+    "{\"v\":{\"a\":0}}",
+    "{\"v\":{\"a\":1,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":2}}",
+    "{\"v\":{\"a\":3,\"b\":\"x\"}}"
+   ],
+   "STRUCT<b: STRING, a: BIGINT>": [
+    "{\"v\":{\"a\":0}}",
+    "{\"v\":{\"b\":\"x\",\"a\":1}}",
+    "{\"v\":{\"a\":2}}",
+    "{\"v\":{\"b\":\"x\",\"a\":3}}"
+   ],
+   "STRUCT<a: BIGINT>": [
+    "{\"v\":{\"a\":0}}",
+    "{\"v\":{\"a\":1}}",
+    "{\"v\":{\"a\":2}}",
+    "{\"v\":{\"a\":3}}"
+   ],
+   "STRUCT<b: STRING>": [
+    "{\"v\":{}}",
+    "{\"v\":{\"b\":\"x\"}}",
+    "{\"v\":{}}",
+    "{\"v\":{\"b\":\"x\"}}"
+   ],
+   "STRUCT<A: BIGINT, B: STRING>": [
+    "{\"v\":{\"A\":0}}",
+    "{\"v\":{\"A\":1,\"B\":\"x\"}}",
+    "{\"v\":{\"A\":2}}",
+    "{\"v\":{\"A\":3,\"B\":\"x\"}}"
+   ],
+   "STRUCT<a: BIGINT, b: STRING, c: INT>": [
+    "{\"v\":{\"a\":0}}",
+    "{\"v\":{\"a\":1,\"b\":\"x\"}}",
+    "{\"v\":{\"a\":2}}",
+    "{\"v\":{\"a\":3,\"b\":\"x\"}}"
+   ],
+   "STRUCT<a: INT, b: STRING>": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/struct.vortex stores column v.a as bigint, which cannot be read as int"
+   }
+  },
+  "map": {
+   "BOOLEAN": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as boolean"
+   },
+   "TINYINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as tinyint"
+   },
+   "SMALLINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as smallint"
+   },
+   "INT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as int"
+   },
+   "BIGINT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as bigint"
+   },
+   "FLOAT": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as float"
+   },
+   "DOUBLE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as double"
+   },
+   "DECIMAL(9,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as decimal(9,2)"
+   },
+   "DECIMAL(12,2)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as decimal(12,2)"
+   },
+   "DECIMAL(9,3)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as decimal(9,3)"
+   },
+   "DECIMAL(38,10)": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as decimal(38,10)"
+   },
+   "STRING": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as string"
+   },
+   "BINARY": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as binary"
+   },
+   "DATE": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as date"
+   },
+   "TIMESTAMP": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as timestamp"
+   },
+   "TIMESTAMP_NTZ": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v as map<string,bigint>, which cannot be read as timestamp_ntz"
+   },
+   "MAP<STRING, BIGINT>": [
+    "{\"v\":{\"k0\":0,\"n\":null}}",
+    "{\"v\":{\"k1\":1,\"n\":null}}",
+    "{\"v\":{\"k2\":2,\"n\":null}}",
+    "{\"v\":{\"k3\":3,\"n\":null}}"
+   ],
+   "MAP<STRING, INT>": {
+    "class": "FAILED_READ_FILE.NO_HINT",
+    "cause": "java.lang.IllegalArgumentException: file:/out/map.vortex stores column v.value as bigint, which cannot be read as int"
+   }
+  }
+ }
+}

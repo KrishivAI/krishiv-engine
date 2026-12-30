@@ -30,7 +30,7 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUdfNotAvailable, PythonException};
 use krishiv_exec::python_eval::{
-    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf, refuse_variant_input,
+    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
 };
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -293,6 +293,14 @@ impl UdfRuntime for PyUdfRuntime {
         self.prepare_relation_call(spec)
     }
 
+    fn prepare_grouped_aggs(
+        &self,
+        specs: &[krishiv_exec::python_relation::RelationCallSpec],
+    ) -> krishiv_exec::Result<Option<Arc<dyn krishiv_exec::python_relation::PreparedRelationUdf>>>
+    {
+        self.prepare_grouped_agg_call(specs)
+    }
+
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.lookup(&spec.name, spec.version)?;
         let mut runner = self.runner_conf();
@@ -476,7 +484,6 @@ pub(super) fn to_pyarrow<'py>(
     array_type: &Bound<'py, PyType>,
     column: &ArrayRef,
 ) -> Result<Bound<'py, PyAny>, KrishivError> {
-    refuse_variant_input(column.data_type())?;
     let (schema, array) = export_column(column)?;
     PyCapsule::new_with_value(py, schema, SCHEMA_CAPSULE)
         .and_then(|s| {

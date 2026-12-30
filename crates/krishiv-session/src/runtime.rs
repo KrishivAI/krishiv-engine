@@ -33,6 +33,17 @@ use crate::history::QueryHistory;
 use crate::result_cache::ResultCache;
 use crate::store::{InMemoryCatalogStore, Warehouse};
 
+/// The answer of [`EngineRuntime::running_by_tag`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunningStatements {
+    /// No matched statement has work left, blocking work included.
+    pub ended: bool,
+    /// The ids of the matched statements that have not ended, sorted. A
+    /// statement that has no id yet is not listed, and still clears `ended`.
+    pub query_ids: Vec<QueryId>,
+}
+
 /// The process-wide part of the engine, shared by the sessions built on it
 /// (always behind an `Arc`). It ends when the last session, the last result
 /// stream and the last `Arc<EngineRuntime>` are dropped.
@@ -48,6 +59,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// The run lock of each pipeline.
+    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -79,6 +92,8 @@ pub struct EngineRuntime {
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
     pub(crate) profile_history: Option<Arc<crate::profile_history::ProfileHistory>>,
+    /// The rows of `system.query_history` and `system.usage`, kept from the event bus.
+    pub(crate) records: Arc<crate::records::RecordStore>,
     /// The result cache: the process-wide one for a private runtime (sessions
     /// built alone share it, as before), a store of its own for a supplied
     /// runtime (ADR 0037 §6 holds per runtime).
@@ -129,6 +144,9 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// The materialized views ([`crate::mv`]).
+    #[cfg(feature = "delta")]
+    pub(crate) mvs: crate::mv::Mvs,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -215,6 +233,8 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    #[cfg(feature = "delta")]
+    mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -277,7 +297,23 @@ impl EngineRuntimeBuilder {
     /// cannot start; every startup refusal of a catalog declaration
     /// ([`Self::catalogs`]).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            #[cfg(feature = "delta")]
+            self.mv_store,
+        )
+    }
+
+    /// Where materialized view definitions and refresh history are kept; without one they stay
+    /// in memory and end with the process.
+    #[cfg(feature = "delta")]
+    pub fn mv_store(mut self, store: Arc<dyn crate::mv::store::MvStore>) -> Self {
+        self.mv_store = Some(store);
+        self
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -345,6 +381,8 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            #[cfg(feature = "delta")]
+            mv_store: None,
         }
     }
 
@@ -352,6 +390,13 @@ impl EngineRuntime {
     #[must_use]
     pub fn compute_id(&self) -> &str {
         self.history.events().compute_id()
+    }
+
+    /// The runtime's event bus: a server emits its audit events here ([`crate::events::EventBus::audit`]),
+    /// beside the query events the runtime emits itself.
+    #[must_use]
+    pub fn events(&self) -> &Arc<crate::events::EventBus> {
+        self.history.events()
     }
 
     /// Query events waiting for their sinks (`krishiv_events_queue_depth`).
@@ -394,7 +439,15 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(
+            pairs,
+            executor,
+            true,
+            None,
+            Vec::new(),
+            #[cfg(feature = "delta")]
+            None,
+        )
     }
 
     fn new(
@@ -403,6 +456,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        #[cfg(feature = "delta")] mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -499,11 +553,15 @@ impl EngineRuntime {
             }
             None => None,
         };
-        let events = Arc::new(Self::event_bus(&config, sinks)?);
+        let events = Arc::new(Self::event_bus(&config, sinks, &catalogs)?);
         let interval = config
             .get(&krishiv_common::config::EVENTS_PROGRESS_INTERVAL)
             .and_then(krishiv_common::config::ConfigValue::as_duration)
             .filter(|d| !d.is_zero() && events.is_active());
+        // After `interval`: the store alone must not start the sampler, so `system.usage` gets progress rows only
+        // where a sink was configured.
+        let records = Arc::new(crate::records::RecordStore::default());
+        events.register(Arc::clone(&records) as Arc<dyn crate::events::EventSink>);
         let results = if private {
             Arc::clone(crate::result_cache::global())
         } else {
@@ -539,7 +597,8 @@ impl EngineRuntime {
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(FormatRegistry::with_defaults()),
+            formats: Arc::new(crate::vortex::formats()?),
+            pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
@@ -547,6 +606,7 @@ impl EngineRuntime {
             history: Arc::clone(&history),
             _sampler: sampler,
             profile_history,
+            records,
             catalog_store: Arc::new(InMemoryCatalogStore::with_hub(Arc::clone(&invalidation))),
             invalidation,
             warehouse: Arc::new(Warehouse::default()),
@@ -568,6 +628,8 @@ impl EngineRuntime {
             catalogs,
             private,
             delta,
+            #[cfg(feature = "delta")]
+            mvs: mv_store.map(crate::mv::Mvs::new).unwrap_or_default(),
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))
@@ -686,11 +748,12 @@ impl EngineRuntime {
     ) -> u64 {
         let index = self.query_index.fetch_add(1, Ordering::Relaxed);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        // Entries of ended queries go as new ones arrive.
+        // Entries of ended queries go as new ones arrive: not before the blocking
+        // work they counted returns, which [`Self::running_by_tag`] reports.
         live.queries.retain(|_, l| {
             l.query
                 .as_ref()
-                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_finished()))
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
         });
         live.queries.insert(
             index,
@@ -831,6 +894,53 @@ impl EngineRuntime {
             .collect();
         let ids = self.cancel_queries(reason, &|s, q| running.contains(&(s, Arc::from(q))));
         self.finish_cancel(reason, ids, actions).0
+    }
+
+    /// Whether the statements `selector` matches have ended, the blocking
+    /// work they counted included, and the ids of those that have not.
+    /// Statements are matched as [`Self::cancel_by_tag`] matches them:
+    /// `caller`'s own, or every principal's with `all_principals`.
+    ///
+    /// The answer is a snapshot: a statement that arrives later is not in it.
+    /// In any doubt it says "not ended".
+    #[must_use]
+    pub fn running_by_tag(
+        &self,
+        selector: &str,
+        caller: &crate::Principal,
+        all_principals: bool,
+    ) -> RunningStatements {
+        let owner = crate::sessions::owner_key(caller);
+        let matches = |t: &crate::action::Tagging| {
+            (all_principals || *t.owner == *owner)
+                && t.tags
+                    .iter()
+                    .any(|(k, v)| crate::resource_groups::tag_matches(selector, k, v))
+        };
+        // The actions first, then the queries: a query is reserved before its
+        // action ends, so a statement moving between them is seen in one.
+        let actions = self.actions.unfinished(|_, t| matches(t));
+        let mut ended = actions.is_empty();
+        let mut query_ids: Vec<QueryId> = actions
+            .into_iter()
+            .flatten()
+            .map(|id| QueryId::minted(id.to_string()))
+            .collect();
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        for l in live.queries.values().filter(|l| matches(&l.tagging)) {
+            // No handle yet: reserved, about to run.
+            if l.query
+                .as_ref()
+                .is_none_or(|q| q.upgrade().is_some_and(|q| !q.is_ended()))
+            {
+                ended = false;
+                query_ids.push(QueryId::minted(l.id.to_string()));
+            }
+        }
+        drop(live);
+        query_ids.sort();
+        query_ids.dedup();
+        RunningStatements { ended, query_ids }
     }
 
     /// Cancels the queries and statements, of any session of the runtime, that carry a tag
@@ -1072,11 +1182,12 @@ impl EngineRuntime {
             .remove(&session);
     }
 
-    /// The query event bus of a runtime: the sinks the host linked, and the JSON-lines file
-    /// `krishiv.events.file.path` names.
+    /// The query event bus of a runtime: the sinks the host linked, the JSON-lines file
+    /// `krishiv.events.file.path` names, and the OpenLineage ones.
     fn event_bus(
         config: &Config,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        catalogs: &crate::catalog_registry::CatalogRegistry,
     ) -> Result<crate::events::EventBus, KrishivError> {
         use krishiv_common::config as c;
         let bus = crate::events::EventBus::new(
@@ -1115,7 +1226,10 @@ impl EngineRuntime {
             )));
         }
         Self::register_http_sender(config, &bus)?;
-        for sink in sinks {
+        for sink in crate::events::openlineage::sinks(config, catalogs)?
+            .into_iter()
+            .chain(sinks)
+        {
             bus.register(sink);
         }
         Ok(bus)
@@ -1307,6 +1421,16 @@ mod tests {
                 .unwrap();
             assert_eq!(rt._sampler.is_some(), sampling, "{interval}");
         }
+    }
+
+    /// The record store alone, which every runtime has, starts no sampler.
+    #[test]
+    fn a_runtime_without_a_sink_starts_no_sampler() {
+        let rt = EngineRuntime::builder()
+            .config("krishiv.events.progressInterval", "1s")
+            .build()
+            .unwrap();
+        assert!(rt._sampler.is_none());
     }
 
     /// A query reserved after its session closed is refused, and a

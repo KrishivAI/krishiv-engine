@@ -358,13 +358,6 @@ fn mv_ddl_rejects() {
         let sql = format!("CREATE MATERIALIZED VIEW mv {clauses} AS SELECT 1 AS a");
         assert_eq!(fails(&sql).0, class, "{sql}");
     }
-    for sql in [
-        "CREATE MATERIALIZED VIEW mv (a INT, b INT, PRIMARY KEY (a)) PRIMARY KEY (b) AS SELECT 1 AS a, 2 AS b",
-        "CREATE MATERIALIZED VIEW mv (a INT PRIMARY KEY, b INT) PRIMARY KEY (b) AS SELECT 1 AS a, 2 AS b",
-        "CREATE MATERIALIZED VIEW mv (a INT, b INT, PRIMARY KEY (a), PRIMARY KEY (b)) REFRESH MANUAL AS SELECT 1 AS a, 2 AS b",
-    ] {
-        assert_eq!(fails(sql).0, ErrorClass::DuplicateClauses, "{sql}");
-    }
     let sql = "CREATE MATERIALIZED VIEW mv REFRESH EVERY 'soon' AS SELECT 1";
     assert!(
         fails(sql).0.name().starts_with("INVALID_INTERVAL_FORMAT"),
@@ -384,7 +377,7 @@ fn sdp_forms_unchanged() {
     for sql in [
         "CREATE MATERIALIZED VIEW mv AS SELECT 1",
         "CREATE MATERIALIZED VIEW mv USING parquet AS SELECT 1",
-        "CREATE MATERIALIZED VIEW mv (a INT, PRIMARY KEY (a)) AS SELECT 1 AS a",
+        "CREATE MATERIALIZED VIEW mv (a INT) AS SELECT 1 AS a",
         "CREATE STREAMING TABLE st",
     ] {
         let Statement::CreatePipelineDataset(c) = parse(sql) else {
@@ -392,6 +385,33 @@ fn sdp_forms_unchanged() {
         };
         assert_eq!(c.maintenance, None, "{sql}");
     }
+}
+
+#[test]
+fn pipeline_datasets_refuse_column_list_constraints() {
+    for elements in [
+        "a INT CHECK (a > 0)",
+        "a INT PRIMARY KEY",
+        "a INT UNIQUE",
+        "a INT REFERENCES t (b)",
+        "a INT, CONSTRAINT c CHECK (a > 0)",
+        "a INT, PRIMARY KEY (a)",
+        "a INT, UNIQUE (a)",
+        "a INT, FOREIGN KEY (a) REFERENCES t (b)",
+    ] {
+        for sql in [
+            format!("CREATE MATERIALIZED VIEW v ({elements}) AS SELECT -1 AS a"),
+            format!("CREATE MATERIALIZED VIEW v ({elements}) PRIMARY KEY (a) AS SELECT -1 AS a"),
+            format!("CREATE STREAMING TABLE st ({elements})"),
+        ] {
+            assert_eq!(fails(&sql).0, ErrorClass::LegacyErrorTemp0035, "{sql}");
+        }
+    }
+    let sql = "CREATE MATERIALIZED VIEW v (a INT) PRIMARY KEY (a) AS SELECT 1 AS a";
+    let Statement::CreatePipelineDataset(c) = parse(sql) else {
+        panic!("not a pipeline dataset: {sql}")
+    };
+    assert!(c.maintenance.is_some(), "{sql}");
 }
 
 #[test]

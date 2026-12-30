@@ -8,7 +8,7 @@ use krishiv_exec::files::LocalPaths;
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use object_store::ObjectStore;
 
-use super::storage::{KrishivStorageFactory, StorageRegistration, from_iceberg};
+use super::storage::{KrishivStorageFactory, StorageRegistration, delete_or_warn, from_iceberg};
 
 /// A scheduler with the local file system registered as `file://` and a
 /// registration whose relative paths resolve under `dir`.
@@ -67,6 +67,15 @@ async fn storage_reads_and_writes_through_krishiv_io() {
         "{}",
         requests(&sched) - before
     );
+
+    // A table file is never replaced.
+    let again = io.new_output(&loc).unwrap();
+    let e = again
+        .write(bytes::Bytes::from_static(b"other"))
+        .await
+        .unwrap_err();
+    assert!(e.message().contains("TASK_WRITE_FAILED"), "{e}");
+    io.delete(&loc).await.unwrap();
 
     let mut w = io.new_output(&loc).unwrap().writer().await.unwrap();
     w.write(bytes::Bytes::from_static(b"xy")).await.unwrap();
@@ -542,4 +551,36 @@ async fn capped_reads_fetch_at_most_the_declared_bytes() {
             "{e}"
         );
     }
+}
+
+/// A clean-up delete that fails is logged and answers `false`; a file that is deleted, or was never
+/// written, is gone without a warning.
+#[test]
+fn a_failed_clean_up_delete_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_sched, reg) = rt.block_on(async { local(dir.path()) });
+    let io = reg.file_io();
+    let url = krishiv_exec::files::file_url(dir.path());
+    std::fs::write(dir.path().join("file"), b"x").unwrap();
+    // A directory with a file in it cannot be deleted as a file.
+    std::fs::create_dir(dir.path().join("full")).unwrap();
+    std::fs::write(dir.path().join("full/inner"), b"x").unwrap();
+    let delete = |name: &str| {
+        let events = Arc::new(std::sync::Mutex::new(0));
+        let gone = tracing::subscriber::with_default(
+            super::rest_commit_tests::Counting(Arc::clone(&events)),
+            || rt.block_on(delete_or_warn(&io, &format!("{url}/{name}"))),
+        );
+        let warnings = *events.lock().unwrap();
+        (gone, warnings > 0)
+    };
+    assert_eq!(delete("file"), (true, false));
+    assert!(!dir.path().join("file").exists());
+    assert_eq!(delete("missing"), (true, false));
+    assert_eq!(delete("full"), (false, true));
+    assert!(dir.path().join("full/inner").exists());
 }

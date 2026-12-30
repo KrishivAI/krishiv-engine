@@ -257,6 +257,8 @@ pub(super) struct Checked {
     pub(super) payload: usize,
     /// The message payloads, all of them.
     pub(super) payloads: usize,
+    /// The longest Schema record's body: an upper bound of its data.
+    pub(super) schema: usize,
     /// The most scratch a Channel record's keys take to check
     /// ([`check::distinct_scratch`]).
     pub(super) scratch: usize,
@@ -290,6 +292,7 @@ pub(super) fn check_records(
         messages: 0,
         payload: 0,
         payloads: 0,
+        schema: 0,
         scratch: 0,
         maps: 0,
     };
@@ -317,6 +320,9 @@ pub(super) fn check_records(
         }
         if let Some(known) = known {
             check::agrees(known, head[0], body)?;
+        }
+        if head[0] == 0x03 {
+            c.schema = c.schema.max(body.len());
         }
         if head[0] == 0x05 {
             c.messages += 1;

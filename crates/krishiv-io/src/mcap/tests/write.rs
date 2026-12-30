@@ -11,8 +11,9 @@ use krishiv_common::error::ErrorClass;
 
 use super::build::{Layout, robot};
 use super::{Env, is_class};
-use crate::format::FileFormat;
+use crate::format::{Encoder, FileFormat};
 use crate::mcap::McapFormat;
+use crate::mcap::encode::{McapEncoder, Message};
 
 /// The bytes of a file holding `batch`, written with the options `kv`.
 pub(super) fn write(
@@ -65,6 +66,47 @@ fn minimal(log_time: ArrayRef) -> RecordBatch {
         ),
     ])
     .unwrap()
+}
+
+#[test]
+fn what_the_writer_keeps_is_counted_as_held() {
+    let env = Env::new();
+    let o = env.options(&[("compression", "none")]);
+    let mut w = McapEncoder::open(&o).unwrap();
+    let schema = vec![7u8; 10_000];
+    let put = |w: &mut McapEncoder, topic: &str| {
+        w.put(&Message {
+            topic,
+            encoding: "json",
+            schema: Some(("s", "jsonschema", &schema)),
+            sequence: 0,
+            log_time: 0,
+            publish_time: 0,
+            payload: b"",
+        })
+        .unwrap();
+    };
+    // Empty payloads still take a record and an index entry each.
+    for _ in 0..1_000 {
+        put(&mut w, "/a");
+    }
+    w.take_bytes();
+    assert!(w.buffered_bytes() > 1_000 * (31 + 16) + 2 * schema.len());
+    // Channels and their schemas stay once their chunks are written out.
+    for i in 0..100 {
+        put(&mut w, &format!("/t{i}"));
+    }
+    w.flush().unwrap();
+    w.take_bytes();
+    let channels = w.buffered_bytes();
+    assert!(channels > 100 * schema.len(), "{channels}");
+    // So does the index of each chunk.
+    for _ in 0..100 {
+        put(&mut w, "/a");
+        w.flush().unwrap();
+    }
+    w.take_bytes();
+    assert!(w.buffered_bytes() > channels + 100 * 64);
 }
 
 #[test]

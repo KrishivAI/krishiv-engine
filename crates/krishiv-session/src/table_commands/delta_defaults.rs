@@ -198,11 +198,7 @@ impl Session {
         qualified: &str,
         original: &str,
     ) -> Result<(), KrishivError> {
-        let constraint = t.elements.iter().any(|e| match e {
-            TableElement::Column(def) => !def.constraints.is_empty(),
-            _ => true,
-        });
-        if constraint {
+        if super::create::has_constraint(t) {
             return Err(spark_table_constraint(qualified));
         }
         let mut features: Vec<&str> = Vec::new();

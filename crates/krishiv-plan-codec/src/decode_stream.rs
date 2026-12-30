@@ -1,17 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), checked on
-//! decode (kept out of `decode.rs`, which is near the file-size cap).
+//! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
+//! §8), a stream join (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit
+//! (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window (`stream_window_v1`). Kept out of
+//! `decode.rs`, which is near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan,
+    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey,
+    StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
-use crate::decode::{Decoder, aggregate, required, usizes};
+use crate::decode::{
+    Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
+    window_function,
+};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// The key columns of a stream deduplication, or the partition columns of a stream top-N.
+fn stream_keys(keys: &[pb::StreamDedupKey]) -> Result<Vec<StreamDedupKey>> {
+    keys.iter()
+        .map(|k| {
+            let data_type = required(&k.data_type, "a stream key's type")?;
+            Ok(StreamDedupKey {
+                column: position(k.column)?,
+                field: k.field.map(position).transpose()?,
+                data_type: spark_type(data_type)?,
+            })
+        })
+        .collect()
+}
+
+fn stream_time(time: Option<&pb::StreamDedupTime>) -> Result<Option<StreamDedupTime>> {
+    time.map(|t| {
+        Ok(StreamDedupTime {
+            column: position(t.column)?,
+            window: t.window,
+        })
+    })
+    .transpose()
+}
 
 /// The batch-only setting of a stream aggregate's [`AggregatePlan`], if it has one: partial output, unique keys
 /// (a change stream repeats a key in its retraction) or a sorted-runs key. None means anything to the incremental or
@@ -34,6 +67,30 @@ fn operator_id(id: u32) -> Result<OperatorId> {
         return Err(corrupt("a stream operator with id 0"));
     }
     Ok(OperatorId(id))
+}
+
+fn position(value: u64) -> Result<usize> {
+    usize::try_from(value).map_err(|_| corrupt("a stream join column past the address space"))
+}
+
+fn join_column(c: Option<&pb::StreamJoinColumn>) -> Result<StreamJoinColumn> {
+    let c = c.ok_or_else(|| corrupt("a stream join key without a column"))?;
+    Ok(StreamJoinColumn {
+        column: position(c.column)?,
+        field: c.field.map(position).transpose()?,
+    })
+}
+
+fn join_range(r: Option<&pb::StreamJoinRange>) -> Result<StreamJoinRange> {
+    let r = r.ok_or_else(|| corrupt("a stream join's time bound without a side"))?;
+    let end = |e: &pb::StreamJoinEnd| StreamJoinEnd {
+        offset_us: e.offset_us,
+        strict: e.strict,
+    };
+    Ok(StreamJoinRange {
+        lower: r.lower.as_ref().map(end),
+        upper: r.upper.as_ref().map(end),
+    })
 }
 
 impl Decoder {
@@ -107,5 +164,147 @@ impl Decoder {
             keys: usizes(&d.keys)?,
             args: usizes(&d.args)?,
         }))
+    }
+
+    /// A stream deduplication ([`StreamDedupPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_dedup(&mut self, d: &pb::StreamDedupNode) -> Result<PhysNode> {
+        let plan = StreamDedupPlan {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.boxed(d.input)?,
+            keys: stream_keys(&d.keys)?,
+            time: stream_time(d.time.as_ref())?,
+            kind: match d.within_watermark_us {
+                None => StreamDedupKind::Keys,
+                Some(delay_us) => StreamDedupKind::WithinWatermark { delay_us },
+            },
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamDedup(plan))
+    }
+
+    /// A stream limit.
+    pub(crate) fn stream_limit(&mut self, l: &pb::StreamLimitNode) -> Result<PhysNode> {
+        Ok(PhysNode::StreamLimit(StreamLimitPlan {
+            operator_id: operator_id(l.operator_id)?,
+            input: self.boxed(l.input)?,
+            limit: l.limit,
+        }))
+    }
+
+    /// A stream top-N ([`StreamTopNPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_top_n(&mut self, t: &pb::StreamTopNNode) -> Result<PhysNode> {
+        let plan = StreamTopNPlan {
+            operator_id: operator_id(t.operator_id)?,
+            input: self.boxed(t.input)?,
+            partition_by: stream_keys(&t.partition_by)?,
+            order_by: sort_keys(&t.order_by)?,
+            function: rank_like(t.function)?,
+            limit: t.limit,
+            retracts: t.retracts,
+            time: stream_time(t.time.as_ref())?,
+            output: enum_map!(pb::StreamTopNOutput, t.output, "stream top-N output", {
+                Changelog => StreamTopNOutput::Changelog,
+                Complete => StreamTopNOutput::Complete,
+                Append => StreamTopNOutput::Append,
+            })?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamTopN(plan))
+    }
+
+    /// A stream window ([`StreamWindowPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_window(&mut self, w: &pb::StreamWindowNode) -> Result<PhysNode> {
+        let plan = StreamWindowPlan {
+            operator_id: operator_id(w.operator_id)?,
+            input: self.boxed(w.input)?,
+            partition_by: stream_keys(&w.partition_by)?,
+            order_by: sort_keys(&w.order_by)?,
+            functions: w
+                .functions
+                .iter()
+                .map(window_function)
+                .collect::<Result<_>>()?,
+            retracts: w.retracts,
+            time: stream_time(w.time.as_ref())?,
+            output: enum_map!(pb::StreamWindowOutput, w.output, "stream window output", {
+                Changelog => StreamWindowOutput::Changelog,
+                Append => StreamWindowOutput::Append,
+            })?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamWindow(plan))
+    }
+
+    /// A stream join ([`StreamSymmetricJoinPlan::fault`] says which are corrupt).
+    pub(crate) fn stream_symmetric_join(
+        &mut self,
+        j: &pb::StreamSymmetricJoinNode,
+    ) -> Result<PhysNode> {
+        let keys = j
+            .keys
+            .iter()
+            .map(|k| {
+                Ok(StreamJoinKey {
+                    left: join_column(k.left.as_ref())?,
+                    right: join_column(k.right.as_ref())?,
+                    data_type: spark_type(required(&k.data_type, "a stream join key's type")?)?,
+                    null_safe: k.null_safe,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let bound = match required(&j.bound, "a stream join's bound")? {
+            pb::stream_symmetric_join_node::Bound::Key(key) => {
+                StreamJoinBound::Key(position(*key)?)
+            }
+            pb::stream_symmetric_join_node::Bound::Time(t) => StreamJoinBound::Time {
+                left: join_range(t.left.as_ref())?,
+                right: join_range(t.right.as_ref())?,
+            },
+        };
+        let plan = StreamSymmetricJoinPlan {
+            operator_id: operator_id(j.operator_id)?,
+            join_type: enum_map!(pb::StreamJoinType, j.join_type, "stream join type", {
+                Inner => StreamJoinType::Inner,
+                LeftOuter => StreamJoinType::LeftOuter,
+                RightOuter => StreamJoinType::RightOuter,
+                FullOuter => StreamJoinType::FullOuter,
+                LeftSemi => StreamJoinType::LeftSemi,
+            })?,
+            left: self.stream_join_side(required(&j.left, "a stream join's left side")?)?,
+            right: self.stream_join_side(required(&j.right, "a stream join's right side")?)?,
+            keys,
+            bound,
+            residual: self.residual(j.residual.as_ref())?,
+        };
+        if let Some(fault) = plan.fault() {
+            return Err(corrupt(fault));
+        }
+        Ok(PhysNode::StreamSymmetricJoin(Box::new(plan)))
+    }
+
+    fn stream_join_side(&mut self, side: &pb::StreamJoinSide) -> Result<StreamJoinSide> {
+        let time = side
+            .time
+            .as_ref()
+            .map(|t| {
+                Ok(StreamJoinTime {
+                    column: position(t.column)?,
+                    window: t.window,
+                    late: t.late,
+                    keep_null: t.keep_null,
+                })
+            })
+            .transpose()?;
+        Ok(StreamJoinSide {
+            input: self.boxed(side.input)?,
+            time,
+            predicate: self.residual(side.predicate.as_ref())?,
+        })
     }
 }

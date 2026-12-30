@@ -39,14 +39,19 @@ use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::{Projector, ScanRequest};
 
 mod chunk;
+mod rows;
 
 pub(crate) use self::chunk::check_chunk;
 use self::chunk::*;
+use self::rows::*;
 
 /// Rows a batch holds at most.
 const BATCH_ROWS: usize = 8192;
 /// Payload bytes a batch holds at most (before the row that passes it).
 const BATCH_BYTES: usize = 32 << 20;
+/// The least a catalog batch's builders allocate: each of its buffers is
+/// rounded up to 64 bytes.
+const CATALOG_BUFFERS: usize = 2048;
 /// Rows of one row-count batch answered from the statistics.
 const COUNT_ROWS: u64 = 1 << 20;
 /// Bytes fetched at once by the linear reader.
@@ -169,262 +174,6 @@ pub(crate) fn plan_of(meta: &McapMetadata, req: &ScanRequest) -> Plan {
     }
 }
 
-/// The message rows of a batch.
-struct MessageRows {
-    topic: StringBuilder,
-    channel_id: Int32Builder,
-    sequence: Int64Builder,
-    log_time: Int64Builder,
-    publish_time: Int64Builder,
-    message_encoding: StringBuilder,
-    schema_name: StringBuilder,
-    payload: BinaryBuilder,
-    /// Whether `payload` is read at all.
-    with_payload: bool,
-    /// The memory decoding the rows' typed `message` column takes
-    /// ([`Typed::message_bytes`]); 0 for an envelope read.
-    typed: usize,
-    /// The most any one row's decoding holds while it reads it
-    /// ([`Typed::scratch_bytes`]): the rows are read one at a time.
-    scratch: usize,
-    schema_encoding: StringBuilder,
-    schema_data: BinaryBuilder,
-    /// Whether the rows have `schema_encoding` and `schema_data`
-    /// (`includeSchema`), and whether the latter is read at all.
-    include_schema: bool,
-    with_schema_data: bool,
-}
-
-impl MessageRows {
-    fn new(with_payload: bool, include_schema: bool, with_schema_data: bool) -> Self {
-        Self {
-            topic: StringBuilder::new(),
-            channel_id: Int32Builder::new(),
-            sequence: Int64Builder::new(),
-            log_time: Int64Builder::new(),
-            publish_time: Int64Builder::new(),
-            message_encoding: StringBuilder::new(),
-            schema_name: StringBuilder::new(),
-            payload: BinaryBuilder::new(),
-            with_payload,
-            typed: 0,
-            scratch: 0,
-            schema_encoding: StringBuilder::new(),
-            schema_data: BinaryBuilder::new(),
-            include_schema,
-            with_schema_data,
-        }
-    }
-
-    /// Appends one message (already filtered), whose typed `message` value
-    /// takes `typed` bytes to decode ([`typed_bytes`]).
-    fn push(
-        &mut self,
-        catalog: &Catalog,
-        h: &MessageHeader,
-        data: &[u8],
-        (typed, scratch): (usize, usize),
-    ) -> FormatResult<()> {
-        let ch = catalog
-            .channels
-            .get(&h.channel_id)
-            .ok_or_else(|| corrupt(format!("a message on the unknown channel {}", h.channel_id)))?;
-        let time = |t: u64, what: &str| i64::try_from(t).map_err(|_| past_2262("message", what, t));
-        self.log_time.append_value(time(h.log_time, "log_time")?);
-        self.publish_time
-            .append_value(time(h.publish_time, "publish_time")?);
-        self.topic.append_value(&ch.topic);
-        self.channel_id.append_value(i32::from(h.channel_id));
-        self.sequence.append_value(i64::from(h.sequence));
-        self.message_encoding.append_value(&ch.message_encoding);
-        self.schema_name
-            .append_option(catalog.schema_of(ch).map(|s| &*s.name));
-        if self.include_schema {
-            let schema = catalog.schema_of(ch);
-            self.schema_encoding
-                .append_option(schema.map(|s| &*s.encoding));
-            self.schema_data.append_option(
-                schema
-                    .filter(|_| self.with_schema_data)
-                    .map(|s| &s.data[..]),
-            );
-        }
-        if self.with_payload {
-            self.payload.append_value(data);
-        } else {
-            self.payload.append_null();
-        }
-        self.typed = self.typed.saturating_add(typed);
-        self.scratch = self.scratch.max(scratch);
-        Ok(())
-    }
-
-    /// The memory decoding the rows' typed `message` column takes at most:
-    /// the column, and the most one row holds while it is read.
-    fn typed_need(&self) -> usize {
-        self.typed.saturating_add(self.scratch)
-    }
-
-    fn len(&self) -> usize {
-        self.topic.len()
-    }
-
-    /// The value bytes held: payloads and the three string columns, so a
-    /// batch of small messages on long topics still flushes in time.
-    fn bytes(&self) -> usize {
-        self.payload.values_slice().len()
-            + self.topic.values_slice().len()
-            + self.message_encoding.values_slice().len()
-            + self.schema_name.values_slice().len()
-            + self.schema_encoding.values_slice().len()
-            + self.schema_data.values_slice().len()
-    }
-
-    fn finish(&mut self) -> FormatResult<Vec<(&'static str, ArrayRef)>> {
-        self.typed = 0;
-        self.scratch = 0;
-        let mut columns: Vec<(&'static str, ArrayRef)> = vec![
-            ("topic", Arc::new(self.topic.finish())),
-            ("channel_id", Arc::new(self.channel_id.finish())),
-            ("sequence", Arc::new(self.sequence.finish())),
-            ("log_time", Arc::new(self.log_time.finish())),
-            ("publish_time", Arc::new(self.publish_time.finish())),
-            ("message_encoding", Arc::new(self.message_encoding.finish())),
-            ("schema_name", Arc::new(self.schema_name.finish())),
-            ("payload", Arc::new(self.payload.finish())),
-        ];
-        if self.include_schema {
-            columns.push(("schema_encoding", Arc::new(self.schema_encoding.finish())));
-            columns.push(("schema_data", Arc::new(self.schema_data.finish())));
-        }
-        Ok(columns)
-    }
-}
-
-/// A map<string, string> builder named as Spark names map fields.
-fn map_builder() -> MapBuilder<StringBuilder, StringBuilder> {
-    MapBuilder::new(
-        Some(MapFieldNames {
-            entry: "entries".to_owned(),
-            key: "key".to_owned(),
-            value: "value".to_owned(),
-        }),
-        StringBuilder::new(),
-        StringBuilder::new(),
-    )
-}
-
-fn append_map(
-    b: &mut MapBuilder<StringBuilder, StringBuilder>,
-    m: &BTreeMap<String, String>,
-) -> FormatResult<()> {
-    for (k, v) in m {
-        b.keys().append_value(k);
-        b.values().append_value(v);
-    }
-    b.append(true)
-        .map_err(|e| FormatError::Other(internal(format!("a map column: {e}"))))
-}
-
-/// The attachments or metadata rows of a batch.
-struct RecordRows {
-    name: StringBuilder,
-    media_type: StringBuilder,
-    log_time: Int64Builder,
-    create_time: Int64Builder,
-    data: BinaryBuilder,
-    metadata: MapBuilder<StringBuilder, StringBuilder>,
-    /// The key and value bytes appended to `metadata` since the last batch.
-    meta_bytes: usize,
-}
-
-impl RecordRows {
-    fn new() -> Self {
-        Self {
-            name: StringBuilder::new(),
-            media_type: StringBuilder::new(),
-            log_time: Int64Builder::new(),
-            create_time: Int64Builder::new(),
-            data: BinaryBuilder::new(),
-            metadata: map_builder(),
-            meta_bytes: 0,
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.name.len()
-    }
-
-    /// Before an attachment of up to `bytes` bytes of data is pushed into
-    /// an empty batch: sizes its data buffer to hold exactly that, so the
-    /// copy allocates what was reserved for it ([`McapDecoder::copy`]) and
-    /// no more (a growing buffer would double).
-    fn presize(&mut self, bytes: usize) {
-        if self.len() == 0 {
-            self.data = BinaryBuilder::with_capacity(1, bytes);
-        }
-    }
-
-    /// Whether an attachment of `bytes` bytes is pushed into a batch of its
-    /// own (the rows so far emitted first): one that does not fit in what
-    /// is left of the batch.
-    fn starts_batch(&self, bytes: usize) -> bool {
-        self.len() > 0 && self.bytes().saturating_add(bytes) > BATCH_BYTES
-    }
-
-    /// The value bytes held: names, media types, attachment data and
-    /// metadata keys and values.
-    fn bytes(&self) -> usize {
-        self.name.values_slice().len()
-            + self.media_type.values_slice().len()
-            + self.data.values_slice().len()
-            + self.meta_bytes
-    }
-
-    fn push(&mut self, table: Table, record: Record<'_>) -> FormatResult<()> {
-        match (table, record) {
-            (Table::Attachments, Record::Attachment { header, data, .. }) => {
-                let time = |t: u64, what: &str| {
-                    i64::try_from(t).map_err(|_| past_2262("attachment", what, t))
-                };
-                self.name.append_value(&header.name);
-                self.media_type.append_value(&header.media_type);
-                self.log_time
-                    .append_value(time(header.log_time, "log_time")?);
-                self.create_time
-                    .append_value(time(header.create_time, "create_time")?);
-                self.data.append_value(&data);
-                Ok(())
-            }
-            (Table::Metadata, Record::Metadata(m)) => {
-                self.name.append_value(&m.name);
-                self.meta_bytes += m
-                    .metadata
-                    .iter()
-                    .map(|(k, v)| k.len() + v.len())
-                    .sum::<usize>();
-                append_map(&mut self.metadata, &m.metadata)
-            }
-            (_, other) => Err(corrupt(format!(
-                "an index that points at a record of opcode {:#04x}",
-                other.opcode()
-            ))),
-        }
-    }
-
-    fn finish(&mut self) -> Vec<(&'static str, ArrayRef)> {
-        self.meta_bytes = 0;
-        vec![
-            ("name", Arc::new(self.name.finish())),
-            ("media_type", Arc::new(self.media_type.finish())),
-            ("log_time", Arc::new(self.log_time.finish())),
-            ("create_time", Arc::new(self.create_time.finish())),
-            ("data", Arc::new(self.data.finish())),
-            ("metadata", Arc::new(self.metadata.finish())),
-        ]
-    }
-}
-
 /// A batch of the channels or schemas table: its columns, its rows, and the
 /// id the next batch starts at.
 type CatalogBatch = (Vec<(&'static str, ArrayRef)>, usize, Option<u32>);
@@ -432,6 +181,22 @@ type CatalogBatch = (Vec<(&'static str, ArrayRef)>, usize, Option<u32>);
 /// The value bytes of a schemas-table row.
 fn schema_row_bytes(s: &SchemaInfo) -> usize {
     s.name.len() + s.encoding.len() + s.data.len()
+}
+
+/// As [`schema_copies`], for a chunk of a linear read: any schema met so far,
+/// or in the chunk, may be its messages'.
+fn linear_copies(catalog: &Catalog, chunk: &Checked) -> usize {
+    let largest = catalog
+        .schemas
+        .values()
+        .map(|s| s.data.len())
+        .max()
+        .unwrap_or(0)
+        .max(chunk.schema);
+    chunk
+        .messages
+        .saturating_mul(largest)
+        .min(BATCH_BYTES.saturating_add(largest))
 }
 
 /// The value bytes of a channels-table row.
@@ -443,6 +208,37 @@ fn channel_row_bytes(catalog: &Catalog, c: &ChannelInfo) -> usize {
             .iter()
             .map(|(k, v)| k.len() + v.len())
             .sum::<usize>()
+}
+
+/// Room for the `schema_data` one batch copies from a chunk of at most
+/// `most_messages` messages, listed by channel in `by_channel` when the
+/// chunk's message indexes name them: a batch closes once its values reach
+/// [`BATCH_BYTES`], with the schema that took it there.
+fn schema_copies(
+    catalog: &Catalog,
+    by_channel: Option<&BTreeMap<u16, u64>>,
+    most_messages: usize,
+) -> usize {
+    let len = |id: &u16| {
+        catalog
+            .channels
+            .get(id)
+            .and_then(|c| catalog.schema_of(c))
+            .map_or(0, |s| s.data.len())
+    };
+    let largest = match by_channel {
+        Some(m) => m.keys().map(len).max(),
+        None => catalog.channels.keys().map(len).max(),
+    }
+    .unwrap_or(0);
+    let all = match by_channel {
+        Some(m) => m.iter().fold(0_usize, |sum, (id, n)| {
+            let n = usize::try_from(*n).unwrap_or(usize::MAX);
+            sum.saturating_add(n.saturating_mul(len(id)))
+        }),
+        None => most_messages.saturating_mul(largest),
+    };
+    all.min(BATCH_BYTES.saturating_add(largest))
 }
 
 /// What building the batch [`catalog_columns`] makes from row `from` on may
@@ -481,6 +277,7 @@ fn catalog_batch_need(table: Table, catalog: &Catalog, from: u32) -> usize {
         .saturating_add(n * 64)
         .saturating_add(entries.saturating_mul(16))
         .saturating_mul(2)
+        .saturating_add(CATALOG_BUFFERS)
 }
 
 /// Rows `from` (a channel or schema id) on of the channels or schemas table
@@ -493,15 +290,15 @@ fn catalog_columns(
     from: u32,
 ) -> FormatResult<CatalogBatch> {
     let from = u16::try_from(from).ok();
-    let mut id = Int32Builder::new();
+    let mut id = Int32Builder::with_capacity(0);
     let mut rows = 0_usize;
     let mut bytes = 0_usize;
     let mut next = None;
     if table == Table::Schemas {
         let (mut name, mut enc, mut data) = (
-            StringBuilder::new(),
-            StringBuilder::new(),
-            BinaryBuilder::new(),
+            StringBuilder::with_capacity(0, 0),
+            StringBuilder::with_capacity(0, 0),
+            BinaryBuilder::with_capacity(0, 0),
         );
         for (k, s) in from.into_iter().flat_map(|f| catalog.schemas.range(f..)) {
             let size = schema_row_bytes(s);
@@ -528,12 +325,15 @@ fn catalog_columns(
         ));
     }
     let (mut topic, mut enc, mut schema_id, mut schema_name, mut metadata, mut count) = (
-        StringBuilder::new(),
-        StringBuilder::new(),
-        Int32Builder::new(),
-        StringBuilder::new(),
-        map_builder(),
-        Int64Builder::new(),
+        StringBuilder::with_capacity(0, 0),
+        StringBuilder::with_capacity(0, 0),
+        Int32Builder::with_capacity(0),
+        StringBuilder::with_capacity(0, 0),
+        map_builder_of(
+            StringBuilder::with_capacity(0, 0),
+            StringBuilder::with_capacity(0, 0),
+        ),
+        Int64Builder::with_capacity(0),
     );
     for (k, c) in from.into_iter().flat_map(|f| catalog.channels.range(f..)) {
         let schema = catalog.schema_of(c).map(|s| &*s.name);
@@ -600,6 +400,8 @@ struct Linear {
     /// The uncompressed chunk at this offset has had its records checked to
     /// fit in it (the mcap crate trusts their lengths).
     plain_checked: Option<u64>,
+    /// The schema data that chunk's messages copy into rows.
+    copies: usize,
 }
 
 /// A compressed chunk inflated for the linear reader, which is fed it in
@@ -819,6 +621,7 @@ impl McapDecoder {
                         finished: false,
                         next_record: Some(mcap::MAGIC.len() as u64),
                         plain_checked: None,
+                        copies: 0,
                     }))
                 }
             }
@@ -1184,6 +987,19 @@ impl McapDecoder {
                         plain_size.saturating_add(scratch_bytes(&codec, unit.index.compressed_size))
                     }
                     .saturating_add(index);
+                    // `schema_data` is copied into every message's row, so
+                    // its copies can be far more than the chunk: room for
+                    // them is reserved with the chunk.
+                    let copies = if self.messages.with_schema_data {
+                        schema_copies(
+                            &self.meta.catalog,
+                            unit.channel_rows.as_ref(),
+                            most_messages,
+                        )
+                    } else {
+                        0
+                    };
+                    let extra = extra.saturating_add(copies);
                     if !self.holds(&range) {
                         return Ok(Step::NeedData(vec![range]));
                     }
@@ -1271,11 +1087,14 @@ impl McapDecoder {
                     // payloads, at most what one batch takes (it closes
                     // once its payloads reach `BATCH_BYTES`, with the
                     // payload that took it there).
-                    if self.messages.with_payload {
-                        self.payload = checked
+                    let payloads = if self.messages.with_payload {
+                        checked
                             .payloads
-                            .min(BATCH_BYTES.saturating_add(checked.payload));
-                    }
+                            .min(BATCH_BYTES.saturating_add(checked.payload))
+                    } else {
+                        0
+                    };
+                    self.payload = payloads.saturating_add(copies);
                 }
             }
         }
@@ -1414,12 +1233,20 @@ impl McapDecoder {
                                     };
                                     // Payloads or schema data copied out of
                                     // the reader: at most the chunk's records.
+                                    // A checked chunk's schema data in rows
+                                    // is added to it.
                                     if self.granted != Some(at) {
-                                        self.payload = if copied.is_some_and(|o| o != 0x09) {
+                                        let records = if copied.is_some_and(|o| o != 0x09) {
                                             usize::try_from(chunk).unwrap_or(usize::MAX)
                                         } else {
                                             0
                                         };
+                                        let rows = if lin.plain_checked == Some(at) {
+                                            lin.copies
+                                        } else {
+                                            0
+                                        };
+                                        self.payload = records.saturating_add(rows);
                                     }
                                     if !self.reserved(at, chunk, &codec, extra)? {
                                         return Ok(Step::NeedData(Vec::new()));
@@ -1485,6 +1312,11 @@ impl McapDecoder {
                                             // reader buffers whole to skip.
                                             let extension = len_after_records(&head);
                                             lin.plain_checked = Some(at);
+                                            lin.copies = if self.messages.with_schema_data {
+                                                linear_copies(&lin.catalog, &checked)
+                                            } else {
+                                                0
+                                            };
                                             // The reader's buffer grows with
                                             // the largest record or the
                                             // extension: announced again if
@@ -1498,7 +1330,7 @@ impl McapDecoder {
                                             // parsed: likewise.
                                             let maps = checked.maps > self.maps;
                                             self.maps = self.maps.max(checked.maps);
-                                            if reader > share || maps {
+                                            if reader > share || maps || lin.copies > 0 {
                                                 self.granted = None;
                                                 continue;
                                             }
@@ -1520,6 +1352,11 @@ impl McapDecoder {
                                             let checked = check_records(&records, None, None, None)
                                                 .map_err(corrupt)?;
                                             let most = checked.most;
+                                            let copies = if self.messages.with_schema_data {
+                                                linear_copies(&lin.catalog, &checked)
+                                            } else {
+                                                0
+                                            };
                                             let end = start + record.end as u64;
                                             let inflated = Inflated {
                                                 end,
@@ -1549,7 +1386,8 @@ impl McapDecoder {
                                             // parsed, are reserved too.
                                             let maps = checked.maps > self.maps;
                                             self.maps = self.maps.max(checked.maps);
-                                            if need > self.chunk_bytes || maps {
+                                            self.payload = self.payload.saturating_add(copies);
+                                            if need > self.chunk_bytes || maps || copies > 0 {
                                                 self.chunk_bytes = self.chunk_bytes.max(need);
                                                 self.granted = None;
                                                 return Ok(Step::NeedData(Vec::new()));

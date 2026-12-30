@@ -90,6 +90,8 @@ def test_native_stub_matches_runtime() -> None:
         "LocalConnectServer",
         "Observation",
         "Console",
+        "PipelineGraph",
+        "PipelineStore",
     }
     for cls_name, methods in classes.items():
         runtime = getattr(krishiv_native, cls_name)

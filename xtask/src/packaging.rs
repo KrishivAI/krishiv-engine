@@ -172,6 +172,9 @@ struct Row {
     reasons: &'static [(&'static str, &'static str)],
 }
 
+/// Why no wheel has Vortex.
+const WHEEL_VORTEX: &str = "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang";
+
 const ROWS: &[Row] = &[
     Row {
         key: "delta",
@@ -184,6 +187,34 @@ const ROWS: &[Row] = &[
                 "the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`",
             ),
             ("crate", "opt-in feature `delta`"),
+        ],
+    },
+    Row {
+        key: "vortex",
+        name: "Vortex files (read and write)",
+        source: Source::Feature("krishiv-session", "vortex"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_VORTEX),
+            ("wheel-cp314t", WHEEL_VORTEX),
+            (
+                "cli-release",
+                "`vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)",
+            ),
+            (
+                "docker",
+                "`vortex` is not in the image's `KRISHIV_FEATURES` yet",
+            ),
+            (
+                "cargo-install",
+                "the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)",
+            ),
+            ("crate", "opt-in feature `vortex`"),
+            (
+                "crate-full",
+                "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name",
+            ),
+            ("npm", "the addon does not enable `vortex` yet"),
         ],
     },
     Row {
@@ -303,14 +334,6 @@ const ROWS: &[Row] = &[
         everywhere: None,
         reasons: &[
             (
-                "cli-release",
-                "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",
-            ),
-            (
-                "docker",
-                "`mcp` is not in the image's `KRISHIV_FEATURES` yet",
-            ),
-            (
                 "cargo-install",
                 "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
             ),
@@ -416,14 +439,6 @@ const ROWS: &[Row] = &[
             (
                 "wheel-cp314t",
                 "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
-            ),
-            (
-                "cli-release",
-                "`telemetry-logs` is not in `RELEASE_FEATURES` yet",
-            ),
-            (
-                "docker",
-                "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet",
             ),
             ("cargo-install", "opt-in feature `telemetry-logs`"),
             ("crate", "opt-in feature `telemetry-logs`"),

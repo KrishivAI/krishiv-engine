@@ -37,23 +37,23 @@ impl PyLocalConnectServer {
     #[pyo3(signature = (config=None))]
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
         let pairs = config.unwrap_or_default();
-        let mut builder = Session::builder();
-        for (key, value) in pairs.clone() {
-            builder = builder.config(key, value);
-        }
         // `krishiv.connect.sparkProfile`: `auto` follows each client's declared release, a release line
         // pins every session (the base session too, which serves a client that declares none). The
-        // session builder has refused a value that is neither.
+        // session builder refuses a value that is neither.
         let choice = pairs
             .iter()
             .rev()
             .find(|(k, _)| k == "krishiv.connect.sparkProfile")
             .and_then(|(_, v)| ProfileChoice::parse(v))
             .unwrap_or_default();
+        let mut builder = Session::builder();
         if let ProfileChoice::Pinned(profile) = choice {
             builder = builder.profile(profile);
         }
-        let base = builder.build().map_err(|e| to_py(py, &e))?;
+        // As the embedded session: catalog declarations go to the catalog registry, not to the
+        // configuration.
+        let base =
+            crate::session::build_session(builder, pairs.clone()).map_err(|e| to_py(py, &e))?;
         let pool_pairs = pairs_for_pool(&pairs);
         let server = py
             .detach(|| start_server(base, &pool_pairs, choice))
