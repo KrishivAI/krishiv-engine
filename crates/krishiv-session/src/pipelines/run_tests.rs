@@ -161,6 +161,45 @@ fn fails_with<T: std::fmt::Debug>(result: Result<T, KrishivError>, class: &str) 
 }
 
 #[tokio::test]
+async fn a_run_records_why_each_member_was_refreshed_and_how() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+
+    let mut request = everything(&key);
+    request.full_refresh_all = true;
+    let mut events: Vec<RunEvent> = Vec::new();
+    let refresher: Arc<dyn Refresher> = Arc::<Recorder>::clone(&recorder);
+    run_with(
+        &f.session,
+        request,
+        &mut |event| events.push(event),
+        refresher,
+    )
+    .await
+    .unwrap();
+    let why = vec!["full_refresh_requested".to_owned()];
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event.refresh_kind, Some(RefreshKind::Full));
+        assert_eq!(event.refresh_reasons, why);
+    }
+    assert!(
+        events[0].message.ends_with(" (full_refresh_requested)"),
+        "{}",
+        events[0].message
+    );
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs[0].members[0].refresh_kind, Some(RefreshKind::Full));
+    assert_eq!(runs[0].members[0].refresh_reasons, why);
+    assert_eq!(runs[1].members[0].refresh_kind, Some(RefreshKind::Initial));
+    assert!(runs[1].members[0].refresh_reasons.is_empty());
+}
+
+#[tokio::test]
 async fn a_run_refreshes_members_in_dependency_order_and_the_next_one_continues() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, chain()).await;
@@ -618,6 +657,25 @@ async fn a_run_refuses_a_storage_below_another_catalogs_pipeline() {
 }
 
 #[tokio::test]
+async fn a_run_refuses_a_storage_above_another_catalogs_pipeline() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    // Deployed before either left a marker, and run first.
+    let (other, inner) = deployed_from_elsewhere(&f, "p/inner").await;
+    let recorder = Arc::new(Recorder::default());
+    start(&other.session, everything(&inner), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    fails_with(
+        start(&f.session, everything(&key), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    );
+    assert!(recorder.take().is_empty());
+    assert_eq!(markers(&f).len(), 1, "the refused run leaves no marker");
+}
+
+#[tokio::test]
 async fn run_after_owner_transfer_checks_storage_write() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
@@ -1031,4 +1089,18 @@ async fn an_open_run_records_nothing_of_a_removed_member() {
         .await
         .unwrap();
     assert!(recorder.take().contains(&first("base")));
+}
+
+#[tokio::test]
+async fn an_owner_without_write_files_runs_a_pipeline_in_the_managed_root() {
+    let f = Fixture::managed("root").await;
+    let ann = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    let request = f.request("root/p", vec![mv("base", "SELECT k, v FROM src")]);
+    deploy(&ann, request.clone()).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&ann, everything(&request.key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    assert_eq!(markers(&f).len(), 1);
 }

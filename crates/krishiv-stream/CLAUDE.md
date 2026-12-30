@@ -7,7 +7,9 @@
 Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, IVM operators.
 
 ## Invariants
-- batch == stream invariant holds for every supported query (CI test).
+- batch == stream: a bounded replay gives the batch answer. The CI test (`krishiv-testkit`,
+  `batch_stream.rs`) covers what a streaming query can run today, projections and filters over
+  `rate-micro-batch`; add each operator there when it runs.
 - Delivery guarantees and watermark semantics per ADR 0016; checkpoints/barriers are Opus work.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
@@ -30,14 +32,16 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
-- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, file and `cloudFiles`)
+- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder
 - `checkpoint_log.rs` the typed layer over the root
+- `metadata.rs` the query id file
 - `log_entry.rs` the numbered log's entries (`log/<n>.json`); `log_view.rs` what a listing of the log says
 - `source_log.rs` a file source's batches (`sources/<id>/<n>`)
 - `generation.rs` generation, restore and end files; the downgrade check
+- `source_ids.rs` the ids a plan's sources keep across starts
 - `recovery.rs` the failed-start count; `recovery/start.rs` the start steps; `recovery/background.rs` the background `Full` check
 - `recovery/token.rs` the writer token (ADR 0085); `recovery/operator.rs` the entries written without a run (fence, seal)
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
@@ -52,6 +56,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `coordinator/data_time.rs` a stream's data time; `coordinator/facts.rs` what each epoch hands to `CoordinatorIo`
 - `released.rs` the newest epoch the coordinator released
 - `trigger.rs` Spark's triggers and the profile each one runs
+- `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
+  the session's only entry
+- `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,

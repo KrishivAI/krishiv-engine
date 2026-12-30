@@ -19,7 +19,8 @@ fn storage_canonical_forms_equal() {
         ("s3://bucket", "s3://bucket/", "s3://bucket2"),
         ("gs://bucket/a", "GS://Bucket/a", "s3://bucket/a"),
         ("s3://b/a-z", "s3://b/a%2dz", "s3://b/a%2Bz"),
-        ("s3://b/a%2Bz", "s3://b/a%2bz", "s3://b/a+z"),
+        ("s3://b/a+z", "s3://b/a%2bz", "s3://b/a%252Bz"),
+        ("s3://b/a(1)", "s3://b/a%281%29", "s3://b/a1"),
         ("s3://b/a%20b", "s3://b/a b", "s3://b/ab"),
         ("s3://b/%C3%A9", "s3://b/é", "s3://b/e"),
         ("file:///data/p", "file:/data/p/", "file:///data/q"),
@@ -124,13 +125,14 @@ fn credentials_are_refused_and_not_repeated() {
 }
 
 #[test]
-fn a_file_uri_names_the_directory_it_decodes_to() {
+fn a_storage_uri_names_the_path_it_decodes_to() {
     for (uri, path) in [
         ("file:///tmp/a%20b", "file:///tmp/a b"),
         ("file:///tmp/a b", "file:///tmp/a b"),
         ("file:///tmp/a%2Fb", "file:///tmp/a%2Fb"),
         ("file:///tmp/a%FF", "file:///tmp/a%FF"),
-        ("s3://bucket/a%20b", "s3://bucket/a%20b"),
+        ("s3://bucket/a%20b", "s3://bucket/a b"),
+        ("s3://bucket/%C3%A9", "s3://bucket/é"),
     ] {
         assert_eq!(located(uri), path, "{uri}");
     }

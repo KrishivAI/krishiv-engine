@@ -249,6 +249,13 @@ impl SqlFile<'_> {
     ) -> Result<(), KrishivError> {
         let table = &dataset.table;
         let name = GraphName::qualified(self.name_parts(origin, &table.name)?, &self.scope)?;
+        // A graph table keeps neither, so a statement that names them is not taken without them.
+        if table.location.is_some() {
+            return Err(origin.refuse("LOCATION is not supported for a pipeline dataset"));
+        }
+        if !table.options.is_empty() {
+            return Err(origin.refuse("OPTIONS is not supported for a pipeline dataset"));
+        }
         let (partition_cols, clustering_columns) = organization(origin, table)?;
         let primary_key = maintenance(origin, dataset)?;
         let graph_table = GraphTable {
