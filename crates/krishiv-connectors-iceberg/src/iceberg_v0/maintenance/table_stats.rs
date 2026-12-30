@@ -391,11 +391,13 @@ impl StatisticsCommit<'_> {
             }];
             let conflict = match self.table.commit(requirements, updates).await {
                 CommitOutcome::Committed(_) => return Ok(()),
-                CommitOutcome::Conflict { stale: true, .. } => {
-                    "a stale request (the table moved on another branch)".to_owned()
-                }
-                CommitOutcome::Conflict { stale: false, .. } => {
-                    "a conflict (the table changed)".to_owned()
+                CommitOutcome::Conflict { stale, class } => {
+                    let answer = if stale {
+                        "a stale request (the table moved on another branch)"
+                    } else {
+                        "a conflict (the table changed)"
+                    };
+                    class.map_or_else(|| answer.to_owned(), |c| format!("{answer}, class {c}"))
                 }
                 CommitOutcome::Unknown(reason) => return Err(unknown(reason)),
                 CommitOutcome::Failed(e) => return Err(Failure::NotApplied(e)),
