@@ -24,6 +24,7 @@
 //!   `DELTA_REPLACE_WHERE_MISMATCH`, `DELTA_PATH_EXISTS`,
 //!   `DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`;
 //! - DDL (`alter`): `DELTA_OPERATION_NOT_ALLOWED`, `DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`;
+//! - `VACUUM .. USING INVENTORY` (`vacuum`): `DELTA_INVALID_INVENTORY_SCHEMA`, `ROW_VALUE_IS_NULL`;
 //! - schema changes through the action writer (`commit::actions`): `DELTA_UNSUPPORTED_RENAME_COLUMN`,
 //!   `DELTA_UNSUPPORTED_DROP_COLUMN` (a rename or drop on a table without column mapping);
 //! - column mapping: `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`,

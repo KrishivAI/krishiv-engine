@@ -80,10 +80,11 @@ impl QueryStart {
 
     /// The counters at a run's start; its `bytes_read` begins where earlier runs of the statement's
     /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
+    /// `physical` is `None` for a command that runs no plan.
     pub(crate) fn capture(
         state: &SessionState,
         env: &crate::session::QueryEnv,
-        physical: &krishiv_exec::planner::PhysicalPlan,
+        physical: Option<&krishiv_exec::planner::PhysicalPlan>,
     ) -> Self {
         let totals = state.io.totals();
         let own = env.io.counters();
@@ -104,11 +105,13 @@ impl QueryStart {
                 &env.planning.locations_counted(),
             ),
             planning: Arc::clone(&env.planning),
-            writes: match physical.root() {
-                krishiv_exec::physical::PhysNode::TableWrite { request, table, .. } => Some((
-                    crate::events::Wrote::of_request(request.table_name()),
-                    env.catalog.write_location(table),
-                )),
+            writes: match physical.map(krishiv_exec::planner::PhysicalPlan::root) {
+                Some(krishiv_exec::physical::PhysNode::TableWrite { request, table, .. }) => {
+                    Some((
+                        crate::events::Wrote::of_request(request.table_name()),
+                        env.catalog.write_location(table),
+                    ))
+                }
                 _ => None,
             },
         }
