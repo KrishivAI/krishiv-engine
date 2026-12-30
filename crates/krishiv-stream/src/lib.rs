@@ -22,6 +22,7 @@ pub mod dedup;
 pub mod delivery;
 pub mod future_rows;
 pub mod generation;
+pub mod guarantee;
 pub mod join;
 pub mod join_bounds;
 pub mod join_key_first;

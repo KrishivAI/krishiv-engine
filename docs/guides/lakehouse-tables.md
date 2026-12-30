@@ -260,7 +260,6 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `set_current_snapshot` | `snapshot_id`, `ref` | none |
 | `fast_forward` | `branch`, `to` | none |
 | `ancestors_of` | `snapshot_id` | none |
-| `compute_table_stats` | `snapshot_id`, `columns` | none |
 | `cherrypick_snapshot` | `snapshot_id` (required) | none |
 | `publish_changes` | `wap_id` (required) | none |
 | `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
