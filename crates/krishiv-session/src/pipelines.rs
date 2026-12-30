@@ -40,6 +40,7 @@ mod names;
 mod plans;
 mod policy;
 mod record;
+mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
@@ -593,8 +594,9 @@ impl Pipelines<'_> {
     /// # Errors
     /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
     /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
-    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. The refresh is not in this
-    /// build: a member that needs one fails with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh computes a
+    /// materialized view again in full and replaces its Iceberg table in a declared catalog; any other
+    /// member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
         request: RunRequest,

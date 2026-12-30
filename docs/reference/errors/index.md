@@ -1833,6 +1833,7 @@ Krishiv raises.
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
 | [`KRISHIV_ICEBERG_COMMIT_CONFLICT`](krishiv.md#krishiv_iceberg_commit_conflict) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_commit_failed) | `40001` |
+| [`KRISHIV_ICEBERG_COMMIT_REFUSED`](krishiv.md#krishiv_iceberg_commit_refused) | `40000` |
 | [`KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_commit_state_unknown) | `40003` |
 | [`KRISHIV_ICEBERG_EXPIRE_FAILED`](krishiv.md#krishiv_iceberg_expire_failed) | `40001` |
 | [`KRISHIV_ICEBERG_EXPIRE_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_expire_state_unknown) | `40003` |
@@ -1887,6 +1888,7 @@ Krishiv raises.
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
+| [`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`](krishiv.md#krishiv_mv_table_metadata_unsupported) | `55000` |
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
 | [`KRISHIV_MYSQL_CDC_FAILED`](krishiv.md#krishiv_mysql_cdc_failed) | `58000` |
 | [`KRISHIV_MYSQL_CDC_GAP`](krishiv.md#krishiv_mysql_cdc_gap) | `55000` |

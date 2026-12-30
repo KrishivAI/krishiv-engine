@@ -292,6 +292,12 @@
     ],
     "sqlState" : "40001"
   },
+  "KRISHIV_ICEBERG_COMMIT_REFUSED" : {
+    "message" : [
+      "The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again."
+    ],
+    "sqlState" : "40000"
+  },
   "KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN" : {
     "message" : [
       "The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> may or may not have been applied: <reason>. Look for the snapshot id or the \"krishiv.write-id\" summary value in the table's snapshots before writing the data again.",
@@ -629,6 +635,12 @@
       "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_MV_TABLE_METADATA_UNSUPPORTED" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_MV_TABLE_STATE_MISMATCH" : {
     "message" : [
