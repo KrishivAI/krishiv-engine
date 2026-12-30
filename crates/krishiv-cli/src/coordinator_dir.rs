@@ -83,7 +83,9 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
     }
     // The spill folder has a default, which counts too.
     let spill = krishiv_memory::SpillConfig::from_config(config).dir;
-    let others = [
+    // Their users take these as paths and know no scheme: `file:/a` is the
+    // folder `file:` in the working directory.
+    let paths = [
         &IO_CACHE_PATH,
         &STATEMENT_RESULT_DIR,
         &HISTORY_PATH,
@@ -91,9 +93,9 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
         &CHECKPOINT_DIR,
     ]
     .into_iter()
-    .filter_map(|entry| Some((entry.key, local_path(setting(config, entry)?)?)));
+    .filter_map(|entry| Some((entry.key, PathBuf::from(setting(config, entry)?))));
     for (key, other) in std::iter::once((SPILL_DIR.key, spill))
-        .chain(others)
+        .chain(paths)
         .chain(warehouses(config, catalogs))
     {
         let other = resolved(&other).ok_or_else(|| {
@@ -254,6 +256,27 @@ mod tests {
                 assert!(e.contains(key), "{key}: {e}");
             }
             assert!(check(&c, &base.join("state/coordinator")).is_ok(), "{key}");
+        }
+    }
+
+    /// The check compares the folder that the server writes to.
+    #[test]
+    fn a_path_setting_is_compared_as_the_server_uses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        for key in [
+            "krishiv.io.cache.path",
+            "krishiv.statement.resultDir",
+            "krishiv.history.path",
+            "krishiv.events.file.path",
+            "krishiv.checkpoint.dir",
+        ] {
+            for used in ["file:/state/used", "s3://bucket/used"] {
+                let c = config(&base, &[(key, Path::new(used))]);
+                let written = std::path::absolute(used).unwrap();
+                let e = check(&c, &written.join("coordinator")).unwrap_err();
+                assert!(e.contains(key), "{key}: {e}");
+            }
         }
     }
 

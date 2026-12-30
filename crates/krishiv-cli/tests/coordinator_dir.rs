@@ -43,7 +43,11 @@ impl Drop for Running {
 
 impl Running {
     fn start(spill: &Path, conf: &[String]) -> Self {
-        let mut child = server(spill, conf)
+        Self::spawn(&mut server(spill, conf))
+    }
+
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -247,22 +251,13 @@ fn without_the_key_no_file_is_written_and_the_start_says_so() {
     let home = tmp.path().join("home");
     std::fs::create_dir(&home).expect("create the folder");
     let spill = tmp.path().join("spill");
-    let mut child = server(&spill, &[])
-        .current_dir(&home)
-        .env("HOME", &home)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn krishiv server");
-    let out = BufReader::new(child.stdout.take().expect("stdout"));
-    let said = out
-        .lines()
-        .map_while(Result::ok)
-        .take_while(|l| !l.contains(" on sc://"))
-        .any(|l| l.contains("no cluster record"));
+    // It has printed both addresses, so the start is over.
+    let run = Running::spawn(server(&spill, &[]).current_dir(&home).env("HOME", &home));
     let left = names(&home);
-    let _ = child.kill();
-    child.wait().expect("wait");
-    assert!(said, "the start line says that there is no record");
+    assert!(
+        run.printed.iter().any(|l| l.contains("no cluster record")),
+        "the start line says that there is no record: {:?}",
+        run.printed
+    );
     assert!(left.is_empty(), "{left:?}");
 }
