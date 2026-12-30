@@ -56,7 +56,7 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -88,7 +88,13 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
     let r = b
-        .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -103,7 +109,7 @@ async fn delete_range_and_narrower_restore() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for (g, k) in [(1, "a"), (1, "b"), (2, "c"), (9, "d")] {
@@ -123,7 +129,13 @@ async fn delete_range_and_narrower_restore() {
     let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec![key(1, "a"), key(9, "d")]);
     let r = b
-        .open(&ns, 1, 8..16, &slots(), std::slice::from_ref(&s))
+        .open(
+            &ns,
+            1,
+            8..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let rows: Vec<_> = r
@@ -135,9 +147,15 @@ async fn delete_range_and_narrower_restore() {
     let mut bad = s.clone();
     bad.checksum ^= 1;
     assert!(
-        b.open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&bad))
-            .await
-            .is_err()
+        b.open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&bad))
+        )
+        .await
+        .is_err()
     );
 
     // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
@@ -147,7 +165,13 @@ async fn delete_range_and_narrower_restore() {
         let ns = &ns;
         async move {
             match b
-                .open(ns, 1, 0..16, &slots(), std::slice::from_ref(&snap))
+                .open(
+                    ns,
+                    1,
+                    0..16,
+                    &slots(),
+                    Restore::for_tests(std::slice::from_ref(&snap)),
+                )
                 .await
             {
                 Ok(_) => panic!("opened a snapshot of format {}", snap.format_version),
@@ -164,6 +188,7 @@ async fn delete_range_and_narrower_restore() {
     let newer = StateSnapshot::new(
         ns.clone(),
         s.groups.clone(),
+        s.epoch,
         &s.backend,
         SLATEDB_FORMAT_VERSION + 1,
         &s.handle,
@@ -172,11 +197,24 @@ async fn delete_range_and_narrower_restore() {
         class(newer).await,
         ErrorClass::CannotLoadStateStoreUnexpectedVersion
     );
+    let moved = StateSnapshot::new(
+        ns.clone(),
+        s.groups.clone(),
+        EpochId(s.epoch.0 + 1),
+        &s.backend,
+        SLATEDB_FORMAT_VERSION,
+        &s.handle,
+    );
+    assert_eq!(
+        class(moved).await,
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
     // An older version with its checksum intact came from no real build (format 1 is the first):
     // damage, not the version error.
     let older = StateSnapshot::new(
         ns.clone(),
         s.groups.clone(),
+        s.epoch,
         &s.backend,
         SLATEDB_FORMAT_VERSION - 1,
         &s.handle,
@@ -196,7 +234,7 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -231,7 +269,13 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     );
     drop(newer.close().await);
     let r = b
-        .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -253,7 +297,7 @@ async fn a_range_delete_flushes_the_memtable_by_row_count() {
     );
     b.max_unflushed_rows = DELETE_BATCH;
     let mut h = b
-        .open(&ns(), 1, 0..16, &slots(), &[])
+        .open(&ns(), 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for i in 0..4 * DELETE_BATCH {
@@ -277,7 +321,13 @@ async fn a_range_delete_flushes_the_memtable_by_row_count() {
     assert!(after >= before + 4, "{before} files, then {after}");
     assert_eq!(rows(&*h, EpochId(1)).await.len(), 4 * DELETE_BATCH);
     let restored = b
-        .open(&ns(), 1, 0..16, &slots(), std::slice::from_ref(&snap))
+        .open(
+            &ns(),
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&snap)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*restored, EpochId(1)).await.len(), 4 * DELETE_BATCH);
@@ -333,7 +383,7 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
     .with_tuning(small_and_busy);
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let value = |e: u64, i: u32| Bytes::from(format!("e{e}-{i}-{}", "x".repeat(48)));
@@ -349,7 +399,13 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     let model: Vec<_> = model.into_iter().collect();
     let r = b
-        .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model);
@@ -410,7 +466,13 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model, "after the collection");
     let r2 = b
-        .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
@@ -537,7 +599,7 @@ async fn commit_waits_until_its_objects_are_durable() {
     );
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     h.put(key(1, "a"), Bytes::from_static(b"1"));
@@ -563,7 +625,13 @@ async fn commit_waits_until_its_objects_are_durable() {
         &SlateDbOptions::default(),
     );
     let r = fresh
-        .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -670,7 +738,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
         }
     };
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     // Four commits, so four L0 files for the compactor to merge into a run.
@@ -730,7 +798,13 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     drop(h);
     for restart in 1..=10_u32 {
         let mut h = b
-            .open(&ns, 1, 0..16, &slots(), std::slice::from_ref(&snap))
+            .open(
+                &ns,
+                1,
+                0..16,
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&snap)),
+            )
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let mut stall = Stall::new();
@@ -792,14 +866,17 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     assert!(shown.starts_with("SlateDbBackend"), "{shown}");
     assert!(shown.contains("q1"), "{shown}");
     let ns = ns();
-    let bad = b.open(&ns, 1, 0..KEY_GROUPS + 1, &slots(), &[]).await.err();
+    let bad = b
+        .open(&ns, 1, 0..KEY_GROUPS + 1, &slots(), None)
+        .await
+        .err();
     assert!(
         bad.as_ref()
             .is_some_and(|e| e.to_string().contains("invalid key-group range")),
         "{bad:?}"
     );
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(h.buffered_bytes(), 0);
@@ -864,7 +941,7 @@ async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed(
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 1, 0..16, &slots(), &[])
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     h.put(key(1, "a"), Bytes::from_static(b"1"));
@@ -876,7 +953,13 @@ async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed(
     h.flush().await.unwrap_or_else(|e| panic!("{e}"));
     h.close().await;
     let again = b
-        .open(&ns, 2, 0..16, &slots(), std::slice::from_ref(&s1))
+        .open(
+            &ns,
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
@@ -890,7 +973,7 @@ async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed(
 async fn grouped_delete_ranges_keep_their_place_among_puts() {
     let b = backend();
     let mut h = b
-        .open(&ns(), 1, 0..64, &slots(), &[])
+        .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for g in 0..40 {
@@ -933,7 +1016,7 @@ fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
 /// that each group has blocks of its own.
 async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
     let mut h = over_store(store)
-        .open(&ns(), 1, 0..64, &slots(), &[])
+        .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for g in 0..40 {
@@ -947,7 +1030,7 @@ async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
         .unwrap_or_else(|e| panic!("{e}"));
     h.close().await;
     over_store(store)
-        .open(&ns(), 1, 0..64, &slots(), &[snapshot])
+        .open(&ns(), 1, 0..64, &slots(), Restore::for_tests(&[snapshot]))
         .await
         .unwrap_or_else(|e| panic!("{e}"))
 }
@@ -997,7 +1080,7 @@ async fn consecutive_range_deletes_scan_together() {
 async fn commits_go_on_while_the_compactor_is_behind() {
     let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let mut h = over_store(&store)
-        .open(&ns(), 1, 0..64, &slots(), &[])
+        .open(&ns(), 1, 0..64, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for epoch in 1..=40 {

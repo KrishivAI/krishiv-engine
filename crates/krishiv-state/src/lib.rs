@@ -25,5 +25,5 @@ pub use memory::MemoryBackend;
 pub use schema_id::{SCHEMA_ID_BYTES, ValueSchemaId, put_schema_id, take_schema_id};
 #[cfg(feature = "slatedb")]
 pub use slate::{SLATEDB_BACKEND, SlateDbBackend, SlateDbOptions, StateStore};
-pub use snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot};
+pub use snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
 pub use verify::{VerifyDepth, VerifyError};

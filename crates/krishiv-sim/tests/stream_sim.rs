@@ -31,8 +31,8 @@ use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
 use krishiv_state::key::encode_key;
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, StateBackend as _, StateNamespace, StateOperatorId, StateSlot,
-    StateSlots,
+    KeyGroup, KeyRef, MemoryBackend, Restore, StateBackend as _, StateNamespace, StateOperatorId,
+    StateSlot, StateSlots,
 };
 use krishiv_types::batch::Batch;
 use krishiv_types::parse_data_type;
@@ -435,7 +435,7 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
     let backend = MemoryBackend::new();
     let rows = with_nested(&batch(0..300));
     let slots = StateSlots::new([StateSlot(0)], []);
-    let mut state = (backend.open(&ns, 1, 0..KEY_GROUPS, &slots, &[]).await).unwrap();
+    let mut state = (backend.open(&ns, 1, 0..KEY_GROUPS, &slots, None).await).unwrap();
     for (key, k) in state_keys(rows.data().column(1)).into_iter().zip(0_i64..) {
         state.put(key, Bytes::copy_from_slice(&k.to_be_bytes()));
     }
@@ -455,7 +455,7 @@ async fn state_of_a_nested_key_restores_where_the_exchange_sends_it() {
                     1,
                     key_group_range(task, n),
                     &slots,
-                    std::slice::from_ref(&checkpoint),
+                    Restore::for_tests(std::slice::from_ref(&checkpoint)),
                 )
                 .await
                 .unwrap();

@@ -15,8 +15,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, key,
+    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
+    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    key,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -92,7 +93,7 @@ async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnap
         1,
         groups,
         &slots(),
-        from.map_or(&[], std::slice::from_ref),
+        from.map(std::slice::from_ref).and_then(Restore::for_tests),
     )
     .await
     .unwrap_or_else(|e| panic!("open: {e}"))
@@ -259,23 +260,41 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let mut bad = s.clone();
         bad.checksum ^= 1;
         assert!(
-            be.open(&ns(), 1, 0..16, &slots(), std::slice::from_ref(&bad))
-                .await
-                .is_err(),
+            be.open(
+                &ns(),
+                1,
+                0..16,
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&bad))
+            )
+            .await
+            .is_err(),
             "{name}"
         );
         let mut wider = s.clone();
         wider.groups = 0..32;
         assert!(
-            be.open(&ns(), 1, 0..32, &slots(), std::slice::from_ref(&wider))
-                .await
-                .is_err(),
+            be.open(
+                &ns(),
+                1,
+                0..32,
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&wider))
+            )
+            .await
+            .is_err(),
             "{name}"
         );
         assert!(
-            be.open(&ns(), 1, 0..32, &slots(), std::slice::from_ref(&s))
-                .await
-                .is_err(),
+            be.open(
+                &ns(),
+                1,
+                0..32,
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&s))
+            )
+            .await
+            .is_err(),
             "{name}"
         );
     }
@@ -312,7 +331,25 @@ type Model = BTreeMap<Bytes, Bytes>;
 
 /// Opens `groups` from several snapshots.
 async fn open_many(be: &dyn StateBackend, groups: Range<u32>, from: &[StateSnapshot]) -> Handle {
-    be.open(&ns(), 1, groups.clone(), &slots(), from)
+    be.open(&ns(), 1, groups.clone(), &slots(), Restore::for_tests(from))
+        .await
+        .unwrap_or_else(|e| panic!("open {groups:?}: {e}"))
+}
+
+/// The restore of the checkpoint of `epoch`.
+fn at(epoch: u64, snapshots: &[StateSnapshot]) -> Option<Restore<'_>> {
+    let epoch = EpochId(epoch);
+    Some(Restore { epoch, snapshots })
+}
+
+/// Opens `groups` from the checkpoint of `epoch`.
+async fn open_at(
+    be: &dyn StateBackend,
+    groups: Range<u32>,
+    epoch: u64,
+    from: &[StateSnapshot],
+) -> Handle {
+    be.open(&ns(), 1, groups.clone(), &slots(), at(epoch, from))
         .await
         .unwrap_or_else(|e| panic!("open {groups:?}: {e}"))
 }
@@ -445,9 +482,16 @@ async fn snapshots_that_do_not_fit_together_are_refused() {
             (0..64, pick(&[(0, 16), (32, 64)]), "none of the snapshots"),
             (0..33, pick(&[(0, 16), (16, 32)]), "none of the snapshots"),
             (0..32, pick(&[(0, 16), (8, 32)]), "two snapshots own"),
-            (0..64, pick(&[(0, 16), (16, 64)]), "different epochs"),
+            (
+                0..64,
+                pick(&[(0, 16), (16, 64)]),
+                "newer than the checkpoint",
+            ),
         ] {
-            let Err(e) = be.open(&ns(), 1, groups.clone(), &slots(), &from).await else {
+            let Err(e) = be
+                .open(&ns(), 1, groups.clone(), &slots(), at(1, &from))
+                .await
+            else {
                 panic!("{name}: {groups:?} opened, want: {why}");
             };
             // The reason may be the error itself or a cause of it.
@@ -463,11 +507,141 @@ async fn snapshots_that_do_not_fit_together_are_refused() {
     }
 }
 
+/// Half of the ranges get no write for several epochs, so one checkpoint names snapshots of different epochs. It
+/// is restored whole, and by fewer and by more tasks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rescale_reads_the_older_snapshots_of_idle_ranges() {
+    for (name, be) in backends() {
+        let mut model = Model::new();
+        let mut handles = Vec::new();
+        for r in split(8) {
+            handles.push((r.clone(), open(&*be, r, None).await));
+        }
+        let mut snaps = Vec::new();
+        for epoch in 1..=5 {
+            snaps.clear();
+            for (i, (r, h)) in handles.iter_mut().enumerate() {
+                if epoch == 1 || i % 2 == 0 {
+                    for group in r.clone() {
+                        let v = b(&format!("{group}@{epoch}"));
+                        h.put(mkey(group, 0), v.clone());
+                        model.insert(mkey(group, 0), v);
+                    }
+                }
+                snaps.push(commit(&mut **h, epoch).await);
+            }
+        }
+        let epochs: Vec<u64> = snaps.iter().map(|s| s.epoch.0).collect();
+        assert_eq!(epochs, [5, 1, 5, 1, 5, 1, 5, 1], "{name}");
+        drop(handles);
+        for parts in [8, 3, 16] {
+            for r in split(parts) {
+                let mut h = open_at(&*be, r.clone(), 5, &snaps).await;
+                let want: Vec<_> = model
+                    .range(group_start(g(r.start))..group_start(g(r.end)))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                assert_eq!(all(&*h, 5).await, want, "{name}: {r:?} of {parts}");
+                // The handle goes on from the checkpoint, not from an idle range's older epoch.
+                assert!(h.commit_epoch(EpochId(5)).await.is_err(), "{name}: {r:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_epoch_reports_the_last_snapshot_again() {
+    for (name, be) in backends() {
+        let mut h = open(&*be, 0..16, None).await;
+        let empty = commit(&mut *h, 1).await;
+        assert_eq!(
+            commit(&mut *h, 2).await,
+            empty,
+            "{name}: nothing written yet"
+        );
+        h.put(mkey(1, 0), b("a"));
+        let third = commit(&mut *h, 3).await;
+        assert_eq!(third.epoch, EpochId(3), "{name}");
+        // A flush alone and a range delete that finds no key change nothing.
+        h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(commit(&mut *h, 4).await, third, "{name}");
+        h.delete_range(KeyRef(&mkey(2, 0)), KeyRef(&mkey(2, 1)));
+        assert_eq!(commit(&mut *h, 5).await, third, "{name}");
+        assert!(h.commit_epoch(EpochId(5)).await.is_err(), "{name}: twice");
+    }
+}
+
+/// A write flushed before the barrier still counts at it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flushed_write_is_a_change() {
+    for (name, be) in backends() {
+        let mut h = open(&*be, 0..16, None).await;
+        commit(&mut *h, 1).await;
+        h.put(mkey(1, 0), b("a"));
+        h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+        let second = commit(&mut *h, 2).await;
+        assert_eq!(second.epoch, EpochId(2), "{name}");
+        drop(h);
+        let r = open(&*be, 0..16, Some(&second)).await;
+        assert_eq!(get(&*r, &mkey(1, 0), 2).await, Some(b("a")), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_epochs_are_readable_when_some_are_idle() {
+    for (name, be) in backends() {
+        let mut h = open(&*be, 0..16, None).await;
+        let mut seen = Vec::new();
+        for epoch in 1..=12_u64 {
+            if matches!(epoch, 1 | 3 | 8 | 9 | 12) {
+                h.put(mkey(1, 0), b(&epoch.to_string()));
+                seen.push(epoch);
+            }
+            commit(&mut *h, epoch).await;
+            for back in epoch.saturating_sub(3).max(1)..=epoch {
+                let want = seen
+                    .iter()
+                    .rfind(|e| **e <= back)
+                    .map(|e| b(&e.to_string()));
+                let got = get(&*h, &mkey(1, 0), back).await;
+                assert_eq!(got, want, "{name}: epoch {back} after {epoch}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_idle_epochs_write_no_object() {
+    let store = Arc::new(InMemory::new());
+    let be = slate(&store, "q1");
+    let mut h = open(&be, 0..16, None).await;
+    for k in 0..4 {
+        h.put(mkey(k, 0), b("v"));
+    }
+    let first = commit(&mut *h, 1).await;
+    let objects = async || {
+        let listed: Vec<_> = (store.list(None).try_collect().await)
+            .unwrap_or_else(|e: object_store::Error| panic!("{e}"));
+        listed.len()
+    };
+    let before = objects().await;
+    for epoch in 2..=1_001 {
+        assert_eq!(commit(&mut *h, epoch).await, first);
+        h.release(EpochId(epoch - 1)).await;
+    }
+    assert_eq!(objects().await, before);
+    let want = all(&*h, 1_001).await;
+    assert_eq!(want.len(), 4);
+    drop(h);
+    let r = open_at(&be, 0..16, 1_001, std::slice::from_ref(&first)).await;
+    assert_eq!(all(&*r, 1_001).await, want);
+}
+
 /// Runs `steps` on `be` and checks every committed epoch's state against a `BTreeMap` model.
 async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> {
     let mut h = open(be, 0..4, None).await;
     let mut working = Model::new();
-    let mut committed: Vec<(StateSnapshot, Model)> = Vec::new();
+    let mut committed: Vec<(u64, StateSnapshot, Model)> = Vec::new();
     let mut epoch = 0_u64;
     for s in steps {
         match s {
@@ -490,7 +664,7 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
             Step::Commit => {
                 epoch += 1;
                 let snap = commit(&mut *h, epoch).await;
-                committed.push((snap, working.clone()));
+                committed.push((epoch, snap, working.clone()));
                 let got: Model = all(&*h, epoch).await.into_iter().collect();
                 if got != working {
                     return Err(format!("epoch {epoch}: {got:?} != {working:?}"));
@@ -502,9 +676,10 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
                 }
                 let i = i % committed.len();
                 committed.truncate(i + 1);
-                let (snap, model) = committed[i].clone();
+                let (checkpoint, snap, model) = committed[i].clone();
                 drop(h);
-                h = open(be, 0..4, Some(&snap)).await;
+                // The checkpoint's epoch, above the snapshot's when nothing changed in between.
+                h = open_at(be, 0..4, checkpoint, std::slice::from_ref(&snap)).await;
                 working = model;
                 let at = EpochId(u64::MAX).0;
                 let got: Model = all(&*h, at).await.into_iter().collect();

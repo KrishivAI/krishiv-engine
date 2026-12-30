@@ -17,7 +17,7 @@ use krishiv_types::stream::EpochId;
 use crate::key::{
     KeyRef, MAX_KEY_BYTES, StateSlot, in_groups, key_group_of, slot_end, slot_of, slot_start,
 };
-use crate::snapshot::{KeyGroup, StateNamespace, StateSnapshot};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// Result alias for this crate.
@@ -81,13 +81,14 @@ impl StateSlots {
 
 /// A state backend (`Memory` now, `SlateDb` in S6).
 pub trait StateBackend: Send + Sync + fmt::Debug {
-    /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when
-    /// `from` is empty, else as the snapshots `from` left it. This is the only restore path.
+    /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when `from`
+    /// has no snapshot, else as its snapshots left it, entered at the checkpoint's epoch. This is the only restore path.
     /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes
     /// by it. The handle writes only keys of the live `slots`; the rows of the retired ones are
     /// deleted by the first commit.
     ///
-    /// A rescale passes several snapshots. They must be of one epoch, own disjoint key groups and
+    /// A rescale passes several snapshots. They may be of different epochs, none above the
+    /// checkpoint's (a handle without changes reports an older one again). They own disjoint key groups and
     /// together cover `groups`; each gives its part of `groups`, and one that owns none of them
     /// is checked but not read. Anything else is an error, never a partly empty state.
     fn open<'a>(
@@ -96,7 +97,7 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         generation: u32,
         groups: Range<u32>,
         slots: &'a StateSlots,
-        from: &'a [StateSnapshot],
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>>;
 
     /// Checks that `snapshot` can be restored, reading as much as `depth` says. It opens no
@@ -168,15 +169,18 @@ pub trait StateHandle: Send + Sync {
     /// visibility still comes only with `commit_epoch`.
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
-    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable.
+    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable. `epoch` is
+    /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
+    ///
+    /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
+    /// and returns the last snapshot again. The first commit after the open always stores one: the state
+    /// must not stay in the instance of an older generation, which a sweep could then never remove.
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>>;
 
-    /// Lets go of this handle's own snapshots of epochs up to `through`: no checkpoint names them any
-    /// more. It cannot fail: what could not be removed is tried again at the next call, and the
+    /// Lets go of this handle's own snapshots that only checkpoints of epochs up to `through` name: those
+    /// checkpoints are gone. The newest snapshot at or before `through + 1` stays, because the checkpoint
+    /// of a later epoch names it when nothing changed in between. It cannot fail: what could not be removed is tried again at the next call, and the
     /// [`sweep`](StateBackend::sweep) of a later generation removes the rest.
-    ///
-    /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
-    /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
 
     /// Closes the handle and waits until its background work has stopped. Uncommitted writes are

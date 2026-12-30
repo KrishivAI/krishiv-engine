@@ -14,8 +14,8 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
+    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -55,7 +55,7 @@ async fn open(
         query: QueryId(1),
         operator: StateOperatorId(3),
     };
-    be.open(&ns, generation, groups, slots, from)
+    be.open(&ns, generation, groups, slots, Restore::for_tests(from))
         .await
         .unwrap_or_else(|e| panic!("open: {e}"))
 }

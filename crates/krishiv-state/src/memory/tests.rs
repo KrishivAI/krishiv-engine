@@ -66,7 +66,7 @@ fn open(
         1,
         groups,
         &slots(),
-        from.map_or(&[], std::slice::from_ref),
+        from.map(std::slice::from_ref).and_then(Restore::for_tests),
     ))
     .unwrap_or_else(|e| panic!("open: {e}"))
 }
@@ -228,7 +228,14 @@ fn restore_refuses_a_foreign_snapshot() {
     let mut h = open(&be, &n, 0..8, None);
     let snap = commit(&mut *h, 1);
     let refused = |s: &StateSnapshot, groups: Range<u32>, ns: &StateNamespace| {
-        block_on(be.open(ns, 1, groups, &slots(), std::slice::from_ref(s))).is_err()
+        block_on(be.open(
+            ns,
+            1,
+            groups,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(s)),
+        ))
+        .is_err()
     };
     assert!(refused(&snap, 0..9, &n), "range wider than the snapshot");
     assert!(refused(&snap, 0..8, &ns(4)), "other namespace");
@@ -241,6 +248,7 @@ fn restore_refuses_a_foreign_snapshot() {
     let other = StateSnapshot::new(
         n.clone(),
         0..8,
+        snap.epoch,
         "slatedb",
         snap.format_version,
         &snap.handle,
@@ -249,6 +257,7 @@ fn restore_refuses_a_foreign_snapshot() {
     let newer = StateSnapshot::new(
         n.clone(),
         0..8,
+        snap.epoch,
         MEMORY_BACKEND,
         MEMORY_FORMAT_VERSION + 1,
         &snap.handle,
@@ -257,18 +266,31 @@ fn restore_refuses_a_foreign_snapshot() {
     let short = StateSnapshot::new(
         n.clone(),
         0..8,
+        snap.epoch,
         MEMORY_BACKEND,
         MEMORY_FORMAT_VERSION,
         b"short",
     );
     assert!(refused(&short, 0..8, &n), "malformed handle");
+    let moved = StateSnapshot::new(
+        n.clone(),
+        0..8,
+        EpochId(2),
+        MEMORY_BACKEND,
+        MEMORY_FORMAT_VERSION,
+        &snap.handle,
+    );
+    assert!(
+        refused(&moved, 0..8, &n),
+        "an epoch the handle was not written at"
+    );
     let (start, end) = (4, 3);
     assert!(
-        block_on(be.open(&n, 1, start..end, &slots(), &[])).is_err(),
+        block_on(be.open(&n, 1, start..end, &slots(), None)).is_err(),
         "reversed range"
     );
     assert!(
-        block_on(be.open(&n, 1, 0..KEY_GROUPS + 1, &slots(), &[])).is_err(),
+        block_on(be.open(&n, 1, 0..KEY_GROUPS + 1, &slots(), None)).is_err(),
         "range past KEY_GROUPS"
     );
 }
@@ -444,7 +466,7 @@ fn a_range_delete_outside_one_slot_of_one_group_fails_the_commit() {
         1,
         KEY_GROUPS - 1..KEY_GROUPS,
         &StateSlots::new([last], []),
-        &[],
+        None,
     ))
     .unwrap();
     let end = key::slot_end(group, last);
@@ -461,10 +483,10 @@ fn a_write_to_a_slot_that_is_not_open_fails_the_commit() {
     for slot in [StateSlot(8), StateSlot(9)] {
         // Slot 9 is retired: not to be written either.
         let slots = StateSlots::new([S], [StateSlot(9)]);
-        let mut h = block_on(be.open(&ns(3), 1, 0..4, &slots, &[])).unwrap();
+        let mut h = block_on(be.open(&ns(3), 1, 0..4, &slots, None)).unwrap();
         h.put(key::encode_key(g(1), slot, b"k"), b("v"));
         assert!(block_on(h.commit_epoch(EpochId(1))).is_err(), "{slot}");
     }
     let twice = StateSlots::new([S], [S]);
-    assert!(block_on(be.open(&ns(3), 1, 0..4, &twice, &[])).is_err());
+    assert!(block_on(be.open(&ns(3), 1, 0..4, &twice, None)).is_err());
 }

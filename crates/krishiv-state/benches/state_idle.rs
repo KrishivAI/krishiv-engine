@@ -63,7 +63,7 @@ async fn main() {
                 operator: StateOperatorId(operator),
             };
             let mut handle = backend
-                .open(&ns, 1, 0..1, &StateSlots::new([slot], []), &[])
+                .open(&ns, 1, 0..1, &StateSlots::new([slot], []), None)
                 .await
                 .unwrap_or_else(|e| panic!("open: {e}"));
             handle.put(encode_key(group, slot, b"k"), Bytes::from_static(b"v"));

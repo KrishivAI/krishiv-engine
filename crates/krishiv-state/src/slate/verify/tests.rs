@@ -12,7 +12,7 @@ use super::super::{SlateDbOptions, StateStore};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::{StateSlot, encode_key};
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 
 const DEPTHS: [VerifyDepth; 2] = [VerifyDepth::Structure, VerifyDepth::Full];
 
@@ -144,7 +144,7 @@ async fn fixture() -> Fixture {
         &SlateDbOptions::default(),
     );
     let mut writer = backend
-        .open(&ns(), 1, 0..16, &slots(), &[])
+        .open(&ns(), 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let snapshot = commit(&mut *writer, 1).await;
@@ -292,7 +292,13 @@ async fn the_files_of_the_instance_a_clone_came_from_are_checked() {
     let parent = f.files().await[0].path.clone();
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, &slots(), std::slice::from_ref(&f.snapshot))
+        .open(
+            &ns(),
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&f.snapshot)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;
@@ -372,6 +378,7 @@ async fn a_foreign_or_newer_snapshot_never_falls_back() {
         f.snapshot = StateSnapshot::new(
             ns(),
             intact.groups.clone(),
+            intact.epoch,
             backend,
             version,
             &intact.handle,
@@ -393,7 +400,13 @@ async fn each_file_of_a_snapshot_can_be_read_alone() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, &slots(), std::slice::from_ref(&f.snapshot))
+        .open(
+            &ns(),
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&f.snapshot)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;

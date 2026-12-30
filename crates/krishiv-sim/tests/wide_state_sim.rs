@@ -25,7 +25,7 @@ use krishiv_memory::{
 use krishiv_state::wide::encode::{sort_bytes, sort_i64};
 use krishiv_state::wide::{OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
-    KeyGroup, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle, StateNamespace,
+    KeyGroup, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle, StateNamespace,
     StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
@@ -408,7 +408,10 @@ async fn open(store: &Arc<dyn ObjectStore>, o: &Shared, from: Option<&StateSnaps
     let slots = StateSlots::new([SLOT], []);
     let from = from.map_or(&[][..], std::slice::from_ref);
     Host {
-        handle: be.open(&ns, 1, 0..1, &slots, from).await.unwrap(),
+        handle: be
+            .open(&ns, 1, 0..1, &slots, Restore::for_tests(from))
+            .await
+            .unwrap(),
         state: WideKeyState::with_spill(SLOT, limits(), spill),
     }
 }

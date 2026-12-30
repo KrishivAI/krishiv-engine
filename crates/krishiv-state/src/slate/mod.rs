@@ -68,7 +68,7 @@ use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
+use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name in a [`StateSnapshot`] this backend wrote.
@@ -361,13 +361,14 @@ impl SlateDbBackend {
         generation: u32,
         groups: Range<u32>,
         slots: &StateSlots,
-        from: &[StateSnapshot],
+        from: Option<Restore<'_>>,
     ) -> Result<Box<dyn StateHandle>> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
         slots.check(ns)?;
         let sources = from
+            .map_or(&[][..], |r| r.snapshots)
             .iter()
             .map(|s| check_snapshot(ns, s))
             .collect::<Result<Vec<_>>>()?;
@@ -375,8 +376,13 @@ impl SlateDbBackend {
             .iter()
             .map(|s| (s.epoch, s.groups.clone()))
             .collect();
-        let restored = check_sources(&groups, &owned)
-            .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
+        // The restored view is entered at the checkpoint's epoch, not at that of an idle source.
+        let entered = from.map(|r| r.epoch);
+        if let Some(epoch) = entered {
+            check_sources(&groups, epoch, &owned)
+                .map_err(|why| load_err(&format!("restore of {ns:?}"), &why))?;
+        }
+        let restored = entered.filter(|_| !owned.is_empty());
         let rel = Path::from_iter([
             "state".to_owned(),
             ns.operator.to_string(),
@@ -416,7 +422,7 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+                load_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
             })?;
         }
         let db = self
@@ -439,6 +445,8 @@ impl SlateDbBackend {
             groups,
             slots: slots.clone(),
             snapshots,
+            called: entered.into_iter().collect(),
+            stored: None,
             checkpoints: VecDeque::new(),
             history_complete: restored.is_none(),
             depth,
@@ -447,6 +455,7 @@ impl SlateDbBackend {
             unflushed: Unflushed {
                 rows: 0,
                 max: self.max_unflushed_rows,
+                wrote: false,
             },
             invalid: None,
             broken: None,
@@ -520,6 +529,12 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
     let Some(h) = SlateHandle::decode(&s.handle) else {
         return fail("malformed snapshot handle");
     };
+    if h.epoch != s.epoch {
+        return fail(&format!(
+            "epoch {} is not the {} the handle was written at",
+            s.epoch.0, h.epoch.0
+        ));
+    }
     if h.groups != s.groups {
         return fail(&format!(
             "key groups {:?} are not the {:?} the handle was written for",
@@ -555,7 +570,7 @@ impl StateBackend for SlateDbBackend {
         generation: u32,
         groups: Range<u32>,
         slots: &'a StateSlots,
-        from: &'a [StateSnapshot],
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         self.open_handle(ns, generation, groups, slots, from)
             .boxed()
@@ -589,6 +604,8 @@ enum Op {
 struct Unflushed {
     rows: usize,
     max: usize,
+    /// Whether anything was written since the last checkpoint.
+    wrote: bool,
 }
 
 impl Unflushed {
@@ -600,6 +617,7 @@ impl Unflushed {
         batch: WriteBatch,
         n: usize,
     ) -> Result<(), ::slatedb::Error> {
+        self.wrote = true;
         db.write(batch).await?;
         self.rows += n;
         if self.rows >= self.max {
@@ -715,8 +733,13 @@ struct SlateDbHandle {
     ns: StateNamespace,
     groups: Range<u32>,
     slots: StateSlots,
-    /// Snapshots of the newest committed epochs, oldest first.
+    /// The snapshots that reads at the epochs of `called` need, oldest first, each with the epoch that stored it
+    /// (the restored one with the checkpoint's).
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
+    /// The newest [`READ_EPOCHS`] epochs `commit_epoch` was called for, or the restored checkpoint's, oldest first.
+    called: VecDeque<EpochId>,
+    /// The last snapshot this handle stored: an epoch without changes reports it again.
+    stored: Option<StateSnapshot>,
     /// This instance's own checkpoints not yet released, oldest first.
     checkpoints: VecDeque<(EpochId, Uuid)>,
     /// Deletes released checkpoints.
@@ -862,7 +885,7 @@ impl SlateDbHandle {
 
     async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         self.usable()?;
-        if let Some((last, _)) = self.snapshots.back()
+        if let Some(last) = self.called.back()
             && epoch <= *last
         {
             return Err(internal(format!(
@@ -871,6 +894,12 @@ impl SlateDbHandle {
             )));
         }
         self.flush_buffer().await?;
+        if !self.unflushed.wrote
+            && let Some(last) = self.stored.clone()
+        {
+            self.note_called(epoch);
+            return Ok(last);
+        }
         let committed = async {
             flush_memtable(&self.db).await?;
             self.unflushed.rows = 0;
@@ -903,10 +932,8 @@ impl SlateDbHandle {
         };
         self.snapshots.push_back((epoch, snap));
         self.checkpoints.push_back((epoch, ck.id));
-        while self.snapshots.len() > READ_EPOCHS {
-            self.snapshots.pop_front();
-            self.history_complete = false;
-        }
+        self.unflushed.wrote = false;
+        self.note_called(epoch);
         let handle = SlateHandle {
             epoch,
             groups: self.groups.clone(),
@@ -916,13 +943,32 @@ impl SlateDbHandle {
         }
         .encode()
         .ok_or_else(|| internal(format!("state instance path {} too long", self.rel)))?;
-        Ok(StateSnapshot::new(
+        let snapshot = StateSnapshot::new(
             self.ns.clone(),
             self.groups.clone(),
+            epoch,
             SLATEDB_BACKEND,
             SLATEDB_FORMAT_VERSION,
             &handle,
-        ))
+        );
+        self.stored = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Notes a commit at `epoch` and drops the snapshots that no read at one of the last [`READ_EPOCHS`] epochs
+    /// needs. Without changes an epoch reads an older snapshot, so the epochs count, not the snapshots.
+    fn note_called(&mut self, epoch: EpochId) {
+        self.called.push_back(epoch);
+        while self.called.len() > READ_EPOCHS {
+            self.called.pop_front();
+        }
+        let Some(&oldest) = self.called.front() else {
+            return;
+        };
+        while self.snapshots.get(1).is_some_and(|(e, _)| *e <= oldest) {
+            self.snapshots.pop_front();
+            self.history_complete = false;
+        }
     }
 }
 
@@ -1004,8 +1050,10 @@ impl StateHandle for SlateDbHandle {
 
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
         async move {
-            while let Some(&(epoch, id)) = self.checkpoints.front()
-                && epoch <= through
+            // The checkpoint of `through + 1` names the newest one at or before it.
+            let kept = EpochId(through.0.saturating_add(1));
+            while let Some(&(_, id)) = self.checkpoints.front()
+                && self.checkpoints.get(1).is_some_and(|(e, _)| *e <= kept)
             {
                 // A checkpoint already gone is a success. After a failure the rest waits for the next call.
                 if self.admin.delete_checkpoint(id).await.is_err() {

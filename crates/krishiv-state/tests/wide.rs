@@ -27,8 +27,8 @@ use krishiv_state::wide::{
     RowValue, WideKey, WideKeyLimits, WideKeyState,
 };
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
+    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -95,7 +95,7 @@ async fn open(
         1,
         0..1,
         &slots(),
-        from.map_or(&[], std::slice::from_ref),
+        from.map(std::slice::from_ref).and_then(Restore::for_tests),
     )
     .await
     .unwrap_or_else(|e| panic!("open: {e}"))
@@ -1478,7 +1478,7 @@ async fn a_failed_take_removes_nothing() -> Result<()> {
     for (name, be) in backends() {
         let calls = Arc::new(Calls::default());
         let handle = Counting {
-            inner: be.open(&ns("xf"), 1, 0..2, &slots(), &[]).await?,
+            inner: be.open(&ns("xf"), 1, 0..2, &slots(), None).await?,
             calls: Arc::clone(&calls),
         };
         let mut x = Index::new(Box::new(handle), 0..2);

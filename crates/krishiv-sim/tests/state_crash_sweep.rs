@@ -25,8 +25,8 @@ use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use krishiv_common::error::KrishivError;
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
-    KeyGroup, KeyRef, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle, StateNamespace,
-    StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
+    KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -426,7 +426,7 @@ async fn run_epochs(
             generation,
             0..GROUPS,
             &slots(),
-            from.as_slice(),
+            Restore::for_tests(from.as_slice()),
         )
         .await?;
     let first = *epochs.start();
@@ -558,7 +558,7 @@ fn recover(
                 generation + 1,
                 0..GROUPS,
                 &slots(),
-                std::slice::from_ref(&newest),
+                Restore::for_tests(std::slice::from_ref(&newest)),
             )
             .await
             .unwrap_or_else(|e| panic!("{kill:?}: no restore after the sweep: {e}"));
