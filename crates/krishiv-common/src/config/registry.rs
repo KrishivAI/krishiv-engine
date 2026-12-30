@@ -1434,6 +1434,7 @@ pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
     doc: "Experimental: lets spark.read.format(\"jdbc\") read a PostgreSQL server.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::Egress,
     version_added: "0.4.0",
     spark_alias: None,
 };
