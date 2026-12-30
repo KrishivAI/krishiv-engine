@@ -42,4 +42,5 @@ tokio = { workspace = true, features = ["net", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }

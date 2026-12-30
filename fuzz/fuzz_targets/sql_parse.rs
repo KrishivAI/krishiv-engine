@@ -59,6 +59,7 @@ fuzz_target!(|data: &[u8]| {
         operator_pipe_syntax: rest.get(2).is_none_or(|b| b & 4 == 0),
         named_function_arguments: rest.get(2).is_none_or(|b| b & 8 == 0),
         spark_4_1_grammar: rest.get(2).is_none_or(|b| b & 16 == 0),
+        delta_grammar: rest.get(2).is_some_and(|b| b & 32 != 0),
     };
     match parse_query(&sql, &options) {
         Ok(q) => {
