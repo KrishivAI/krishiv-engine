@@ -214,7 +214,7 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
                 .iter()
                 .map(|(name, value)| (name.clone(), scrub(value, options)))
                 .collect();
-            KrishivError::from_class_name(&error.class, &parameters)
+            KrishivError::from_exact_class_name(&error.class, &parameters)
                 // A class the registry does not have: the text carries the detail.
                 .unwrap_or_else(|| KrishivConnectorIo { connector, message }.into())
         }

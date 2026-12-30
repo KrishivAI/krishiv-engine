@@ -1010,7 +1010,7 @@ fn a_class_name_with_its_parameters_builds_the_same_error() {
         [("confName", "k.a"), ("confValue", "x")],
         [("confValue", "x"), ("confName", "k.a")],
     ] {
-        let built = KrishivError::from_class_name(name, &given(&pairs)).expect("registered");
+        let built = KrishivError::from_exact_class_name(name, &given(&pairs)).expect("registered");
         assert_eq!(built.to_string(), typed.to_string());
         assert_eq!(built.message_parameters(), typed.message_parameters());
     }
@@ -1022,9 +1022,9 @@ fn a_class_name_with_its_parameters_builds_the_same_error() {
         &[("confName", "k.a"), ("confValue", "x"), ("more", "y")],
     ] {
         assert!(
-            KrishivError::from_class_name(name, &given(pairs)).is_none(),
+            KrishivError::from_exact_class_name(name, &given(pairs)).is_none(),
             "{pairs:?}"
         );
     }
-    assert!(KrishivError::from_class_name("NO_SUCH_CLASS", &[]).is_none());
+    assert!(KrishivError::from_exact_class_name("NO_SUCH_CLASS", &[]).is_none());
 }
