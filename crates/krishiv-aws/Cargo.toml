@@ -15,3 +15,6 @@ workspace = true
 bytes = { workspace = true, features = ["std"] }
 sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

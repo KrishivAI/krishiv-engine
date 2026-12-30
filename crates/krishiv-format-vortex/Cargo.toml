@@ -70,6 +70,7 @@ vortex-session = { workspace = true, optional = true }
 vortex-temporal = { workspace = true, optional = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 krishiv-testkit = { path = "../krishiv-testkit" }

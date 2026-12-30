@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Which lost state is rebuilt from the sources, and which makes the refresh a full one.
+
 use krishiv_common::error::InternalError;
 use krishiv_optimizer::ivm::{IvmOptions, Rewrite, incrementalize};
 use krishiv_optimizer::{NoStatistics, Options, optimize_with_udfs_options};
