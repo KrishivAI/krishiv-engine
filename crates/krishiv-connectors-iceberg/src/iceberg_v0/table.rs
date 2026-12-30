@@ -85,7 +85,7 @@ impl IcebergMetadata {
         Self(Arc::new(metadata))
     }
 
-    pub(super) fn inner(&self) -> &TableMetadata {
+    pub(crate) fn document(&self) -> &TableMetadata {
         &self.0
     }
 
