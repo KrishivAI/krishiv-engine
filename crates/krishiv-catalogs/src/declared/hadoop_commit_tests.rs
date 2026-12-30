@@ -33,7 +33,7 @@ pub(super) fn hint(meta: &Path) -> String {
 }
 
 /// The `v<N>.metadata.json` names, sorted; and whether any staged file was left behind.
-fn versions(meta: &Path) -> (Vec<String>, bool) {
+pub(super) fn versions(meta: &Path) -> (Vec<String>, bool) {
     let mut names: Vec<String> = std::fs::read_dir(meta)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -46,7 +46,7 @@ fn versions(meta: &Path) -> (Vec<String>, bool) {
 }
 
 /// Rewrites one property of the table's first version.
-fn set_property(meta: &Path, key: &str, value: &str) {
+pub(super) fn set_property(meta: &Path, key: &str, value: &str) {
     let file = meta.join("v1.metadata.json");
     let mut json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();

@@ -454,7 +454,12 @@ impl BodyReads {
 pub(crate) struct ViewSource {
     pub(crate) parser: krishiv_sql::ParserOptions,
     pub(crate) next_source: Arc<dyn Fn() -> SourceId + Send + Sync>,
+    /// See [`StoredViews::iceberg_paths`].
+    pub(crate) iceberg_paths: Option<Arc<QualifyPathFn>>,
 }
+
+/// [`crate::iceberg_paths::QualifyPath`] that a function snapshot can keep.
+pub(crate) type QualifyPathFn = dyn Fn(&str) -> Result<String, KrishivError> + Send + Sync;
 
 impl QueryFunctions {
     pub(crate) fn new(

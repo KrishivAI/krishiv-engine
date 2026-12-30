@@ -31,6 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
+- `src/iceberg_paths.rs` `DataFrame` reads of an Iceberg path become reads of the internal path catalog, before Bind
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads
 - `src/events/http.rs` (feature `events-http`) the HTTP sender of the event file (EN-B1, experimental)
 - `src/partition_advice.rs` partition advice from the persisted history
@@ -78,7 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access.rs` `StatementInfo` / `Session::statement_info`, write/DDL checks, `Session::authorize_privilege`, the `krishiv::audit` denial record
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
-- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps` (`catalog_registry/deps.rs`), `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`
@@ -94,6 +95,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/access/intersection.rs` `IntersectionPolicy`
 - `src/metric_view.rs` `parse_metric_view_yaml`, and `metric_view_outline` for the catalog crates
 - `src/access/quiet_policy.rs` `QuietPolicy`
+- `src/access/resolved_paths.rs` `ResolvedPaths`
 - `src/table_commands/metric_view.rs` `exec_create_metric_view`
 - `src/table_commands/declared_views.rs` metric view create, drop and refusals on a declared catalog; `src/catalog_registry/views.rs` `CallerViews`; `src/catalog_registry/server_identity.rs` `ServerIdentity`
 - `src/catalog/expand/declared_views.rs`, `src/session/declared_views.rs` reads of a declared catalog's metric view: found in one analysis, inlined in the next
@@ -108,6 +110,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
+- `src/table_commands/iceberg_path.rs` `Session::save_iceberg`, `format("iceberg").save(path)` on an existing table
 - `src/table_commands/declared_alter.rs` (+ `declared_alter/fields.rs`: `REPLACE COLUMNS`, partition fields, write order, identifier fields) `ALTER TABLE` columns and properties and `COMMENT ON TABLE` on a declared Iceberg catalog's table
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
 - `src/table_commands/change_column.rs` `ALTER COLUMN` on a file-source table, and `refuse_constraint`

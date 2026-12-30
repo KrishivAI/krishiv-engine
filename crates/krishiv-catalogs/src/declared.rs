@@ -480,6 +480,9 @@ mod metastore;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore_ddl;
 mod metric_views;
+mod path_commit;
+mod path_objects;
+mod path_tables;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]
@@ -549,6 +552,15 @@ mod merge_tests;
 mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_commit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_objects_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod path_tables_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]

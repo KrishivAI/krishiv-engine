@@ -447,7 +447,9 @@ impl SessionBuilder {
         let parts = SessionParts {
             profile: self.profile,
             principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::ResolvedPaths::wrap(
+                self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            ),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
@@ -1276,15 +1278,7 @@ impl Session {
                 Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
-                Some(crate::sql_functions::ViewSource {
-                    parser,
-                    next_source: {
-                        let state = Arc::clone(&self.state);
-                        Arc::new(move || {
-                            SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
-                        })
-                    },
-                }),
+                Some(self.view_source(parser)),
             )
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
@@ -1436,6 +1430,17 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
+        let path_qualifier = self.path_qualifier();
+        let iceberg_paths = path_qualifier.as_deref().map(|q| q as _);
+        let plan = &match iceberg_paths {
+            Some(qualify) => crate::iceberg_paths::rewrite(plan, qualify)?,
+            None => {
+                if self.declared_catalogs().path_name_taken() {
+                    crate::iceberg_paths::refuse_taken(plan)?;
+                }
+                Arc::clone(plan)
+            }
+        };
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1451,6 +1456,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                iceberg_paths,
                 session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env

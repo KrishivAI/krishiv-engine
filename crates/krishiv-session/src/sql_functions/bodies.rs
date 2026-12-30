@@ -262,6 +262,7 @@ impl QueryFunctions {
                     // A temporary function reads the session's temporary views, a stored one never.
                     session_qualifier: stored_in.is_none() && profile >= SparkProfile::V4_2,
                     parser: views.parser,
+                    iceberg_paths: views.iceberg_paths.as_deref().map(|q| q as _),
                     binding_enabled: binding,
                     outside_session: self.outside_session,
                     // A body's definer views are not trusted by identity (no `DefinerTexts`).

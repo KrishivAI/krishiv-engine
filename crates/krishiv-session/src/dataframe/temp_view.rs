@@ -222,7 +222,11 @@ impl DataFrame {
         let of_server = false;
         if !global
             && !of_server
-            && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && let PlanNode::Read(source @ ReadSource::Files { format, .. }) = &self.plan.node
+            // An Iceberg path opened as a table stays a view of the plan that reads the path catalog:
+            // no file format reads it.
+            && !(format.eq_ignore_ascii_case("iceberg")
+                && self.session.declared_catalogs().opens_paths())
             && !self.persisted(&analysis.analyzed).await
         {
             let files = TempTable::Files {

@@ -33,7 +33,7 @@ use crate::location::check_location;
 use crate::opened::failure;
 
 /// The table property that moves the metadata files of other catalogs' tables.
-const METADATA_PATH: &str = "write.metadata.path";
+pub(super) const METADATA_PATH: &str = "write.metadata.path";
 
 /// The metadata pointer of one table of a file-system catalog (module docs).
 #[derive(Clone)]
@@ -76,24 +76,24 @@ impl fmt::Debug for HadoopPointerStore {
 }
 
 /// The file name a metadata location ends with.
-fn file_name(location: &str) -> &str {
+pub(super) fn file_name(location: &str) -> &str {
     location.rsplit('/').next().unwrap_or_default()
 }
 
-/// Why this catalog cannot commit `new`, if it cannot.
-fn refusal(new: &Proposed<'_>) -> Option<&'static str> {
+/// Why a table kept in one directory (this catalog's, or one opened by its path) cannot commit `new`, if it cannot.
+pub(super) fn refusal(new: &Proposed<'_>) -> Option<&'static str> {
     if new.metadata.location().trim_end_matches('/') != new.base.location().trim_end_matches('/') {
-        return Some("a table of a file-system catalog cannot be moved to another location");
+        return Some("a file-system table cannot be moved to another location");
     }
     if new.metadata.properties().contains_key(METADATA_PATH) {
         return Some(
-            "a table of a file-system catalog keeps its metadata in its own directory: \
+            "a file-system table keeps its metadata in its own directory: \
              write.metadata.path cannot be set",
         );
     }
     if file_name(new.location).ends_with(".gz.metadata.json") {
         return Some(
-            "compressed metadata files are not written to a file-system catalog: \
+            "compressed metadata files are not written for a file-system table: \
              unset write.metadata.compression-codec",
         );
     }

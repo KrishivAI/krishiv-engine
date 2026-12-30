@@ -97,6 +97,15 @@ pub trait PointerStore: Send + Sync {
     /// everything must say so.
     fn check_location(&self, location: &str) -> Result<(), KrishivError>;
 
+    /// Refuses a store the pointer cannot be moved on, before the commit writes the new metadata
+    /// file there: that write may fail first and say less.
+    ///
+    /// # Errors
+    /// The store cannot hold the pointer, or did not answer.
+    async fn prepare(&self) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
     /// Moves the pointer from `base` to `new.location` atomically, or reports why not; sent
     /// once, never retried blind.
     async fn swap(&self, base: &Pointer, new: Proposed<'_>) -> SwapOutcome;

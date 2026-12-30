@@ -370,6 +370,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_METADATA_TIMEOUT,
     ),
     (
+        "krishiv.iceberg.pathTables.writes",
+        &ICEBERG_PATH_TABLES_WRITES,
+    ),
+    (
         "krishiv.materializedViews.catalog",
         &MATERIALIZED_VIEWS_CATALOG,
     ),
