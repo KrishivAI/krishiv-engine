@@ -128,7 +128,7 @@ fn header(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
         }
     }
     fn text(b: &mut &[u8]) -> Vec<u8> {
-        let n = long(b) as usize;
+        let n = usize::try_from(long(b)).unwrap();
         let (v, rest) = b.split_at(n);
         *b = rest;
         v.to_vec()
