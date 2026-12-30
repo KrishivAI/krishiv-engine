@@ -8,7 +8,8 @@ use krishiv_common::error::DeltaTableOnlyOperation;
 use krishiv_plan::ReadSource;
 use krishiv_sql::ast::DeltaTarget;
 
-use super::delta_writes::{delta_source, is_delta_path};
+use super::by_path::is_table_path;
+use super::delta_writes::delta_source;
 use super::*;
 use crate::delta::DELTA;
 
@@ -59,7 +60,7 @@ impl Session {
                 match crate::access::ddl_parts(written, env)?.as_slice() {
                     [format, path]
                         if format.eq_ignore_ascii_case(DELTA)
-                            && is_delta_path(path)
+                            && is_table_path(path)
                             && self
                                 .state
                                 .catalog
