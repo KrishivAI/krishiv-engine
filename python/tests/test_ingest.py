@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -185,12 +184,13 @@ def test_a_restarted_producer_goes_on_after_the_committed_offset(table: Table) -
 
 def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
     ended = threading.Event()
-    handled = threading.Event()
+    waiting = threading.Event()
+    decided: list[bool] = []
     can_try_again = ingest._can_try_again
 
     def seen(error: BaseException) -> bool:
-        handled.set()
-        return can_try_again(error)
+        decided.append(can_try_again(error))
+        return decided[-1]
 
     monkeypatch.setattr(ingest, "_can_try_again", seen)
 
@@ -199,12 +199,22 @@ def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table, monkeypatc
         raise flight.FlightServerError("[KRISHIV_INGEST_IDLE] No batch. SQLSTATE: HY008")
 
     with connect(table) as stream:
+        wait = stream._changed.wait
+
+        def sleeps(timeout: float | None = None) -> bool:
+            # The sender's first wait without a limit after its decision. A client that opened a
+            # call at once would get here too, but only after the server had counted the call.
+            if decided and timeout is None and threading.current_thread().name == "krishiv-ingest":
+                waiting.set()
+            return wait(timeout)
+
+        stream._changed.wait = sleeps  # ty: ignore[invalid-assignment]
         table.after_answer.append(idle)
         stream.append(rows(1), 1)
         stream.flush(20)
         assert ended.wait(20)
-        assert handled.wait(20)
-        time.sleep(0.3)
+        assert waiting.wait(20)
+        assert decided == [True]
         assert table.starts == [1]
         stream.append(rows(2), 2)
         stream.flush(20)

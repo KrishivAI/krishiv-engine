@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
-use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::analyzer::PolicyVersion;
@@ -368,45 +367,6 @@ fn a_stream_keeps_the_table_it_was_opened_on() {
         sql("USE other").await;
         append(&mut a, vec![1], 1).await.unwrap();
         sql("USE default").await;
-    });
-    assert_eq!(commits(dir.path()), [vec![mark("a", 1)]]);
-    assert_eq!(ids(&s), [1]);
-}
-
-#[test]
-fn a_new_call_ends_one_that_waits_for_its_commit() {
-    let (s, dir) = table();
-    block_on(async {
-        let (mut old, mut b) = (open(&s, "a").await, open(&s, "b").await);
-        let _clocks = (old.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
-        // The older call spools its rows and waits for `b`, which sends none. Its source ends
-        // just before the rows are handed in; the delay covers the rest of the spool.
-        let (sent, after) = futures::channel::oneshot::channel();
-        let batch = RecordBatch::try_new(schema(), vec![Arc::new(Int64Array::from(vec![9]))]);
-        let batches =
-            futures::stream::iter([Ok((batch.unwrap(), 9))]).chain(futures::stream::poll_fn({
-                let mut sent = Some(sent);
-                move |_| {
-                    if let Some(sent) = sent.take() {
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(500));
-                            let _ = sent.send(());
-                        });
-                    }
-                    std::task::Poll::Ready(None)
-                }
-            }));
-        let (waited, mut new) = futures::join!(old.append(batches), async {
-            after.await.unwrap();
-            open(&s, "a").await
-        });
-        assert_eq!(
-            waited.unwrap_err().error_class(),
-            ErrorClass::KrishivIngestFenced
-        );
-        drop(b);
-        drop(old);
-        append(&mut new, vec![1], 1).await.unwrap();
     });
     assert_eq!(commits(dir.path()), [vec![mark("a", 1)]]);
     assert_eq!(ids(&s), [1]);

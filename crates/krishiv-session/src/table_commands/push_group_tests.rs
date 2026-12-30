@@ -122,3 +122,136 @@ fn only_a_newer_call_takes_a_stream_id_over() {
     assert_eq!(locked(&lane.calls).len(), 1);
     assert!(!Call::open(&lane, "a").1);
 }
+
+/// Commits that stop between the hand-in of a group and its write, where a test outside this
+/// module cannot see them.
+#[cfg(feature = "delta")]
+mod handed_in {
+    use arrow_array::{Array, Int32Array, Int64Array, RecordBatch};
+    use futures::executor::block_on;
+
+    use super::*;
+    use crate::{PushIngest, PushStart, PushTarget};
+
+    async fn sql(s: &Session, text: &str) -> Vec<RecordBatch> {
+        s.sql(text).await.unwrap().collect().await.unwrap()
+    }
+
+    async fn table() -> (Session, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        let path = dir.path().join("t");
+        let create = format!(
+            "CREATE TABLE t (id INT) USING delta LOCATION '{}'",
+            path.display()
+        );
+        sql(&session, &create).await;
+        (session, dir)
+    }
+
+    fn rows() -> SchemaRef {
+        Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]))
+    }
+
+    async fn open(s: &Session, stream: &str) -> PushIngest {
+        let target = PushTarget {
+            catalog: None,
+            schema: None,
+            table: "t".to_owned(),
+            stream: stream.to_owned(),
+        };
+        s.open_push(target, rows(), PushStart::New).await.unwrap()
+    }
+
+    /// Appends one row whose value and offset are `id`.
+    async fn append(p: &mut PushIngest, id: i64) -> Result<u64, KrishivError> {
+        let ids = Arc::new(Int64Array::from(vec![id]));
+        let batch = RecordBatch::try_new(rows(), vec![ids]).unwrap();
+        p.append(futures::stream::iter([Ok((batch, id))])).await
+    }
+
+    async fn ids(s: &Session) -> Vec<i32> {
+        let batches = sql(s, "SELECT id FROM t ORDER BY id").await;
+        let columns = batches.iter().map(|b| b.column(0).as_any());
+        columns
+            .flat_map(|c| c.downcast_ref::<Int32Array>().unwrap().iter().flatten())
+            .collect()
+    }
+
+    /// The one open window, once a stream has handed its group in to it.
+    async fn window_with_a_group(s: &Session) -> Arc<Window> {
+        let lanes: Vec<_> = locked(&s.state.runtime.pushes.lanes)
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let [lane] = <[Arc<Lane>; 1]>::try_from(lanes).unwrap();
+        let window = Arc::clone(&locked(&lane.windows).first().unwrap().1);
+        let (tell, told) = oneshot::channel();
+        let seen = Arc::clone(&window);
+        std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(60);
+            while locked(&seen.inner).submitted.is_empty() {
+                // Without an answer, the test fails at the `unwrap` below.
+                if Instant::now() > end {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = tell.send(());
+        });
+        told.await.unwrap();
+        window
+    }
+
+    #[test]
+    fn a_new_call_ends_one_that_waits_for_its_commit() {
+        block_on(async {
+            let (s, _dir) = table().await;
+            let (mut old, mut b) = (open(&s, "a").await, open(&s, "b").await);
+            let _clocks = (old.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
+            // The older call's group is handed in and waits for `b`, which sends none.
+            let (waited, (mut new, window)) = futures::join!(append(&mut old, 9), async {
+                let window = window_with_a_group(&s).await;
+                (open(&s, "a").await, window)
+            });
+            assert_eq!(
+                waited.unwrap_err().error_class(),
+                ErrorClass::KrishivIngestFenced
+            );
+            // It ended while its group was still waiting, not in the commit.
+            assert_eq!(locked(&window.inner).submitted.len(), 1);
+            drop(b);
+            append(&mut new, 1).await.unwrap();
+            assert_eq!(ids(&s).await, [1]);
+        });
+    }
+
+    #[test]
+    fn an_idempotency_key_set_after_the_check_does_not_reach_the_write() {
+        block_on(async {
+            let (s, _dir) = table().await;
+            let (mut a, mut b) = (open(&s, "a").await, open(&s, "b").await);
+            let _clocks = (a.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
+            let (told, ()) = futures::join!(append(&mut a, 1), async {
+                let window = window_with_a_group(&s).await;
+                let group = locked(&window.inner).submitted.pop().unwrap();
+                // What `commit` does, with a `SET` between its check and its write.
+                let mark = group.check().await.unwrap();
+                sql(&s, "SET krishiv.write.idempotencyKey=k").await;
+                let groups = [(group, mark)];
+                let refused = write(&groups).await.unwrap_err();
+                assert_eq!(refused.error_class(), ErrorClass::KrishivUnsupportedFeature);
+                let [(group, _)] = groups;
+                // The key is one the group's session sees.
+                assert!(group.check().await.is_err());
+                group.answer(Err(refused));
+            });
+            assert_eq!(
+                told.unwrap_err().error_class(),
+                ErrorClass::KrishivUnsupportedFeature
+            );
+            sql(&s, "RESET krishiv.write.idempotencyKey").await;
+            assert_eq!(ids(&s).await, Vec::<i32>::new());
+        });
+    }
+}
