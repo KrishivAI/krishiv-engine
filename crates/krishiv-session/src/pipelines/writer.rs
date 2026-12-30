@@ -12,8 +12,11 @@ use crate::Session;
 
 /// The writer a pipeline run is started for.
 ///
-/// A control plane that may start the same pipeline from more than one place gives each start a token; a higher token
-/// takes over from a lower one. The request id makes a start repeatable: the same request gets the same run.
+/// A control plane that may start the same pipeline from more than one place gives each start a token. The request id
+/// makes a start repeatable: the same request gets the same run.
+///
+/// A pipeline run records its writer but does not enforce the token yet: a lower token is not refused, and a higher one
+/// does not stop an older run. Only a streaming query started with a token does both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -71,15 +74,15 @@ impl RunWriter {
     /// # Errors
     /// As [`RunWriter::from_parts`].
     pub fn of_session(session: &Session) -> Result<Option<Self>, KrishivError> {
-        let conf = session.conf();
+        // One snapshot for all three: a `SET` in between must not mix two writers.
+        let config = session.state.conf.snapshot();
+        let part = |key| crate::conf::get(&config, key);
         // The setting takes only whole numbers from 1 on; 0 stands for a value that is not one.
-        let token = conf
-            .get(STREAM_WRITER_TOKEN.key)
-            .map(|token| token.trim().parse().unwrap_or(0));
+        let token = part(STREAM_WRITER_TOKEN.key).map(|token| token.trim().parse().unwrap_or(0));
         Self::from_parts(
             token,
-            conf.get(STREAM_WRITER_SCOPE.key),
-            conf.get(PIPELINES_REQUEST_ID.key),
+            part(STREAM_WRITER_SCOPE.key),
+            part(PIPELINES_REQUEST_ID.key),
         )
     }
 

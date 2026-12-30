@@ -68,6 +68,33 @@ fn a_session_names_a_writer_in_its_settings() {
 }
 
 #[test]
+fn the_parts_come_from_one_state_of_the_settings() {
+    const LAST: u64 = 3_000;
+    let session = Session::new().unwrap();
+    let conf = session.conf();
+    conf.set(STREAM_WRITER_SCOPE.key, "p").unwrap();
+    conf.set(STREAM_WRITER_TOKEN.key, "1").unwrap();
+    conf.set(PIPELINES_REQUEST_ID.key, "1").unwrap();
+    std::thread::scope(|threads| {
+        // The token always changes first, so no state has a request id above its token.
+        threads.spawn(|| {
+            for n in 2..=LAST {
+                conf.set(STREAM_WRITER_TOKEN.key, &n.to_string()).unwrap();
+                conf.set(PIPELINES_REQUEST_ID.key, &n.to_string()).unwrap();
+            }
+        });
+        loop {
+            let writer = RunWriter::of_session(&session).unwrap().unwrap();
+            let request: u64 = writer.request_id.parse().unwrap();
+            assert!(request <= writer.token, "{writer:?}");
+            if request == LAST {
+                break;
+            }
+        }
+    });
+}
+
+#[test]
 fn the_scope_is_the_pipelines_id() {
     let writer = parts(Some(1), Some("p"), Some("r")).unwrap().unwrap();
     writer.check_scope("p", "shown").unwrap();
