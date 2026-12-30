@@ -33,6 +33,10 @@ const OLDER_JVM: &[&str] = &[
     "Canada/Pacific",
 ];
 
+/// Zones whose rules are newer in the bundle (IANA 2026f) than in the JVM of every image: Cuba stays
+/// on UTC-4 in the winter of 2026 to 2027.
+const OLDER_IN_EVERY_IMAGE: &[&str] = &["America/Havana", "Cuba"];
+
 /// Zone ids only the JVM has (`java.time`'s `SystemV/` aliases; not in the IANA data).
 const JVM_ONLY: &[&str] = &[
     "SystemV/AST4",
@@ -92,7 +96,8 @@ fn zones_differ_from_each_spark_version_only_where_listed() -> R {
         let (differ, compared, unknown) = differing(version)?;
         assert!(compared >= 590, "{version}: {compared} zones compared");
         assert_eq!(unknown, JVM_ONLY, "{version}: zones Krishiv does not know");
-        assert_eq!(differ, names(want), "{version}");
+        let want = &names(want) | &names(OLDER_IN_EVERY_IMAGE);
+        assert_eq!(differ, want, "{version}");
     }
     Ok(())
 }

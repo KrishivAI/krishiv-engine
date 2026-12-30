@@ -895,12 +895,13 @@ jobs:
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-hack
-      - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
+      # `vortex` needs a C++ compiler and libclang; the `vortex` job checks it (owner 2026-12-17, option B).
+      - run: cargo hack check --each-feature --workspace --locked --exclude-features vortex --partition ${{ matrix.shard }}/2
 
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard, fuzz-build, docs-rust]
+    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]
     if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
     runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
@@ -915,15 +916,16 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
-      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
-      # merge queue. A skipped run (paths unchanged) passes.
-      - name: The fuzz build and the Rust API pages did not fail
+      # `fuzz-build`, `docs-rust` and `vortex` are not required checks themselves; this required one carries them, so a red
+      # run stops the merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build, the Rust API pages and Vortex did not fail
         env:
           FUZZ: ${{ needs.fuzz-build.result }}
           DOCS: ${{ needs.docs-rust.result }}
+          VORTEX: ${{ needs.vortex.result }}
         run: |
-          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
-          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS, vortex: $VORTEX"
+          for r in "$FUZZ" "$DOCS" "$VORTEX"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
@@ -1200,6 +1202,42 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo doc --workspace --no-deps --locked
+
+  # The Vortex format crate with its `vortex` feature (owner 2026-12-17, option B). Every other job builds the
+  # workspace with the feature off and needs no C++ compiler or libclang; this one installs both (custom-labels,
+  # through vortex-io, compiles C++17 and runs bindgen on Linux), then lints, tests and documents the crate.
+  vortex:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: vortex
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/setup-vortex-build
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy -p krishiv-format-vortex --features vortex --all-targets --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-format-vortex --features vortex --locked
+      - run: cargo doc -p krishiv-format-vortex --features vortex --no-deps --locked
+      # `format("vortex")` and `USING vortex` in a session, against Spark's answers.
+      - run: cargo clippy -p krishiv-session --features vortex --lib --test vortex_goldens --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-session --features vortex --test vortex_goldens --locked
 
   # P2-T147: `cargo publish --dry-run` for `krishiv` and the workspace crates it
   # depends on. Nothing is uploaded and the repository stays unpublishable: the

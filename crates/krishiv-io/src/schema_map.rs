@@ -110,6 +110,8 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) of the file's format.
+    dates_as_numbers: bool,
 }
 
 /// Maps a table-level request to one file and its batches back (see the
@@ -137,18 +139,33 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
-        let typed = Arc::clone(&file_schema);
-        Self::typed(req, file_schema, typed, path)
+        Self::with_dates_as_numbers(req, file_schema, path, false)
     }
 
-    /// [`Self::new`] with the file schema as the format types it for
-    /// resolution ([`crate::FileMetadata::mapping_schema`]); decoders still
-    /// produce `file_schema`.
+    /// [`Self::new`] for a file of a format with this
+    /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn with_dates_as_numbers(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+    ) -> Result<Self> {
+        let typed = Arc::clone(&file_schema);
+        Self::typed(req, file_schema, typed, path, dates_as_numbers)
+    }
+
+    /// [`Self::with_dates_as_numbers`] with the file schema as the format types
+    /// it for resolution ([`crate::FileMetadata::mapping_schema`]); decoders
+    /// still produce `file_schema`.
     pub(crate) fn typed(
         req: &ScanRequest,
         file_schema: SchemaRef,
         typed: SchemaRef,
         path: &str,
+        dates_as_numbers: bool,
     ) -> Result<Self> {
         let parquet = typed.metadata().contains_key(PARQUET_RULES_KEY);
         let without_ids = match &req.mapping {
@@ -177,6 +194,7 @@ impl SchemaMapper {
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            dates_as_numbers,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
         let mut file_projection = Vec::new();
@@ -620,6 +638,17 @@ fn parquet_castable(file: &DataType, carrier: Option<&str>, table: &DataType) ->
     }
 }
 
+/// The reads [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) adds.
+fn date_as_number(file: &DataType, table: &DataType) -> bool {
+    use DataType as D;
+    matches!(
+        (file, table),
+        (D::Int32, D::Date32)
+            | (D::Date32, D::Int32)
+            | (D::Timestamp(TimeUnit::Microsecond, _), D::Int64)
+    )
+}
+
 impl Resolver {
     /// The file field among `children` (the file's top-level columns when
     /// `top`) that `table_field` maps to.
@@ -815,6 +844,7 @@ impl Resolver {
                 };
                 Ok(Some((conv, whole)))
             }
+            _ if self.dates_as_numbers && date_as_number(f, t) => Ok(Some((Conv::Cast, whole))),
             _ => Err(self.mismatch(at, t, f)),
         }
     }
@@ -1440,6 +1470,21 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
             let wide = cast_leaf(array, &D::Int32)?;
             return cast_leaf(&wide, target);
         }
+        (D::Int32, D::Date32) => Arc::new(
+            array
+                .as_primitive::<Int32Type>()
+                .reinterpret_cast::<Date32Type>(),
+        ),
+        (D::Date32, D::Int32) => Arc::new(
+            array
+                .as_primitive::<Date32Type>()
+                .reinterpret_cast::<Int32Type>(),
+        ),
+        (D::Timestamp(TimeUnit::Microsecond, _), D::Int64) => Arc::new(
+            array
+                .as_primitive::<TimestampMicrosecondType>()
+                .reinterpret_cast::<Int64Type>(),
+        ),
         (D::Int32, D::Interval(IntervalUnit::YearMonth)) => Arc::new(
             array
                 .as_primitive::<Int32Type>()
@@ -1498,22 +1543,17 @@ fn cast_leaf(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
             let micros = cast_leaf(array, &D::Int64)?;
             return cast_leaf(&micros, target);
         }
-        (D::Date32, D::Int8 | D::Int16 | D::Int32 | D::Int64 | D::Float64) => {
+        (D::Date32, D::Int8 | D::Int16 | D::Int64 | D::Float64) => {
             let days = array.as_primitive::<Date32Type>();
             physical(days.iter().map(|v| v.map(i64::from)), target)?
         }
-        (D::Int8 | D::Int16 | D::Int32, D::Date32) => {
+        (D::Int8 | D::Int16, D::Date32) => {
             let wide = cast_leaf(array, &D::Int32)?;
             Arc::new(
                 wide.as_primitive::<Int32Type>()
                     .reinterpret_cast::<Date32Type>(),
             )
         }
-        (D::Timestamp(TimeUnit::Microsecond, None), D::Int64) => Arc::new(
-            array
-                .as_primitive::<TimestampMicrosecondType>()
-                .reinterpret_cast::<Int64Type>(),
-        ),
         (
             D::Decimal32(..) | D::Decimal64(..) | D::Decimal128(..),
             D::Binary | D::LargeBinary | D::BinaryView,

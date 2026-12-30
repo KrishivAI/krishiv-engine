@@ -397,19 +397,23 @@ impl ScanStream {
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
         self.whole = meta.whole_file().cloned();
+        let capabilities = format.capabilities(o);
         // Before the mapper's own type checks, as Spark converts the schema
         // before it compares column types.
         format
             .check_read(meta.as_ref(), req, o)
             .map_err(|e| e.into_error(&path))?;
-        if o.unknown_fields_error() && format.capabilities(o).self_describing {
+        if o.unknown_fields_error() && capabilities.self_describing {
             crate::unknown_columns::check(req, &meta.schema())?;
         }
-        let mapper = if format.capabilities(o).self_describing {
-            SchemaMapper::typed(req, meta.schema(), meta.mapping_schema(), &path)?
+        let (decoded, typed) = if capabilities.self_describing {
+            (meta.schema(), meta.mapping_schema())
         } else {
-            SchemaMapper::new(req, std::sync::Arc::clone(&req.table_schema), &path)?
+            let table = std::sync::Arc::clone(&req.table_schema);
+            (std::sync::Arc::clone(&table), table)
         };
+        let mapper =
+            SchemaMapper::typed(req, decoded, typed, &path, capabilities.dates_as_numbers)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;
