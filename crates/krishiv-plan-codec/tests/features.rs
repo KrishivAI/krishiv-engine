@@ -198,6 +198,14 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
     assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(

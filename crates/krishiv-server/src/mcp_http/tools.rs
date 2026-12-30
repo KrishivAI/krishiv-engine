@@ -9,13 +9,13 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_mcp::tools::{Answer, SessionLimits, SessionSource, Tools};
-use krishiv_session::Session;
 use krishiv_session::auth::{McpCaller, McpLimits, Role};
+use krishiv_session::{Session, StreamRegistry};
 use serde_json::{Map, Value};
 
 use super::PrincipalTools;
 
-/// Opens a read-only session for a principal in a role.
+/// Opens a session for a principal in a role.
 pub type OpenSession = dyn Fn(Principal, Role) -> Result<Session, KrishivError> + Send + Sync;
 
 /// How long the tools of a caller that sends nothing are kept, and with them its query history.
@@ -59,10 +59,20 @@ impl Kept {
     }
 }
 
+/// What the write tool needs.
+struct Writes {
+    sessions: Arc<OpenSession>,
+    /// Whether only [`Role::Admin`] has the tool.
+    admin_only: bool,
+}
+
 /// The query tools of every caller. Each call runs in a new session, opened for the token's
-/// principal, that allows reads only.
+/// principal, that allows reads only; `run_write` has sessions of its own ([`Self::with_writes`]).
 pub struct SessionTools {
     sessions: Arc<OpenSession>,
+    writes: Option<Writes>,
+    /// The streaming queries of the server's runtime.
+    streams: Option<Arc<StreamRegistry>>,
     limits: SessionLimits,
     kept: Mutex<HashMap<Key, Kept>>,
 }
@@ -82,6 +92,8 @@ impl SessionTools {
         let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
         Self {
             sessions: Arc::from(sessions),
+            writes: None,
+            streams: None,
             limits: SessionLimits {
                 max_rows: count(limits.max_rows),
                 max_bytes: count(limits.max_bytes),
@@ -90,6 +102,43 @@ impl SessionTools {
                 running: count(limits.concurrent),
             },
             kept: Mutex::default(),
+        }
+    }
+
+    /// Adds the write tool, over the sessions `sessions` opens; their policy decides what a caller may
+    /// write. With `admin_only`, the callers of the other roles do not see the tool: for a server
+    /// where the role alone decides who writes.
+    #[must_use]
+    pub fn with_writes(mut self, sessions: Box<OpenSession>, admin_only: bool) -> Self {
+        self.writes = Some(Writes {
+            sessions: Arc::from(sessions),
+            admin_only,
+        });
+        self
+    }
+
+    /// Lets `stream_status` report the streaming queries in `streams`, to each caller its own.
+    #[must_use]
+    pub fn with_streams(mut self, streams: Arc<StreamRegistry>) -> Self {
+        self.streams = Some(streams);
+        self
+    }
+
+    /// The write sessions, for a caller that has the tool.
+    fn writes_of(&self, caller: &McpCaller) -> Option<&Arc<OpenSession>> {
+        (self.writes.as_ref())
+            .filter(|w| !w.admin_only || caller.role == Role::Admin)
+            .map(|w| &w.sessions)
+    }
+
+    fn open_tools(&self, caller: &McpCaller) -> Tools {
+        let mut tools = Tools::over_sessions(source(&self.sessions, caller), self.limits);
+        if let Some(streams) = &self.streams {
+            tools = tools.with_streams(Arc::clone(streams), principal_of(caller));
+        }
+        match self.writes_of(caller) {
+            Some(sessions) => tools.with_writes(source(sessions, caller)),
+            None => tools,
         }
     }
 
@@ -109,19 +158,26 @@ impl SessionTools {
             }
         }
         let entry = kept.entry(key).or_insert_with(|| Kept {
-            tools: Arc::new(Tools::over_sessions(self.source(caller), self.limits)),
+            tools: Arc::new(self.open_tools(caller)),
             used: now,
         });
         entry.used = now;
         Arc::clone(&entry.tools)
     }
+}
 
-    fn source(&self, caller: &McpCaller) -> SessionSource {
-        let mut principal = Principal::new(&caller.principal, PrincipalKind::User);
-        principal.groups.clone_from(&caller.groups);
-        let (sessions, role) = (Arc::clone(&self.sessions), caller.role);
-        Arc::new(move || sessions(principal.clone(), role))
-    }
+/// The principal of `caller`'s sessions, and the owner of the streams it sees.
+fn principal_of(caller: &McpCaller) -> Principal {
+    let mut principal = Principal::new(&caller.principal, PrincipalKind::User);
+    principal.groups.clone_from(&caller.groups);
+    principal
+}
+
+/// The sessions `open` gives `caller`.
+fn source(open: &Arc<OpenSession>, caller: &McpCaller) -> SessionSource {
+    let principal = principal_of(caller);
+    let (sessions, role) = (Arc::clone(open), caller.role);
+    Arc::new(move || sessions(principal.clone(), role))
 }
 
 impl PrincipalTools for SessionTools {
@@ -133,6 +189,10 @@ impl PrincipalTools for SessionTools {
     ) -> BoxFuture<'a, Answer> {
         let tools = self.of(caller, Instant::now());
         Box::pin(async move { tools.call(name, args).await })
+    }
+
+    fn can_write(&self, caller: &McpCaller) -> bool {
+        self.writes_of(caller).is_some()
     }
 }
 
@@ -156,6 +216,8 @@ mod tests {
     fn tools() -> SessionTools {
         SessionTools {
             sessions: Arc::new(|_, _| unreachable!("no call is made")),
+            writes: None,
+            streams: None,
             limits: SessionLimits {
                 max_rows: 1,
                 max_bytes: 1,

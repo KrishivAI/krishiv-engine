@@ -297,6 +297,8 @@ pub enum Denial {
     MetadataMismatch,
     /// The caller's token was made for an app: an app's session acts for its own person only.
     AppSession,
+    /// The end user, or the signed assertion, is on the revocation list.
+    Revoked,
 }
 
 impl Denial {
@@ -317,6 +319,7 @@ impl Denial {
             Self::ActorMismatch => "actor_mismatch",
             Self::Expired => "expired",
             Self::MetadataMismatch => "metadata_mismatch",
+            Self::Revoked => "revoked",
         }
     }
 
