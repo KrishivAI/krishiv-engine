@@ -13,9 +13,11 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod search;
 mod set_join;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+pub use search::{KeywordSearchSpec, VectorSearchSpec};
 pub use set_join::{JoinStrategy, SetOperation};
 mod source;
 mod values;
@@ -406,18 +408,10 @@ pub enum PlanNode {
     VectorSearch {
         /// Input.
         input: Arc<LogicalPlan>,
-        /// The vector column of `input`.
-        column: Arc<Expr>,
-        /// The vector searched for: finite and not empty.
-        query: QueryVector,
-        /// Rows returned at most.
-        top_k: u32,
-        /// Read every row instead of an index's candidates.
-        exact: bool,
-        /// The `score` column, after the input's columns.
-        output: BoundColumn,
+        /// What is searched for. Boxed: see [`VectorSearchSpec`].
+        search: Box<VectorSearchSpec>,
     },
-    /// `ai_search(TABLE t, 'words', mode => 'keyword')` (Krishiv's own): the
+    /// `ai_search(TABLE(t), 'words', mode => 'keyword')` (Krishiv's own): the
     /// `top_k` rows of `input` whose text `column` has the best BM25 scores
     /// for `words`, best first, then the score. A row with none of the words
     /// is not returned. The scoring constants are those of the table's AI
@@ -426,20 +420,8 @@ pub enum PlanNode {
     KeywordSearch {
         /// Input.
         input: Arc<LogicalPlan>,
-        /// The text column of `input`.
-        column: Arc<Expr>,
-        /// The different words searched for, as the tokenizer cuts them.
-        words: Arc<[String]>,
-        /// The statistics of `input` the scores use when no index has them, a
-        /// scalar subquery: its texts, their words, then for each of `words`
-        /// the texts that have it.
-        stats: Arc<Expr>,
-        /// Rows returned at most.
-        top_k: u32,
-        /// Read every row instead of an index's candidates.
-        exact: bool,
-        /// The `score` column, after the input's columns.
-        output: BoundColumn,
+        /// What is searched for. Boxed: see [`VectorSearchSpec`].
+        search: Box<KeywordSearchSpec>,
     },
     /// `Dataset.observe(name, metrics)` (Spark's `CollectMetrics`): rows
     /// pass through unchanged while the metrics (aggregate expressions, as
@@ -1349,10 +1331,10 @@ impl LogicalPlan {
                 SqlArgs::Named(m) => m.values().for_each(f),
             },
             PlanNode::Project { exprs, .. } => exprs.iter().for_each(f),
-            PlanNode::VectorSearch { column, .. } => f(column),
-            PlanNode::KeywordSearch { column, stats, .. } => {
-                f(column);
-                f(stats);
+            PlanNode::VectorSearch { search, .. } => f(&search.column),
+            PlanNode::KeywordSearch { search, .. } => {
+                f(&search.column);
+                f(&search.stats);
             }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
@@ -1482,10 +1464,10 @@ impl LogicalPlan {
                 SqlArgs::Named(m) => m.values_mut().for_each(f),
             },
             PlanNode::Project { exprs, .. } => exprs.iter_mut().for_each(f),
-            PlanNode::VectorSearch { column, .. } => f(column),
-            PlanNode::KeywordSearch { column, stats, .. } => {
-                f(column);
-                f(stats);
+            PlanNode::VectorSearch { search, .. } => f(&mut search.column),
+            PlanNode::KeywordSearch { search, .. } => {
+                f(&mut search.column);
+                f(&mut search.stats);
             }
             PlanNode::WithColumns { columns, .. } => {
                 columns.iter_mut().for_each(|(_, e)| f(e));
@@ -1607,10 +1589,14 @@ impl LogicalPlan {
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
-                PlanNode::VectorSearch { input, output, .. }
-                | PlanNode::KeywordSearch { input, output, .. } => {
+                PlanNode::VectorSearch { input, search } => {
                     let mut out = input.resolved_output()?;
-                    out.push(output.clone());
+                    out.push(search.output.clone());
+                    return Some(out);
+                }
+                PlanNode::KeywordSearch { input, search } => {
+                    let mut out = input.resolved_output()?;
+                    out.push(search.output.clone());
                     return Some(out);
                 }
                 PlanNode::Union { inputs, .. } => {

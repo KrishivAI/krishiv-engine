@@ -47,7 +47,7 @@ use krishiv_exec::planner::{
     AnswerMode, DataFileIdentity, DataFiles, MetadataAggregate, MetadataAnswer, MetadataQuestion,
     PartitionFold, TableIdentity, TableProvider,
 };
-use krishiv_io::{FieldMapping, ScanOptions};
+use krishiv_io::{FieldMapping, RowFile, ScanOptions};
 use krishiv_optimizer::TableStats;
 
 use crate::engine::DeltaEngine;
@@ -716,10 +716,11 @@ impl TableProvider for DeltaTable {
             } else {
                 String::new()
             };
+            let file = scan::unit_file(engine, unit)?;
             files.push(DataFileIdentity {
                 name: unit.path.clone(),
-                file: scan::unit_file(engine, unit)?,
-                row_file: unit.path.as_bytes().to_vec(),
+                row_file: RowFile::encode(&file),
+                file,
                 deletes,
             });
         }

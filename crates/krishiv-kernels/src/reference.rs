@@ -747,6 +747,92 @@ pub fn centroid_distances(row: &[f32], centroids: &[f32]) -> Vec<f64> {
         .collect()
 }
 
+/// The product-quantization codes of one `vector`, each part's centroid found
+/// by trying all: the oracle of [`crate::pq::ProductQuantizer::encode`].
+/// `codebook` is part by part, `centroids` of `width` floats each.
+#[must_use]
+pub fn pq_encode(vector: &[f32], width: usize, centroids: usize, codebook: &[f32]) -> Vec<u8> {
+    let books = codebook.chunks_exact(centroids.saturating_mul(width));
+    vector
+        .chunks_exact(width)
+        .zip(books)
+        .map(|(part, book)| {
+            let distances = book.chunks_exact(width).map(|c| squared_l2(part, c));
+            // `min_by` keeps the first of equal distances.
+            (0..=u8::MAX)
+                .zip(distances)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |best| best.0)
+        })
+        .collect()
+}
+
+/// The estimate for one `code`: the sum over the parts of `term` between the
+/// query's part and the named centroid. The oracle of
+/// [`crate::pq::DistanceTable::estimate`], for values whose sums are within
+/// the range of f32.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the kernel keeps each part's sum as f32"
+)]
+pub fn pq_estimate(
+    query: &[f32],
+    code: &[u8],
+    centroids: usize,
+    codebook: &[f32],
+    term: impl Fn(f64, f64) -> f64,
+) -> f32 {
+    let width = query.len().checked_div(code.len()).unwrap_or(1).max(1);
+    query
+        .chunks_exact(width)
+        .zip(codebook.chunks_exact(centroids.saturating_mul(width)))
+        .zip(code)
+        .filter_map(|((part, book), &c)| {
+            let centroid = book.chunks_exact(width).nth(usize::from(c))?;
+            let terms = part.iter().zip(centroid);
+            Some(
+                terms
+                    .map(|(&q, &v)| term(f64::from(q), f64::from(v)))
+                    .sum::<f64>() as f32,
+            )
+        })
+        .sum()
+}
+
+fn squared_l2(a: &[f32], b: &[f32]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| {
+            let d = f64::from(x) - f64::from(y);
+            d * d
+        })
+        .sum()
+}
+
+/// Reciprocal rank fusion item by item: the oracle of
+/// [`crate::rank_fusion::reciprocal_rank_fusion`] for valid constants.
+/// `rankings` holds each list's items and weight.
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "test lists are short")]
+pub fn reciprocal_rank_fusion(rankings: &[(&[u64], f64)], k: f64, limit: usize) -> Vec<(u64, f64)> {
+    let items: std::collections::BTreeSet<u64> =
+        rankings.iter().flat_map(|r| r.0.iter().copied()).collect();
+    let mut fused: Vec<(u64, f64)> = items
+        .into_iter()
+        .map(|item| {
+            let score = rankings.iter().filter_map(|(list, weight)| {
+                let at = list.iter().position(|&i| i == item)?;
+                Some(weight / (k + at.saturating_add(1) as f64))
+            });
+            (item, score.fold(0.0, |sum, share| sum + share))
+        })
+        .collect();
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    fused.truncate(limit);
+    fused
+}
+
 #[cfg(test)]
 mod tests {
     use arrow_array::{Float32Array, Int64Array};

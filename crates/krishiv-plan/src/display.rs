@@ -549,34 +549,25 @@ impl Display for NodeLine<'_> {
                 write!(f, "Generate replicaterows({})", Text(count))
             }
             // The words are counted: there can be a thousand.
-            PlanNode::KeywordSearch {
-                column,
-                words,
-                top_k,
-                exact,
-                output,
-                ..
-            } => write!(
+            PlanNode::KeywordSearch { search, .. } => write!(
                 f,
-                "KeywordSearch {}, words={}, top_k={top_k}, exact={exact}, {}#{}",
-                Text(column),
-                words.len(),
-                output.name,
-                output.id.0
+                "KeywordSearch {}, words={}, top_k={}, exact={}, {}#{}",
+                Text(&search.column),
+                search.words.len(),
+                search.top_k,
+                search.exact,
+                search.output.name,
+                search.output.id.0
             ),
             // The query vector is left out: it can have thousands of elements.
-            PlanNode::VectorSearch {
-                column,
-                top_k,
-                exact,
-                output,
-                ..
-            } => write!(
+            PlanNode::VectorSearch { search, .. } => write!(
                 f,
-                "VectorSearch {}, top_k={top_k}, exact={exact}, {}#{}",
-                Text(column),
-                output.name,
-                output.id.0
+                "VectorSearch {}, top_k={}, exact={}, {}#{}",
+                Text(&search.column),
+                search.top_k,
+                search.exact,
+                search.output.name,
+                search.output.id.0
             ),
             // Spark's `Sample 0.0, 0.1, false, 7` (no seed when unseeded).
             PlanNode::Sample { bounds, seed, .. } => {

@@ -147,21 +147,16 @@ impl Graph {
             }
             // The score is made here; the searched column is read whatever is read above. The
             // statistics of a keyword search read no column of `input`.
-            PlanNode::VectorSearch {
-                input,
-                column,
-                output,
-                ..
-            }
-            | PlanNode::KeywordSearch {
-                input,
-                column,
-                output,
-                ..
-            } => {
+            PlanNode::VectorSearch { input, search } => {
                 let mut need = req.clone();
-                need.remove(&output.id);
-                references_into(column, &mut need);
+                need.remove(&search.output.id);
+                references_into(&search.column, &mut need);
+                child(input, Some(need));
+            }
+            PlanNode::KeywordSearch { input, search } => {
+                let mut need = req.clone();
+                need.remove(&search.output.id);
+                references_into(&search.column, &mut need);
                 child(input, Some(need));
             }
             PlanNode::Join { left, right, .. } => {

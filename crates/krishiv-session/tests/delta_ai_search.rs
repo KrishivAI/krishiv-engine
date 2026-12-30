@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ai_search(TABLE t, 'words', mode => 'keyword')` through the words of an AI index on Delta
+//! `ai_search(TABLE(t), 'words', mode => 'keyword')` through the words of an AI index on Delta
 //! tables (feature `delta`): the same rows and scores as reading every row, while the table and
 //! its index change.
 #![cfg(test)]
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::bm25::{Bm25Params, bm25};
 use krishiv_session::{EngineRuntime, Session};
 use serde_json::Value;
 
@@ -110,8 +111,15 @@ type Found = Vec<(i32, f64)>;
 /// every row without an index.
 #[track_caller]
 fn searched(s: &Session, words: &str, more: &str) -> (Found, Option<u64>) {
+    let (found, fetched, _) = searched_counting(s, words, more);
+    (found, fetched)
+}
+
+/// [`searched`], with the searches that read every row although the table has an index.
+#[track_caller]
+fn searched_counting(s: &Session, words: &str, more: &str) -> (Found, Option<u64>, Option<u64>) {
     let sql = format!(
-        "SELECT id, score FROM ai_search(TABLE t, '{words}', mode => 'keyword', \
+        "SELECT id, score FROM ai_search(TABLE(t), '{words}', mode => 'keyword', \
          columns => array('body'){more})"
     );
     let (batches, profile) = block_on(async {
@@ -120,13 +128,15 @@ fn searched(s: &Session, words: &str, more: &str) -> (Found, Option<u64>) {
     })
     .unwrap_or_else(|e| panic!("{sql}: {e}"));
     let json: Value = serde_json::from_str(&profile.to_json()).unwrap();
-    let fetched = json["operators"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|o| o["extra"].as_array().unwrap())
-        .find(|x| x["name"] == "rows_fetched")
-        .map(|x| x["value"].as_u64().unwrap());
+    let count = |name: &str| {
+        json["operators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|o| o["extra"].as_array().unwrap())
+            .find(|x| x["name"] == name)
+            .map(|x| x["value"].as_u64().unwrap())
+    };
     let found = lines(&batches)
         .iter()
         .map(|row| {
@@ -134,7 +144,7 @@ fn searched(s: &Session, words: &str, more: &str) -> (Found, Option<u64>) {
             (id.parse().unwrap(), score.parse().unwrap())
         })
         .collect();
-    (found, fetched)
+    (found, count("rows_fetched"), count("exact_fallback"))
 }
 
 #[track_caller]
@@ -162,8 +172,9 @@ fn agree(s: &Session, step: &str) {
             let k = format!(", top_k => {k}");
             let (want, none) = searched(s, words, &format!("{k}, exact => true"));
             assert_eq!(none, None, "{step}: {words}: exact");
-            let (got, fetched) = searched(s, words, &k);
+            let (got, fetched, fallback) = searched_counting(s, words, &k);
             assert!(fetched.is_some(), "{step}: {words}: no index was used");
+            assert_eq!(fallback, Some(0), "{step}: {words}: every row was read");
             same(&got, &want, &format!("{step}: {words}{k}"));
         }
     }
@@ -178,10 +189,10 @@ fn text(i: usize) -> String {
         _ => {}
     }
     let mut words = vec!["Common".to_owned(), format!("w{i}")];
-    if i % 3 == 0 {
+    if i.is_multiple_of(3) {
         words.push("third".to_owned());
     }
-    if i % 7 == 0 {
+    if i.is_multiple_of(7) {
         words.push("seventh, seventh".to_owned());
     }
     words.extend((0..i % 5).map(|n| format!("filler{n}")));
@@ -286,11 +297,16 @@ fn the_scores_use_the_numbers_of_the_index() {
     // With k1 = 0 neither the count of a word in a text nor the text's length matters.
     let (got, fetched) = searched(&w.open(), "seventh", ", top_k => 1000");
     assert!(fetched.is_some());
-    assert!(got.len() > 5, "{got:?}");
-    assert!(
-        got.iter().all(|r| (r.1 - got[0].1).abs() < 1e-12),
-        "{got:?}"
-    );
+    // Every match then scores the word's idf, over the 98 texts that are not null.
+    let ids: Vec<i32> = (0..100)
+        .step_by(7)
+        .filter(|i| ![20, 21].contains(&(i % 50)))
+        .collect();
+    let k1_0 = Bm25Params::new(0.0, 0.75).unwrap();
+    let idf = bm25(k1_0, 1, ids.len() as u64, 1, 1.0, 98);
+    let mut got = got;
+    got.sort_by_key(|r| r.0);
+    same(&got, &ids.iter().map(|&i| (i, idf)).collect(), "k1 = 0");
 }
 
 #[test]

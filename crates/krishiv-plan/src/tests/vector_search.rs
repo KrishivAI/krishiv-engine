@@ -2,6 +2,7 @@
 //! The analysis of `vector_search(TABLE(t), 'c', q [, top_k => 10] [, exact => false])`: what it resolves to and every
 //! argument it refuses.
 
+use crate::VectorSearchSpec;
 use std::sync::Arc;
 
 use krishiv_types::{ArrayType, DataType};
@@ -70,16 +71,16 @@ fn with(extra: Vec<Expr>) -> Result<AnalyzedPlan, AnalysisError> {
 /// The searched column's name, the vector, `top_k` and `exact`.
 fn found(r: Result<AnalyzedPlan, AnalysisError>) -> (String, Vec<f32>, u32, bool) {
     let analyzed = r.unwrap();
-    let PlanNode::VectorSearch {
+    let PlanNode::VectorSearch { search, .. } = &analyzed.plan.root().node else {
+        panic!("expected a vector search, got {}", analyzed.plan.root());
+    };
+    let VectorSearchSpec {
         column,
         query,
         top_k,
         exact,
         ..
-    } = &analyzed.plan.root().node
-    else {
-        panic!("expected a vector search, got {}", analyzed.plan.root());
-    };
+    } = &**search;
     let ExprNode::Resolved(ResolvedExpr::Column(column)) = &column.node else {
         panic!("expected a column, got {column}");
     };

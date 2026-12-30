@@ -185,6 +185,8 @@ struct Terms {
     files: Vec<i32>,
     groups: Vec<i32>,
     rows: Vec<i32>,
+    /// Bytes of `texts`.
+    bytes: usize,
 }
 
 /// A Parquet file being written, one row group in memory.
@@ -425,9 +427,12 @@ impl<'a> Writer<'a> {
         self.terms.files.push(term.file);
         self.terms.groups.push(term.group);
         self.terms.rows.push(term.row);
+        self.terms.bytes = self.terms.bytes.saturating_add(term.text.len());
         self.dictionary.rows += 1;
+        // Words have no length limit, so those not handed to the writer count too.
+        let pending = self.dictionary.writer.in_progress_size();
         let full = self.dictionary.rows >= TERM_GROUP_ROWS
-            || self.dictionary.writer.in_progress_size() >= BLOCK_BYTES;
+            || pending.saturating_add(self.terms.bytes) >= BLOCK_BYTES;
         if full || self.terms.ids.len() == PAGE_ROWS {
             self.hand_over_terms()?;
         }

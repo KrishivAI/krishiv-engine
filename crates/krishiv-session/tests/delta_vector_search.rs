@@ -83,6 +83,7 @@ impl World {
                 self.dir.path().join("wh-limited").to_str().unwrap(),
             )
             .config("krishiv.memory.limit", limit)
+            .config("krishiv.metrics.enabled", "true")
             .build()
             .unwrap();
         ok(
@@ -444,10 +445,10 @@ fn an_index_of_codes_searches_with_every_metric() {
         };
         assert_eq!(scores(&found), scores(&exact), "{metric}");
         // A query without a direction is answered as the exact search answers it.
-        let zero = "SELECT id, score FROM vector_search(TABLE t, 'v', array(0, 0), top_k => 5";
+        let zero = "SELECT id, score FROM vector_search(TABLE(t), 'v', array(0, 0), top_k => 5";
         assert_eq!(
-            ok(&s, &format!("{zero})")).len(),
-            ok(&s, &format!("{zero}, exact => true)")).len(),
+            scores(&ok(&s, &format!("{zero})"))),
+            scores(&ok(&s, &format!("{zero}, exact => true)"))),
             "{metric}"
         );
     }
@@ -807,9 +808,10 @@ fn written_in(table: &Path) -> String {
     dir.to_owned()
 }
 
-/// Moves the copied fixture from the directory `old` to `new`. An index names its folder and its
-/// table's files by their whole paths, so the pointer, `files.parquet` and its checksum change;
-/// the centroids and the lists stay as they were written.
+/// Moves the copied fixture from the directory `old` to `new`. An index names its folder by its
+/// whole path, so the pointer changes. The fixture's `files.parquet` also holds whole paths, from
+/// before an index named its table's files relative to the table (no release wrote them that way):
+/// they become the relative names, with the checksum; the centroids and the lists stay as written.
 fn moved(old: &str, new: &Path, index: &Path) {
     let new = new.to_str().unwrap();
     for path in children(&Path::new(new).join("t/_delta_log")) {
@@ -835,10 +837,10 @@ fn moved(old: &str, new: &Path, index: &Path) {
         let at = batch.schema().index_of("path").unwrap();
         let paths: &StringArray = batch.column(at).as_any().downcast_ref().unwrap();
         // A store's paths have no leading slash.
-        let (old, new) = (old.trim_start_matches('/'), new.trim_start_matches('/'));
+        let table = format!("{}/t/", old.trim_start_matches('/'));
         let paths = StringArray::from_iter_values(paths.iter().map(|p| {
-            let rest = p.unwrap().strip_prefix(old).unwrap();
-            format!("{new}{rest}")
+            let p = p.unwrap();
+            p.strip_prefix(&table).unwrap_or(p)
         }));
         let mut columns: Vec<ArrayRef> = batch.columns().to_vec();
         columns[at] = Arc::new(paths);

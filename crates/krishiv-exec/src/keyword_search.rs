@@ -142,10 +142,11 @@ impl Counted {
                 .and_then(|c| c.values().split_first())
                 .filter(|(_, found)| found.len() == self.found.len())
                 .ok_or_else(malformed)?;
-            self.documents += 1;
-            self.tokens += u64::try_from(*len).unwrap_or(0);
+            // The starting counts come from a manifest, which may be damaged.
+            self.documents = self.documents.saturating_add(1);
+            self.tokens = self.tokens.saturating_add(u64::try_from(*len).unwrap_or(0));
             for (all, &n) in self.found.iter_mut().zip(found) {
-                *all += u64::from(n > 0);
+                *all = all.saturating_add(u64::from(n > 0));
             }
         }
         Ok(())
@@ -441,11 +442,14 @@ impl KeywordSearchSource {
             let last = batch.is_none();
             if let Some(batch) = batch {
                 let batch = scored(&batch, self.plan.counts, terms)?;
-                let size = batch.get_array_memory_size();
-                memory.grow(size).await?;
-                bytes += size;
-                gathered += batch.num_rows();
-                new.push(batch);
+                // Empty batches would pile up: only rows bring the next merge nearer.
+                if batch.num_rows() > 0 {
+                    let size = batch.get_array_memory_size();
+                    memory.grow(size).await?;
+                    bytes += size;
+                    gathered += batch.num_rows();
+                    new.push(batch);
+                }
             }
             if last || gathered >= enough {
                 // The merge holds both the old rows and the new ones once more.
@@ -551,6 +555,19 @@ impl KeywordSearchSource {
             .read(g, || Some(self.uncovered()), counted, held, memory)
             .await?;
 
+        // The names, order and ranks of the files stay until the search ends.
+        let ranking: usize = index
+            .files()
+            .iter()
+            .map(|f| {
+                RowFile::encode(f).len()
+                    + size_of::<Vec<u8>>()
+                    + size_of::<usize>()
+                    + size_of::<u32>()
+            })
+            .sum();
+        hold(memory, held.bytes().saturating_add(ranking)).await?;
+
         // Ties go by the file's encoded name, as they do among the rows held.
         let names: Vec<Vec<u8>> = index.files().iter().map(RowFile::encode).collect();
         let mut order: Vec<usize> = (0..names.len()).collect();
@@ -567,7 +584,7 @@ impl KeywordSearchSource {
         let mut fetched = 0;
         loop {
             let kept = most.min(documents).saturating_mul(size_of::<Candidate>());
-            hold(memory, held.bytes().saturating_add(kept)).await?;
+            hold(memory, held.bytes().saturating_add(ranking + kept)).await?;
             let Some(best) = walk(words, &terms, &ranks, most, &g.query).await? else {
                 return Ok(false);
             };

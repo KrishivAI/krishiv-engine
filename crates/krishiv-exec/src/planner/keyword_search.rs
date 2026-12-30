@@ -11,6 +11,7 @@
 //! guards the table or a filter narrows it: the index counted every row, and such a search has the
 //! statistics of the rows it may see.
 
+use krishiv_plan::KeywordSearchSpec;
 use std::sync::Arc;
 
 use krishiv_kernels::bm25::Bm25Params;
@@ -40,12 +41,17 @@ impl Planner<'_> {
     pub(super) fn keyword_search(
         &mut self,
         input: &Arc<LogicalPlan>,
-        text: &Arc<Expr>,
-        words: &[String],
-        stats: &Arc<Expr>,
-        (top_k, exact): (u32, bool),
-        output: &BoundColumn,
+        search: &KeywordSearchSpec,
     ) -> Result<Planned> {
+        let KeywordSearchSpec {
+            column: text,
+            words,
+            stats,
+            top_k,
+            exact,
+            output,
+        } = search;
+        let (top_k, exact) = (*top_k, *exact);
         let columns = input
             .resolved_output()
             .ok_or_else(|| internal("a keyword search over an unresolved input"))?;

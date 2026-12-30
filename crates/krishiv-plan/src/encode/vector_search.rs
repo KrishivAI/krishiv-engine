@@ -3,6 +3,7 @@
 
 use super::Encoder;
 use crate::PlanNode;
+use crate::VectorSearchSpec;
 
 impl<'a> Encoder<'_, 'a> {
     /// The column, the query vector bit by bit, how many rows, whether the search is exact, and the
@@ -10,15 +11,14 @@ impl<'a> Encoder<'_, 'a> {
     /// small.
     #[inline(never)]
     pub(super) fn vector_search(&mut self, node: &'a PlanNode) {
-        if let PlanNode::VectorSearch {
-            column,
-            query,
-            top_k,
-            exact,
-            output,
-            ..
-        } = node
-        {
+        if let PlanNode::VectorSearch { search, .. } = node {
+            let VectorSearchSpec {
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } = &**search;
             self.expr(column);
             self.len(query.0.len());
             for v in query.0.iter() {

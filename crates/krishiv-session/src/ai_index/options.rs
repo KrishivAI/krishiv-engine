@@ -329,8 +329,8 @@ mod tests {
                 "more than two columns",
             ),
             (
-                "CREATE AI INDEX i ON t (a, A) OPTIONS (keyword 'bm25')",
-                "the column A twice",
+                "CREATE AI INDEX i ON t (a, a) OPTIONS (keyword 'bm25')",
+                "the column a twice",
             ),
             (
                 "CREATE AI INDEX i ON t (s) OPTIONS (keyword 'bm25', index_type 'ivf_pq')",

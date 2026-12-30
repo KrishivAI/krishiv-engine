@@ -124,12 +124,12 @@ table, view or subquery.
 
 ```sql
 SELECT id, score, matched_chunk
-FROM ai_search(TABLE docs, 'red apple', mode => 'keyword', columns => array('body'), top_k => 5);
+FROM ai_search(TABLE(docs), 'red apple', mode => 'keyword', columns => array('body'), top_k => 5);
 ```
 
 | Argument | Meaning | Default |
 |---|---|---|
-| `input` | the table, as `TABLE t` or `TABLE (SELECT ...)` | required |
+| `input` | the table, as `TABLE(t)` or `TABLE(SELECT ...)` | required |
 | `query` | the words to look for, a constant string of at most 1,024 different words | required |
 | `top_k` | the most rows returned, 1 to 10,000 | 10 |
 | `mode` | `'keyword'`; `'vector'` and `'hybrid'` are refused for now | required |

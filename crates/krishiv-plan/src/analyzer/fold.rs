@@ -573,8 +573,8 @@ fn fold_cast_any(
     kernel_cast(&inner, to, m, conf)
 }
 
-/// A cast of the constant array `inner` to `to`, an array of numbers, element by element. An array of
-/// anything else stays unfolded.
+/// A cast of the constant array `inner` to `to`, an array of numbers or of strings that are strings
+/// already, element by element. An array of anything else stays unfolded.
 fn fold_array_cast(
     inner: &ArrayRef,
     to: &DataType,
@@ -596,16 +596,36 @@ fn fold_array_cast(
         return None;
     };
     let list = inner.as_list_opt::<i32>()?;
-    if !number {
+    let items = normalized(Arc::clone(list.values()));
+    let text = matches!(element, DataType::String)
+        && matches!(items.data_type(), ArrowType::Utf8 | ArrowType::Null);
+    if !number && !text {
         return None;
     }
-    let values = if list.values().data_type() == &ArrowType::Null {
-        new_null_array(field.data_type(), list.values().len())
+    let values = if items.data_type() == &ArrowType::Null {
+        let carrier = if text {
+            &ArrowType::Utf8
+        } else {
+            field.data_type()
+        };
+        new_null_array(carrier, items.len())
+    } else if text {
+        items
     } else {
-        match kernel_cast(&normalized(Arc::clone(list.values())), element, m, conf)? {
+        match kernel_cast(&items, element, m, conf)? {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
         }
+    };
+    // Strings keep the carrier folded strings have, which is not the view the type maps to.
+    let field = if text {
+        Arc::new(arrow_schema::Field::new(
+            field.name(),
+            ArrowType::Utf8,
+            field.is_nullable(),
+        ))
+    } else {
+        field
     };
     let cast = ListArray::try_new(field, list.offsets().clone(), values, list.nulls().cloned());
     Some(Ok(Arc::new(cast.ok()?)))
@@ -947,10 +967,14 @@ fn registry(
     if !constructor && !is_argument_pure(name) && !is_foldable_datetime(name) {
         return None;
     }
-    let args = match values(kids) {
+    let mut args = match values(kids) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
+    // `array` binds arguments of one carrier; a folded cast to STRING may still be a view.
+    if constructor {
+        args = args.into_iter().map(normalized).collect();
+    }
     super::fold_size::within_limit(name, &args)?;
     // The folder has no session time zone, so a datetime function over a
     // timestamp does not fold here (dates never read the zone). It stays

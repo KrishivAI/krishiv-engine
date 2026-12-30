@@ -4,6 +4,7 @@
 //!
 //! The table is an ordinary resolved relation, so access checks, views, row filters and masks are in place before the search.
 
+use crate::VectorSearchSpec;
 use std::sync::Arc;
 
 use arrow_array::{Array as _, cast::AsArray as _};
@@ -71,13 +72,15 @@ impl Resolver<'_> {
         out.push(added_attr(&output));
         let node = PlanNode::VectorSearch {
             input: Arc::clone(&rel.plan),
-            column: Arc::new(
-                Expr::new(ExprNode::Resolved(ResolvedExpr::Column(column))).with_origin(o),
-            ),
-            query,
-            top_k,
-            exact,
-            output,
+            search: Box::new(VectorSearchSpec {
+                column: Arc::new(
+                    Expr::new(ExprNode::Resolved(ResolvedExpr::Column(column))).with_origin(o),
+                ),
+                query,
+                top_k,
+                exact,
+                output,
+            }),
         };
         Ok(self.make(o, node, out, &[&rel]))
     }

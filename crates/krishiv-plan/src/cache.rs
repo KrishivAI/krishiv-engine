@@ -20,6 +20,7 @@
 //! fingerprint, as in the canonical encoding. The hash is an in-process
 //! key only (it is never stored in a plan or sent anywhere).
 
+use crate::{KeywordSearchSpec, VectorSearchSpec};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1406,15 +1407,15 @@ impl Encoder {
                 self.expr(count, bias);
                 self.plan(input, bias);
             }
-            PlanNode::KeywordSearch {
-                input,
-                column,
-                words,
-                stats,
-                top_k,
-                exact,
-                output,
-            } => {
+            PlanNode::KeywordSearch { input, search } => {
+                let KeywordSearchSpec {
+                    column,
+                    words,
+                    stats,
+                    top_k,
+                    exact,
+                    output,
+                } = &**search;
                 self.tag("KeywordSearch");
                 self.expr(column, bias);
                 self.num(words.len() as u64);
@@ -1427,14 +1428,14 @@ impl Encoder {
                 self.bound(output, bias);
                 self.plan(input, bias);
             }
-            PlanNode::VectorSearch {
-                input,
-                column,
-                query,
-                top_k,
-                exact,
-                output,
-            } => {
+            PlanNode::VectorSearch { input, search } => {
+                let VectorSearchSpec {
+                    column,
+                    query,
+                    top_k,
+                    exact,
+                    output,
+                } = &**search;
                 self.tag("VectorSearch");
                 self.expr(column, bias);
                 self.num(query.0.len() as u64);

@@ -453,8 +453,8 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<Vec<Arc<dyn krishiv_exec::KeywordIndex>>, KrishivError> {
         let of = |node: &PlanNode| match node {
-            PlanNode::KeywordSearch { input, column, .. } => {
-                let (scan, column, _) = searched_column(input, column)?;
+            PlanNode::KeywordSearch { input, search } => {
+                let (scan, column, _) = searched_column(input, &search.column)?;
                 Some((scan.clone(), column.name.clone()))
             }
             _ => None,

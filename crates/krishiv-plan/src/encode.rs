@@ -64,6 +64,7 @@
 //! references replaced by the children's digests. Every subtree's key is
 //! computed once, bottom-up.
 
+use crate::KeywordSearchSpec;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -1109,15 +1110,15 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::Offset { offset, .. } => self.expr(offset),
             search @ PlanNode::VectorSearch { .. } => self.vector_search(search),
-            PlanNode::KeywordSearch {
-                column,
-                words,
-                stats,
-                top_k,
-                exact,
-                output,
-                ..
-            } => {
+            PlanNode::KeywordSearch { search, .. } => {
+                let KeywordSearchSpec {
+                    column,
+                    words,
+                    stats,
+                    top_k,
+                    exact,
+                    output,
+                } = &**search;
                 self.expr(column);
                 self.strs(words);
                 self.expr(stats);

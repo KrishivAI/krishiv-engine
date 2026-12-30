@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The analysis of `ai_search(TABLE t, 'words', mode => 'keyword' [, top_k => 10] [, columns => array('c')] [, exact =>
+//! The analysis of `ai_search(TABLE(t), 'words', mode => 'keyword' [, top_k => 10] [, columns => array('c')] [, exact =>
 //! false])`: what it resolves to and every argument it refuses.
 
+use crate::KeywordSearchSpec;
 use std::sync::Arc;
 
 use krishiv_common::PrincipalKey;
@@ -83,16 +84,16 @@ fn found(r: Result<AnalyzedPlan, AnalysisError>) -> (String, Vec<String>, u32, b
     let PlanNode::Project { input, .. } = &analyzed.plan.root().node else {
         panic!("expected a projection, got {}", analyzed.plan.root());
     };
-    let PlanNode::KeywordSearch {
+    let PlanNode::KeywordSearch { search, .. } = &input.node else {
+        panic!("expected a keyword search, got {input}");
+    };
+    let KeywordSearchSpec {
         column,
         words,
         top_k,
         exact,
         ..
-    } = &input.node
-    else {
-        panic!("expected a keyword search, got {input}");
-    };
+    } = &**search;
     let ExprNode::Resolved(ResolvedExpr::Column(column)) = &column.node else {
         panic!("expected a column, got {column}");
     };

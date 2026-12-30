@@ -315,7 +315,7 @@ fn a_keyword_index_over_text_only_holds_each_word_with_its_texts() {
     let shown = ok(&s, "SHOW AI INDEXES ON d");
     let row: Vec<&str> = shown[0].split('|').collect();
     assert_eq!((row[2], row[3], row[6]), ("body", "none", "3"));
-    assert_ne!(row[4], "cosine", "an index without vectors has no metric");
+    assert_eq!(row[4], "", "an index without vectors has no metric");
     assert_eq!(row[row.len() - 2], "body");
 
     ok(&s, "INSERT INTO d VALUES (5, 'dog')");
@@ -348,8 +348,12 @@ fn an_index_has_vectors_and_words_side_by_side() {
     let row: Vec<&str> = shown[0].split('|').collect();
     assert_eq!((row[2], row[3], row[4]), ("v", "ivf_flat", "cosine"));
     assert_eq!(row[row.len() - 2], "tag");
+    ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
     let near = "SELECT id FROM vector_search(TABLE(t), 'v', array(1.0, 0.0), top_k => 3)";
-    assert_eq!(ok(&s, near).len(), 3);
+    // `v` is (i + 1, 7i mod 11): rows 0 and 11 point along (1, 0), row 19 is the next closest.
+    let mut ids = ok(&s, near);
+    ids.sort_unstable();
+    assert_eq!(ids, ["0", "11", "19"]);
 }
 
 #[test]
@@ -854,7 +858,12 @@ const TERMS: &str = "term_id, term, df, postings_file, row_group, row";
 fn a_refresh_follows_a_renamed_text_column() {
     let w = World::new();
     let s = w.open();
-    ok(&s, "CREATE TABLE d (id INT, body STRING) USING delta");
+    // External, so that it can be declared again over the log's new schema.
+    let create = format!(
+        "CREATE TABLE d (id INT, body STRING) USING delta LOCATION '{}'",
+        w.dir.path().join("d").display()
+    );
+    ok(&s, &create);
     ok(
         &s,
         "INSERT INTO d VALUES (1, 'The cat, the CAT!'), (2, NULL), (3, ''), (4, 'a cat')",
@@ -863,7 +872,7 @@ fn a_refresh_follows_a_renamed_text_column() {
     change_schema(
         &root,
         commit_count(&root),
-        "{\"protocol\":{\"minReaderVersion\":2,\"minWriterVersion\":5}}\n",
+        "{\"protocol\":{\"minReaderVersion\":3,\"minWriterVersion\":7,\"readerFeatures\":[\"columnMapping\"],\"writerFeatures\":[\"columnMapping\",\"appendOnly\",\"invariants\"]}}\n",
         |f| {
             *f = vec![
                 mapped("id", "integer", 1, "id"),
@@ -886,6 +895,15 @@ fn a_refresh_follows_a_renamed_text_column() {
             mapped("body", "string", 3, "col-3"),
         ];
     });
+    ok(&s, "DROP TABLE d");
+    let location = w.dir.path().join("d");
+    ok(
+        &s,
+        &format!(
+            "CREATE TABLE d USING delta LOCATION '{}'",
+            location.display()
+        ),
+    );
     ok(&s, "REFRESH AI INDEX i ON d");
     let (_, new) = manifest(&folder);
     let (k, was) = (&new["keyword"], &old["keyword"]);
@@ -940,7 +958,12 @@ fn a_keyword_refresh_that_stops_after_any_write_leaves_a_usable_index() {
         };
         assert_eq!(words, expected, "{at}");
         let postings = stored(&s, &folder, "term_id, tf, len", "postings", "term_id, tf");
-        assert_eq!(postings.len(), expected.len() + 1, "{at}");
+        let expected: &[&str] = if fresh {
+            &["0|1|2", "1|1|2", "1|2|4", "2|1|1", "3|2|4"]
+        } else {
+            &["0|1|2", "1|1|2", "1|2|4", "2|2|4"]
+        };
+        assert_eq!(postings, expected, "{at}");
         let shown = ok(&s, "SHOW AI INDEXES ON d");
         assert_eq!(shown.len(), 1, "{at}");
         assert!(shown[0].ends_with("|body|"), "{at}: {shown:?}");
@@ -996,6 +1019,20 @@ fn copy_moved(from: &Path, to: &Path, old: &str, new: &str) {
     }
 }
 
+/// The index lists the search `sql` read.
+fn lists_read(s: &Session, sql: &str) -> u64 {
+    let (_, profile) = block_on(async { s.sql(sql).await?.collect_with_profile().await })
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let json: Value = serde_json::from_str(&profile.to_json()).unwrap();
+    json["operators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|o| o["extra"].as_array().unwrap())
+        .find(|x| x["name"] == "lists_probed")
+        .map_or(0, |x| x["value"].as_u64().unwrap())
+}
+
 /// `tests/fixtures/ai-index/v<n>` holds a table and its index as an engine wrote them in format
 /// `n` (see the README there); `KRISHIV_WRITE_FIXTURES=1` writes the folders that are missing.
 #[test]
@@ -1043,9 +1080,17 @@ fn an_index_written_in_each_format_is_still_read() {
                 ),
             )
         };
-        // One list has fewer rows than the table: the answer is the index's, not a fallback's.
+        // Lists are read only when the index's files are matched with the table's. So few rows
+        // are then read exactly, so the answer alone would not say.
         ok(&s, "SET krishiv.aiIndex.nprobe = 1");
-        assert!(search(20, false).len() < 20, "format {format}: not used");
+        assert!(
+            lists_read(
+                &s,
+                "SELECT id FROM vector_search(TABLE(t), 'v', array(CAST(35 AS FLOAT), \
+                 CAST(4 AS FLOAT)), top_k => 1)"
+            ) > 0,
+            "format {format}: not used"
+        );
         ok(&s, "SET krishiv.aiIndex.nprobe = 1000000");
         assert_eq!(search(5, false), search(5, true), "format {format}");
 

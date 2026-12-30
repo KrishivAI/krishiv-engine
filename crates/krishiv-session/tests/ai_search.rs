@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ai_search(TABLE t, 'words', mode => 'keyword')` without an index: the rows, their order and
+//! `ai_search(TABLE(t), 'words', mode => 'keyword')` without an index: the rows, their order and
 //! their BM25 scores against a plain count of the words in every text.
 #![cfg(test)]
 
@@ -59,7 +59,7 @@ fn scored(s: &Session, from: &str) -> Result<Vec<(i32, f64)>, KrishivError> {
 
 #[track_caller]
 fn search(s: &Session, table: &str, query: &str, extra: &str) -> Vec<(i32, f64)> {
-    let from = format!("ai_search(TABLE {table}, '{query}', mode => 'keyword'{extra})");
+    let from = format!("ai_search(TABLE({table}), '{query}', mode => 'keyword'{extra})");
     scored(s, &from).unwrap_or_else(|e| panic!("{from}: {e}"))
 }
 
@@ -224,7 +224,7 @@ fn a_row_the_view_hides_changes_neither_score_nor_order() {
 fn the_match_is_named_beside_the_tables_columns() {
     let s = session(DOCS);
     let sql =
-        "SELECT * FROM ai_search(TABLE docs, 'plum', mode => 'keyword', columns => array('body'))";
+        "SELECT * FROM ai_search(TABLE(docs), 'plum', mode => 'keyword', columns => array('body'))";
     let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
     let b = batches.iter().find(|b| b.num_rows() > 0).unwrap();
     let schema = b.schema();
@@ -241,10 +241,12 @@ fn the_match_is_named_beside_the_tables_columns() {
 #[test]
 fn a_search_joins_and_filters_like_a_table() {
     let s = session(DOCS);
-    let from = "ai_search(TABLE docs, 'apple pear', mode => 'keyword') WHERE id > 2 ORDER BY id";
-    let ids: Vec<i32> = scored(&s, from).unwrap().iter().map(|r| r.0).collect();
+    let from = "ai_search(TABLE(docs), 'apple pear', mode => 'keyword') WHERE id > 2 ORDER BY id";
     // The filter is on the result: the scores stay those of the whole table.
-    assert_eq!(ids, [5, 7]);
+    let mut want = expected(DOCS, &["apple", "pear"]);
+    want.retain(|r| r.0 > 2);
+    want.sort_by_key(|r| r.0);
+    same(&scored(&s, from).unwrap(), &want);
 }
 
 #[test]
@@ -258,6 +260,25 @@ fn a_table_the_caller_may_not_read_is_not_searched() {
         Field::new("body", DataType::Utf8, true),
     ]));
     s.register_batches("docs", schema, Vec::new()).unwrap();
-    let e = scored(&s, "ai_search(TABLE docs, 'apple', mode => 'keyword')").unwrap_err();
+    let e = scored(&s, "ai_search(TABLE(docs), 'apple', mode => 'keyword')").unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+}
+
+#[test]
+fn a_null_text_is_no_document_of_any_word() {
+    let docs: &[(i32, Option<&str>)] = &[(1, None), (2, None), (3, Some("apple pie"))];
+    let s = session(docs);
+    same(
+        &search(&s, "docs", "apple", ""),
+        &expected(docs, &["apple"]),
+    );
+}
+
+#[test]
+fn a_table_that_reads_differently_each_time_is_not_searched() {
+    let s = session(DOCS);
+    let sql = "CREATE TEMPORARY VIEW r AS SELECT id, body, rand() AS x FROM docs";
+    block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    let e = scored(&s, "ai_search(TABLE(r), 'apple', mode => 'keyword')").unwrap_err();
+    assert!(e.to_string().contains("nondeterministic"), "{e}");
 }

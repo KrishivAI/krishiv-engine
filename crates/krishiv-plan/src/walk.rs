@@ -513,19 +513,14 @@ impl Teardown {
                 self.exprs
                     .extend(order_by.into_iter().map(|SortOrder { expr, .. }| expr));
             }
-            PlanNode::VectorSearch { input, column, .. } => {
+            PlanNode::VectorSearch { input, search } => {
                 self.plans.push(input);
-                self.exprs.push(column);
+                self.exprs.push(search.column);
             }
-            PlanNode::KeywordSearch {
-                input,
-                column,
-                stats,
-                ..
-            } => {
+            PlanNode::KeywordSearch { input, search } => {
                 self.plans.push(input);
-                self.exprs.push(column);
-                self.exprs.push(stats);
+                self.exprs.push(search.column);
+                self.exprs.push(search.stats);
             }
             PlanNode::SubqueryAlias { input, .. }
             | PlanNode::Shift { input, .. }

@@ -12,6 +12,7 @@
 //! expressions without subqueries or lambdas: any other correlated operator
 //! stays refused.
 
+use crate::{KeywordSearchSpec, VectorSearchSpec};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -160,37 +161,22 @@ pub(super) fn renumbered(
                 input: renumbered(input, s, memo)?,
                 offset: Arc::clone(offset),
             },
-            PlanNode::KeywordSearch {
-                input,
-                column,
-                words,
-                stats,
-                top_k,
-                exact,
-                output,
-            } => PlanNode::KeywordSearch {
+            PlanNode::KeywordSearch { input, search } => PlanNode::KeywordSearch {
                 input: renumbered(input, s, memo)?,
-                column: ex(column)?,
-                words: Arc::clone(words),
-                stats: ex(stats)?,
-                top_k: *top_k,
-                exact: *exact,
-                output: s.column(output),
+                search: Box::new(KeywordSearchSpec {
+                    column: ex(&search.column)?,
+                    stats: ex(&search.stats)?,
+                    output: s.column(&search.output),
+                    ..(**search).clone()
+                }),
             },
-            PlanNode::VectorSearch {
-                input,
-                column,
-                query,
-                top_k,
-                exact,
-                output,
-            } => PlanNode::VectorSearch {
+            PlanNode::VectorSearch { input, search } => PlanNode::VectorSearch {
                 input: renumbered(input, s, memo)?,
-                column: ex(column)?,
-                query: query.clone(),
-                top_k: *top_k,
-                exact: *exact,
-                output: s.column(output),
+                search: Box::new(VectorSearchSpec {
+                    column: ex(&search.column)?,
+                    output: s.column(&search.output),
+                    ..(**search).clone()
+                }),
             },
             PlanNode::Sample {
                 input,

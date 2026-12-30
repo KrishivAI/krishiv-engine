@@ -39,6 +39,8 @@ use krishiv_kernels::decimal::{
 use krishiv_kernels::float::{self, SparkFloat};
 use krishiv_kernels::integer::{SparkIntegral, UnaryOp, binary, integral_divide, remainder, unary};
 use krishiv_kernels::ops::BinaryOp;
+use krishiv_kernels::pq::ProductQuantizer;
+use krishiv_kernels::rank_fusion::{Ranking, reciprocal_rank_fusion};
 use krishiv_kernels::reference;
 use krishiv_kernels::{
     Add, AnsiError, ArithOp, JavaWrap, KernelCtx, KernelError, Mul, NullOnOverflow, Operand,
@@ -1193,6 +1195,60 @@ proptest! {
         // the difference allowed is absolute as well as relative.
         prop_assert!((fast - slow).abs() <= 1e-9 * slow.max(1e-3), "{fast} != {slow}");
         prop_assert!((0.0..=term.max_score()).contains(&fast));
+    }
+
+    /// PQ codes and estimates equal the part-by-part oracle.
+    #[test]
+    fn pq_equals_the_oracle(
+        width in 1_usize..5,
+        subspaces in 1_usize..5,
+        centroids in 1_usize..20,
+        rows in 0_usize..10,
+        values in prop::collection::vec(-1000.0_f32..1000.0, 4 * 4 * 20),
+    ) {
+        let dim = width * subspaces;
+        let codebook = values[..dim * centroids].to_vec();
+        let pq = ProductQuantizer::new(dim, subspaces, centroids, codebook.clone()).unwrap();
+        let data: Vec<f32> = values.iter().rev().take(rows * dim).copied().collect();
+        let mut codes = Vec::new();
+        pq.encode(&data, &mut codes).unwrap();
+        let want: Vec<u8> = data
+            .chunks_exact(dim)
+            .flat_map(|v| reference::pq_encode(v, width, centroids, &codebook))
+            .collect();
+        prop_assert_eq!(&codes, &want);
+
+        let query = &values[values.len() - dim..];
+        let (mut l2, mut ip) = (Vec::new(), Vec::new());
+        pq.l2_table(query).unwrap().estimate(&codes, &mut l2).unwrap();
+        pq.inner_product_table(query).unwrap().estimate(&codes, &mut ip).unwrap();
+        for ((code, l2), ip) in codes.chunks_exact(subspaces).zip(l2).zip(ip) {
+            let square = |q: f64, c: f64| (q - c) * (q - c);
+            let want = reference::pq_estimate(query, code, centroids, &codebook, square);
+            prop_assert_eq!(l2.to_bits(), want.to_bits());
+            let want = reference::pq_estimate(query, code, centroids, &codebook, |q, c| q * c);
+            prop_assert_eq!(ip, want);
+        }
+    }
+
+    /// Rank fusion equals the item-by-item oracle.
+    #[test]
+    fn rank_fusion_equals_the_oracle(
+        lists in prop::collection::vec(
+            (prop::collection::vec(0_u64..20, 0..15), prop::sample::select(vec![0.0, -0.0, 0.5, 1.0, 2.0])),
+            0..4,
+        ),
+        k in 0_u32..100,
+        limit in 0_usize..25,
+    ) {
+        let rankings: Vec<Ranking<'_, u64>> = lists
+            .iter()
+            .map(|(items, weight)| Ranking { items, weight: *weight })
+            .collect();
+        let slices: Vec<(&[u64], f64)> = lists.iter().map(|(i, w)| (i.as_slice(), *w)).collect();
+        let k = f64::from(k);
+        let got = reciprocal_rank_fusion(&rankings, k, limit).unwrap();
+        prop_assert_eq!(got, reference::reciprocal_rank_fusion(&slices, k, limit));
     }
 
     /// Every row's list is a nearest centroid. The kernel sums `f32` lanes,

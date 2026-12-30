@@ -24,9 +24,9 @@ pub struct DataFileIdentity {
     pub name: String,
     /// The file.
     pub file: FileRef,
-    /// The bytes the scan's [`ROW_FILE_COLUMN`](crate::ROW_FILE_COLUMN) holds for the file's rows:
-    /// an encoded [`RowFile`](krishiv_io::RowFile) for a file scan, the path the log names for a
-    /// Delta scan.
+    /// The bytes a scan's [`ROW_FILE_COLUMN`](crate::ROW_FILE_COLUMN) holds for the file's rows:
+    /// an encoded [`RowFile`](krishiv_io::RowFile). The scan of a row-level statement names a
+    /// Delta file by its path in the log instead.
     pub row_file: Vec<u8>,
     /// Text naming every delete applied to the file; empty when none is. Two versions of a table
     /// with the same text for a file return the same rows of it. The reverse does not hold: a

@@ -318,11 +318,17 @@ impl Cursor {
             let mut stream = open(&index.io, file, &request, self.memory.split(0)).await?;
             while let Some(batch) = stream.next_batch().await? {
                 let needed = batch.num_rows().saturating_mul(size_of::<RowAt>());
-                self.memory.grow(needed).await?;
+                // What `estimates` holds beside the batch: a copy of the codes and the scores.
+                let scratch = index.codes.as_ref().map_or(0, |codes| {
+                    let row = codes.product.code_len() + size_of::<f32>() + size_of::<f64>();
+                    batch.num_rows().saturating_mul(row)
+                });
+                self.memory.grow(needed.saturating_add(scratch)).await?;
                 let read = match &index.codes {
                     Some(codes) => index.estimates(codes, &self.query, &batch, &mut found),
                     None => index.candidates(&self.query, &batch, &mut found),
                 };
+                self.memory.shrink(scratch);
                 if read.is_none() {
                     // Not the columns this version writes: read as a damaged file.
                     self.usable = false;
@@ -780,8 +786,8 @@ impl Session {
         let mut held = Vec::new();
         let mut searched = Vec::new();
         let of = |node: &PlanNode| match node {
-            PlanNode::VectorSearch { input, column, .. } => {
-                let (scan, column, _) = searched_column(input, column)?;
+            PlanNode::VectorSearch { input, search } => {
+                let (scan, column, _) = searched_column(input, &search.column)?;
                 Some((scan.clone(), column.name.clone()))
             }
             _ => None,

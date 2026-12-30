@@ -10,6 +10,7 @@
 //! [`PhysNode::VectorSearchLoop`] above it gives its scan the rows to read, round by round
 //! ([`crate::vector_search`]). Everything a policy does stays between the scan and the score.
 
+use krishiv_plan::VectorSearchSpec;
 use std::sync::Arc;
 
 use krishiv_common::config::{AI_INDEX_NPROBE, ConfigValue};
@@ -68,7 +69,7 @@ pub fn searched_column<'p>(
                 id = exprs.iter().find_map(|e| match &e.node {
                     ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == id => Some(c.id),
                     ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) if output.id == id => {
-                        column_id(expr)
+                        passed_on(expr)
                     }
                     _ => None,
                 })?;
@@ -85,15 +86,18 @@ impl Planner<'_> {
     pub(super) fn vector_search(&mut self, search: &LogicalPlan) -> Result<Planned> {
         let PlanNode::VectorSearch {
             input,
+            search: spec,
+        } = &search.node
+        else {
+            return Err(internal("a vector search planned from another node"));
+        };
+        let VectorSearchSpec {
             column: vector,
             query,
             top_k,
             exact,
             output,
-        } = &search.node
-        else {
-            return Err(internal("a vector search planned from another node"));
-        };
+        } = &**spec;
         let (top_k, exact) = (*top_k, *exact);
         // The metric is the index's also when the search is exact.
         let index = self.index_of(input, vector);
@@ -303,6 +307,18 @@ fn column_id(expr: &Arc<Expr>) -> Option<AttrId> {
     match &expr.node {
         ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
         _ => None,
+    }
+}
+
+/// The column whose values `expr` gives unchanged: the column itself, or a cast of it to its own
+/// type, as the read of a view casts every column to the type the view stored for it.
+fn passed_on(expr: &Arc<Expr>) -> Option<AttrId> {
+    match &expr.node {
+        ExprNode::Cast { expr, to, .. } => match &expr.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) if c.data_type == *to => Some(c.id),
+            _ => None,
+        },
+        _ => column_id(expr),
     }
 }
 

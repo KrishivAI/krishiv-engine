@@ -22,7 +22,7 @@ use arrow_array::{
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::StreamExt;
 use krishiv_common::error::{
-    KrishivAiIndexDimensionMismatch, KrishivAiIndexKeyNotUnique, KrishivAiIndexKeyNull,
+    ErrorClass, KrishivAiIndexDimensionMismatch, KrishivAiIndexKeyNotUnique, KrishivAiIndexKeyNull,
     KrishivError,
 };
 use krishiv_exec::ScanPushdown;
@@ -58,11 +58,15 @@ const ITERATIONS: u32 = 10;
 /// The seed of the sample and of the centroids: a build of the same files gives the same index.
 const SEED: u64 = 42;
 /// A row group ends with its list, or at this size.
-const BLOCK_BYTES: usize = 8 << 20;
+const BLOCK_BYTES: usize = 4 << 20;
 /// Codes are small, and a search reads a few lists of them: their row groups are smaller.
 const CODE_BLOCK_BYTES: usize = 1 << 20;
 /// Vector bytes given to the Parquet writer at once.
 const CHUNK_BYTES: usize = 1 << 20;
+/// What the list writer keeps for the parts of its upload, one filling and one in flight. It is
+/// reserved before the rows are sorted: a sort takes the memory that is left, and the writer
+/// can't ask it back.
+const UPLOAD_BYTES: usize = 10 << 20;
 /// Row groups after which the next list starts a new file (Parquet numbers them with 16 bits).
 pub(super) const GROUPS_PER_FILE: i32 = 16_384;
 
@@ -238,7 +242,8 @@ impl Source<'_> {
             return Ok(none);
         };
         let lists = centroids.len() / dim;
-        held.grow(BLOCK_BYTES.saturating_mul(2)).await?;
+        held.grow(BLOCK_BYTES.saturating_mul(2).saturating_add(UPLOAD_BYTES))
+            .await?;
         let mut writer = ListWriter::new(folder, build, dim, lists, held)?;
         if let Some(product) = &product {
             writer.encode_with(Encoder {
@@ -435,26 +440,16 @@ impl Source<'_> {
             .saturating_add(if coded { quantizer_bytes(most, dim) } else { 0 });
         held.grow(bytes).await?;
         let mut data: Vec<f32> = Vec::with_capacity(values);
-        let mut taken = self
-            .sample()?
-            .order_by([col("hash"), col("file"), col("pos")])
-            .limit(sample)
-            .select([col("vector")])
-            .execute_stream()
-            .await?;
-        let spherical = self.spec.metric == Metric::Cosine;
-        while let Some(batch) = taken.next().await {
-            let batch = batch?;
-            let vectors = binary(batch.column(0))?;
-            for bytes in vectors.iter().flatten() {
-                let start = data.len();
-                data.extend(floats(bytes));
-                // A vector too small to have a length says nothing about directions.
-                if spherical && !kmeans::normalize(&mut data[start..]) {
-                    data.truncate(start);
-                }
+        match self.take_sample(most, &mut data, true).await {
+            // The top-N that a limit plans holds several copies of the sample and cannot
+            // spill. A sort can, and its stream is left once the sample is complete.
+            Err(e) if out_of_memory(&e) => {
+                data.clear();
+                self.take_sample(most, &mut data, false).await?;
             }
+            taken => taken?,
         }
+        let spherical = self.spec.metric == Metric::Cosine;
         let k = lists.min(data.len() / dim);
         if k == 0 {
             return Ok(None);
@@ -506,6 +501,41 @@ impl Source<'_> {
         scratch.shrink(bytes.saturating_sub(kept.saturating_mul(4)));
         held.absorb(scratch)?;
         Ok(Some((centroids.into(), product.map(Arc::new))))
+    }
+
+    /// Appends to `data` the first `most` vectors in the order of the sample, through a top-N
+    /// when `top_n` and else through a sort.
+    async fn take_sample(
+        &self,
+        most: usize,
+        data: &mut Vec<f32>,
+        top_n: bool,
+    ) -> Result<(), KrishivError> {
+        let mut sample = self
+            .sample()?
+            .order_by([col("hash"), col("file"), col("pos")]);
+        if top_n {
+            sample = sample.limit(i32::try_from(most).unwrap_or(i32::MAX));
+        }
+        let mut taken = sample.select([col("vector")]).execute_stream().await?;
+        let spherical = self.spec.metric == Metric::Cosine;
+        let mut left = most;
+        while left > 0
+            && let Some(batch) = taken.next().await
+        {
+            let batch = batch?;
+            let vectors = binary(batch.column(0))?;
+            for bytes in vectors.iter().flatten().take(left) {
+                left -= 1;
+                let start = data.len();
+                data.extend(floats(bytes));
+                // A vector too small to have a length says nothing about directions.
+                if spherical && !kmeans::normalize(&mut data[start..]) {
+                    data.truncate(start);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The finite vectors that have a score, with the hash that orders the sample.
@@ -615,14 +645,16 @@ impl Source<'_> {
         self.session.hidden_frame(&name, entry, columns).internal()
     }
 
-    /// Each data file's row in `files.parquet`, by the text a scan names it with.
+    /// Each data file's row in `files.parquet`, by what a scan names it with: the build reads
+    /// through a row-level scan, which names a Delta file by its path in the log.
     fn file_ids(&self) -> Result<HashMap<Vec<u8>, i32>, KrishivError> {
-        self.files
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| Ok((f.row_file.clone(), length(i)?)))
-            .collect()
+        let mut ids = HashMap::new();
+        for (i, f) in self.files.files.iter().enumerate() {
+            let id = length(i)?;
+            ids.insert(f.row_file.clone(), id);
+            ids.insert(f.name.as_bytes().to_vec(), id);
+        }
+        Ok(ids)
     }
 
     fn files_batch(&self) -> Result<RecordBatch, KrishivError> {
@@ -679,6 +711,17 @@ impl TableProvider for Lazy {
             Arc::clone(&self.map),
         )))
     }
+}
+
+/// Whether a query ended for want of memory.
+fn out_of_memory(error: &KrishivError) -> bool {
+    let memory = |c: ErrorClass| {
+        matches!(
+            c,
+            ErrorClass::UnableToAcquireMemory | ErrorClass::KrishivQueryAbortedOutOfMemory
+        )
+    };
+    memory(error.error_class()) || error.causes().any(|c| memory(c.error_class()))
 }
 
 /// `ceil(sqrt(rows))`.
@@ -1137,7 +1180,7 @@ impl<'a> ListWriter<'a> {
                 groups: vec![0; lists],
                 rows: vec![0; lists],
             },
-            base: held.size(),
+            base: held.size().saturating_sub(UPLOAD_BYTES),
             held,
         })
     }
@@ -1253,10 +1296,13 @@ impl<'a> ListWriter<'a> {
             coded = codes.held_bytes();
         }
         // The uploads' own bytes follow what they hold now.
-        let want = self
-            .base
-            .saturating_add(usize::try_from(open.sink.upload.held_bytes()).unwrap_or(usize::MAX))
-            .saturating_add(coded);
+        // A part the store has taken stays counted until it is waited for.
+        let upload = |sink: &Sink| usize::try_from(sink.upload.held_bytes()).unwrap_or(usize::MAX);
+        if upload(&open.sink) > UPLOAD_BYTES {
+            open.sink.upload.wait_idle().await?;
+        }
+        let uploads = upload(&open.sink).saturating_add(coded);
+        let want = self.base.saturating_add(uploads.max(UPLOAD_BYTES));
         let now = self.held.size();
         if want > now {
             self.held.grow(want - now).await?;

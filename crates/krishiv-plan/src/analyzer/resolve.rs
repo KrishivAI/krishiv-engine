@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 2, Resolve: one bottom-up pass over the relations.
 
+use crate::VectorSearchSpec;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -516,11 +517,11 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         match node {
             Node::Plan(p) => match &p.node {
                 PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
-                PlanNode::Range { output, .. }
-                | PlanNode::VectorSearch { output, .. }
-                | PlanNode::KeywordSearch { output, .. } => {
+                PlanNode::Range { output, .. } => {
                     bump(output);
                 }
+                PlanNode::VectorSearch { search, .. } => bump(&search.output),
+                PlanNode::KeywordSearch { search, .. } => bump(&search.output),
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
                 | PlanNode::CoGroupMap { output, .. }
@@ -1420,49 +1421,29 @@ impl Resolver<'_> {
                 output,
             } => self.expand_node(o, input, projections, output, env),
             // Bound where `vector_search` was resolved.
-            PlanNode::VectorSearch {
-                input,
-                column,
-                query,
-                top_k,
-                exact,
-                output,
-            } => {
+            PlanNode::VectorSearch { input, search } => {
                 let c = self.child(input, env)?;
+                let column = super::vector_search::column_over(&search.column, input, &c.out);
                 let node = PlanNode::VectorSearch {
                     input: Arc::clone(&c.plan),
-                    column: super::vector_search::column_over(column, input, &c.out),
-                    query: query.clone(),
-                    top_k: *top_k,
-                    exact: *exact,
-                    output: output.clone(),
+                    search: Box::new(VectorSearchSpec {
+                        column,
+                        ..(**search).clone()
+                    }),
                 };
                 let mut out = c.out.to_vec();
-                out.push(super::search_args::added_attr(output));
+                out.push(super::search_args::added_attr(&search.output));
                 Ok(self.make(o, node, out, &[&c]))
             }
             // Bound where `ai_search` was resolved.
-            PlanNode::KeywordSearch {
-                input,
-                column,
-                words,
-                stats,
-                top_k,
-                exact,
-                output,
-            } => {
+            PlanNode::KeywordSearch { input, search } => {
                 let c = self.child(input, env)?;
                 let node = PlanNode::KeywordSearch {
                     input: Arc::clone(&c.plan),
-                    column: Arc::clone(column),
-                    words: Arc::clone(words),
-                    stats: Arc::clone(stats),
-                    top_k: *top_k,
-                    exact: *exact,
-                    output: output.clone(),
+                    search: search.clone(),
                 };
                 let mut out = c.out.to_vec();
-                out.push(super::search_args::added_attr(output));
+                out.push(super::search_args::added_attr(&search.output));
                 Ok(self.make(o, node, out, &[&c]))
             }
             // Spark's `Sample`: the input's output, columns pass through.

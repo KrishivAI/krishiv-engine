@@ -7,6 +7,7 @@
 //! and the statistics of the scores are those of the rows the caller can read: a hidden row changes neither. They are a second
 //! scan of the same table, resolved again. A column a policy masks is refused.
 
+use crate::KeywordSearchSpec;
 use std::sync::Arc;
 
 use arrow_array::{Array as _, cast::AsArray as _};
@@ -73,6 +74,12 @@ impl Resolver<'_> {
                 query.origin,
             ));
         }
+        if !super::subquery::plan_is_deterministic(&rel.plan) {
+            return Err(unsupported(
+                "`ai_search` over a nondeterministic table, which it reads twice",
+                o,
+            ));
+        }
         let stats = Arc::new(statistics(plan, &column.name, &words).with_origin(o));
         let stats = self.bind_search_argument(&stats, env)?.expr;
 
@@ -80,12 +87,14 @@ impl Resolver<'_> {
         let searched = Arc::new(
             LogicalPlan::new(PlanNode::KeywordSearch {
                 input: Arc::clone(&rel.plan),
-                column: Arc::new(column_of(&column).with_origin(o)),
-                words: words.into(),
-                stats,
-                top_k,
-                exact,
-                output: score.clone(),
+                search: Box::new(KeywordSearchSpec {
+                    column: Arc::new(column_of(&column).with_origin(o)),
+                    words: words.into(),
+                    stats,
+                    top_k,
+                    exact,
+                    output: score.clone(),
+                }),
             })
             .with_origin(o),
         );
@@ -237,7 +246,7 @@ fn distinct_words(text: &str) -> Vec<String> {
     words(text).filter(|w| seen.insert(w.clone())).collect()
 }
 
-/// `(SELECT array(count(c), coalesce(sum(get(c, 0)), 0), coalesce(sum(least(get(c, 1), 1)), 0), ..) FROM (SELECT
+/// `(SELECT array(count(c), coalesce(sum(get(c, 0)), 0), coalesce(sum(least(coalesce(get(c, 1), 0), 1)), 0), ..) FROM (SELECT
 /// __ai_search_counts(column, words) AS c FROM table))`: the texts of `table`, their words, then for each of `words` the texts
 /// that have it.
 fn statistics(table: &Arc<LogicalPlan>, column: &str, words: &[String]) -> Expr {
@@ -266,11 +275,11 @@ fn statistics(table: &Arc<LogicalPlan>, column: &str, words: &[String]) -> Expr 
         Expr::function("count", vec![Expr::column([COUNTS])]),
         total(item(0)),
     ];
-    stats.extend(
-        (1..)
-            .zip(words)
-            .map(|(i, _)| total(Expr::function("least", vec![item(i), long(1)]))),
-    );
+    stats.extend((1..).zip(words).map(|(i, _)| {
+        // `least` skips NULLs, so a NULL text would count as one with the word.
+        let count = Expr::function("coalesce", vec![item(i), long(0)]);
+        total(Expr::function("least", vec![count, long(1)]))
+    }));
     let stats = LogicalPlan::new(PlanNode::Project {
         input: Arc::new(counted),
         exprs: vec![Arc::new(Expr::function("array", stats))],

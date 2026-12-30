@@ -563,29 +563,27 @@ impl<'a> Walker<'a> {
                     .map(Rule::New)
             }
             // The rows kept depend on the searched column, and so does the score.
-            PlanNode::VectorSearch {
-                input,
-                column,
-                query: _,
-                top_k: _,
-                exact: _,
-                output,
-            }
-            | PlanNode::KeywordSearch {
-                input,
-                column,
-                words: _,
-                stats: _,
-                top_k: _,
-                exact: _,
-                output,
-            } => {
+            PlanNode::VectorSearch { input, search } => {
                 let mut out = self.plan(input, offset)?.to_vec();
-                self.filter_by(FilterKind::Sort, column, offset)?;
-                let v = self.value(column, offset)?;
+                self.filter_by(FilterKind::Sort, &search.column, offset)?;
+                let v = self.value(&search.column, offset)?;
                 let kept = out.len();
                 out.push((
-                    shifted(output.id, offset)?,
+                    shifted(search.output.id, offset)?,
+                    Arc::new(ColInfo {
+                        sources: v.sources.clone(),
+                        transform: v.transform.max(Transform::Expression),
+                    }),
+                ));
+                Ok(Rule::Extend(out, kept))
+            }
+            PlanNode::KeywordSearch { input, search } => {
+                let mut out = self.plan(input, offset)?.to_vec();
+                self.filter_by(FilterKind::Sort, &search.column, offset)?;
+                let v = self.value(&search.column, offset)?;
+                let kept = out.len();
+                out.push((
+                    shifted(search.output.id, offset)?,
                     Arc::new(ColInfo {
                         sources: v.sources.clone(),
                         transform: v.transform.max(Transform::Expression),

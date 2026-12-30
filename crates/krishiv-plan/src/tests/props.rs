@@ -615,20 +615,26 @@ impl Gen<'_> {
             },
             39 => PlanNode::VectorSearch {
                 input: self.input(d),
-                column: Arc::new(self.expr(1)),
-                query: crate::QueryVector(self.many(1, 3, |g| f32::from(g.pick(9)) / 2.0).into()),
-                top_k: 1 + u32::from(self.pick(9)),
-                exact: self.flag(),
-                output: self.bound(),
+                search: Box::new(crate::VectorSearchSpec {
+                    column: Arc::new(self.expr(1)),
+                    query: crate::QueryVector(
+                        self.many(1, 3, |g| f32::from(g.pick(9)) / 2.0).into(),
+                    ),
+                    top_k: 1 + u32::from(self.pick(9)),
+                    exact: self.flag(),
+                    output: self.bound(),
+                }),
             },
             40 => PlanNode::KeywordSearch {
                 input: self.input(d),
-                column: Arc::new(self.expr(1)),
-                words: self.many(1, 3, Gen::name).into(),
-                stats: Arc::new(self.expr(1)),
-                top_k: 1 + u32::from(self.pick(9)),
-                exact: self.flag(),
-                output: self.bound(),
+                search: Box::new(crate::KeywordSearchSpec {
+                    column: Arc::new(self.expr(1)),
+                    words: self.many(1, 3, Gen::name).into(),
+                    stats: Arc::new(self.expr(1)),
+                    top_k: 1 + u32::from(self.pick(9)),
+                    exact: self.flag(),
+                    output: self.bound(),
+                }),
             },
             38 => PlanNode::Zip {
                 left: self.input(d),
@@ -1594,14 +1600,14 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
         | PlanNode::Offset { input, offset: e }
         | PlanNode::Tail { input, limit: e }
         | PlanNode::ReplicateRows { input, count: e } => m_expr(e, w) || m_plan(input, w),
-        PlanNode::VectorSearch {
-            input,
-            column,
-            query,
-            top_k,
-            exact,
-            output,
-        } => {
+        PlanNode::VectorSearch { input, search } => {
+            let crate::VectorSearchSpec {
+                column,
+                query,
+                top_k,
+                exact,
+                output,
+            } = &mut **search;
             site!(w, *top_k += 1);
             site!(w, *exact = !*exact);
             site!(w, {
@@ -1609,15 +1615,15 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             });
             m_expr(column, w) || m_bound(output, w) || m_plan(input, w)
         }
-        PlanNode::KeywordSearch {
-            input,
-            column,
-            words,
-            stats,
-            top_k,
-            exact,
-            output,
-        } => {
+        PlanNode::KeywordSearch { input, search } => {
+            let crate::KeywordSearchSpec {
+                column,
+                words,
+                stats,
+                top_k,
+                exact,
+                output,
+            } = &mut **search;
             site!(w, *top_k += 1);
             site!(w, *exact = !*exact);
             site!(w, {
