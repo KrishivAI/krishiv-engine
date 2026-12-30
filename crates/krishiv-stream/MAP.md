@@ -261,7 +261,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `delta_join.rs` (0.4 M1): `StreamDeltaJoin`, the inner join of two or more change streams on one key: an epoch's changes
   are held (charged, not spilled) and joined at the barrier against the stored rows of the keys they touch, one namespace and
   one snapshot per input; writes wait in the join's overlay for a checkpoint. A barrier the pool refuses asks for memory and
-  has changed nothing, so it runs again; the same holds for the three operators below. `delta_join/lower.rs`: `delta_join_spec`, the
+  has changed nothing, so it runs again; the same holds for the three operators below. The residual sees net pairs only: a
+  pair that no snapshot has never reaches it. `delta_join/lower.rs`: `delta_join_spec`, the
   plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
 - `match_join.rs` (0.4 M1): `StreamMatchJoin`, the outer, left semi, left anti and existence join of two change streams over
   the delta join's state: a preserved row is shown, padded or flagged by whether it has a match, read before the epoch's

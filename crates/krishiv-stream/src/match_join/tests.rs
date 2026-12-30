@@ -41,6 +41,21 @@ impl Predicate for FirstValueLess {
     }
 }
 
+/// Fails on a pair of the values 1 and 2, as an ANSI expression does on a row it cannot compute.
+#[derive(Debug)]
+struct FailsOnOneAndTwo;
+
+impl Predicate for FailsOnOneAndTwo {
+    fn evaluate(&self, batch: &RecordBatch) -> Result<BooleanArray> {
+        let left = batch.column(1).as_string::<i32>();
+        let right = batch.column(3).as_string::<i32>();
+        if left.iter().zip(right.iter()).any(|pair| pair == (ONE, TWO)) {
+            return Err(internal("the condition ran on a pair of no snapshot"));
+        }
+        Ok(vec![true; batch.num_rows()].into())
+    }
+}
+
 fn strings(names: &[&str]) -> SchemaRef {
     let field = |name: &&str| Field::new(*name, arrow_schema::DataType::Utf8, true);
     Arc::new(Schema::new(names.iter().map(field).collect::<Vec<_>>()))
@@ -307,6 +322,36 @@ async fn changes_of_both_sides_in_one_epoch_show_one_result() {
         ])
         .await;
         assert_eq!(run.sink, sink(&[(&[A, ONE], 1)]), "{on:?}");
+    }
+}
+
+/// The left row arrives as its only match leaves: no snapshot has the pair, so the condition must not see it.
+#[tokio::test]
+async fn the_residual_condition_never_sees_a_pair_of_no_snapshot() {
+    for join_type in TYPES {
+        let backend = Arc::new(MemoryBackend::default());
+        let mut spec = spec(&backend, join_type, KEY);
+        spec.join.residual = Some(Arc::new(FailsOnOneAndTwo));
+        let mut run = Run::new(spec).await;
+        run.step(&[(1, &[(A, TWO, 1)])]).await;
+        run.step(&[(0, &[(A, ONE, 1)]), (1, &[(A, TWO, -1)])]).await;
+        let left: &[Option<&str>] = match join_type {
+            JoinType::LeftOuter | JoinType::FullOuter => &[A, ONE, None, None],
+            JoinType::LeftAnti => &[A, ONE],
+            _ => &[],
+        };
+        if join_type != JoinType::Existence {
+            let rows = [(left, 1)];
+            let rows = if left.is_empty() { &[][..] } else { &rows[..] };
+            assert_eq!(run.sink, sink(rows), "{join_type:?}");
+        }
+        // The other way round: the left row leaves as the match arrives.
+        run.step(&[(0, &[(A, ONE, -1)]), (1, &[(A, TWO, 1)])]).await;
+        let right: &[(&[Option<&str>], i64)] = match join_type {
+            JoinType::RightOuter | JoinType::FullOuter => &[(&[None, None, A, TWO], 1)],
+            _ => &[],
+        };
+        assert_eq!(run.sink, sink(right), "{join_type:?}");
     }
 }
 
