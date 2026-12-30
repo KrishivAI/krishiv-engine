@@ -22,7 +22,7 @@ use krishiv_common::error::{
 
 use super::actions;
 use super::committer::{KrishivCommitter, Marked};
-use super::conflict::{Checker, CurrentTxn, PartitionColumn};
+use super::conflict::{Checker, CurrentTxn, PartitionColumn, concurrent_transaction};
 use super::fence::FenceTxn;
 use super::own::{
     End, OnConflict, OwnPut, Path, Puts, Sent, Stamp, TableLog, build, commit_bytes, kernel_refuses,
@@ -411,6 +411,15 @@ fn check_winners(
     if let Some(error) = refused {
         return Err(error);
     }
+    // The files a restore takes away and puts back are the difference to the head it read.
+    if p.staged.actions.restore.is_some()
+        && let Some(w) = winners.first()
+    {
+        return Ok(Round::Conflict(
+            concurrent_transaction(w),
+            next.saturating_sub(1),
+        ));
+    }
     if !skip_checks {
         for w in &winners {
             if let Err(e) = checker.check(w) {
@@ -486,7 +495,10 @@ impl Prepared {
         if let Some(key) = &self.staged.idempotency_key {
             keys.push((super::idempotency_app_id(key), 1));
         }
-        if let Some(sink) = &self.staged.sink {
+        // A restore's mark is lower than the table's, which would answer for it.
+        if let Some(sink) = &self.staged.sink
+            && self.staged.actions.restore.is_none()
+        {
             keys.push((sink.app_id.clone(), sink.version));
         }
         keys
@@ -577,11 +589,13 @@ fn commit_path(
     check_write(&staged.table, &protocol)?;
     let refuses = kernel_refuses(&protocol.read, protocol.min_writer_version);
     if staged.actions.schema_ops.is_empty() {
-        Ok(if refuses || own_commit {
-            Path::Own
-        } else {
-            Path::Kernel
-        })
+        Ok(
+            if refuses || own_commit || staged.actions.restore.is_some() {
+                Path::Own
+            } else {
+                Path::Kernel
+            },
+        )
     } else if refuses {
         Err(table_operation(&staged.table, "adding or changing columns"))
     } else {
@@ -940,7 +954,12 @@ fn retries_exceeded(
     let adds: usize = p.staged.adds.iter().map(RecordBatch::num_rows).sum();
     // The adds, the removes (a replaced deletion vector's file among them), the add of each
     // file with a new vector and the commitInfo.
-    let actions = adds + removes + p.staged.dv_descriptors.len() + 1;
+    let again = |r: &super::actions::Restore| {
+        let selected = |b: &super::StagedRemoves| b.selection.iter().filter(|s| **s).count();
+        r.adds.iter().map(selected).sum()
+    };
+    let again: usize = (p.staged.actions.restore.as_ref()).map_or(0, again);
+    let actions = adds + again + removes + p.staged.dv_descriptors.len() + 1;
     DeltaMaxCommitRetriesExceeded {
         num_attempts: attempts.to_string(),
         start_version: start_version.to_string(),
@@ -1103,7 +1122,7 @@ pub(crate) fn replace_lost(
             return Ok(Some(conflict));
         }
     }
-    Ok(Some(super::conflict::concurrent_transaction(first)))
+    Ok(Some(concurrent_transaction(first)))
 }
 
 /// The schema of the commitInfo row of a create: `isolationLevel`, the write id's tag and,
