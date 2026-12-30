@@ -35,7 +35,10 @@ async fn starts(source: &PulsarSource) -> Result<Offsets> {
 }
 
 async fn cut(source: &PulsarSource, start: &Offsets) -> Offsets {
-    source.latest_offset(start, &ReadLimit::All).await.unwrap()
+    source
+        .latest_offset(start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap()
 }
 
 fn at(ledger: u64, entry: u64, batch: u32) -> Position {
@@ -405,4 +408,14 @@ async fn a_terminated_topic_is_read_to_its_end() {
     fake.broker().topic("orders").ended = true;
     let source = source(&fake, &[TOPIC, EARLIEST]);
     assert_eq!(all(&source).await, ["a", "b"]);
+}
+
+#[test]
+fn everything_available_overrides_the_option() {
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, None), None);
+    assert_eq!(row_limit(&ReadLimit::MaxRows(7), Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::All, Some(5)), None);
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxRows(4), ReadLimit::All]);
+    assert_eq!(row_limit(&composite, Some(5)), None);
 }

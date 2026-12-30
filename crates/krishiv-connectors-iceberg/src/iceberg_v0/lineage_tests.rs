@@ -34,7 +34,7 @@ use super::write::{DataFileWriter, TaskIds};
 use crate::plan::VersionSpec;
 
 /// A provider whose scan is `p`'s lineage scan, for SQL over it.
-struct Lineage(Arc<dyn ScanPushdown>);
+pub(super) struct Lineage(pub(super) Arc<dyn ScanPushdown>);
 
 impl std::fmt::Debug for Lineage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
