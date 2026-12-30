@@ -24,6 +24,7 @@ krishiv-udf-pool
 krishiv-sql
 krishiv-ext-package
 krishiv-session
+krishiv-connectors-kafka
 krishiv-catalogs
 krishiv-connect
 krishiv-connect-server
