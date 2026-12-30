@@ -108,8 +108,8 @@ pub fn mark_lost(
 ) -> KrishivError {
     KrishivError::from(KrishivStreamCommitMarkLost {
         table: table.to_owned(),
-        query_id: mark.query_id().to_owned(),
-        sink_id: mark.sink_id().to_owned(),
+        query: mark.query_id().to_owned(),
+        sink: mark.sink_id().to_owned(),
         group: group.to_string(),
         stored: stored.map_or_else(|| "none".to_owned(), |s| s.to_string()),
         expected: expected.to_string(),
