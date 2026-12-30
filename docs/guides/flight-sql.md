@@ -41,7 +41,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
         print(cur.fetch_arrow_table())
 ```
 
-To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
+To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md), which also covers Tableau and Power BI.
 
 A request's `traceparent` header is recorded as `client_trace_id` and `client_span_id` on the queries and updates
 it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in

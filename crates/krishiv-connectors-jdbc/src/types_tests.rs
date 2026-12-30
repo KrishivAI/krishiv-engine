@@ -33,7 +33,7 @@ fn unknown_types_are_read_as_the_servers_text() {
     for type_oid in [1186, 790, 1_000_000] {
         let decoder = Decoder::of(type_oid, -1, false);
         assert_eq!(decoder, Decoder::ServerText);
-        assert_eq!(decoder.arrow_type(false), DataType::Utf8);
+        assert_eq!(decoder.arrow_type(false), DataType::Utf8View);
     }
 }
 

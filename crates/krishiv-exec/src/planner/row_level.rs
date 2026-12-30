@@ -605,7 +605,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Whether a statement of this table's operation with `condition` (parsed, unresolved;
     /// `None`: every row) records its changed rows as deletes instead of rewriting their files
     /// (merge-on-read). `qualifier` is the name the statement reads the table under, which the
-    /// condition's column names may carry.     ///
+    /// condition's column names may carry.
+    ///
     /// A merge-on-read rewrite ([`MERGE_ON_READ_OPTION`] set in its request) receives the rows
     /// the statement changes or inserts, never the rows it keeps: the table's columns, then
     /// [`ROW_FILE_COLUMN`] and [`ROW_POSITION_COLUMN`] (the target row deleted or replaced, NULL

@@ -15,7 +15,7 @@ use krishiv_exec::physical::{
     ScanFilter, ScanNode, SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest,
     WritePlan,
 };
-use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
+use krishiv_exec::planner::{RowLevelOperation, WriteMode};
 use krishiv_exec::window::RankLike;
 use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
@@ -27,6 +27,7 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_agg::aggregate_expr;
+use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::encode_options::{map_entry, option};
 use crate::encode_units::{day_time_field, year_month_field};
@@ -55,6 +56,15 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    // Transfer steps never leave the process that planned them, nor do the scan filters only they
+    // fill.
+    let stripped;
+    let plan = if plan.transfers().is_empty() {
+        plan
+    } else {
+        stripped = plan.clone().without_transfers();
+        &stripped
+    };
     let features = plan_features(plan);
     let mut e = Encoder::default();
     for tree in plan.roots() {
@@ -115,45 +125,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
     })
 }
 
-/// The printable tree `root` as a post-order table, and its root's index.
-fn explain_table(root: &ExplainNode) -> Result<(Vec<pb::ExplainNode>, u32)> {
-    let order = post_order(root, |n| n.children.iter().collect());
-    let mut table = Vec::with_capacity(order.len());
-    let mut ids: HashMap<*const ExplainNode, u32> = HashMap::new();
-    for node in &order {
-        let children = node
-            .children
-            .iter()
-            .map(|c| ids[&std::ptr::from_ref(c)])
-            .collect();
-        ids.insert(std::ptr::from_ref(*node), index(table.len())?);
-        table.push(pb::ExplainNode {
-            name: node.name.clone(),
-            detail: node.detail.clone(),
-            children,
-        });
-    }
-    let at = ids[&std::ptr::from_ref(root)];
-    Ok((table, at))
-}
-
-/// `root` and everything below it, children before parents.
-fn post_order<'a, T>(root: &'a T, children: impl Fn(&'a T) -> Vec<&'a T>) -> Vec<&'a T> {
-    let mut out = Vec::new();
-    let mut stack = vec![(root, false)];
-    while let Some((node, done)) = stack.pop() {
-        if done {
-            out.push(node);
-        } else {
-            stack.push((node, true));
-            // Reversed, so the first child is written first.
-            stack.extend(children(node).into_iter().rev().map(|c| (c, false)));
-        }
-    }
-    out
-}
-
-fn index(n: usize) -> Result<u32> {
+pub(crate) fn index(n: usize) -> Result<u32> {
     u32::try_from(n).map_err(|_| CodecError::Unsupported("more than 2^32 entries".to_owned()))
 }
 
@@ -532,6 +504,7 @@ impl Encoder {
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
@@ -1268,7 +1241,7 @@ pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<
     schema_bytes(schema)
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
@@ -1300,6 +1273,12 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             name: name.clone(),
             options: options(o)?,
         }),
+        // A JDBC scan's options hold the password, so it never travels in a plan (design 0.3.3 §2).
+        ReadSource::Files { format, .. } if format.eq_ignore_ascii_case("jdbc") => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: "jdbc".to_owned(),
+            });
+        }
         ReadSource::Files {
             format,
             paths,

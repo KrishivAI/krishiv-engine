@@ -114,6 +114,11 @@ fn a_limit_ends_at_a_segment_and_always_lets_one_through() {
             ReadLimit::Composite(vec![ReadLimit::MaxRows(30), ReadLimit::MaxBytes(199)]),
             10,
         ),
+        (ReadLimit::SourceDefault, 30),
+        (
+            ReadLimit::Composite(vec![ReadLimit::MaxRows(1), ReadLimit::All]),
+            30,
+        ),
     ] {
         assert_eq!(latest(&log, 1, 0, &limit).unwrap(), end, "{limit:?}");
     }

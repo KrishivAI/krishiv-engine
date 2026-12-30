@@ -32,6 +32,15 @@ class VariantVal
 
 A `VARIANT` value: its value and metadata bytes (`pyspark.sql.types.VariantVal`).
 
+### `parseJson`
+
+```python
+@classmethod
+def parseJson(cls, json_str: str) -> VariantVal
+```
+
+The variant of a JSON text.
+
 ### `toJson`
 
 ```python
