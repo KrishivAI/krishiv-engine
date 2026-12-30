@@ -37,6 +37,21 @@ impl Predicate for FirstValueLess {
     }
 }
 
+/// Fails on a pair of the values 1 and 2, as an ANSI expression does on a row it cannot compute.
+#[derive(Debug)]
+struct FailsOnOneAndTwo;
+
+impl Predicate for FailsOnOneAndTwo {
+    fn evaluate(&self, batch: &RecordBatch) -> Result<BooleanArray> {
+        let left = batch.column(1).as_string::<i32>();
+        let right = batch.column(3).as_string::<i32>();
+        if left.iter().zip(right.iter()).any(|pair| pair == (ONE, TWO)) {
+            return Err(internal("the condition ran on a pair of no snapshot"));
+        }
+        Ok(vec![true; batch.num_rows()].into())
+    }
+}
+
 fn strings(names: &[&str]) -> SchemaRef {
     let field = |name: &&str| Field::new(*name, arrow_schema::DataType::Utf8, true);
     Arc::new(Schema::new(names.iter().map(field).collect::<Vec<_>>()))
@@ -278,6 +293,24 @@ async fn the_residual_condition_drops_false_and_null() {
     .await;
     assert_eq!(run.sink, sink(&[(&[A, ONE, A, TWO], 1)]));
     run.step(&[(1, &[(A, TWO, -1)])]).await;
+    assert_eq!(run.sink, Sink::new());
+}
+
+/// The left row arrives as its only match leaves: no snapshot has the pair, so the condition must not see it.
+#[tokio::test]
+async fn the_residual_condition_never_sees_a_pair_of_no_snapshot() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(StreamDeltaJoinSpec {
+        residual: Some(Arc::new(FailsOnOneAndTwo)),
+        ..spec(&backend, 2)
+    })
+    .await;
+    run.step(&[(1, &[(A, TWO, 1)])]).await;
+    run.step(&[(0, &[(A, ONE, 1)]), (1, &[(A, TWO, -1), (A, ONE, 1)])])
+        .await;
+    assert_eq!(run.sink, sink(&[(&[A, ONE, A, ONE], 1)]));
+    // The other way round: the left row leaves as the match arrives.
+    run.step(&[(0, &[(A, ONE, -1)]), (1, &[(A, TWO, 1)])]).await;
     assert_eq!(run.sink, Sink::new());
 }
 
