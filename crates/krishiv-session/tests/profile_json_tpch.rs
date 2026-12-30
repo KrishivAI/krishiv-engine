@@ -422,6 +422,28 @@ fn parse_bytes(text: &str) -> TextBytes {
     }
 }
 
+/// A memory estimate as printed: `est unknown` or `est [>= ]<bytes>`.
+#[derive(Debug)]
+enum TextEstimate {
+    Unknown,
+    Bytes { lower_bound: bool, peak: TextBytes },
+}
+
+fn parse_estimate(text: &str) -> TextEstimate {
+    let rest = text.strip_prefix("est ").unwrap();
+    if rest == "unknown" {
+        return TextEstimate::Unknown;
+    }
+    let (lower_bound, bytes) = match rest.strip_prefix(">= ") {
+        Some(bytes) => (true, bytes),
+        None => (false, rest),
+    };
+    TextEstimate::Bytes {
+        lower_bound,
+        peak: parse_bytes(bytes),
+    }
+}
+
 /// One operator line of the text: everything the JSON must agree with.
 /// Times and sizes keep their printed unit for the rounding tolerance;
 /// `morsels` has no text form and is not parsed.
@@ -455,6 +477,8 @@ struct TextHeader {
     peak_mem: Option<TextBytes>,
     /// `None` is the text's `none` (unlimited).
     limit: Option<Option<TextBytes>>,
+    /// The `(operators est …)` after the limit.
+    estimate: Option<TextEstimate>,
 }
 
 #[derive(Debug)]
@@ -583,7 +607,15 @@ fn parse_op(line: &str) -> (u32, TextOp) {
         } else if let Some(rest) = part.strip_prefix("sink wait ") {
             op.sink_wait_ns = Some(parse_time(rest));
         } else if let Some(rest) = part.strip_prefix("peak mem ") {
-            op.peak_mem = Some(parse_bytes(rest));
+            let peak = match rest.split_once(" (") {
+                Some((peak, estimate)) => {
+                    // The format only: the JSON keeps node estimates on the plan.
+                    parse_estimate(estimate.strip_suffix(')').unwrap());
+                    peak
+                }
+                None => rest,
+            };
+            op.peak_mem = Some(parse_bytes(peak));
         } else if let Some(rest) = part.strip_prefix("spilled ") {
             // `spilled 2x 3.0 KiB in 1.2ms`.
             let (count, bytes) = rest.split_once('x').unwrap();
@@ -634,6 +666,7 @@ fn parse_text(
         workers: count(head[4]),
         peak_mem: None,
         limit: None,
+        estimate: None,
     };
     assert!(
         head[1].split_once(' ').unwrap().1.starts_with("pipeline"),
@@ -690,6 +723,14 @@ fn parse_text(
         }
         if let Some(rest) = line.strip_prefix("memory: peak reserved ") {
             let (peak, limit) = rest.split_once(", limit ").unwrap();
+            let limit = match limit.split_once(" (operators ") {
+                Some((limit, estimate)) => {
+                    let estimate = estimate.strip_suffix(')').unwrap();
+                    header.estimate = Some(parse_estimate(estimate));
+                    limit
+                }
+                None => limit,
+            };
             header.peak_mem = Some(parse_bytes(peak));
             header.limit = Some(if limit == "none" {
                 None
@@ -975,6 +1016,20 @@ fn check_text_matches_json(tag: &str, text: &str, doc: &Value) {
         .max()
         .unwrap_or(0);
     assert_eq!(header.threads, most_threads, "{tag}: threads");
+    match (&header.estimate, query.get("memory_estimate")) {
+        (None, None | Some(Value::Null)) => {}
+        // No `memory:` line, so the text has nowhere to print it.
+        (None, Some(_)) => assert!(header.peak_mem.is_none(), "{tag}: estimate not printed"),
+        (Some(TextEstimate::Unknown), Some(json)) => {
+            assert_eq!(json["basis"], "default", "{tag}: estimate basis");
+        }
+        (Some(TextEstimate::Bytes { lower_bound, peak }), Some(json)) => {
+            assert_eq!(json["basis"], "statistics", "{tag}: estimate basis");
+            assert_eq!(json["lower_bound"], *lower_bound, "{tag}: estimate bound");
+            close_bytes(tag, "estimate", u64_of(&json["peak_bytes"]), *peak);
+        }
+        (text, None) => panic!("{tag}: estimate: text {text:?}, none in JSON"),
+    }
     match (header.peak_mem, query.get("memory")) {
         (Some(peak), Some(mem)) if !mem.is_null() => {
             close_bytes(
