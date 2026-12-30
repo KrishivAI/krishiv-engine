@@ -4,9 +4,10 @@ description: "Watch streaming queries: the system.streams table, the krishiv_str
 
 # Monitor streaming queries
 
-> **Experimental.** This release has no streaming runtime yet, so nothing reports a stream: `system.streams` is empty
-> and `krishiv_stream_queries` is 0 for every state. The table, the gauges and the files below are the surface the
-> runtime will fill.
+> **Experimental.** The Python wheel and builds with `--features streaming` run streaming queries; the released
+> `krishiv server` is built without them, so its `system.streams` is empty. So far a running query reports its state,
+> its error, the time of its last progress and its epoch latency. The other measured values below (freshness, lag,
+> checkpoints, backpressure, state size, late rows, backfill and `state_hint`) are not filled yet.
 
 There are two views of the same numbers:
 

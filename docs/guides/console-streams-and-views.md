@@ -4,7 +4,8 @@ description: "The console's pages for streaming queries, materialized views and 
 
 # Streams, views and pipelines in the console
 
-> **Experimental.** This release has no streaming runtime yet, so the Streams page of a server is empty. The
+> **Experimental.** The released `krishiv server` is built without streaming, so its Streams page is empty. A build
+> with `--features streaming` fills only the state, error, last progress and epoch latency of a stream so far. The
 > Materialized views and pipeline pages need server endpoints that are not in this build; until they are, those pages
 > show an error.
 
