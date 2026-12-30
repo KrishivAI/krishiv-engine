@@ -796,6 +796,14 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again.
+~~~
+
 ## KRISHIV_MV_TABLE_STATE_MISMATCH
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
