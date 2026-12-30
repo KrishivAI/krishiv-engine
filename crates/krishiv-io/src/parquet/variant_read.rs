@@ -202,7 +202,7 @@ fn leaf_reads(leaf: &DataType, field: &VariantField) -> bool {
 }
 
 /// The Arrow type at `path` through structs of `fields`.
-fn arrow_field<'a>(fields: &'a Fields, path: &[String]) -> Option<&'a DataType> {
+pub(super) fn arrow_field<'a>(fields: &'a Fields, path: &[String]) -> Option<&'a DataType> {
     let (first, rest) = path.split_first()?;
     let mut t = fields.iter().find(|f| f.name() == first)?.data_type();
     for name in rest {
@@ -212,7 +212,7 @@ fn arrow_field<'a>(fields: &'a Fields, path: &[String]) -> Option<&'a DataType> 
 }
 
 /// The type of field `name` of a struct type.
-fn struct_child<'a>(t: &'a DataType, name: &str) -> Option<&'a DataType> {
+pub(super) fn struct_child<'a>(t: &'a DataType, name: &str) -> Option<&'a DataType> {
     match t {
         DataType::Struct(fields) => fields
             .iter()

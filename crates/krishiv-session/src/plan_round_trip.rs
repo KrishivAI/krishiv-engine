@@ -38,9 +38,10 @@ pub(crate) fn round_trip(
         .into()
     };
     // The codec does not carry the guarded-scan set (coordinator-side, design
-    // `P3-E14-security-barrier.md` §6) nor a connector scan's decision (it goes with the splits):
-    // both are taken off the plan that is sent.
-    let mut sent = plan.clone().without_guarded();
+    // `P3-E14-security-barrier.md` §6) nor a connector scan's decision (it goes with the splits),
+    // nor predicate transfer steps (they run in the planning process only): all three are taken
+    // off the plan that is sent.
+    let mut sent = plan.clone().without_transfers().without_guarded();
     let decisions = sent.take_connector_decisions();
     // An SDK connector's options may hold secrets, which go to a task beside the plan's bytes.
     let (bytes, secrets) =
