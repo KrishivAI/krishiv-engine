@@ -56,6 +56,7 @@ pub(super) struct PrefixEntry {
     observed: Vec<(String, u128)>,
     /// A `Hint` relation was resolved under the root.
     saw_hint: bool,
+    saw_stream: bool,
     /// What the passes over the final plan found fine, for the next analysis that starts from this one.
     pub(super) verified: Option<Verified>,
 }
@@ -158,6 +159,7 @@ impl Resolver<'_> {
             tables,
             sql_calls: self.sql_calls,
             saw_hint: self.saw_hint,
+            saw_stream: self.saw_stream,
             verified: None,
             observed: self
                 .observed
@@ -244,6 +246,7 @@ impl Resolver<'_> {
         self.built_ids = entry.built_ids.clone();
         self.sql_calls += entry.sql_calls;
         self.saw_hint |= entry.saw_hint;
+        self.saw_stream |= entry.saw_stream;
         for (mine, theirs) in self.columns.iter_mut().zip(&entry.columns) {
             mine.clone_from(theirs);
         }

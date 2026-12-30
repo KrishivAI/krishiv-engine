@@ -5,9 +5,9 @@ description: Write or fix PySpark code, Spark SQL, Python UDFs and PySpark tests
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# Krishiv for coding agents
+# Krishiv Data Engine for coding agents
 
-Krishiv keeps the PySpark API and the Apache Spark SQL dialect and runs in the Python process, with no JVM.
+Krishiv Data Engine keeps the PySpark API and the Apache Spark SQL dialect and runs in the Python process, with no JVM.
 Every snippet below was run against the `krishiv==0.3.2` wheel. The full list of differences is in
 `docs/concepts/known-differences.md`; check it before you claim that Krishiv matches Spark on a point.
 The `docs/` paths in this file are in the krishiv-engine repository, [github.com/KrishivAI/krishiv-engine](https://github.com/KrishivAI/krishiv-engine);

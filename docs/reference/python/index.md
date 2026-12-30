@@ -13,6 +13,8 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.errors`](krishiv.errors.md) | Exceptions, shaped like `pyspark.errors` (Spark 4.2); no dependency on `pyspark`. |
 | [`krishiv.ml`](krishiv.ml.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
 | [`krishiv.pandas`](krishiv.pandas.md) | Not supported: importing this raises `KRISHIV_UNSUPPORTED_FEATURE` naming what to use instead. |
+| [`krishiv.pipelines`](krishiv.pipelines.md) | Declarative pipelines: `pyspark.pipelines`'s decorators, and the calls that run a pipeline in this process. |
+| [`krishiv.spark_connect`](krishiv.spark_connect.md) | A PySpark Connect channel builder that takes its token from a file. |
 | [`krishiv.sql`](krishiv.sql.md) | The PySpark-shaped API: `from krishiv.sql import functions as F`. |
 | [`krishiv.sql.catalog`](krishiv.sql.catalog.md) | The records `spark.catalog` returns, as `pyspark.sql.catalog` defines them (named tuples). |
 | [`krishiv.sql.column`](krishiv.sql.column.md) | `Column`: a column expression, as `pyspark.sql.Column` (a thin wrapper on the native handle). |
@@ -31,6 +33,10 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.sql.row`](krishiv.sql.row.md) | `Row`: a result row, as `pyspark.sql.Row` (a tuple with field names). |
 | [`krishiv.sql.session`](krishiv.sql.session.md) | `SparkSession`: the entry point, as `pyspark.sql.SparkSession` (embedded: no server). |
 | [`krishiv.sql.stat`](krishiv.sql.stat.md) | `DataFrameStatFunctions` (`DataFrame.stat`), as `pyspark.sql.DataFrameStatFunctions`. |
+| [`krishiv.sql.streaming`](krishiv.sql.streaming.md) | Structured streaming, as `pyspark.sql.streaming`: `spark.readStream`, `df.writeStream`, |
+| [`krishiv.sql.streaming.listener`](krishiv.sql.streaming.listener.md) | `StreamingQueryListener` and `StreamingQueryProgress`, as `pyspark.sql.streaming.listener`. |
+| [`krishiv.sql.streaming.query`](krishiv.sql.streaming.query.md) | `StreamingQuery` and `StreamingQueryManager` (`spark.streams`). |
+| [`krishiv.sql.streaming.readwriter`](krishiv.sql.streaming.readwriter.md) | `DataStreamReader` (`spark.readStream`) and `DataStreamWriter` (`df.writeStream`). |
 | [`krishiv.sql.types`](krishiv.sql.types.md) | Spark data types, as `pyspark.sql.types`. |
 | [`krishiv.sql.udf`](krishiv.sql.udf.md) | `pyspark.sql.udf`: `UserDefinedFunction` and `UDFRegistration`. |
 | [`krishiv.sql.variant`](krishiv.sql.variant.md) | `VariantVal`: a `VARIANT` value as PySpark hands it out (`pyspark.sql.types.VariantVal`). |

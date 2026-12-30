@@ -31,6 +31,7 @@ use bytes::{Buf, Bytes};
 use futures::future::BoxFuture;
 
 use super::array_decoder::NaiveStripeDecoder;
+use super::footer_columns;
 use super::projection::ProjectionMask;
 use super::proto::PostScript;
 use super::proto::wire::Decode;
@@ -46,8 +47,8 @@ use crate::format::{
 };
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema, OptionSpec};
-use crate::request::{Projector, ROW_INDEX_COLUMN, ScanRequest};
-use crate::stats::{FileStatistics, Precision};
+use crate::request::{ColumnPath, Projector, ROW_INDEX_COLUMN, ScanRequest};
+use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// Rows per emitted batch.
 const BATCH_ROWS: usize = 4096;
@@ -201,6 +202,21 @@ impl FileMetadata for OrcMetadata {
     fn unit_count(&self) -> Option<u64> {
         u64::try_from(self.stripes.len()).ok()
     }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        footer_columns::column_sizes(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+        )
+    }
+
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        footer_columns::footer_columns(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+            self.file.number_of_rows(),
+        )
+    }
 }
 
 /// The Arrow schema the reader decodes `root` into (microsecond timestamps).
@@ -237,7 +253,8 @@ fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
     let Some(attr) = metadata.remove(CATALYST_TYPE) else {
         return Ok(Arc::new(f.as_ref().clone().with_data_type(ty)));
     };
-    let spark = krishiv_types::parse_data_type(&attr).map_err(FormatError::Other)?;
+    let spark = krishiv_types::parse_data_type(&attr)
+        .map_err(|e| corrupt(format!("an unreadable {CATALYST_TYPE} attribute: {e}")))?;
     let tagged = spark.to_arrow_field(f.name(), f.is_nullable());
     let fits = tagged.data_type() == &ty
         || matches!(

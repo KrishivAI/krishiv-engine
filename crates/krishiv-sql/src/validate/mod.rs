@@ -40,11 +40,12 @@
 //! which needs expression evaluation.
 
 mod analyze;
+mod auto_cdc;
 mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
-use helpers::{ddl_label, foldable, non_optional};
+use helpers::{ddl_label, foldable, non_optional, quote};
 pub(crate) mod literal;
 mod metric_view;
 mod named_args;
@@ -141,7 +142,8 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::ListResource(_)
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
-            | Statement::AccessControl(_) => return Ok(()),
+            | Statement::AccessControl(_)
+            | Statement::AlterPipeline(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
                 let checker = Checker { sql, opts };
@@ -192,6 +194,12 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::Update(u) => return Checker { sql, opts }.update(u),
             Statement::Merge(m) => return Checker { sql, opts }.merge(m),
             Statement::Truncate(t) => return Checker { sql, opts }.truncate(t),
+            Statement::Optimize(o) => {
+                return Checker { sql, opts }.layout(&o.table, o.where_clause.as_ref());
+            }
+            Statement::Reorg(r) => {
+                return Checker { sql, opts }.layout(&r.table, r.where_clause.as_ref());
+            }
             Statement::Describe(d) => return Checker { sql, opts }.describe(d),
             Statement::Cache(c) => match &c.kind {
                 CacheKind::Cache {
@@ -756,7 +764,7 @@ impl Checker<'_> {
                 }
                 self.column_def(c, a.span)
             }),
-            AlterTableAction::DropColumns(columns, _) => {
+            AlterTableAction::DropColumns(columns, _) | AlterTableAction::ClusterBy(columns) => {
                 columns.iter().try_for_each(|c| self.column_name(c))
             }
             AlterTableAction::RenameColumn { from, to, .. } => {
@@ -954,6 +962,12 @@ impl Checker<'_> {
             self.expr(e)?;
         }
         Ok(())
+    }
+
+    /// An `OPTIMIZE` or `REORG TABLE`: its table and its filter.
+    fn layout(&self, table: &DdlName, filter: Option<&Expr>) -> R {
+        self.ddl_name(table)?;
+        filter.map_or(Ok(()), |e| self.expr(e))
     }
 
     /// An `UPDATE`: its table, assignments and filter.
@@ -1548,6 +1562,7 @@ impl Checker<'_> {
                 self.table_reference(name.span, temporal.as_ref(), options)
             }
             TableFactorKind::Subquery(q) => self.query(q),
+            TableFactorKind::Stream(s) => self.stream_relation(s),
             TableFactorKind::Nested(r) => self.relation(r),
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
             TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
@@ -1903,10 +1918,6 @@ impl Checker<'_> {
             .find(|t| !t.kind.is_trivia() && t.span.start >= pos)
             .map_or(pos, |t| t.span.start)
     }
-}
-
-fn quote(name: &str) -> String {
-    format!("`{}`", name.replace('`', "``"))
 }
 
 /// The checks `AstBuilder` makes on a script, in source order: the refusals of `CONTINUE` handlers

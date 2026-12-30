@@ -125,7 +125,10 @@ impl CommitTable for Catalog {
         }
         let mut s = self.state.lock().unwrap();
         if requirements.iter().any(|r| r.check(Some(&s.0)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         let mut b = TableMetadataBuilder::new_from_metadata(s.0.clone(), Some(s.1.clone()));
         for u in updates {
@@ -140,8 +143,14 @@ impl CommitTable for Catalog {
         CommitOutcome::Committed(Box::new(next))
     }
 
-    async fn load(&self, _all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
-        Ok(self.metadata())
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        let m = self.metadata();
+        // As a REST catalog answers `snapshots=refs`.
+        Ok(if all_snapshots {
+            m
+        } else {
+            super::commit_tests::refs_only(&m)
+        })
     }
 
     async fn load_located(
@@ -214,7 +223,7 @@ impl ExecNode for Write {
 
 /// The compute threads of a test's query, whatever the machine has: a query runs at most this many
 /// drivers.
-const DRIVERS: usize = 4;
+pub(super) const DRIVERS: usize = 4;
 
 /// A source of `batches`, one per driver (so as many drivers as batches, at most [`DRIVERS`]),
 /// that never ends after them when `stall`.

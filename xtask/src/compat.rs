@@ -167,9 +167,11 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
     let mut report = root.join("target/golden-report.json");
     let mut data = root.join("docs/concepts/compatibility.toml");
     let mut dest: Option<PathBuf> = None;
+    let mut check = false;
     let mut it = flags.iter();
     while let Some(f) = it.next() {
         match *f {
+            "--check" => check = true,
             "--report" => report = PathBuf::from(it.next().ok_or("--report needs a file")?),
             "--data" => data = PathBuf::from(it.next().ok_or("--data needs a file")?),
             p if !p.starts_with("--") && dest.is_none() => dest = Some(PathBuf::from(p)),
@@ -185,6 +187,17 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
             format!("{e} (run `cargo xtask golden --engine session` first, or pass --report)")
         })?,
     )?;
+    if check {
+        let dest = dest.ok_or("docs-compat: --check needs the page to compare")?;
+        return if read(&dest)? == page {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} is out of date: run `cargo xtask docs-compat --report <report> {0}`",
+                dest.display()
+            ))
+        };
+    }
     crate::docs::emit(&page, dest.as_deref(), &mut std::io::stdout())
 }
 
@@ -293,6 +306,28 @@ note = "later"
         let text = std::fs::read_to_string(&page).map_err(|e| e.to_string())?;
         assert!(text.contains("| Parse | 9 | 10 | 90.0% |"), "{text}");
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn run_check_fails_on_a_stale_page() -> Result<(), String> {
+        let dir = scratch("check")?;
+        let (report, data, page) = (dir.join("r.json"), dir.join("d.toml"), dir.join("p.md"));
+        std::fs::write(&report, REPORT).map_err(|e| e.to_string())?;
+        std::fs::write(&data, DATA).map_err(|e| e.to_string())?;
+        let flags = [
+            "--report",
+            report.to_str().ok_or("path")?,
+            "--data",
+            data.to_str().ok_or("path")?,
+            page.to_str().ok_or("path")?,
+        ];
+        let checking: Vec<&str> = flags.iter().copied().chain(["--check"]).collect();
+        run(&dir, &flags)?;
+        run(&dir, &checking)?;
+        std::fs::write(&page, "stale").map_err(|e| e.to_string())?;
+        let err = run(&dir, &checking).expect_err("stale page");
+        assert!(err.contains("out of date"), "{err}");
+        Ok(())
     }
 
     #[test]

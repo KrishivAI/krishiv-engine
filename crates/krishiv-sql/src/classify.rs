@@ -244,6 +244,7 @@ fn class_of(
         | Statement::AlterTable(_)
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
+        | Statement::AlterPipeline(_)
         | Statement::Repair(_)
         | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
@@ -253,6 +254,8 @@ fn class_of(
         | Statement::Update(_)
         | Statement::Merge(_)
         | Statement::Truncate(_)
+        | Statement::Optimize(_)
+        | Statement::Reorg(_)
         | Statement::LoadData(_)
         | Statement::InsertDirectory(_)
         | Statement::Analyze(_)
@@ -413,6 +416,19 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             }
             Vec::new()
         }
+        // Their predicate reads the target's partitions, as a `DELETE`'s does.
+        Statement::Optimize(o) => {
+            if o.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
+        Statement::Reorg(r) => {
+            if r.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
         Statement::Update(_) | Statement::ExecuteImmediate(_) | Statement::Script(_) => {
             return None;
         }
@@ -443,7 +459,8 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
         Statement::CreateMetricView(_) => return None,
@@ -558,7 +575,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::DropView(_)
         | Statement::ListResource(_)
         // Checked by the grants themselves when they run (P3-T062).
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        // The session asks for the pipeline's owner or an admin when it runs.
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
         // state: creating it needs `CREATE` on its namespace (replacing it
         // also `DROP` on it), dropping it `DROP` on it.
@@ -712,6 +731,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 }
                 AlterTableAction::AddColumns(..)
                 | AlterTableAction::DropColumns(..)
+                | AlterTableAction::ClusterBy(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }
@@ -761,6 +781,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         Statement::Delete(d) => vec![t(O::Table(&d.table), Modify)],
         Statement::Update(u) => vec![t(O::Table(&u.table), Modify)],
         Statement::Truncate(u) => vec![t(O::Table(&u.table), Modify)],
+        Statement::Optimize(o) => vec![t(O::Table(&o.table), Modify)],
+        Statement::Reorg(r) => vec![t(O::Table(&r.table), Modify)],
         Statement::Merge(m) => {
             let mut out = vec![t(O::Table(&m.target), Modify)];
             match &m.source {

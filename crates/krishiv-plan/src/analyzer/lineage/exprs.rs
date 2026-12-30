@@ -44,8 +44,13 @@ impl<'a> Walker<'a> {
     fn expr(&mut self, e: &'a Expr, offset: u64) -> Result<Info, KrishivError> {
         match &e.node {
             ExprNode::Literal(_) => Ok(literal()),
-            ExprNode::Cast { expr, .. } => {
+            ExprNode::Cast { expr, to, .. } => {
                 let v = self.value(expr, offset)?;
+                // A cast to the type the value has changes nothing: a permanent view's read casts every column
+                // to its stored type.
+                if v.transform == Transform::Identity && expr.resolved_type().as_ref() == Some(to) {
+                    return Ok(v);
+                }
                 Ok(over(&v, Transform::Expression))
             }
             ExprNode::Lambda { body, .. } => self.value(body, offset),

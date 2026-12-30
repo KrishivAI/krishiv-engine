@@ -27,6 +27,7 @@ plan_data!(
     enum HashScheme {
         Unpinned,
         KeyGroupV1,
+        KeyGroupV2,
     }
 );
 plan_data!(enum Partitioning {
@@ -105,7 +106,10 @@ plan_data!(
     }
 );
 plan_data!(
-    struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id, base, read }
+    struct RowLevelWrite {
+        op, table_name, input_schema, touched, read_filter, options, write_id, base, read, conflict_filter,
+        conflict_columns,
+    }
 );
 plan_data!(enum PhysNode {
     Scan(scan),
@@ -144,9 +148,15 @@ plan_data!(enum PhysNode {
     StreamExchange(exchange),
     StreamDeltaScan(plan),
     StreamDeltaJoin(plan),
+    StreamSymmetricJoin(plan),
+    StreamDedup(plan),
+    StreamLimit(plan),
+    StreamTopN(plan),
+    StreamWindow(plan),
     StreamIncAggregate(plan),
     StreamDistinct(plan),
     StreamRecomputeGroups(plan),
+    StreamSource(plan),
     StreamExchangeSource { edge, keys, schema },
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },

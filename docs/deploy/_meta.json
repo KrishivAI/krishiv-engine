@@ -1,0 +1,12 @@
+{
+  "index": "Deploy and operate",
+  "access-control": "Access control",
+  "single-node-server-security": "Securing a single-node server",
+  "resource-groups": "Resource groups and request tags",
+  "observability": "Observability from Rust",
+  "krishiv-doctor": "Check a server configuration with krishiv doctor",
+  "upgrading-from-0.2": "Upgrading from 0.2",
+  "query-events": "Query events",
+  "run-krishiv-in-docker": "Run Krishiv in Docker",
+  "local-lakehouse-docker-compose": "Local lakehouse with docker compose"
+}
