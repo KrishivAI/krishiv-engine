@@ -260,7 +260,7 @@ pub struct Scan {
     /// Empty unless the variant-pushdown rule rewrote the scan.
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
     /// Which table is read, for a process without its catalog; `None` for a source that is not an Iceberg or Delta
-    /// table. Copied from the catalog's answer ([`TableMeta::identity`](crate::TableMeta::identity)), never computed
+    /// table. Copied from the catalog's answer ([`TableMeta::identity`](crate::analyzer::TableMeta::identity)), never computed
     /// later.
     pub identity: Option<Arc<TableIdentity>>,
 }
