@@ -1956,6 +1956,10 @@ mod delta_optimize;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
+mod delta_target;
+#[cfg(feature = "delta")]
+mod delta_vacuum;
+#[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]

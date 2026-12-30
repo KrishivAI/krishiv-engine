@@ -405,6 +405,9 @@ enum End {
         /// The data file.
         file: String,
     },
+    /// The branch's history since an attempt's base is no longer whole, and this write's
+    /// snapshot is not in the rest: it may have landed and been expired since.
+    HistoryGap(String),
     /// An error; its own request's outcome (if any) known.
     Error(KrishivError),
 }
@@ -689,6 +692,7 @@ impl Loop<'_> {
                         if self.found(&m)?.is_some() {
                             return Ok(m);
                         }
+                        self.check_history(&m, base)?;
                         self.resolve(&m);
                         self.check_writer(&m)?;
                         self.check_rebase(&m)?;
@@ -786,6 +790,8 @@ impl Loop<'_> {
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));
             }
+            // An expired snapshot may be this write's: never "not applied".
+            self.check_history(&m, base)?;
             self.resolve(&m);
             self.check_writer(&m)?;
             // The staged table's branch says nothing about the real one's.
@@ -915,6 +921,31 @@ impl Loop<'_> {
         if let Some(head) = self.head(m) {
             self.unresolved.retain(|base| *base == head);
         }
+    }
+
+    /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only
+    /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
+    /// write as unknown, an append too, and before any conflict check (a conflict would tell the
+    /// client to run the write again). A replaced table is left to [`Self::check_rebase`].
+    fn check_history(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
+        if m.uuid().to_string() != self.s0_uuid {
+            return Ok(());
+        }
+        let Some(head) = self.head(m) else {
+            return Ok(());
+        };
+        let parent_of = |id| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());
+        if super::validate::history_complete(head, base, parent_of) {
+            return Ok(());
+        }
+        let text = |id: Option<i64>| id.map_or_else(|| "none".to_owned(), |id| id.to_string());
+        Err(End::HistoryGap(format!(
+            "the history of {} between snapshot {} and its head {} is not complete: snapshots \
+             were expired after the request was sent, and this write's may be one of them",
+            self.ids.branch,
+            text(base),
+            text(head)
+        )))
     }
 
     /// The sink's newest commit in `m` must be of this write's lineage
@@ -1106,7 +1137,11 @@ impl Loop<'_> {
             End::Refused { look_failed, .. } => self.ever_unknown || look_failed.is_some(),
             _ => false,
         };
-        if !self.unresolved.is_empty() || self.searching || refused_unknown {
+        if !self.unresolved.is_empty()
+            || self.searching
+            || refused_unknown
+            || matches!(end, End::HistoryGap(_))
+        {
             let reason = match end {
                 End::Exhausted => format!(
                     "the retry budget ran out after {} requests, the last answered with: {}",
@@ -1117,6 +1152,7 @@ impl Loop<'_> {
                     c.conflicting_snapshot_id, c.check, c.message
                 ),
                 End::Partial { filter, file } => FilterError::partial_text(&filter, &file),
+                End::HistoryGap(reason) => reason,
                 End::Error(e) => e.to_string(),
                 End::Refused {
                     class,
@@ -1131,13 +1167,7 @@ impl Loop<'_> {
                      the write with {class} (HTTP {status})"
                 ),
             };
-            return KrishivIcebergCommitStateUnknown {
-                table: self.table.name(),
-                snapshot_id: self.snapshot_id.to_string(),
-                write_id: self.ids.write_id.to_owned(),
-                reason,
-            }
-            .into();
+            return self.state_unknown(reason);
         }
         let files = if self.ever_unknown {
             KEPT.to_owned()
@@ -1167,9 +1197,21 @@ impl Loop<'_> {
                 files,
             }
             .into(),
+            End::HistoryGap(reason) => self.state_unknown(reason),
             End::Error(e) => e,
             End::Refused { class, status, .. } => refused_error(self.table.name(), class, status),
         }
+    }
+
+    /// `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN` for `reason`.
+    fn state_unknown(&self, reason: String) -> KrishivError {
+        KrishivIcebergCommitStateUnknown {
+            table: self.table.name(),
+            snapshot_id: self.snapshot_id.to_string(),
+            write_id: self.ids.write_id.to_owned(),
+            reason,
+        }
+        .into()
     }
 }
 
