@@ -76,7 +76,11 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     });
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("sslrootcert"), "{error}");
-    let other = format!("jdbc:mysql://h/d?password={PASSWORD}");
+    // Spark writes to Oracle; Krishiv has no writer for it.
+    let other = format!("jdbc:oracle:thin:scott/{PASSWORD}@//h/d");
+    let error = server.refuses(&s, |w| w.option("url", &other));
+    assert_eq!(class(&error), unsupported, "{error}");
+    let other = format!("jdbc:none://h/d?password={PASSWORD}");
     let error = server.refuses(&s, |w| w.option("url", &other));
     // As in Spark, where no registered driver takes the URL.
     assert_eq!(
@@ -85,6 +89,32 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
         "{error}"
     );
     assert!(error.to_string().contains("No suitable driver"), "{error}");
+}
+
+/// Each URL is read by its own database's rules, which name what they refuse.
+#[test]
+fn mysql_and_sql_server_urls_are_read_by_their_own_rules() {
+    let server = Untouched::new();
+    let s = Session::new().unwrap();
+    let port = server.0.local_addr().unwrap().port();
+    for (url, named) in [
+        (
+            format!("jdbc:mysql://127.0.0.1:{port},127.0.0.1/d?user=u&password={PASSWORD}"),
+            "MySQL URL with a list of hosts",
+        ),
+        (
+            format!("jdbc:sqlserver://127.0.0.1\\one;user=u;password={PASSWORD}"),
+            "SQL Server instance name",
+        ),
+        (
+            format!("jdbc:sqlserver://127.0.0.1:{port};user=u;password={PASSWORD};encrypt=strict"),
+            "encrypt",
+        ),
+    ] {
+        let error = server.refuses(&s, |w| w.option("url", &url));
+        assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE", "{error}");
+        assert!(error.to_string().contains(named), "{error}");
+    }
 }
 
 /// A key promises that a second run writes nothing, which one transaction per partition cannot keep.
@@ -179,4 +209,22 @@ fn a_private_address_is_not_dialled_when_the_runtime_denies_them() {
         .unwrap();
     let s = Session::builder().runtime(runtime).build().unwrap();
     server.refuses(&s, |w| w);
+    let port = server.0.local_addr().unwrap().port();
+    for (url, shown) in [
+        (
+            format!("jdbc:mysql://127.0.0.1:{port}/d?user=u&password={PASSWORD}"),
+            format!("mysql://127.0.0.1:{port}/d"),
+        ),
+        (
+            format!("jdbc:sqlserver://127.0.0.1:{port};user=u;password={PASSWORD}"),
+            format!("sqlserver://127.0.0.1:{port}/"),
+        ),
+    ] {
+        let error = server.refuses(&s, |w| w.option("url", &url));
+        let expected = format!(
+            "[FAILED_JDBC.CONNECTION] Failed JDBC {shown} on the operation: \
+             Couldn't connect to the database SQLSTATE: HV000"
+        );
+        assert_eq!(error.to_string(), expected);
+    }
 }

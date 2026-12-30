@@ -175,8 +175,8 @@ impl Decoder {
             Self::Numeric { precision, scale } => {
                 DataType::Decimal128(precision, scale.cast_signed())
             }
-            Self::Text | Self::Jsonb | Self::Uuid | Self::ServerText => DataType::Utf8,
-            Self::Bytes | Self::Bits => DataType::Binary,
+            Self::Text | Self::Jsonb | Self::Uuid | Self::ServerText => DataType::Utf8View,
+            Self::Bytes | Self::Bits => DataType::BinaryView,
             Self::Date => DataType::Date32,
             Self::Timestamp | Self::TimestampTz | Self::Time => timestamp(ntz),
             Self::TimeTz => timestamp(false),

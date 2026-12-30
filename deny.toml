@@ -64,14 +64,15 @@ confidence-threshold = 0.9
 # webpki-root-certs (CDLA-Permissive-2.0, Mozilla's root store as data) is
 # reached through reqwest's rustls platform verifier, which object_store's
 # `aws`/`gcp`/`azure` features enable (P2-T084).
-# webpki-roots (CDLA-Permissive-2.0, the same root store as data) is krafka's
-# TLS trust store (krishiv-connectors-kafka, ADR 0016 update 2026-12-17).
+# webpki-roots (CDLA-Permissive-2.0, the same root store as data) is what
+# mysql_async's rustls connector trusts, and krafka's TLS trust store
+# (krishiv-connectors-kafka, ADR 0016 update 2026-12-17).
 # xxhash-rust (BSL-1.0, the permissive Boost licence) comes in through redis, the
 # Redis Streams connector's client (ADR 0028: this crate only, no general allow).
 exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
-    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]

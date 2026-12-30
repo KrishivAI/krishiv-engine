@@ -7,6 +7,7 @@
 //! Krishiv's own: Iceberg's Spark procedures have none); `rewrite_data_files` and
 //! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
+//! `register_table` makes a table from an existing metadata file (`register.rs`);
 //! `cherrypick_snapshot` and `publish_changes` do so too, or copy the snapshot (`cherrypick.rs`);
 //! a name outside this build is refused.
 
@@ -24,11 +25,13 @@ use krishiv_plan::procedure::{
 };
 
 use super::sink::{WriteTarget, io_clock};
-use super::table::IcebergTable;
+use super::storage::StorageRegistration;
+use super::table::{IcebergMetadata, IcebergTable};
 use super::validate::DEFAULT_MAX_INTERVENING;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 
 pub(crate) mod add_files;
+pub(crate) mod alter;
 pub(crate) mod cherrypick;
 pub(crate) mod convert_deletes;
 pub(crate) mod curve;
@@ -36,6 +39,7 @@ pub(crate) mod expire;
 pub(crate) mod orphans;
 pub(crate) mod paths;
 pub(crate) mod refs;
+pub(crate) mod register;
 pub(crate) mod rewrite_deletes;
 pub(crate) mod rewrite_deletes_plan;
 pub(crate) mod rewrite_manifests;
@@ -69,6 +73,31 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<Option<SiblingLocations>, KrishivError>> {
         let _ = name;
         Box::pin(async { Ok(None) })
+    }
+
+    /// The storage `register_table` reads `name`'s metadata file through before the catalog is
+    /// asked, and the most bytes one metadata file may have (`krishiv.catalog.maxMetadataBytes`).
+    ///
+    /// # Errors
+    /// A name that cannot be a table of the catalog, or a catalog that registers no table.
+    fn register_storage(&self, name: &str) -> Result<(StorageRegistration, u64), KrishivError> {
+        let _ = name;
+        Err(unsupported("register_table"))
+    }
+
+    /// Makes the table `name` from the existing metadata file `metadata_file`, and returns the new
+    /// table's metadata as the catalog answered it. The table is not opened, so no write access is
+    /// needed. The request is never sent again after an answer that does not say whether it applied.
+    ///
+    /// # Errors
+    /// A table that exists, a namespace that does not, or the catalog's failure.
+    fn register<'a>(
+        &'a self,
+        name: &'a str,
+        metadata_file: &'a str,
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
+        let _ = (name, metadata_file);
+        Box::pin(async { Err(unsupported("register_table")) })
     }
 
     /// The session catalog's table `name` (as the call wrote it) whose files `add_files` imports;
@@ -215,6 +244,8 @@ const CHERRYPICK_SNAPSHOT: &[ProcedureParameter] =
     &[req("table", T::String), req("snapshot_id", T::Long)];
 const PUBLISH_CHANGES: &[ProcedureParameter] = &[req("table", T::String), req("wap_id", T::String)];
 const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
+const REGISTER_TABLE: &[ProcedureParameter] =
+    &[req("table", T::String), req("metadata_file", T::String)];
 
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
 /// 2.13, printed by a Spark 4.1.0 + Iceberg 1.12.0 run, 2026-11-23, and checked through the
@@ -287,8 +318,16 @@ const SNAPSHOT_ORDER: &[&str] = &[
     "table",
 ];
 
+/// `changes` is the JSON form of the plan's `TableChange` list (`table_changes_to_json`); `case_sensitive` is how the
+/// names of columns match (default: ignoring case).
+const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("changes", T::String),
+    opt("case_sensitive", T::Boolean),
+];
+
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 20] = [
     "add_files",
     "migrate",
     "snapshot",
@@ -304,15 +343,21 @@ const NAMES: [&str; 18] = [
     "rollback_to_snapshot",
     "rollback_to_timestamp",
     "ancestors_of",
+    "register_table",
     "cherrypick_snapshot",
     "publish_changes",
     ALTER_REFS,
+    ALTER_TABLE,
 ];
 
 /// The internal procedure behind `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: the session fills
 /// its arguments from the statement. It changes what `CALL` of its name does no more than the
 /// statement does (the same privilege, the same commit).
 pub(crate) const ALTER_REFS: &str = "__alter_refs";
+
+/// The internal procedure behind the other `ALTER TABLE` statements and `COMMENT ON TABLE`, filled
+/// by the session as `ALTER_REFS` is.
+pub(crate) const ALTER_TABLE: &str = "__alter_table";
 
 /// The procedure `name` (lower-case) over `tables`; `None` for a name Iceberg's `system`
 /// namespace does not have in this build (Spark's other procedures are not offered).
@@ -409,9 +454,11 @@ impl Procedure for Maintenance {
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
+            "register_table" => REGISTER_TABLE,
             "cherrypick_snapshot" => CHERRYPICK_SNAPSHOT,
             "publish_changes" => PUBLISH_CHANGES,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
+            ALTER_TABLE => ALTER_TABLE_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -429,11 +476,25 @@ impl Procedure for Maintenance {
     }
 
     fn modifies_table(&self) -> bool {
-        !matches!(self.name, "remove_orphan_files" | "ancestors_of")
+        !matches!(
+            self.name,
+            "remove_orphan_files" | "ancestors_of" | "register_table"
+        )
+    }
+
+    fn creates_table(&self) -> bool {
+        matches!(self.name, "register_table" | "snapshot")
     }
 
     fn reads_table(&self) -> bool {
         self.name == "ancestors_of"
+    }
+
+    fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
+        if self.name != "register_table" {
+            return None;
+        }
+        register::metadata_file(args).ok().map(str::to_owned)
     }
 
     fn source_table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -446,10 +507,6 @@ impl Procedure for Maintenance {
             Some(ProcedureValue::String(t)) => Some(t.clone()),
             _ => None,
         }
-    }
-
-    fn creates_table(&self) -> bool {
-        self.name == "snapshot"
     }
 
     fn new_location(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -485,18 +542,7 @@ impl Procedure for Maintenance {
             if self.name == "migrate" {
                 return Err(refuse_migrate(&args, &ctx.catalog));
             }
-            let Some(ProcedureValue::String(table)) = args.first() else {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            };
-            if table.is_empty() {
-                return Err(KrishivIcebergProcedureArgument {
-                    message: "Cannot handle an empty identifier for parameter 'table'".to_owned(),
-                }
-                .into());
-            }
+            let table = table_argument(self.name, &args)?;
             match self.name {
                 "expire_snapshots" => self.expire(table, &args, ctx.memory.as_ref()).await,
                 "rewrite_data_files" | "compute_table_stats" => self.open_for_rewrite(table).await,
@@ -508,8 +554,10 @@ impl Procedure for Maintenance {
                 "convert_equality_deletes" => self.convert_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                "register_table" => self.register(table, &args, ctx).await,
                 "cherrypick_snapshot" | "publish_changes" => self.cherry_pick(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
+                ALTER_TABLE => self.alter_table(table, &args).await,
                 "fast_forward"
                 | "set_current_snapshot"
                 | "rollback_to_snapshot"
@@ -518,6 +566,29 @@ impl Procedure for Maintenance {
             }
         })
     }
+}
+
+/// The name in a call's `table` argument. `register_table` reads its arguments with another of
+/// Java's helpers than the older procedures, so its texts differ.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a `NULL` or empty name.
+pub(in crate::iceberg_v0) fn table_argument<'a>(
+    procedure: &str,
+    args: &'a [ProcedureValue],
+) -> Result<&'a str, KrishivError> {
+    let message = match args.first() {
+        Some(ProcedureValue::String(table)) if !table.is_empty() => return Ok(table),
+        Some(ProcedureValue::String(_)) if procedure == "register_table" => {
+            "Cannot handle an empty identifier for argument table"
+        }
+        _ if procedure == "register_table" => "Parameter 'table' is not set",
+        _ => "Cannot handle an empty identifier for parameter 'table'",
+    };
+    Err(KrishivIcebergProcedureArgument {
+        message: message.to_owned(),
+    }
+    .into())
 }
 
 impl Maintenance {
@@ -719,6 +790,32 @@ impl Maintenance {
         columns.push(Arc::new(Int64Array::from(vec![moved.before])));
         columns.push(Arc::new(Int64Array::from(vec![moved.after])));
         batch(self.name, fields, columns)
+    }
+
+    /// The other `ALTER TABLE` statements: one commit of schema and property updates, no rows.
+    async fn alter_table(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let Some(ProcedureValue::String(text)) = args.get(1) else {
+            return Err(KrishivIcebergProcedureArgument {
+                message: "The changes of the table must be a JSON text".to_owned(),
+            }
+            .into());
+        };
+        let changes = krishiv_plan::analyzer::table_changes_from_json(text)
+            .map_err(|message| KrishivIcebergProcedureArgument { message })?;
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        let case_sensitive = matches!(args.get(2), Some(ProcedureValue::Boolean(true)));
+        alter::alter_table(committer.as_ref(), cx, &changes, case_sensitive).await?;
+        Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
     /// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: one commit of ref updates, no rows.
@@ -1189,6 +1286,7 @@ mod order_tests {
             ROLLBACK_TO_TIMESTAMP,
             ANCESTORS_OF,
             COMPUTE_TABLE_STATS,
+            REGISTER_TABLE,
         ] {
             assert!(signature.len() <= 4);
         }

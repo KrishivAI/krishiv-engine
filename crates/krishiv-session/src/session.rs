@@ -1178,6 +1178,8 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
+            #[cfg(feature = "jdbc")]
+            jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),
             // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
@@ -1298,7 +1300,7 @@ impl Session {
                 Arc::clone(&udtfs) as _,
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
@@ -1322,6 +1324,7 @@ impl Session {
             config,
             history_hold: None,
             bad_records: None,
+            memory_target: None,
             refused,
             parser,
             analysis,

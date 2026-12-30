@@ -129,7 +129,7 @@ streaming = ["dep:krishiv-stream", "dep:uuid"]
 # compiler and libclang (owner 2026-12-17, option B).
 vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
 # `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
-jdbc = ["dep:krishiv-connectors-jdbc", "tokio/time"]
+jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -167,6 +167,10 @@ path = "tests/it.rs"
 [[test]]
 name = "otlp_collector"
 required-features = ["telemetry-otlp"]
+
+[[test]]
+name = "jdbc_read_live"
+required-features = ["jdbc"]
 
 [[test]]
 name = "jdbc_write_live"

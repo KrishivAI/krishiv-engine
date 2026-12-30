@@ -2006,7 +2006,8 @@ fn release_publishing_is_manual_and_gated() {
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
     // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
     // because krishiv-session depends on them (#1630, V5), and so is krishiv-ext-package.
-    assert_eq!(listed.len(), 37, "the release publishes 37 crates");
+    // krishiv-connectors-kafka is listed because the krishiv crate depends on it (owner 2026-12-30).
+    assert_eq!(listed.len(), 38, "the release publishes 38 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));

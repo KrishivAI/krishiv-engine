@@ -180,6 +180,9 @@ pub struct ProcedureContext {
     /// The call's `where` text, resolved against the table by the session. A procedure given a
     /// `where` argument without it refuses the call: it cannot read the text itself.
     pub filter: Option<krishiv_io::PushdownExpr>,
+    /// Whether the session confines the paths its statements read (server mode): a procedure that
+    /// takes a file's path from its arguments checks what that file names before it acts on it.
+    pub confined: bool,
     /// The session catalog's table that [`Procedure::source_table`] names; `None` when the name is
     /// not one of the session catalog's.
     pub source: Option<ProcedureSource>,
@@ -201,10 +204,18 @@ impl ProcedureContext {
             catalog,
             memory,
             filter: None,
+            confined: false,
             source: None,
             absent_source: None,
             current_catalog: None,
         }
+    }
+
+    /// The same context, in a session that confines paths when `confined`.
+    #[must_use]
+    pub fn with_confined(mut self, confined: bool) -> Self {
+        self.confined = confined;
+        self
     }
 
     /// The same context with the session's current catalog.
@@ -250,8 +261,9 @@ pub trait Procedure: fmt::Debug + Send + Sync {
     /// (Spark's `modifyIcebergTable`, against `withIcebergTable`).
     fn modifies_table(&self) -> bool;
 
-    /// Whether it creates the table it names (`snapshot`), so the session asks for the create
-    /// privilege on that name instead of the modify privilege.
+    /// Whether it creates the table it names (`register_table`, `snapshot`), so the session asks for
+    /// the create privilege on the table's namespace, as `CREATE TABLE` does, not for one on a table
+    /// that does not exist yet, and drops what it cached of the name.
     fn creates_table(&self) -> bool {
         false
     }
@@ -267,6 +279,14 @@ pub trait Procedure: fmt::Debug + Send + Sync {
     /// [modify](Self::modifies_table) it.
     fn reads_table(&self) -> bool {
         false
+    }
+
+    /// The file the arguments name for the procedure to read (`register_table`'s `metadata_file`),
+    /// so the session asks for the read privilege on its path before the procedure runs, as it
+    /// does for a read by path. `None` when they name none, and for an argument the procedure
+    /// itself refuses (`NULL`, empty).
+    fn read_path(&self, _args: &[ProcedureValue]) -> Option<String> {
+        None
     }
 
     /// The table the arguments name as the source of files (`add_files`' `source_table`), for the
