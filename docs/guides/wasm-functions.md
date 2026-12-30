@@ -13,7 +13,7 @@ faster and has no sandbox.
 To write the function in JavaScript or TypeScript instead, see [JavaScript functions](javascript-udfs.md).
 
 The engine must be built with the Cargo feature `extensions-wasm`, which is not part of `full`; the published
-packages do not include it. A Rust application gets it by enabling that feature of the `krishiv` crate. Without it
+packages do not include it, so the default wheel has no WebAssembly functions. A Rust application gets it by enabling that feature of the `krishiv` crate. Without it
 `CREATE FUNCTION` fails and names the feature.
 
 ## Write the function
