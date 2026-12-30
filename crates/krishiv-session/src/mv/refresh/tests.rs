@@ -446,7 +446,9 @@ fn a_changed_definition_is_the_reason_of_the_refresh() {
     edit_definition(&session, |d| {
         d.query = format!("SELECT a + 1 AS a FROM {source}");
     });
+    edit_entry(&session, |e| e.state.row_sum = Some("old".to_owned()));
     assert_eq!(refresh_reasons(&session), ["definition_changed"]);
+    edit_entry(&session, |e| assert_eq!(e.state.row_sum, None));
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 

@@ -42,6 +42,7 @@ fn finished() -> Finished {
         epoch: 0,
         table_version: 6,
         source_reads: BTreeMap::from([("file:///s".to_owned(), mark)]),
+        row_sum: Some("1:1:0f".to_owned()),
     }
 }
 
@@ -148,6 +149,7 @@ fn finishing_makes_the_pending_root_the_saved_state() {
     assert_eq!(state.table_version, Some(6));
     assert_eq!(state.source_versions["file:///s"], "t@9");
     assert_eq!(state.source_reads, finished().source_reads);
+    assert_eq!(state.row_sum, finished().row_sum);
     assert_eq!(state.data_time_us, Some(1));
     assert_eq!(abandoned(&state), [("old", 7)]);
 

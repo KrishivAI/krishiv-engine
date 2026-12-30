@@ -2452,6 +2452,7 @@ pub krishiv_session::mv::store::MvState::pending_root: core::option::Option<kris
 pub krishiv_session::mv::store::MvState::plan_fp: core::option::Option<alloc::string::String>
 pub krishiv_session::mv::store::MvState::refreshed_def: core::option::Option<alloc::string::String>
 pub krishiv_session::mv::store::MvState::root: core::option::Option<krishiv_session::mv::store::RootRef>
+pub krishiv_session::mv::store::MvState::row_sum: core::option::Option<alloc::string::String>
 pub krishiv_session::mv::store::MvState::source_commit_time_us: core::option::Option<i64>
 pub krishiv_session::mv::store::MvState::source_reads: alloc::collections::btree::map::BTreeMap<alloc::string::String, krishiv_session::mv::store::SourceMark>
 pub krishiv_session::mv::store::MvState::source_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>

@@ -56,10 +56,11 @@ fn text(batches: &[RecordBatch]) -> Vec<String> {
         let k = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
         let v = b.column(1).as_any().downcast_ref::<StringArray>().unwrap();
         for i in 0..b.num_rows() {
-            let k = k
-                .is_valid(i)
-                .then(|| k.value(i).to_string())
-                .unwrap_or("NULL".into());
+            let k = if k.is_valid(i) {
+                k.value(i).to_string()
+            } else {
+                "NULL".to_owned()
+            };
             out.push(format!("{k}:{}", v.value(i)));
         }
     }

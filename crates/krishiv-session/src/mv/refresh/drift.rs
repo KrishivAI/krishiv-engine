@@ -446,6 +446,7 @@ impl Session {
         let version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(version);
+        entry.state.row_sum = None;
         entry.state.epoch = epoch;
         self.save(entry, revision)?;
         Ok(Some(version))
