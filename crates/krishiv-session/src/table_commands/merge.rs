@@ -1040,35 +1040,6 @@ fn find_scan(plan: &krishiv_plan::LogicalPlan, name: &str) -> Option<krishiv_pla
     found
 }
 
-/// Whether every conjunct of `on` is `target.key = source.column` for a column of `keys`.
-fn equates_only(on: &krishiv_plan::Expr, target: &str, source: &str, keys: &[String]) -> bool {
-    use krishiv_plan::ExprNode;
-    let ExprNode::Function(f) = &on.node else {
-        return false;
-    };
-    let [left, right] = f.args.as_slice() else {
-        return false;
-    };
-    if f.name.eq_ignore_ascii_case("and") {
-        return [left, right]
-            .iter()
-            .all(|e| equates_only(e, target, source, keys));
-    }
-    let qualified = |e: &krishiv_plan::Expr, alias: &str| match &e.node {
-        ExprNode::Column(c) => match c.name.as_slice() {
-            [.., a, column] if a.eq_ignore_ascii_case(alias) => Some(column.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    let key_of = |t: &krishiv_plan::Expr, s: &krishiv_plan::Expr| {
-        let column = qualified(t, target);
-        column.is_some_and(|c| keys.iter().any(|k| k.eq_ignore_ascii_case(&c)))
-            && qualified(s, source).is_some()
-    };
-    f.name == "==" && (key_of(left, right) || key_of(right, left))
-}
-
 /// The `ON` condition as the table's conflict check takes it (parsed, unresolved).
 fn on_of(
     on: &MergeExpr,
