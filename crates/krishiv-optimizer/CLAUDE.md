@@ -42,6 +42,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/keys.rs`: `unique_keys(&LogicalPlan)` and `output_key`
 - `src/ivm/temporal.rs`: `temporal_filter(predicate, zone_offset_us)`, the visibility bounds of a filter over the clock
 - `src/ivm/ordered.rs`: `total_order`, and which top-N shapes and as-of joins refresh incrementally
+- `src/ivm/rebuild.rs`: `state_is_rebuildable`, the operators whose lost state the sources give again
 - `src/ivm/scalar.rs`: `scalar_joins`, an uncorrelated scalar subquery that always gives one row as a cross join
 - `src/partition_advice.rs` the partition advisor core
 - `tests/it/plan_stats.rs` one test per propagation rule

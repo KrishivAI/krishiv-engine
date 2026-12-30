@@ -19,6 +19,7 @@ mod eager_correlated;
 mod eager_null_filter;
 mod group_code;
 mod ivm_classify;
+mod ivm_rebuild;
 mod ivm_rewrite;
 mod ivm_temporal;
 mod join_cost;

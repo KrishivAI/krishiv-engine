@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What keeps views refreshable from changes (design `0.4-ivm-fallbacks.md`): the history of their sources that a
-//! `VACUUM` leaves, and what a refresh does when its incremental plan cannot be built.
+//! `VACUUM` leaves, and what a refresh does when its incremental plan cannot be built or
+//! state of the view is gone.
 
 mod history;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the incremental refresh of IVM A calls it")
+)]
+mod lost_state;
 mod planning;
 
 pub(crate) use history::history_floors;
