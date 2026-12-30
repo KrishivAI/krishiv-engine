@@ -6,7 +6,7 @@
 //! The state is that of [`RecomputeGroups`], per key group: `groups` (`norm(g)` ‖ `RowValue(g, args)` → weight) and
 //! `out` (`norm(g)` → the last emitted output row).
 //!
-//! One group is folded at a time, [`CHUNK_ROWS`] rows a step, by an aggregate over the argument columns alone. A row
+//! One group is folded at a time, `CHUNK_ROWS` rows a step, by an aggregate over the argument columns alone. A row
 //! with a larger weight is folded once and its state doubled, so its cost follows the bits of its weight. The
 //! grouping columns come from the group's representative row, so keys that are equal but not identical (collated
 //! strings) stay one group.
