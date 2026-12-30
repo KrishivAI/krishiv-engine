@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Lakekeeper as the REST catalog (0.4 W3, IW-6): vended S3 credentials (MinIO STS), the remote-signing refusal.
+"""Lakekeeper as the REST catalog (0.4 W3, IW-6): vended S3 credentials (MinIO STS), remote-signed reads.
 
 Lakekeeper has no local-file warehouse (S3, ADLS, GCS only), so the suite runs PostgreSQL, MinIO and Lakekeeper in
 Docker. Lakekeeper runs on the host network so the endpoint it hands out (`http://127.0.0.1:<minio>`) is reachable by
@@ -210,8 +210,8 @@ def test_pyiceberg_reads_a_krishiv_append(pyiceberg_lk, lakekeeper):
     ]  # fmt: skip
 
 
-def test_remote_signing_is_refused(lakekeeper):
-    """A warehouse that answers with remote signing (no STS): Krishiv refuses to read it (`declared/table.rs`)."""
+def test_krishiv_reads_a_remote_signed_table(lakekeeper):
+    """A warehouse that answers with remote signing (no STS): Krishiv reads it through the catalog's signer."""
     from pyiceberg.catalog import load_catalog
 
     uri, endpoint = lakekeeper
@@ -226,7 +226,6 @@ def test_remote_signing_is_refused(lakekeeper):
             "s3.path-style-access": "true",
         },
     )
-    # An empty table: the refusal comes from the loadTable answer (signing a write needs s3fs).
+    # An empty table: signing a write needs s3fs.
     _table(signing, "s", "t")
-    with pytest.raises(Exception, match=r"(?i)remote signing|UNSUPPORTED_FEATURE"):
-        _session(lakekeeper, "swh").sql("SELECT * FROM lake.s.t").collect()
+    assert _session(lakekeeper, "swh").sql("SELECT * FROM lake.s.t").collect() == []

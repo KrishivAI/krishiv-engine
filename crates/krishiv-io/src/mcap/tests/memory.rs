@@ -922,3 +922,35 @@ fn an_indexed_read_reserves_the_schema_data_it_copies_into_rows() {
         "{copied} against {not_copied}"
     );
 }
+
+#[test]
+fn a_linear_read_reserves_the_schema_data_it_copies_into_rows() {
+    static SCHEMA: [u8; 1 << 20] = [b' '; 1 << 20];
+    static IN_CHUNK: &[(u16, &str, &str, &[u8])] = &[(1, "Imu", "jsonschema", &SCHEMA)];
+    let env = Env::new();
+    // The schema before the chunk (known when the chunk is met) and inside it.
+    for (compression, inside) in [("", false), ("zstd", false), ("", true), ("zstd", true)] {
+        let mut layout = Layout::bare(compression, 24);
+        if inside {
+            layout.chunk_schemas = IN_CHUNK;
+        }
+        let written = build::write(
+            layout,
+            &[(1, "Imu", "jsonschema", &SCHEMA)],
+            &[build::ROBOT_CHANNELS[0]],
+            &messages(24, b"x"),
+        );
+        let file = env.put("wide.mcap", written.bytes.clone());
+        let o = env.options(&[("includeSchema", "true")]);
+        let largest = |column: &str| {
+            let req = ScanRequest::new(env.schema(&o), vec![ColumnPath::new(column)]);
+            let (asks, _) = env.asks(&file, &written.bytes, &req, &o, 0);
+            asks.into_iter().max().unwrap_or(0)
+        };
+        let (copied, not_copied) = (largest("schema_data"), largest("topic"));
+        assert!(
+            copied >= not_copied + (24 << 20),
+            "{compression:?} {inside}: {copied} against {not_copied}"
+        );
+    }
+}

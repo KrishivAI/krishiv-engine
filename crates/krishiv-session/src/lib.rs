@@ -64,7 +64,9 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
+mod diagnostics;
 mod durable_file;
 pub mod egress;
 pub mod events;
@@ -78,16 +80,20 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -103,6 +109,7 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipeline_graph;
 pub mod pipelines;
 mod plan_round_trip;
 mod profile;
@@ -137,6 +144,7 @@ mod system_groups;
 mod table_commands;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;

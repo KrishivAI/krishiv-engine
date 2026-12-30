@@ -16,6 +16,7 @@ pub mod connect;
 pub mod copy;
 mod decimal;
 pub mod dial;
+pub mod dialect;
 mod java;
 pub mod limits;
 pub mod options;
@@ -26,7 +27,9 @@ pub mod signin;
 pub mod sql;
 #[cfg(feature = "postgres")]
 pub mod table;
+#[cfg(feature = "postgres")]
 pub mod target;
 pub mod tls;
 pub mod types;
 pub mod url;
+pub mod write;

@@ -1,10 +1,14 @@
 {
   "index": "Introduction",
   "get-started": "Get started",
-  "io": "Reading and writing files",
-  "connectors": "Connectors",
+  "cli": "CLI",
   "guides": "Guides",
-  "reference": "Reference",
+  "io": "Reading and writing files",
+  "datasets": "Datasets",
+  "examples": "Examples",
+  "connectors": "Connectors",
   "concepts": "Concepts",
+  "deploy": "Deploy and operate",
+  "reference": "Reference",
   "releases": "Releases"
 }

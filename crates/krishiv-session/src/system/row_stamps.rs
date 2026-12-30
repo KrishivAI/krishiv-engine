@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a statement stamps on its history row after it starts: tags and trace id.
+//! What a statement stamps on its history row after it starts: tags and trace.
 
 use std::sync::Arc;
 
@@ -25,13 +25,6 @@ impl QueryLog {
             ns = row.planning_ns.and_then(|p| u64::try_from(p).ok());
         });
         ns
-    }
-
-    /// Sets the trace id of row `id` (a statement with a trace of its own).
-    pub(crate) fn set_row_trace(&self, id: &str, trace_id: Option<String>) {
-        self.history.update(&self.session_id, id, |row| {
-            row.trace_id = trace_id;
-        });
     }
 
     /// Sets the column lineage of row `id`, once its write succeeded (LN-E2).

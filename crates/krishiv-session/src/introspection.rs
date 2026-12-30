@@ -213,7 +213,8 @@ fn shown_type(
         .unwrap_or_else(|| t.catalog_string())
 }
 
-fn sql_literal(v: &str) -> String {
+/// `v` as a SQL string literal.
+pub(crate) fn sql_literal(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
@@ -623,7 +624,14 @@ impl Session {
                     if !parent.is_empty() {
                         return Err(crate::catalog_registry::schema_not_found("system", parent));
                     }
-                    Vec::new()
+                    // Its one schema, when `krishiv.system.catalog` names a catalog to answer it.
+                    let records = self.declared_catalogs().records();
+                    records
+                        .map(|_| crate::system::JOBS)
+                        .filter(|n| keep(pattern.as_ref(), n))
+                        .map(|n| vec![s(n)])
+                        .into_iter()
+                        .collect()
                 } else {
                     if !catalog.eq_ignore_ascii_case(crate::catalog::CATALOG) {
                         // The current catalog is a declared one that lists nothing here.

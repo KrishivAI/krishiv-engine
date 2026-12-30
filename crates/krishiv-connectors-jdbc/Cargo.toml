@@ -1,12 +1,15 @@
 [package]
 name = "krishiv-connectors-jdbc"
-description = "Database readers for Spark's jdbc source (Postgres first)"
+description = "Database readers and writers for Spark's jdbc source (Postgres first)"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+publish = true
 
 [features]
 default = ["postgres"]
@@ -20,7 +23,10 @@ postgres = [
     "dep:krishiv-memory",
     "dep:krishiv-types",
     "dep:tokio-postgres",
+    "dep:tracing",
+    "tokio/macros",
     "tokio/rt",
+    "tokio/sync",
     "tokio/time",
 ]
 
@@ -32,18 +38,19 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 aws-lc-rs = { workspace = true, optional = true }
-futures = { workspace = true, optional = true }
+futures = { workspace = true, features = ["std"], optional = true }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0", optional = true }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0", optional = true }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
+krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0", optional = true }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0", optional = true }
-krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
 tokio-postgres = { workspace = true, optional = true }
 tokio-rustls.workspace = true
+tracing = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"] }

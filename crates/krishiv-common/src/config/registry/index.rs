@@ -28,7 +28,9 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.checkpoint.dir", &CHECKPOINT_DIR),
     ("krishiv.exec.batchSize", &EXEC_BATCH_SIZE),
     ("krishiv.mcp.issuer.url", &MCP_ISSUER_URL),
+    ("krishiv.query.maxCores", &QUERY_MAX_CORES),
     ("krishiv.spill.maxBytes", &SPILL_MAX_BYTES),
+    ("krishiv.system.catalog", &SYSTEM_CATALOG),
     ("spark.sql.ansi.enabled", &ANSI_ENABLED),
     ("spark.sql.path.enabled", &SQL_PATH_ENABLED),
     ("krishiv.access.provider", &ACCESS_PROVIDER),
@@ -177,6 +179,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.flightSql.maxBatchRows", &FLIGHT_SQL_MAX_BATCH_ROWS),
     ("krishiv.io.egress.allowedCidrs", &IO_EGRESS_ALLOWED_CIDRS),
     ("krishiv.io.lateMaterialization", &IO_LATE_MATERIALIZATION),
+    ("krishiv.ivm.driftCheckInterval", &IVM_DRIFT_CHECK_INTERVAL),
     ("krishiv.optimizer.discoverKeys", &DISCOVER_KEYS),
     ("krishiv.optimizer.groupKeyCode", &GROUP_KEY_CODE),
     ("krishiv.python.worker.maxTotal", &PYTHON_WORKER_MAX_TOTAL),
@@ -214,6 +217,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_MAX_EPOCH_INTERVAL,
     ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
+    ("krishiv.telemetry.otlp.endpoint", &TELEMETRY_OTLP_ENDPOINT),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
     ("spark.sql.files.minPartitionNum", &FILES_MIN_PARTITION_NUM),
@@ -290,8 +294,16 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
+        "krishiv.stream.futureRows.action",
+        &STREAM_FUTURE_ROWS_ACTION,
+    ),
+    (
         "krishiv.stream.minEpochsToRetain",
         &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
+        "krishiv.telemetry.otlp.queryText",
+        &TELEMETRY_OTLP_QUERY_TEXT,
     ),
     (
         "krishiv.ui.embed.hideAttribution",
@@ -353,11 +365,19 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_METADATA_TIMEOUT,
     ),
     (
+        "krishiv.materializedViews.catalog",
+        &MATERIALIZED_VIEWS_CATALOG,
+    ),
+    (
         "krishiv.memory.reservationQuantum",
         &MEMORY_RESERVATION_QUANTUM,
     ),
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
     ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
+    (
+        "krishiv.pipeline.historyRetention",
+        &PIPELINE_HISTORY_RETENTION,
+    ),
     (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,
@@ -394,6 +414,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.storeAssignmentPolicy",
         &STORE_ASSIGNMENT_POLICY,
+    ),
+    (
+        "krishiv.stream.join.stateBucketMs",
+        &STREAM_JOIN_STATE_BUCKET_MS,
     ),
     (
         "krishiv.stream.stateFormatUpgrade",
@@ -501,6 +525,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.sql.shuffle.partitionsHint",
         &SHUFFLE_PARTITIONS_HINT,
     ),
+    (
+        "krishiv.stream.futureRows.maxAhead",
+        &STREAM_FUTURE_ROWS_MAX_AHEAD,
+    ),
+    (
+        "krishiv.telemetry.otlp.headersFile",
+        &TELEMETRY_OTLP_HEADERS_FILE,
+    ),
     ("spark.connect.grpc.binding.address", &CONNECT_ADDRESS),
     (
         "spark.sql.defaultCacheStorageLevel",
@@ -531,6 +563,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_TEXT_COMPRESSION_SUFFIXES,
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
+    (
+        "krishiv.pipeline.onDefinitionChange",
+        &PIPELINE_ON_DEFINITION_CHANGE,
+    ),
     (
         "krishiv.platform.accessCheck.caFile",
         &PLATFORM_ACCESS_CHECK_CA_FILE,
@@ -602,6 +638,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.optimizer.shareFilteredScans",
         &SHARE_FILTERED_SCANS,
+    ),
+    (
+        "krishiv.pipeline.deploymentRetention",
+        &PIPELINE_DEPLOYMENT_RETENTION,
     ),
     (
         "krishiv.runtimeFilter.bloom.maxBytes",

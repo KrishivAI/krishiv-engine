@@ -208,6 +208,7 @@ impl FileFormat for McapFormat {
         let mut c = Capabilities::new(Splittable::Yes);
         c.self_describing = true;
         c.statistics = true;
+        c.write = true;
         c
     }
 

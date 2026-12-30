@@ -113,6 +113,8 @@ url = { version = "2.5", default-features = false, features = ["std"] }
 # Header types for the Hugging Face bearer token (T195); already in the tree through
 # object_store's reqwest. Only under krishiv-io/cloud.
 http = { version = "1", default-features = false }
+http-body = { version = "1", default-features = false }
+http-body-util = { version = "0.1.5", default-features = false }
 # Avro container files (P2-T081b): datum encode/decode, codecs and schema
 # parsing. Only the pure-Rust codecs are enabled (deflate is built in;
 # snappy needs no OpenSSL). The `zstandard` feature stays off (zstandard and
@@ -150,6 +152,14 @@ tokio-postgres = { version = "0.7.19", default-features = false }
 # SCRAM-SHA-256 sign-in and the client messages of the PostgreSQL protocol (P4-T021, `krishiv-connectors-cdc` feature
 # `postgres-cdc`): bytes only, no sockets and no TLS.
 postgres-protocol = { version = "0.6.13", default-features = false }
+# The events of the MySQL binary log (design 0.4-mysql-cdc). Only its decoders and password scrambles are used: the
+# connection, the limits and the checksum check are ours. Only under krishiv-connectors-cdc/mysql-cdc.
+mysql_common = { version = "0.37.3", default-features = false, features = ["binlog"] }
+# The checksum of a binary log event; already in the tree through flate2.
+crc32fast = { version = "1.5", default-features = false, features = ["std"] }
+# The SQL Server protocol (design 0.4-sqlserver-cdc), over a connection the caller opened. TLS is rustls, never the
+# default native-tls (OpenSSL). Only under krishiv-connectors-cdc/sqlserver-cdc.
+tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds80"] }
 tokio = { version = "1.53", default-features = false }
 tonic = { version = "0.14.11", default-features = false }
 # Test clients of the Connect server only (dev-dependency).
@@ -269,7 +279,6 @@ insta = { version = "1.48", default-features = false }
 regex-lite = { version = "0.1", default-features = false, features = ["std", "string"] }
 # Metric-view YAML (P3 4.2-MV, krishiv-session only): a pure-Rust event parser, no `unsafe`; our own mapping.
 saphyr-parser = { version = "0.3.4", default-features = false }
-sqllogictest = { version = "0.29", default-features = false }
 # Property tests (dev-dependency only).
 proptest = { version = "1.9", default-features = false }
 # Protobuf JSON for the golden tests of krishiv-connect (dev-dependency only).

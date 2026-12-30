@@ -473,6 +473,29 @@ fn an_append_save_as_table_of_a_missing_declared_table_is_a_create() {
     assert!(log(&lake).is_empty());
 }
 
+/// `TRUNCATE TABLE` is a `DELETE` without a condition, which this table does not take; a
+/// `PARTITION` clause is refused before the table is asked. Neither writes anything.
+#[test]
+fn truncating_a_declared_table_goes_the_way_of_delete() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    let message = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        message("TRUNCATE TABLE lake.db.w"),
+        message("DELETE FROM lake.db.w")
+    );
+    let refused = message("TRUNCATE TABLE lake.db.w PARTITION (x = 1)");
+    assert!(
+        refused.contains("TRUNCATE TABLE ... PARTITION in a declared catalog"),
+        "{refused}"
+    );
+    assert!(log(&lake).is_empty());
+}
+
 /// A declared table's write leaves its column mapping on its history row, as any write does (LN-E2).
 #[test]
 fn an_insert_into_a_declared_table_records_its_column_lineage() {

@@ -84,8 +84,19 @@ impl Session {
         config: Config,
         parts: SessionParts,
     ) -> Self {
+        let store = Arc::clone(&runtime.catalog_store);
+        Self::on_store(runtime, store, config, parts)
+    }
+
+    /// [`Self::on_runtime`] over the catalog entries of `store`.
+    fn on_store(
+        runtime: Arc<EngineRuntime>,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        config: Config,
+        parts: SessionParts,
+    ) -> Self {
         let catalog = SessionCatalog::over(
-            Arc::clone(&runtime.catalog_store),
+            store,
             Arc::clone(&runtime.warehouse),
             runtime
                 .global_views
@@ -194,6 +205,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            keep_stored_views: false,
             write_open: false,
             request_tags: Arc::from([]),
             inbound_trace: None,
@@ -569,6 +581,34 @@ impl Session {
         Self::on_runtime(runtime, config, parts)
     }
 
+    /// A clean session of `principal` over the catalog entries of `store`, not the runtime's: what a
+    /// pipeline deploy analyses its members in (M4 design §3.2). It holds the runtime's configuration and
+    /// nothing of this session: no temporary view, variable, session function or changed key. A path this
+    /// session may not read stays denied in it.
+    pub(crate) fn deploy_session(
+        &self,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    ) -> Self {
+        let state = &self.state;
+        let runtime = Arc::clone(&state.runtime);
+        let parts = SessionParts {
+            profile: state.profile,
+            principal: Arc::new(principal),
+            policy,
+            grants: None,
+            functions: state.base_functions.clone(),
+            admission: Some(Arc::clone(&state.admission)),
+            mode: state.mode,
+            managed: state.managed.clone(),
+        };
+        let config = runtime.current_config();
+        let mut session = inherit_denials(self, Self::on_store(runtime, store, config, parts));
+        session.keep_stored_views = self.keep_stored_views;
+        session
+    }
+
     /// A new session on the same runtime that starts as a copy of this one
     /// (Spark Connect's `CloneSession`, Spark's `SparkSession.cloneSession`):
     /// the same principal, access policy and profile, and copies of the
@@ -902,6 +942,20 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// [`Self::sql_command_with`] as a boxed future, compiled once in this crate ([`Self::sql_boxed`]).
+    ///
+    /// # Errors
+    /// As [`Self::sql_command_with`].
+    #[cfg(feature = "unstable-ir")]
+    #[inline(never)]
+    pub fn sql_command_with_boxed<'a>(
+        &'a self,
+        query: &'a str,
+        options: crate::QueryOptions,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<crate::SqlOutcome, KrishivError>> {
+        Box::pin(self.sql_command_with(query, options))
+    }
+
     /// The rows the statement run under the caller operation id `operation`
     /// ([`crate::QueryOptions::operation_id`]) wrote to files: the sum of `system.queries.rows_written`
     /// over this session's rows of that id, `0` when it wrote none or its rows are no longer
@@ -1052,6 +1106,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: options.request_tags.into(),
             inbound_trace,
@@ -1197,10 +1252,14 @@ impl Session {
         error: &KrishivError,
     ) -> String {
         let policy = crate::system::TextPolicy::from_config(&self.state.conf.snapshot());
-        let id = self
-            .state
-            .queries
-            .record_refused(policy, text, class, error, self.operation_id());
+        let id = self.state.queries.record_refused(
+            policy,
+            text,
+            class,
+            error,
+            self.operation_id(),
+            self.trace_now(),
+        );
         self.state.queries.add_request_tags(&id, &self.request_tags);
         super::ran::refused_in_script_statement(&id);
         id
@@ -1253,7 +1312,13 @@ mod tests {
         let id = s
             .state
             .queries
-            .begin_as(crate::system::TextPolicy::default(), Some("q"), None, None)
+            .begin_as(
+                crate::system::TextPolicy::default(),
+                Some("q"),
+                None,
+                None,
+                None,
+            )
             .unwrap();
         let runtime = &s.state.runtime;
         let index = runtime.reserve(s.state.number, s.state.queries.session_id(), &id);
@@ -1288,7 +1353,13 @@ mod tests {
             let begin = |name: &str| {
                 s.state
                     .queries
-                    .begin_as(crate::system::TextPolicy::default(), Some(name), None, None)
+                    .begin_as(
+                        crate::system::TextPolicy::default(),
+                        Some(name),
+                        None,
+                        None,
+                        None,
+                    )
                     .unwrap()
             };
             let reserve = |id: &str| {
