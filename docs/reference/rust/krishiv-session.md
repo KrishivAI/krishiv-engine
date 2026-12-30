@@ -16117,6 +16117,30 @@ pub use metric_view::metric_view_outline;
 pub use observation::Observation;
 ```
 
+### Re-export `PartitionBatches`
+
+```rust
+pub use partitioned_source::PartitionBatches;
+```
+
+### Re-export `PartitionedSource`
+
+```rust
+pub use partitioned_source::PartitionedSource;
+```
+
+### Re-export `PlannedPartitions`
+
+```rust
+pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `SourceRead`
+
+```rust
+pub use partitioned_source::SourceRead;
+```
+
 ### Re-export `ExplainVerbose`
 
 ```rust
