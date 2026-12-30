@@ -631,6 +631,7 @@ impl<'a> Planner<'a> {
             } => self.union_loop(*id, anchor, recursive, *max_level, *limit, output),
             PlanNode::UnionLoopRef { id, output } => self.loop_ref(*id, output),
             PlanNode::OneRowRelation => Ok(one_row()),
+            PlanNode::StreamScan(scan) => Ok(stream_source(scan)),
             PlanNode::Range {
                 start,
                 end,

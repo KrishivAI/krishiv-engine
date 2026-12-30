@@ -39,6 +39,8 @@ mod runtime;
 mod source_read;
 #[cfg(target_os = "linux")]
 mod sources;
+#[cfg(target_os = "linux")]
+mod stateful;
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 mod stream_adapter;
 #[cfg(all(target_os = "linux", feature = "streaming"))]
@@ -69,6 +71,8 @@ pub use runtime::{ConfSource, SessionUdfs};
 pub use source_read::PartitionRead;
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(target_os = "linux")]
+pub use stateful::{SchemaParser, StatefulCallSpec};
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 pub use stream_adapter::PythonStreamSource;
 #[cfg(all(target_os = "linux", feature = "streaming"))]

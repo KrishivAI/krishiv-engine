@@ -15,7 +15,7 @@ use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
+    OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger, Surface,
 };
 
 /// Records each job as `(member, kind, user)`. A member in `fails` fails; with a gate, each job says it began and then
@@ -158,6 +158,45 @@ fn fails_with<T: std::fmt::Debug>(result: Result<T, KrishivError>, class: &str) 
     let error = result.unwrap_err().to_string();
     assert!(error.contains(class), "expected {class}, got: {error}");
     error
+}
+
+#[tokio::test]
+async fn a_run_records_why_each_member_was_refreshed_and_how() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+
+    let mut request = everything(&key);
+    request.full_refresh_all = true;
+    let mut events: Vec<RunEvent> = Vec::new();
+    let refresher: Arc<dyn Refresher> = Arc::<Recorder>::clone(&recorder);
+    run_with(
+        &f.session,
+        request,
+        &mut |event| events.push(event),
+        refresher,
+    )
+    .await
+    .unwrap();
+    let why = vec!["full_refresh_requested".to_owned()];
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event.refresh_kind, Some(RefreshKind::Full));
+        assert_eq!(event.refresh_reasons, why);
+    }
+    assert!(
+        events[0].message.ends_with(" (full_refresh_requested)"),
+        "{}",
+        events[0].message
+    );
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs[0].members[0].refresh_kind, Some(RefreshKind::Full));
+    assert_eq!(runs[0].members[0].refresh_reasons, why);
+    assert_eq!(runs[1].members[0].refresh_kind, Some(RefreshKind::Initial));
+    assert!(runs[1].members[0].refresh_reasons.is_empty());
 }
 
 #[tokio::test]
@@ -618,6 +657,25 @@ async fn a_run_refuses_a_storage_below_another_catalogs_pipeline() {
 }
 
 #[tokio::test]
+async fn a_run_refuses_a_storage_above_another_catalogs_pipeline() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    // Deployed before either left a marker, and run first.
+    let (other, inner) = deployed_from_elsewhere(&f, "p/inner").await;
+    let recorder = Arc::new(Recorder::default());
+    start(&other.session, everything(&inner), &recorder)
+        .await
+        .unwrap();
+    recorder.take();
+    fails_with(
+        start(&f.session, everything(&key), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    );
+    assert!(recorder.take().is_empty());
+    assert_eq!(markers(&f).len(), 1, "the refused run leaves no marker");
+}
+
+#[tokio::test]
 async fn run_after_owner_transfer_checks_storage_write() {
     let f = Fixture::new().await;
     let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
@@ -845,7 +903,14 @@ async fn aged_out_refreshed_def_is_history_expired() {
 async fn transfer(f: &Fixture, key: &PipelineKey, to: &str) {
     let id = f.session.pipelines().status(key).await.unwrap().pipeline_id;
     let store = &f.session.state.runtime.catalog_store;
-    store.change_pipelines(|catalog| catalog.transfer_for_test(&id, to));
+    let admin = OwnerIdentity::of(&f.session.state.principal).unwrap();
+    let heir = OwnerIdentity {
+        name: to.to_owned(),
+        ..admin.clone()
+    };
+    store
+        .change_pipelines(|catalog| catalog.transfer(&id, heir, &admin, 0))
+        .unwrap();
 }
 
 #[tokio::test]
@@ -867,6 +932,41 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+#[tokio::test]
+async fn owner_transfer_admin_only() {
+    let f = Fixture::new().await;
+    // `ALTER PIPELINE` names a pipeline by its name, so this one is keyed by it.
+    let mut request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
+    request.key = PipelineKey::Name("daily".to_owned());
+    request.surface = Surface::Api;
+    deploy(&f.session, request.clone()).await;
+    let key = request.key;
+    let text = "ALTER PIPELINE daily OWNER TO heir";
+    // A stranger is not told the pipeline exists; its owner is told what it lacks.
+    let plain = f.as_user("plain", &[("cluster", Privilege::Manage)]);
+    fails_with(plain.sql(text).await, "KRISHIV_PIPELINE_NOT_FOUND");
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    fails_with(owner.sql(text).await, "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert!(
+        !f.session
+            .pipelines()
+            .status(&key)
+            .await
+            .unwrap()
+            .awaiting_owner
+    );
+
+    f.sql(text).await;
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
+    let heir = f.as_user("heir", &[]);
+    assert_eq!(
+        heir.pipelines().resume(&key).await.unwrap().state,
+        LifecycleState::Active
+    );
 }
 
 #[tokio::test]
@@ -989,4 +1089,18 @@ async fn an_open_run_records_nothing_of_a_removed_member() {
         .await
         .unwrap();
     assert!(recorder.take().contains(&first("base")));
+}
+
+#[tokio::test]
+async fn an_owner_without_write_files_runs_a_pipeline_in_the_managed_root() {
+    let f = Fixture::managed("root").await;
+    let ann = f.as_user("ann", &[("Path", Privilege::Modify)]);
+    let request = f.request("root/p", vec![mv("base", "SELECT k, v FROM src")]);
+    deploy(&ann, request.clone()).await;
+    let recorder = Arc::new(Recorder::default());
+    start(&ann, everything(&request.key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    assert_eq!(markers(&f).len(), 1);
 }

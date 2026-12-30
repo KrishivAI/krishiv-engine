@@ -177,6 +177,14 @@ SQLSTATE `57014`.
 The connector <connector> stopped because the query was cancelled.
 ~~~
 
+## KRISHIV_CONNECTOR_DUPLICATE
+
+SQLSTATE `42710`.
+
+~~~text
+The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once.
+~~~
+
 ## KRISHIV_CONNECTOR_INVALID_OPTION
 
 SQLSTATE `42000`.
@@ -361,6 +369,14 @@ SQLSTATE `40001`.
 The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
 ~~~
 
+## KRISHIV_ICEBERG_COMMIT_REFUSED
+
+SQLSTATE `40000`.
+
+~~~text
+The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again.
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN
 
 SQLSTATE `40003`.
@@ -474,6 +490,14 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The request id <requestId> was already used for another request. Send a new request id for a different request.
+~~~
+
+## KRISHIV_IMPERSONATION_DATA_ONLY
+
+SQLSTATE `42501`.
+
+~~~text
+This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
 ## KRISHIV_INGEST_HISTORY_GAP
@@ -660,6 +684,30 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+
+SQLSTATE `22000`.
+
+~~~text
+<message>
+~~~
+
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LISTENER_IO_ERROR
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -780,6 +828,14 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again.
+~~~
+
 ## KRISHIV_MV_TABLE_STATE_MISMATCH
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -826,6 +882,14 @@ SQLSTATE `58030`.
 
 ~~~text
 The embedded engine could not be loaded: <reason>.
+~~~
+
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
@@ -996,6 +1060,14 @@ SQLSTATE `42K0F`.
 The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
 ~~~
 
+## KRISHIV_PIPELINE_STALE_PARENT
+
+SQLSTATE `40001`.
+
+~~~text
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
+~~~
+
 ## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
 
 SQLSTATE `42501`.
@@ -1082,6 +1154,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
+## KRISHIV_PULSAR_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -1186,6 +1266,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1588,6 +1676,14 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
 ~~~
 
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1610,6 +1706,22 @@ SQLSTATE `55000`.
 
 ~~~text
 Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
+~~~
+
+## KRISHIV_STREAM_QUERY_ID_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set("spark.sql.streaming.stopActiveRunOnRestart", true) and retry.
+~~~
+
+## KRISHIV_STREAM_QUERY_NAME_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with name <name> as a query with that name is already active in this SparkSession
 ~~~
 
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
@@ -1658,6 +1770,38 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_STOP_TIMEOUT
+
+SQLSTATE `57014`.
+
+~~~text
+Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread.
+~~~
+
+## KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Timeout has to be positive
+~~~
+
+## KRISHIV_STREAM_TOO_MANY_QUERIES
+
+SQLSTATE `54000`.
+
+~~~text
+Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
+~~~
+
+## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot wait for a query state from the same thread that is running the query
 ~~~
 
 ## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN

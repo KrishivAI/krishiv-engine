@@ -337,18 +337,7 @@ impl SinkLedger {
 
     /// The WARN text for [`left_staged`](Self::left_staged), `None` when nothing was left.
     pub fn left_staged_warning(&self) -> Option<String> {
-        let left = lock(&self.left);
-        let sinks: Vec<String> = left
-            .iter()
-            .map(|(id, l)| format!("sink {id}: {} files, {} bytes", l.files, l.bytes))
-            .collect();
-        (!sinks.is_empty()).then(|| {
-            format!(
-                "Staged files of writers that never started in this checkpoint location were left \
-                 in place ({}). Another checkpoint location may still need them.",
-                sinks.join("; ")
-            )
-        })
+        left_staged_warning(&lock(&self.left))
     }
 
     /// Commits group `c` on every sink that lists it and drops it from the ledger. `recovery`
@@ -484,6 +473,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// The WARN text for the staged files that a start left in place, by sink; `None` when there are
+/// none.
+pub(crate) fn left_staged_warning(left: &BTreeMap<SinkId, LeftStaged>) -> Option<String> {
+    let sinks: Vec<String> = left
+        .iter()
+        .filter(|(_, l)| l.files > 0)
+        .map(|(id, l)| format!("sink {id}: {} files, {} bytes", l.files, l.bytes))
+        .collect();
+    (!sinks.is_empty()).then(|| {
+        format!(
+            "Staged files of writers that never started in this checkpoint location were left in \
+             place ({}). Another checkpoint location may still need them.",
+            sinks.join("; ")
+        )
+    })
 }
 
 #[cfg(test)]

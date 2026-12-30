@@ -100,6 +100,12 @@ pub trait StreamSinkWriter: Send {
     /// every barrier (with [`TxnPayload::None`]). After it returns, the writer never touches the
     /// objects of `epoch` again.
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>>;
+
+    /// [`Self::prepare`] for an epoch in which this task had no input partition. Spark starts no
+    /// task there, so a writer that runs user code per partition does not run it.
+    fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
+        self.prepare(epoch)
+    }
 }
 
 /// A sink's delivery guarantee (S0 §6.2).

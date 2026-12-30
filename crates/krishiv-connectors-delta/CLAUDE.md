@@ -35,6 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/clustering.rs` liquid clustering: the table feature, the `delta.clustering` domain, the checks of a `CLUSTER BY` list
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
+- `src/mv/source.rs` `DeltaMvTable::source_changes`: what a view must do about a source table's new commits
 - Metadata-only DDL: `src/alter/` (`cluster.rs`: `CLUSTER BY`) and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`
 - Tests: `src/table/tests.rs`, `src/table/cache_tests.rs`, `src/table/oracle_tests.rs`, `src/engine/eval/tests.rs`

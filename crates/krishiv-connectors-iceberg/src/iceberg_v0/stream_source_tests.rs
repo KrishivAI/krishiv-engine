@@ -559,7 +559,9 @@ fn each_limit_cuts_the_batch() {
         max_rows: Some(1),
         ..IcebergStreamOptions::default()
     };
-    assert_eq!(count(&open("basic", option), &ReadLimit::All), 1);
+    let limited = open("basic", option);
+    assert_eq!(count(&limited, &ReadLimit::SourceDefault), 1);
+    assert_eq!(count(&limited, &ReadLimit::All), whole, "`Trigger.Once`");
 }
 
 #[test]
