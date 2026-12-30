@@ -30,10 +30,7 @@ use krishiv_plan::AttrId;
 use krishiv_state::{KeyRef, MemoryBackend, StateBackend as _, StateSnapshot};
 use krishiv_stream::dedup::StreamDedup;
 use krishiv_stream::dedup::lower::dedup_spec;
-use krishiv_stream::{
-    EmitStep, EmitTrigger, PrefetchStep, ReleasedThrough, StreamStateOp as _, StreamTaskContext,
-    WriterId,
-};
+use krishiv_stream::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp as _, StreamTaskContext};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, QueryId, TaskId, WatermarkView};
@@ -314,8 +311,6 @@ impl Task {
             key_groups: key_group_range(partition, schedule.tasks),
             released: krishiv_stream::ReleasedThrough::default(),
             exec: standalone_task_context().unwrap(),
-            writer: WriterId([1; 16]),
-            released: ReleasedThrough::default(),
         };
         let local = op.local_state(&context).await.unwrap();
         Self {
