@@ -13,6 +13,8 @@ publish = true
 autotests = false
 
 [dependencies]
+# Signs the tokens of the local MCP issuer (`auth/mcp_issuer.rs`, feature `oidc`).
+aws-lc-rs = { workspace = true, optional = true }
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
@@ -33,11 +35,11 @@ krishiv-plan-codec = { path = "../krishiv-plan-codec", version = "=0.3.0" }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
-# The `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
-serde = { workspace = true, features = ["std"] }
+# The pipeline deployment record (`pipelines/record.rs`); the stored view records (`mv/store.rs`); the `EXPLAIN VERBOSE` JSON document; OIDC token and JWK set parsing (`auth/jose.rs`).
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-# OIDC signature checks (P3-T002 PR-14d; design §3.3): RSA PKCS#1 v1.5 and ECDSA, feature `oidc`.
-aws-lc-rs = { workspace = true, optional = true }
+# The token verifier (ADR 0050): JWS/JWK parsing always, signatures (`verify`) with feature `oidc`.
+krishiv-jose = { path = "../krishiv-jose", version = "=0.3.0" }
 # Static token digests (`auth/tokens.rs`, P3-T002).
 sha2.workspace = true
 # OpenLineage run ids, which are version 5 UUIDs (`events/openlineage.rs`).
@@ -62,13 +64,21 @@ opentelemetry-proto = { workspace = true, optional = true, features = ["gen-toni
 opentelemetry_sdk = { workspace = true, optional = true, features = ["trace"] }
 tracing-opentelemetry = { workspace = true, optional = true }
 prost = { workspace = true, optional = true, features = ["std"] }
+chrono = { workspace = true, optional = true, features = ["alloc"] }
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 # Server TLS (P3-T002 PR-14c; design §3.5): rustls on the aws-lc-rs provider, never OpenSSL.
-rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Streaming queries (`stream/`, feature `streaming`).
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
+# Vortex files (`vortex.rs`, feature `vortex`).
+krishiv-format-vortex = { path = "../krishiv-format-vortex", version = "=0.3.0", optional = true }
+# Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
+krishiv-connectors-jdbc = { path = "../krishiv-connectors-jdbc", version = "=0.3.0", optional = true }
 # The local file system as a store (`fs`); no other store features.
 object_store = { workspace = true, features = ["fs"] }
 # The persisted query history (`profile_history.rs`): Parquet segments of finished queries' profiles.
@@ -83,6 +93,9 @@ rustix.workspace = true
 iana-time-zone.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
+# Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
+aws-lc-rs.workspace = true
 bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
@@ -104,11 +117,19 @@ collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", 
 tls = ["dep:rustls"]
 # OIDC access tokens (`auth::OidcConfig`): JWT signatures on aws-lc-rs, the JWK set fetched over
 # HTTPS (reqwest, rustls). Off by default; a server build turns it on.
-oidc = ["dep:aws-lc-rs", "dep:reqwest"]
+oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
 # OpenLineage events over HTTP (`krishiv.openlineage.url`); the file transport is always there.
 openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
+# this process (ADR 0016).
+streaming = ["dep:krishiv-stream", "dep:uuid"]
+# Vortex files (`format("vortex")`, `USING vortex`). Off by default and in no `full`: on Linux it needs a C++17
+# compiler and libclang (owner 2026-12-17, option B).
+vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
+# `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
+jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -127,6 +148,10 @@ telemetry-otlp = [
     "dep:tracing-subscriber",
 ]
 
+# EN-B1 (experimental): the HTTP sender of the event file (`events/http.rs`), over the reqwest + rustls the OIDC and OTLP
+# features already use. Not in any release feature list until the receiving route exists.
+events-http = ["dep:chrono", "dep:reqwest", "dep:url"]
+
 # Structured JSON logs with the query's ids and a per-callsite rate limit (`logging.rs`).
 telemetry-logs = [
     "dep:thiserror",
@@ -144,6 +169,18 @@ name = "otlp_collector"
 required-features = ["telemetry-otlp"]
 
 [[test]]
+name = "jdbc_read_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_live"
+required-features = ["jdbc"]
+
+[[test]]
+name = "jdbc_write_secrets"
+required-features = ["jdbc"]
+
+[[test]]
 name = "log_records"
 required-features = ["telemetry-logs"]
 
@@ -151,7 +188,31 @@ required-features = ["telemetry-logs"]
 workspace = true
 
 [[test]]
+name = "streaming_refusals"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_queries"
+required-features = ["streaming"]
+
+[[test]]
+name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
+name = "vortex_goldens"
+required-features = ["vortex"]
+
+[[test]]
 name = "delta_tables"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_sql"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_vacuum"
 required-features = ["delta"]
 
 [[test]]
@@ -192,6 +253,14 @@ required-features = ["delta"]
 
 [[test]]
 name = "delta_ddl"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_optimize"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_schema_evolution"
 required-features = ["delta"]
 
 [[test]]

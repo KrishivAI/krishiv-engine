@@ -22,6 +22,71 @@ from typing import Any
 # file; the JVM `error-conditions.json` vendored in krishiv-common carries none of these,
 # not even the pre-existing ones like `NOT_EXPECTED_TYPE`).
 _TEMPLATES = {
+    # `pyspark.pipelines`.
+    "DECORATOR_ARGUMENT_NOT_CALLABLE": (
+        "The first positional argument passed to @<decorator_name> must be callable. Either add @<decorator_name> "
+        "with no parameters to your function, or pass options to @<decorator_name> using keyword arguments "
+        "(e.g. <example_usage>)."
+    ),
+    "CONFLICTING_PIPELINE_REFRESH_OPTIONS": (
+        "--full-refresh-all option conflicts with <conflicting_option>\n"
+        "The --full-refresh-all option performs a full refresh of all datasets, \n"
+        "so specifying individual datasets with <conflicting_option> is not allowed."
+    ),
+    "GRAPH_ELEMENT_DEFINED_OUTSIDE_OF_DECLARATIVE_PIPELINE": (
+        "APIs that define elements of a declarative pipeline can only be invoked within the context of defining a "
+        "pipeline."
+    ),
+    "PIPELINE_UNSUPPORTED_DEFINITIONS_FILE_EXTENSION": (
+        "Pipeline definitions file `<file_path>` has an unsupported extension. Supported extensions are `.py` and "
+        "`.sql`."
+    ),
+    "UNSUPPORTED_PIPELINES_DATASET_TYPE": "Unsupported pipelines dataset type: <dataset_type>.",
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_RUNTIME_CONF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set configuration via the pipeline spec or use the 'spark_conf' argument in various decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_CURRENT_CATALOG": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set catalog via the pipeline spec or the 'name' argument on the dataset decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.SET_CURRENT_DATABASE": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead set database via the pipeline spec or the 'name' argument on the dataset decorators."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.DROP_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead remove the temporary view definition directly."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.DROP_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead remove the temporary view definition directly."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_OR_REPLACE_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.CREATE_OR_REPLACE_GLOBAL_TEMP_VIEW": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+        "Instead use the @temporary_view decorator to define temporary views."
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_UDF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_JAVA_UDF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
+    "SESSION_MUTATION_IN_DECLARATIVE_PIPELINE.REGISTER_JAVA_UDAF": (
+        "Session mutation <method> is not allowed in declarative pipelines. "
+    ),
     "_LEGACY_ERROR_TEMP_1312": "'<operation>' does not support bucketBy right now.",
     "_LEGACY_ERROR_TEMP_1313": "'<operation>' does not support bucketBy and sortBy right now.",
     "SORT_BY_WITHOUT_BUCKETING": "sortBy must be used together with bucketBy.",
@@ -97,6 +162,12 @@ _TEMPLATES = {
         "Numeric aggregation function can only be applied on numeric columns, got <invalid_columns>."
     ),
     "NOT_LIST_OF_COLUMN": "Argument `<arg_name>` should be a list[Column], got <arg_type>.",
+    "ONLY_ALLOW_SINGLE_TRIGGER": "Only a single trigger is allowed.",
+    "ATTRIBUTE_NOT_CALLABLE": "Attribute `<attr_name>` in provided object `<obj_name>` is not callable.",
+    "INVALID_STREAMING_SOURCE_NAME": (
+        "Invalid streaming source name '<source_name>'. "
+        "Source names must contain only ASCII letters, digits, and underscores."
+    ),
     "REUSE_OBSERVATION": "An Observation can be used with a DataFrame only once.",
     "NO_OBSERVE_BEFORE_GET": "Should observe by calling `DataFrame.observe` before `get`.",
     "VALUE_ALLOWED": "Value for `<arg_name>` does not allow <disallowed_value>.",
@@ -135,6 +206,11 @@ _TEMPLATES = {
         "Duplicated field names in Arrow Struct are not allowed, got <field_names>"
     ),
     "MALFORMED_VARIANT": "Variant binary is malformed. Please check the data source is valid.",
+    # PySpark 4.2.0 raises this class without defining a message for it, so its own lookup fails there with
+    # `ValueError: Cannot find main error class`. The wording is that of `VARIANT_CONSTRUCTOR_SIZE_LIMIT`.
+    "VARIANT_SIZE_LIMIT_EXCEEDED": (
+        "Cannot construct a Variant larger than 16 MiB. The maximum allowed size of a Variant value is 16 MiB."
+    ),
     "UNKNOWN_VALUE_FOR": "Unknown value for `<var>`.",
     "TYPE_HINT_SHOULD_BE_SPECIFIED": "Type hints for <target> should be specified; however, got <sig>.",
     "UNSUPPORTED_SIGNATURE": "Unsupported signature: <signature>.",
@@ -529,6 +605,10 @@ class QueryExecutionException(PySparkException):
     pass
 
 
+class StreamingQueryException(PySparkException):
+    """A streaming query that ended with an error, as ``pyspark.errors.StreamingQueryException``."""
+
+
 class UnknownException(PySparkException):
     pass
 
@@ -592,6 +672,13 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
+    # `spark-pipelines` raises the errors of a spec file itself, without a SQLSTATE.
+    ("PIPELINE_SPEC_FIELD_NOT_DICT", PySparkTypeError),
+    ("PIPELINE_SPEC_DICT_KEY_NOT_STRING", PySparkTypeError),
+    ("PIPELINE_SPEC_DICT_VALUE_NOT_STRING", PySparkTypeError),
+    ("PIPELINE_SPEC_", PySparkException),
+    ("PIPELINE_UNSUPPORTED_DEFINITIONS_FILE_EXTENSION", PySparkException),
+    ("MULTIPLE_PIPELINE_SPEC_FILES_FOUND", PySparkException),
     # PySpark 4.2.0 raises a failed Python worker as `pyspark.errors.PythonException`.
     ("PYTHON_EXCEPTION", PythonException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
@@ -605,6 +692,12 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
     ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
     ("INVALID_TIMEZONE", DateTimeException),
+    # Streaming (Spark 4.3.0 runs): a failed query, a bad output mode, a month interval, an action on a stream.
+    ("STREAM_FAILED", StreamingQueryException),
+    ("KRISHIV_STREAM_QUERY_NAME_ACTIVE", IllegalArgumentException),
+    ("STREAMING_OUTPUT_MODE.INVALID", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3262", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3102", AnalysisException),
     ("STAR_GROUP_BY_POS", AnalysisException),
     ("UNSUPPORTED_TIME_TYPE", AnalysisException),
     ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
@@ -664,6 +757,11 @@ def _class_for(
     return SparkRuntimeException
 
 
+#: Krishiv classes standing for a Java ``IllegalArgumentException`` Spark raises without
+#: an error class (``reason`` is Java's message).
+_JAVA_CLASSLESS = frozenset({"KRISHIV_INVALID_FORMAT_STRING", "KRISHIV_INVALID_BASE64_INPUT"})
+
+
 def _from_native(
     error_class: str,
     sql_state: str | None,
@@ -674,6 +772,11 @@ def _from_native(
 ) -> PySparkException:
     """The exception for an engine error (called by ``krishiv._native``); ``rendered`` is
     the message followed by the SQL span that raised the error, when the query text is known."""
+    if error_class in _JAVA_CLASSLESS:
+        # Spark raises a Java exception without an error class here; PySpark 4.2.0's
+        # Connect client raises it from the ``classes`` chain with the Java message
+        # alone and no condition, SQLSTATE or parameters.
+        return IllegalArgumentException(parameters.get("reason", message), messageParameters={})
     return _class_for(error_class, sql_state, parameters)(
         message,
         errorClass=error_class,

@@ -39,6 +39,7 @@
 
 mod bloom_probe;
 mod calendar;
+mod code_stage;
 mod collation;
 mod decode;
 mod dict_probe;
@@ -49,8 +50,10 @@ mod meta;
 mod page_stage;
 mod row_filter;
 mod thrift_guard;
+mod uuid;
 mod variant;
 mod variant_check;
+mod variant_prune;
 pub(crate) mod variant_read;
 #[cfg(test)]
 mod variant_shred_tests;
@@ -185,6 +188,16 @@ static OPTIONS: OptionSchema = OptionSchema {
             metadata_key: false,
             doc: "Read: skip the row groups whose column chunk is all dictionary encoded and whose \
                   dictionary holds no literal of a pushed equality or IN.",
+        },
+        OptionSpec {
+            name: "dictionaryCodeFilter",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("krishiv.io.parquet.dictionaryCodeFilter.enabled"),
+            metadata_key: false,
+            doc: "Read: run a join's runtime filter once per dictionary entry of a column chunk \
+                  that is all dictionary encoded, and decode the other columns only for the rows \
+                  whose code passes.",
         },
         OptionSpec {
             name: "compression",
@@ -324,6 +337,17 @@ static OPTIONS: OptionSchema = OptionSchema {
             conf_fallback: Some("krishiv.io.parquet.variant.shredding.fieldStatistics"),
             metadata_key: false,
             doc: "Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile.",
+        },
+        OptionSpec {
+            name: write::shred::ICEBERG_ROWS,
+            kind: OptionKind::Int {
+                min: 0,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(0),
+            conf_fallback: None,
+            metadata_key: false,
+            doc: "Write: set by the Iceberg writer. Above 0, VARIANT columns are shredded as Iceberg infers from this many first rows (top-level columns only).",
         },
         OptionSpec {
             name: "datetimeRebaseModeInWrite",
@@ -553,6 +577,11 @@ impl FileFormat for ParquetFormat {
             .collect();
         let mut plan = UnitPlan::default();
         let predicate = calendar::without_columns(req.predicate.as_ref(), &rebased);
+        let variant_predicates: Vec<_> = req
+            .variant_predicates
+            .iter()
+            .filter_map(|p| calendar::without_columns(Some(p), &rebased))
+            .collect();
         for (index, rg) in meta.row_groups.iter().enumerate() {
             if !split.owns(&rg.bytes) {
                 continue;
@@ -561,6 +590,13 @@ impl FileFormat for ParquetFormat {
             if predicate
                 .as_ref()
                 .is_some_and(|p| prune(p, &rg.statistics) == TriState::False)
+                || variant_prune::excludes(
+                    meta,
+                    index,
+                    rg.statistics.rows.clone(),
+                    &req.variant_requests,
+                    &variant_predicates,
+                )
             {
                 plan.pruned_by_statistics += 1;
                 continue;
@@ -648,3 +684,7 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unknown_columns_tests;
+#[cfg(test)]
+mod width_tests;

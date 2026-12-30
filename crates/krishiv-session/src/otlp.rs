@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_common::error::{InvalidParameterValueString, KrishivError};
 use krishiv_exec::{MetricsRegistry, MetricsSnapshot};
-use opentelemetry::trace::TracerProvider as _;
+use opentelemetry::trace::{Status, TracerProvider as _};
 use opentelemetry::{InstrumentationScope, KeyValue};
 use opentelemetry_http::HttpClient as _;
 use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig as _, WithHttpConfig as _};
@@ -41,7 +41,8 @@ use opentelemetry_proto::tonic::metrics::v1::{
 };
 use opentelemetry_proto::tonic::resource::v1::Resource as ProtoResource;
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SdkTracer, SdkTracerProvider, SpanData};
 use prost::Message as _;
 use tracing::Subscriber;
 use tracing_opentelemetry::OpenTelemetryLayer;
@@ -72,6 +73,9 @@ pub struct OtlpConfig {
     /// Per-request timeout. Dropping an exporter waits for a request in
     /// flight, so a drop can block for up to this long.
     pub timeout: Duration,
+    /// Whether spans keep their sanitized `db.query.text`. Off by default: the collector is
+    /// outside the process, so only `db.query.summary` leaves it.
+    pub query_text: bool,
 }
 
 impl std::fmt::Debug for OtlpConfig {
@@ -102,6 +106,7 @@ impl OtlpConfig {
             cluster_id: None,
             headers: Vec::new(),
             timeout: Duration::from_secs(10),
+            query_text: false,
         }
     }
 
@@ -150,10 +155,71 @@ fn export_error(what: &str, why: &str) -> KrishivError {
     .into()
 }
 
+/// The client both exporters send with. It follows no redirect: every request
+/// carries the configured headers (API keys), and a redirect would send them
+/// to a host nobody configured. Build and drop it off any async runtime.
+fn http_client(timeout: Duration) -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .ok()
+}
+
 /// Runs `f` on a thread of its own: the blocking HTTP client may not be
 /// built or dropped on a thread that drives an async runtime.
 fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
     std::thread::scope(|s| s.spawn(f).join().ok())
+}
+
+/// Removes what could carry statement text or data before a span leaves the process:
+/// `db.query.text` (unless asked for), events other than the engine's own `krishiv::query` records
+/// and the messages of error statuses.
+#[derive(Debug)]
+struct Private<E> {
+    inner: E,
+    query_text: bool,
+}
+
+impl<E: opentelemetry_sdk::trace::SpanExporter> opentelemetry_sdk::trace::SpanExporter
+    for Private<E>
+{
+    fn export(
+        &self,
+        mut batch: Vec<SpanData>,
+    ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+        for span in &mut batch {
+            scrub(span, self.query_text);
+        }
+        self.inner.export(batch)
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
+}
+
+fn scrub(span: &mut SpanData, query_text: bool) {
+    if !query_text {
+        span.attributes
+            .retain(|a| a.key.as_str() != "db.query.text");
+    }
+    span.events.events.retain(|e| {
+        e.attributes
+            .iter()
+            .any(|a| a.key.as_str() == "target" && a.value.as_str() == "krishiv::query")
+    });
+    if matches!(span.status, Status::Error { .. }) {
+        span.status = Status::error("");
+    }
 }
 
 /// The span exporter and its tracer provider. Dropping it flushes and shuts
@@ -180,20 +246,27 @@ impl OtlpTracing {
             .map(|(k, v)| (k.clone(), v.replace('%', "%25")))
             .collect();
         let built = off_runtime(|| {
-            SpanExporter::builder()
+            let client = http_client(config.timeout)?;
+            let exporter = SpanExporter::builder()
                 .with_http()
+                .with_http_client(client)
                 .with_protocol(Protocol::HttpBinary)
                 .with_endpoint(config.url("traces"))
                 .with_headers(headers)
                 .with_timeout(config.timeout)
-                .build()
+                .build();
+            Some(exporter)
         })
-        .ok_or_else(|| export_error("exporter", "the exporter thread panicked"))?;
+        .ok_or_else(|| export_error("exporter", "the exporter thread panicked"))?
+        .ok_or_else(|| export_error("client", "the HTTP client could not be built"))?;
         // A fixed message: the library's text may repeat the endpoint.
         let exporter =
             built.map_err(|_| export_error("exporter", "the span exporter could not be built"))?;
         let provider = SdkTracerProvider::builder()
-            .with_batch_exporter(exporter)
+            .with_batch_exporter(Private {
+                inner: exporter,
+                query_text: config.query_text,
+            })
             .with_resource(resource(config, &crate::telemetry::new_session_id()))
             .build();
         let tracer = provider.tracer_with_scope(
@@ -507,11 +580,9 @@ impl OtlpMetrics {
             .spawn(move || {
                 // Built here, never on the caller's thread: the blocking
                 // client may not be built or dropped on an async runtime.
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(config.timeout)
-                    .build();
-                let _ = ready_tx.send(client.is_ok());
-                let Ok(client) = client else { return };
+                let client = http_client(config.timeout);
+                let _ = ready_tx.send(client.is_some());
+                let Some(client) = client else { return };
                 loop {
                     let stopped = matches!(
                         rx.recv_timeout(interval),

@@ -15,7 +15,7 @@ use super::oidc_tests::{
 };
 use super::{
     ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, PlatformTagRequest,
-    PlatformTags, Role, ServerAuth, Surface,
+    PlatformTags, Revoke, Role, ServerAuth, Surface,
 };
 
 const ISSUER: &str = "https://portal.example.test/";
@@ -292,6 +292,16 @@ fn assertion_settings_are_checked_at_startup() {
         )])
         .is_err()
     );
+    // A plain name needs a key location, as for `krishiv.auth.oidc.issuer`.
+    let named = ("krishiv.auth.impersonation.assertion.issuer", "platform");
+    let keys = |uri| ("krishiv.auth.impersonation.assertion.jwksUri", uri);
+    assert!(config(&[named]).is_err());
+    assert!(config(&[named, keys("http://platform.example.test/keys")]).is_err());
+    let c = config(&[named, keys("https://platform.example.test/keys")]).expect("valid");
+    assert_eq!(
+        c.impersonation.assertion.issuer.as_deref(),
+        Some("platform")
+    );
     assert!(config(&[("krishiv.auth.impersonation.signedAssertion", "yes")]).is_err());
     let c = config(&[("krishiv.auth.impersonation.assertion.maxLifetime", "10m")]).expect("valid");
     assert!(c.impersonation.signed_assertion);
@@ -451,6 +461,47 @@ fn delegated_signed_assertion_is_subject_token() {
     assert!(same.credential.is_none());
 }
 
+/// An assertion minted for an app's session keeps the app on the end user, also when the end
+/// user is the caller itself.
+#[test]
+fn an_assertion_carries_the_app() {
+    let (auth, _) = server();
+    for user in ["alice", "portal"] {
+        let mut c = claims(user, &json!({"sub": "portal"}));
+        c["azp"] = json!("app:orders");
+        match present(&auth, &caller("portal"), &signed(&c)) {
+            Ok((act_as, end)) => {
+                assert_eq!(act_as.acting_app.as_deref(), Some("orders"));
+                assert_eq!(end.principal.acting_app.as_deref(), Some("orders"));
+                assert_eq!(end.principal.delegated_by.as_deref(), Some("portal"));
+            }
+            // `portal` is not in its own allowlist, and must not pass as "itself".
+            refused => assert!(user == "portal" && denied(refused)),
+        }
+    }
+}
+
+/// A signed assertion is refused by its own id, and by its end user's entry even when it was
+/// signed after the revocation: the caller vouches for the end user, not a new sign-in.
+#[test]
+fn a_revoked_assertion_or_end_user_is_refused() {
+    let (auth, _) = server();
+    let act = |jti: &str| {
+        let mut c = claims("alice", &json!({"sub": "portal"}));
+        c["jti"] = json!(jti);
+        c["iat"] = json!(unix_now() + 2);
+        present(&auth, &caller("portal"), &signed(&c))
+    };
+    assert!(act("a").is_ok());
+    auth.revoke(&[Revoke::Token("a")], None).unwrap();
+    assert!(denied(act("a")));
+    assert!(act("b").is_ok());
+    auth.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    assert!(denied(act("b")));
+    assert_eq!(auth.lift(&[Revoke::Principal("alice")]), Ok(1));
+    assert!(act("b").is_ok());
+}
+
 const TAGS: (&str, &str) = ("krishiv.auth.principals.portal.platformTags", "space_id");
 
 fn present_tagged(
@@ -515,24 +566,4 @@ fn a_malformed_signed_space_is_refused() {
         Some(""),
         &PlatformTagRequest::None
     )));
-}
-
-/// An assertion minted for an app's session keeps the app on the end user, also when the end
-/// user is the caller itself.
-#[test]
-fn an_assertion_carries_the_app() {
-    let (auth, _) = server();
-    for user in ["alice", "portal"] {
-        let mut c = claims(user, &json!({"sub": "portal"}));
-        c["azp"] = json!("app:orders");
-        match present(&auth, &caller("portal"), &signed(&c)) {
-            Ok((act_as, end)) => {
-                assert_eq!(act_as.acting_app.as_deref(), Some("orders"));
-                assert_eq!(end.principal.acting_app.as_deref(), Some("orders"));
-                assert_eq!(end.principal.delegated_by.as_deref(), Some("portal"));
-            }
-            // `portal` is not in its own allowlist, and must not pass as "itself".
-            refused => assert!(user == "portal" && denied(refused)),
-        }
-    }
 }

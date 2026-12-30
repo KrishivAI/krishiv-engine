@@ -19,6 +19,65 @@ pub(crate) struct RowUses {
     pub(crate) files: Option<super::Wrote>,
 }
 
+impl RowUses {
+    /// The heap these hold, counted in the query history's byte budget with the rest of the row.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let files = match &self.files {
+            Some(super::Wrote::Table(name)) => name.len(),
+            Some(super::Wrote::Path) | None => 0,
+        };
+        self.reads
+            .iter()
+            .chain(self.writes.iter())
+            .map(securable_bytes)
+            .sum::<usize>()
+            + files
+    }
+}
+
+/// One securable of a row's reads or writes: its slot, its strings and its column names.
+fn securable_bytes(r: &SecurableRef) -> usize {
+    // Every field is named, so a new one cannot be left out of the count.
+    let SecurableRef {
+        kind,
+        name,
+        privilege,
+        columns,
+        catalog,
+        schema,
+        table,
+        format,
+        table_uuid,
+        snapshot_id,
+        reference,
+        outcome,
+        location,
+    } = r;
+    let optional = [
+        catalog,
+        schema,
+        table,
+        format,
+        table_uuid,
+        snapshot_id,
+        reference,
+        outcome,
+        location,
+    ];
+    size_of::<SecurableRef>()
+        + kind.len()
+        + name.len()
+        + privilege.len()
+        + columns
+            .iter()
+            .map(|c| size_of::<String>() + c.len())
+            .sum::<usize>()
+        + optional
+            .into_iter()
+            .map(|s| s.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+}
+
 /// The table a planned scan of a securable reads, and at which version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadIdentity {
@@ -46,6 +105,10 @@ struct Uses {
     writes: Vec<SecurableRef>,
     /// What the scans of the last planning read.
     identities: Vec<ReadIdentity>,
+    /// What a row-level statement read of its target, before its commit.
+    target: Option<TableIdentity>,
+    /// A commit the statement made itself, outside any query ([`StatementUses::note_committed`]).
+    committed: Option<super::Written>,
 }
 
 /// What a statement's checks asked, gathered while it is analyzed and authorized: the reads of its analysis,
@@ -72,6 +135,15 @@ impl StatementUses {
         }
     }
 
+    /// Records the version of the target a row-level statement read; the snapshot lists it as a read of the
+    /// table it modifies.
+    pub(crate) fn note_target_read(&self, table: Option<TableIdentity>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target = table;
+    }
+
     /// Keeps what the scans of a planning read. It replaces an earlier planning's: a frame that runs twice
     /// lists the version its last run read, not both.
     pub(crate) fn set_identities(&self, identities: Vec<ReadIdentity>) {
@@ -90,13 +162,14 @@ impl StatementUses {
             .clone()
     }
 
-    /// A fresh list holding this one's write targets and no reads: what a new analysis of the statement starts
-    /// from.
+    /// A fresh list holding this one's write targets and commit and no reads: what a new analysis of the statement
+    /// starts from.
     pub(crate) fn carrying_writes(&self) -> Self {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         Self {
             inner: Mutex::new(Uses {
                 writes: inner.writes.clone(),
+                committed: inner.committed.clone(),
                 ..Uses::default()
             }),
         }
@@ -132,11 +205,34 @@ impl StatementUses {
         }
     }
 
+    /// Records a commit the statement made itself (a procedure's), which no query's metrics carry:
+    /// every later snapshot shows it on the written table.
+    pub(crate) fn note_committed(&self, written: super::Written) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .committed = Some(written);
+    }
+
+    /// Whether a commit was made outside any query, so no query's row names it yet.
+    pub(crate) fn has_committed(&self) -> bool {
+        self.committed().is_some()
+    }
+
+    fn committed(&self) -> Option<super::Written> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .committed
+            .clone()
+    }
+
     /// What was gathered so far here and in `statement` (the command this query runs for, whose checks
     /// were made under another env), each securable once per version read.
     pub(crate) fn snapshot_with(&self, statement: &Self) -> RowUses {
         let mine = self.snapshot();
         let theirs = statement.snapshot();
+        let target = self.target().or_else(|| statement.target());
         let join = |a: &[SecurableRef], b: &[SecurableRef]| -> Arc<[SecurableRef]> {
             // Those with an identity first: one without stands for every version the others name.
             let (known, plain): (Vec<_>, Vec<_>) =
@@ -147,11 +243,28 @@ impl StatementUses {
             }
             all.into()
         };
-        RowUses {
-            reads: join(&mine.reads, &theirs.reads),
-            writes: join(&mine.writes, &theirs.writes),
-            files: None,
+        let writes = join(&mine.writes, &theirs.writes);
+        let mut reads = join(&mine.reads, &theirs.reads).to_vec();
+        if let Some(target) = &target {
+            read_targets(&mut reads, &writes, target);
         }
+        let mut used = RowUses {
+            reads: reads.into(),
+            writes,
+            files: None,
+        };
+        if let Some(written) = self.committed().or_else(|| statement.committed()) {
+            used.wrote(&written);
+        }
+        used
+    }
+
+    fn target(&self) -> Option<TableIdentity> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target
+            .clone()
     }
 
     /// What was gathered so far: a read of a table at two versions is two entries with the same columns.
@@ -174,11 +287,34 @@ impl StatementUses {
                 reads.push(r.clone());
             }
         }
-        RowUses {
+        if let Some(target) = &inner.target {
+            read_targets(&mut reads, &inner.writes, target);
+        }
+        let mut used = RowUses {
             reads: reads.into(),
             writes: inner.writes.clone().into(),
             files: None,
+        };
+        if let Some(written) = &inner.committed {
+            used.wrote(written);
         }
+        used
+    }
+}
+
+/// Adds to `reads` the version `target` of each table the statement modifies.
+fn read_targets(reads: &mut Vec<SecurableRef>, writes: &[SecurableRef], target: &TableIdentity) {
+    for w in writes
+        .iter()
+        .filter(|w| w.privilege == Privilege::Modify.to_string())
+    {
+        let read = SecurableRef {
+            privilege: Privilege::Select.to_string(),
+            columns: Vec::new(),
+            outcome: None,
+            ..identified(w, target)
+        };
+        merge(reads, &read);
     }
 }
 

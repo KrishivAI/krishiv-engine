@@ -243,6 +243,7 @@ mod tests {
             // carries every sourced metric.
             cancel_latency_secs: Some(0.5),
         });
+        registry.observe_queue_wait(WorkloadClass::Interactive, 0.25);
         for class in ["interactive", "batch", "background", "agent"] {
             registry.add_gauge(
                 "krishiv.query.active",
@@ -255,6 +256,7 @@ mod tests {
         registry.add_gauge("krishiv.events.queue_depth", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.memory.reserved", Vec::new(), || Some(8))?;
         registry.add_gauge("krishiv.memory.limit", Vec::new(), || Some(16))?;
+        registry.add_gauge("krishiv.python.workers.resident", Vec::new(), || Some(0))?;
         registry.add_gauge("krishiv.spill.disk.used", Vec::new(), || Some(0))?;
         registry.add_gauge(
             "krishiv.cache.size",

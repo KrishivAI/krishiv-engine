@@ -47,7 +47,10 @@ cloud = [
     "dep:humantime",
     "tokio/net",
 ]
+# S3 requests signed by a remote service (ADR 0044).
+remote-signing = ["cloud"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "process", "rt-multi-thread", "sync", "test-util", "time"] }

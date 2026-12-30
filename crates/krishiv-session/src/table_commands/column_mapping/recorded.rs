@@ -506,3 +506,63 @@ fn row_level_writes_that_fail_or_are_not_asked_for_record_nothing() {
     }
     assert!(!mapped());
 }
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_that_evolves_the_schema_maps_the_new_columns_clause_by_clause() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    let create = format!(
+        "CREATE TABLE t (a INT) USING delta LOCATION '{}'",
+        dir.path().display()
+    );
+    block_on(s.sql(&create)).unwrap();
+    assert_eq!(
+        recorded(
+            &s,
+            "MERGE WITH SCHEMA EVOLUTION INTO t USING src ON t.a = src.a \
+             WHEN MATCHED AND src.b > 0 THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
+        ),
+        [
+            "a <- src.a: identity",
+            "b <- src.b: identity",
+            "s <- src.s: identity",
+            "filter src.b",
+            "join src.a",
+            "join t.a",
+        ]
+    );
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn a_merge_that_keeps_a_struct_field_reads_the_targets_column() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    for (table, fields, value) in [
+        ("m_src", "x: INT", "named_struct('x', 1)"),
+        (
+            "m_dst",
+            "x: INT, y: STRING",
+            "named_struct('x', 0, 'y', 'a')",
+        ),
+    ] {
+        let at = dir.path().join(table);
+        block_on(s.sql(&format!(
+            "CREATE TABLE {table} (id INT, s STRUCT<{fields}>) USING delta LOCATION '{}'",
+            at.display()
+        )))
+        .unwrap();
+        block_on(s.sql(&format!("INSERT INTO {table} VALUES (1, {value})"))).unwrap();
+    }
+    let mapping = recorded(
+        &s,
+        "MERGE WITH SCHEMA EVOLUTION INTO m_dst t USING m_src u ON t.id = u.id \
+         WHEN MATCHED THEN UPDATE SET *",
+    );
+    let kept = mapping.iter().find(|l| l.starts_with("s <- ")).unwrap();
+    assert!(
+        kept.contains("m_src.s") && kept.contains("m_dst.s"),
+        "{mapping:?}"
+    );
+}

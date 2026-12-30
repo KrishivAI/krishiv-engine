@@ -18,12 +18,15 @@ fn event(kind: QueryEventKind, seq: u64) -> EngineEvent {
             acting_app: Some("orders".into()),
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: vec![("k".into(), "v".into())],
             platform_tags: std::collections::BTreeMap::new(),
             stage_id: None,
             task_id: None,
             attempt: None,
             worker_id: None,
+            owner: "p".into(),
         },
         kind,
     })
@@ -36,8 +39,8 @@ pub(super) fn usage(seq: u64) -> UsageRecord {
         principal: "p".into(),
         delegated_by: None,
         actor: Some("agent-7".into()),
-        platform_tags: std::collections::BTreeMap::new(),
         acting_app: Some("orders".into()),
+        platform_tags: std::collections::BTreeMap::new(),
         session_id: "s".into(),
         compute_id: "c".into(),
         workload_class: None,
@@ -53,6 +56,7 @@ pub(super) fn usage(seq: u64) -> UsageRecord {
         rows_read: None,
         files_read: None,
         bytes_written: None,
+        bytes_by_location: Vec::new(),
         rows_written: None,
         files_written: None,
         spill_bytes: None,
@@ -86,6 +90,8 @@ fn finished(seq: u64) -> EngineEvent {
             }],
             writes: Vec::new(),
             result_cache_hit: false,
+            plan_shape: None,
+            refused: false,
         })),
         seq,
     )
@@ -290,7 +296,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 8);
+        assert_eq!(doc["minor"], 10);
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["actor"], "agent-7");
         assert_eq!(doc["query"]["acting_app"], "orders");
@@ -327,7 +333,7 @@ fn json_has_the_v1_shape_for_every_kind() {
     );
     // No error message member exists on any kind.
     assert!(docs.iter().all(|d| d.get("error_message").is_none()));
-    // Minor 3 (SN3): what the query read and wrote.
+    // Minor 4 (SN3): what the query read and wrote.
     assert_eq!(docs[5]["reads"][0]["kind"], "table");
     assert_eq!(docs[5]["reads"][0]["privilege"], "SELECT");
     assert_eq!(docs[5]["reads"][0]["columns"][0], "a");
@@ -394,7 +400,7 @@ fn audit_events_have_the_v1_shape_and_no_query_member() {
     for (i, (k, name)) in kinds.into_iter().zip(names).enumerate() {
         let doc = audit(k, i as u64).to_json();
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 8);
+        assert_eq!(doc["minor"], 10);
         assert_eq!(doc["kind"], name);
         assert_eq!(doc["seq"], i as u64);
         assert_eq!(doc["compute_id"], "c");

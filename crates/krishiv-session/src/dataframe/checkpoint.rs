@@ -208,7 +208,12 @@ impl DataFrame {
         // On the session's executor: listing files needs its runtime, not the caller's.
         let df = self.clone();
         self.session
-            .on_executor(async move { df.analysis().await.map(|_| ()) })
+            .on_executor(async move {
+                let analysis = df.analysis().await?;
+                Ok(krishiv_plan::analyzer::check_batch(
+                    analysis.analyzed.plan.root(),
+                )?)
+            })
             .await?;
         let marker = self.session.next_plan_id();
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the
@@ -244,6 +249,16 @@ impl DataFrame {
 
     /// Runs this frame and holds its rows: the frame a checkpoint returns.
     async fn take_snapshot(&self, dir: Option<CheckedDir>) -> Result<DataFrame, KrishivError> {
+        if dir.is_some() {
+            // Rows read through a row filter or mask go to no file (E14). A local checkpoint
+            // stays in the session, as collected rows do.
+            let df = self.clone();
+            let a = self
+                .session
+                .on_executor(async move { df.analysis().await })
+                .await?;
+            crate::access::refuse_guarded_write(&self.session, &a.analyzed)?;
+        }
         let schema = self.schema().await?;
         let batches: Vec<RecordBatch> = self.clone().internal().collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another

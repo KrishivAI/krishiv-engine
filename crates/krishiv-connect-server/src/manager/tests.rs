@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the session manager and its limits.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +14,9 @@ use crate::artifacts::{ArtifactLimits, ArtifactStore};
 const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
 const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
+const ID4: &str = "4c2d7f1b-1a4e-4b8f-8b62-8d7e6f5a4b32";
+const ID5: &str = "5d3e8a2c-2b5f-4c9a-9c73-9e8f7a6b5c43";
+const ID6: &str = "6e4f9b3d-3c6a-4dab-8d84-af9a8b7c6d54";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -371,6 +376,63 @@ fn a_session_with_a_live_operation_is_busy_and_never_swept() {
     assert_eq!(m.sweep(), 1);
 }
 
+/// A query that waits for admission is held, so a drain waits for it; `busy` does not have it.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime; the group file is written before any query runs"
+)]
+async fn a_queued_query_is_held_and_not_busy() {
+    const ONE_SLOT: &str = r#"{
+  "rootGroups": [{"name": "root", "hardConcurrencyLimit": 1, "maxQueued": 10}],
+  "defaultGroup": "root"
+}"#;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(&path, ONE_SLOT).expect("groups file");
+    let runtime = krishiv_session::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_str().expect("path"),
+        )
+        .build()
+        .expect("runtime");
+    let base = Session::builder()
+        .runtime(runtime)
+        .build()
+        .expect("session");
+    let m = SessionManager::from_base(base.clone(), SessionLimits::default());
+    // Outside the manager, so only the queued query is the manager's.
+    let running = base
+        .sql("SELECT id FROM range(100000000)")
+        .await
+        .expect("sql")
+        .execute_stream()
+        .await
+        .expect("stream");
+    let entry = m.get_or_create(&alice(), ID, None, "u").expect("create");
+    assert_eq!(m.held(), 0);
+    let session = entry.session().clone();
+    let waiting = tokio::spawn(async move { session.sql("SELECT 1").await?.collect().await });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while m.held() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the queued query is held");
+    assert_eq!((m.held(), m.busy()), (1, 0));
+    drop(running);
+    waiting.await.expect("task").expect("admitted");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while m.held() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("nothing is held once the query is done");
+}
+
 fn with_groups(mut caller: Authenticated, groups: &[&str]) -> Authenticated {
     caller.principal.groups = groups.iter().map(|g| (*g).to_owned()).collect();
     caller
@@ -670,6 +732,50 @@ async fn transport_of(entry: &super::SessionEntry) -> String {
     values.into_iter().next().unwrap_or_default()
 }
 
+/// A factory that takes no notice of `data_only`: the manager still makes the session, and its
+/// clone, data-only, over every transport.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_data_only_caller_gets_a_data_only_session_whatever_the_factory_does() {
+    use krishiv_session::Transport;
+    let base = Session::new().expect("session");
+    let m = SessionManager::new(
+        Box::new(move |_: &Authenticated, _, _| Ok(base.new_session())),
+        SessionLimits::default(),
+    );
+    let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+    let mut front = alice();
+    front.principal.delegated_by = Some("gateway".to_owned());
+    front.data_only = true;
+    for (id, clone, transport) in [
+        (ID, ID3, Transport::Connect),
+        (ID2, ID4, Transport::FlightSql),
+    ] {
+        let made = m
+            .get_or_create_with(&front, id, None, "u", transport)
+            .expect("create");
+        assert!(made.session().is_data_only(), "{transport:?}");
+        let cloned = m
+            .clone_session(&store, &front, &made, clone)
+            .await
+            .expect("clone");
+        assert!(cloned.session().is_data_only(), "clone, {transport:?}");
+    }
+    // A clone does not rest on its source being data-only.
+    let bob_made = m.get_or_create(&bob(), ID5, None, "u").expect("create");
+    assert!(!bob_made.session().is_data_only(), "not asked for");
+    let mut limited = bob();
+    limited.data_only = true;
+    let cloned = m
+        .clone_session(&store, &limited, &bob_made, ID6)
+        .await
+        .expect("clone");
+    assert!(cloned.session().is_data_only());
+}
+
 /// P3-T101 §2 H3: the transport reaches the factory and `system.sessions`; `get_or_create`
 /// stays `connect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -942,6 +1048,7 @@ mod open_gate {
                     principal: None,
                     actor: None,
                     delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 }
             };
@@ -1107,6 +1214,7 @@ mod open_gate {
                     }),
                     actor: request.actor.clone(),
                     delegated_by: None,
+                    acting_app: None,
                     grant: None,
                 })
             })

@@ -6,14 +6,16 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivUnsupportedFeature, TableOrViewNotFound};
-use krishiv_memory::{RelationLease, SpillFile};
+use krishiv_memory::{MemoryPool, RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::error::Result;
+use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
@@ -47,6 +49,17 @@ impl TableIdentity {
             ..Self::default()
         }
     }
+}
+
+/// How a partitioned table's rows are spread over the drivers of a write
+/// task: rows with equal keys go to one driver, so a partition value gets one
+/// writer instead of one per driver.
+pub trait WriteClustering: Send + Sync + std::fmt::Debug {
+    /// The key columns of `batch`, one value per row.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a batch that is not the write's.
+    fn keys(&self, batch: &RecordBatch) -> Result<Vec<ArrayRef>>;
 }
 
 /// A table the executor can read: the scan factory the planner pushes
@@ -103,6 +116,23 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         TableCapabilities::default()
     }
 
+    /// How the rows of the write `request` describes are clustered before
+    /// they reach [`writer`](Self::writer)'s sink; `None` (the default) leaves
+    /// each driver its own rows.
+    ///
+    /// # Errors
+    /// Implementation-defined, for a request it cannot read.
+    fn write_clustering(&self, request: &WriteRequest) -> Result<Option<Arc<dyn WriteClustering>>> {
+        let _ = request;
+        Ok(None)
+    }
+
+    /// The `onBadRecord` action the table was declared with, for the
+    /// operators above a scan of it; `None` (the default) when it has none.
+    fn on_bad_record(&self) -> Option<&str> {
+        None
+    }
+
     /// The sink a write ends in. Every write commits atomically through the
     /// table's format, never by rename (spec 13 §7): the commit happens when
     /// the sink finalizes, with `request.write_id` as its idempotency key, and
@@ -126,6 +156,17 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         let _ = op;
         None
+    }
+
+    /// The sink a refresh writes this table's branch `ref_name` through, reserving its memory in
+    /// `pool`. `None`, the default: the table takes no refresh (a read-only one, or a format
+    /// without such a sink).
+    ///
+    /// # Errors
+    /// A table the format can write but not as a refresh's target.
+    fn mv_sink(&self, ref_name: &str, pool: Arc<dyn MemoryPool>) -> Result<Option<MvTarget>> {
+        let _ = (ref_name, pool);
+        Ok(None)
     }
 
     /// Whether every scan of this provider reads the same rows (a table-format snapshot at one

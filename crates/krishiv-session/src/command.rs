@@ -588,7 +588,11 @@ impl Session {
                 // rewrote fails there (the count's own aggregate would rewrite it).
                 let filled = match frame.analysis().await {
                     Ok(a) => {
-                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                        let root = a.analyzed.plan.root();
+                        // A stream is refused here for `CACHE LAZY TABLE` too, as Spark refuses it.
+                        match krishiv_plan::analyzer::refuse_unplannable(root)
+                            .and_then(|()| Ok(krishiv_plan::analyzer::check_batch(root)?))
+                        {
                             Ok(()) if *lazy => frame.is_cached().await.map(drop),
                             Ok(()) => frame.clone().internal().count().await.map(drop),
                             Err(e) => Err(e),
@@ -659,6 +663,18 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            #[cfg(feature = "delta")]
+            RefreshKind::MaterializedView { name, full, .. } => {
+                // Only a view Krishiv recorded is refreshed; every other name stays refused.
+                let refreshed = match ddl_table_parts(name) {
+                    Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
+                    None => false,
+                };
+                if !refreshed {
+                    return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+                }
+            }
+            #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }

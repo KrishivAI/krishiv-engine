@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::lineage::schema::{securable_kind, securable_name};
 use krishiv_session::{
     AccessDecision, AccessPolicy, BoxFuture, CheckRefused, DenyAll, PolicyVersion, Principal,
     PrincipalKind, Privilege, Securable, Session, StatementCheck, StatementCheckAnswer,
@@ -95,8 +96,40 @@ fn session(policy: Arc<dyn AccessPolicy>) -> Session {
 }
 
 /// A question or object with folded case, as `(privilege, text)`.
+/// `securable` as [`listed`] writes an object: its kind, then its name parts joined by dots.
+fn unquoted(securable: &Securable) -> String {
+    let name = securable_name(securable).join(".");
+    format!("{} {name}", securable_kind(securable))
+}
+
 fn folded(privilege: &str, kind_and_name: &str) -> (String, String) {
     (privilege.to_owned(), kind_and_name.to_lowercase())
+}
+
+/// Every write check asks `SELECT` first, to refuse a filtered reader; a denial of it lets the
+/// write go on, so it is no requirement and the answer lists only the write.
+fn write_probe(asked: &(String, String), listed: &BTreeSet<(String, String)>) -> bool {
+    asked.0 == "SELECT"
+        && ["CREATE", "DROP", "MODIFY"]
+            .iter()
+            .any(|write| listed.contains(&((*write).to_owned(), asked.1.clone())))
+}
+
+/// A listing asks `BROWSE` on each entry and leaves out the refused ones, so only the listed
+/// namespace or catalog is a requirement.
+fn row_filter(asked: &(String, String), listed: &BTreeSet<(String, String)>) -> bool {
+    let parent = asked
+        .1
+        .split_once(' ')
+        .filter(|(kind, _)| matches!(*kind, "table" | "view" | "namespace"))
+        .and_then(|(_, name)| name.rsplit_once('.'))
+        .map(|(parent, _)| format!("namespace {parent}"));
+    asked.0 == "BROWSE"
+        && parent.is_some_and(|p| {
+            ["BROWSE", "SELECT"]
+                .iter()
+                .any(|held| listed.contains(&((*held).to_owned(), p.clone())))
+        })
 }
 
 fn listed(a: &StatementCheckAnswer) -> BTreeSet<(String, String)> {
@@ -175,10 +208,13 @@ fn a_run_asks_nothing_a_complete_answer_does_not_list() {
                     }
                     format!("path {p}")
                 }
-                other => other.to_string(),
+                other => unquoted(other),
             };
             let asked = folded(&privilege, &text);
-            if !listed.contains(&asked) {
+            if !listed.contains(&asked)
+                && !write_probe(&asked, &listed)
+                && !row_filter(&asked, &listed)
+            {
                 writeln!(missing, "{label}: {sql}: {asked:?} is not in {listed:?}").unwrap();
             }
         }
@@ -243,7 +279,7 @@ fn what_a_check_cannot_list_has_its_code() {
         ("EXECUTE IMMEDIATE 'SELECT ?' USING 1", "DYNAMIC_SQL"),
         ("BEGIN SELECT 1; END", "SCRIPT"),
         ("DECLARE x INT", "SCRIPT"),
-        ("GRANT SELECT ON TABLE t TO `bob`", "OTHER"),
+        ("GRANT SELECT ON TABLE t TO USER:bob", "OTHER"),
         (
             "MERGE INTO t USING v ON t.a = v.a WHEN MATCHED AND EXISTS (SELECT 1 FROM v) THEN DELETE",
             "SUBQUERY_IN_WRITE",
@@ -375,7 +411,7 @@ fn a_check_leaves_no_query_and_no_result() {
     assert!(
         after_run
             .iter()
-            .any(|(privilege, on)| privilege == "SELECT" && on.to_string().contains("default.t")),
+            .any(|(privilege, on)| privilege == "SELECT" && unquoted(on).contains("default.t")),
         "the run asks the policy itself"
     );
 }
@@ -449,7 +485,10 @@ fn a_check_changes_nothing() {
     assert_eq!(rows("SELECT * FROM t"), 1);
     assert_eq!(rows("SHOW TABLES"), 1);
     assert_eq!(rows("SHOW DATABASES LIKE 'made'"), 0);
-    assert_ne!(s.conf().get("spark.sql.shuffle.partitions").unwrap(), "7");
+    assert_ne!(
+        s.conf().get("spark.sql.shuffle.partitions").as_deref(),
+        Some("7")
+    );
     assert_eq!(rows(live), sessions, "no session is left");
 }
 
@@ -551,13 +590,13 @@ fn a_delta_table_over_an_existing_one_lists_what_its_run_asks() {
     for (privilege, securable) in policy.take() {
         let asked = match &securable {
             Securable::Path(p) => folded(&privilege, &format!("path {p}")),
-            other => folded(&privilege, &other.to_string()),
+            other => folded(&privilege, &unquoted(other)),
         };
         // The `CREATE` of a listed path goes with its `MODIFY` (design section 3).
         let path =
             matches!(&securable, Securable::Path(_)) && listed.iter().any(|(_, o)| *o == asked.1);
         assert!(
-            !a.complete() || path || listed.contains(&asked),
+            !a.complete() || path || listed.contains(&asked) || write_probe(&asked, &listed),
             "{asked:?} is not in {listed:?}"
         );
     }

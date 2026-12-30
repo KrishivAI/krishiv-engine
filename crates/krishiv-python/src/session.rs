@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::SourceFilter;
 use krishiv_plan::ARROW_TABLE_PREFIX;
-use krishiv_session::{PlannedRead, Session, SourcePlanner};
+use krishiv_session::{PlannedRead, Session, SessionBuilder, SourcePlanner};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::column::PyColumn;
@@ -105,11 +106,13 @@ impl PySession {
 /// one, so it stays configuration, listed with the unknown-key warning as before. Without a
 /// declaration the session is built as before, on a private runtime; with one it runs on a runtime
 /// of its own, so it has a result cache of its own rather than the process-wide one (ADR 0037 §6).
-fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError> {
+pub(crate) fn build_session(
+    builder: SessionBuilder,
+    config: Vec<(String, String)>,
+) -> Result<Session, KrishivError> {
     use krishiv_session::catalog_decl::DeclMode;
     use krishiv_session::catalog_registry::CatalogSetup;
 
-    let builder = Session::builder().source("krishiv-python");
     if !config.iter().any(|(k, _)| declares(k)) {
         return config
             .into_iter()
@@ -172,7 +175,11 @@ impl PySession {
     #[new]
     #[pyo3(signature = (config=None))]
     fn new(py: Python<'_>, config: Option<Vec<(String, String)>>) -> PyResult<Self> {
-        let inner = build_session(config.unwrap_or_default()).map_err(|e| to_py(py, &e))?;
+        let inner = build_session(
+            Session::builder().source("krishiv-python"),
+            config.unwrap_or_default(),
+        )
+        .map_err(|e| to_py(py, &e))?;
         let live = std::sync::Arc::new(inner.clone());
         crate::errors::register_session(&live);
         let session = Self {
@@ -266,6 +273,41 @@ impl PySession {
             }
         })?;
         Ok(PyDataFrame::new(inner))
+    }
+
+    /// `sql` with its `?` markers bound to the single row of `data`, one column per marker in
+    /// order, as a Flight SQL server binds a prepared statement's parameter row (the
+    /// `krishiv.dbapi` embedded backend). `${name}` is already substituted in the result, so it
+    /// runs as `sql(.., substituted=True)`. A column count other than the marker count is a
+    /// `ValueError`.
+    fn bind_parameters(
+        &self,
+        py: Python<'_>,
+        sql: &str,
+        data: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let (_, batches) = ArrowStream::from_arrow(data)?.read_all()?;
+        // `${name}` is substituted in the statement's text before binding, never in a bound value.
+        let sql = self
+            .inner
+            .substitute_variables(sql)
+            .map_err(|e| to_py(py, &e))?;
+        let markers = krishiv_sql::parameter_markers(
+            &sql,
+            self.inner.parser_options().double_quoted_identifiers,
+        )
+        .len();
+        let batch = match batches.as_slice() {
+            [batch] if batch.num_rows() == 1 && batch.num_columns() == markers => batch,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "the statement has {markers} parameter markers: pass one row with {markers} columns"
+                )));
+            }
+        };
+        self.inner
+            .bind_parameters(&sql, batch, 0)
+            .map_err(|e| to_py(py, &e))
     }
 
     /// `query`, whose text reads each of `frames` by its name (`spark.sql(.., t=df)`; the

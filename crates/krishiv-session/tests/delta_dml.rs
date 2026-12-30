@@ -760,6 +760,57 @@ fn a_delta_dml_by_path_needs_modify_on_the_path() {
     sql(&session, &format!("SELECT * FROM {t}")).unwrap();
 }
 
+/// `UPDATE` of struct fields as delta-spark's `UpdateExpressionsSupport` does it: the column is
+/// rebuilt with the row's other fields, a `NULL` struct becomes one, a column assigned together
+/// with its own field is a conflict, and an impossible cast is the cast's own error.
+#[test]
+fn an_update_sets_struct_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let session = Session::builder().build().unwrap();
+    let t = format!("delta.`{}`", dir.display());
+    let run = |text: &str| sql(&session, text);
+    run(&format!(
+        "CREATE TABLE {t} (id INT, s STRUCT<a: INT, b: STRUCT<c: STRING, d: INT>>) USING delta"
+    ))
+    .unwrap();
+    run(&format!(
+        "INSERT INTO {t} VALUES (1, named_struct('a', 1, 'b', named_struct('c', 'x', 'd', 2))), \
+         (2, NULL)"
+    ))
+    .unwrap();
+    let commits = || commits_from(&dir, 0).len();
+    let before = commits();
+    for (text, class) in [
+        ("s = NULL, s.a = 1", "DELTA_CONFLICT_SET_COLUMN"),
+        ("s.b.c = 'y', S.B = NULL", "DELTA_CONFLICT_SET_COLUMN"),
+        ("id = array(1)", "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION"),
+        ("s.nope = 1", "FIELD_NOT_FOUND"),
+        // Fields are stored by position, so reordered names are refused.
+        (
+            "s = named_struct('b', s.b, 'a', 1)",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+        (
+            "s.b = named_struct('d', 1, 'c', 'y')",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+    ] {
+        let e = run(&format!("UPDATE {t} SET {text}")).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{text}: {e}");
+    }
+    assert_eq!(commits(), before, "nothing was committed");
+    run(&format!("UPDATE {t} SET s.b.d = id + 10, s.a = s.b.d")).unwrap();
+    let (_, rows) = run(&format!(
+        "SELECT id, s.a, s.b.c, s.b.d FROM {t} ORDER BY id"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([[1, 2, "x", 11], [2, null, null, 12]])
+    );
+}
+
 /// An alias hides the table's name in a `SET` target, as in any reference (Spark 4.2.0 and 4.3.0
 /// give `UNRESOLVED_COLUMN.WITH_SUGGESTION` for `UPDATE t AS x SET t.a = ..`).
 #[test]
@@ -807,10 +858,88 @@ fn an_update_target_is_qualified_by_the_alias_only() {
     ] {
         sql(&s, text).unwrap();
     }
-    let e = sql(&s, "UPDATE alias_s AS x SET alias_s.a = 0").unwrap_err();
-    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    sql(&s, "UPDATE alias_s AS x SET alias_s.a = 0").unwrap();
     let a = sql(&s, "SELECT a, x.alias_s.a FROM alias_s AS x")
         .unwrap()
         .1;
-    assert_eq!(a, serde_json::json!([[1, 2]]));
+    assert_eq!(a, serde_json::json!([[1, 0]]));
+}
+
+/// Allows everything but one privilege on the paths that end in `suffix`.
+struct NoPath {
+    suffix: &'static str,
+    privilege: krishiv_session::Privilege,
+}
+
+impl krishiv_session::AccessPolicy for NoPath {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>>
+    {
+        let named = matches!(securable, krishiv_session::Securable::Path(p)
+            if p.to_string().trim_end_matches('/').ends_with(self.suffix));
+        let decision = if named && privilege == self.privilege {
+            krishiv_session::AccessDecision::Deny {
+                reason: "not on this path".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// E34: a keyed `MERGE` that another principal committed is no way round the policy: repeated
+/// under the same key, it is refused without `Modify` on the target or `Select` on the source,
+/// instead of answering that the key is already committed.
+#[test]
+fn a_repeated_keyed_merge_still_needs_its_privileges() {
+    use krishiv_session::Privilege::{Modify, Select};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("target");
+    let source = tmp.path().join("source");
+    copy_dir(&fixtures().join("unpartitioned").join("before"), &dir);
+    copy_dir(&dir, &source);
+    let merge = format!(
+        "MERGE INTO delta.`{}` AS t USING delta.`{}` AS s ON t.id = s.id \
+         WHEN MATCHED THEN DELETE",
+        dir.display(),
+        source.display()
+    );
+    let session = |suffix, privilege| {
+        let s = Session::builder()
+            .principal(krishiv_session::Principal::new(
+                "ana",
+                krishiv_session::PrincipalKind::User,
+            ))
+            .access_policy(std::sync::Arc::new(NoPath { suffix, privilege }))
+            .build()
+            .unwrap();
+        s.conf().set("krishiv.write.idempotencyKey", "m-1").unwrap();
+        s
+    };
+    let log = || std::fs::read_dir(dir.join("_delta_log")).unwrap().count();
+    // A path that no statement names: everything is allowed.
+    let allowed = session("nowhere", Modify);
+    sql(&allowed, &merge).unwrap();
+    let committed = log();
+    sql(&allowed, &merge).unwrap();
+    assert_eq!(log(), committed, "the retry committed nothing");
+
+    for (suffix, privilege) in [("target", Modify), ("source", Select)] {
+        let e = sql(&session(suffix, privilege), &merge).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{suffix}: {e}"
+        );
+    }
+    assert_eq!(log(), committed);
 }

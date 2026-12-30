@@ -41,7 +41,8 @@ pub struct PlatformTags {
 
 impl PlatformTags {
     /// Whether a later request of the operation or ticket started under these tags may carry
-    /// `asked`: none, or the same.
+    /// `asked`: none, or the same. A request without a tag is accepted because the operation or
+    /// ticket belongs to its caller already, and what it uses stays booked under these tags.
     #[must_use]
     pub fn admits(&self, asked: &Self) -> bool {
         asked.is_empty() || asked == self

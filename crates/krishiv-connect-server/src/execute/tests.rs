@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of result encoding.
+
 use std::sync::Arc;
 
 use arrow_array::builder::{ListBuilder, MapBuilder, StringViewBuilder};
@@ -28,6 +30,7 @@ fn settings(max_rows: Option<usize>, max_bytes: usize) -> EncodeSettings {
         compression: None,
         chunk_size: None,
         time_zone: None,
+        time_type: false,
     }
 }
 
@@ -763,4 +766,17 @@ async fn reserve_holds_budget_bytes_until_the_permit_drops() {
     assert_eq!(budget.available(), 0);
     drop(all);
     assert_eq!(budget.available(), 100);
+}
+
+#[test]
+fn a_refused_thread_has_its_own_class_and_keeps_the_reason() {
+    let e = super::thread_refused(&std::io::Error::other("no more threads"));
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivThreadStartFailed
+    );
+    assert!(
+        e.cause()
+            .is_some_and(|c| c.to_string().contains("no more threads"))
+    );
 }

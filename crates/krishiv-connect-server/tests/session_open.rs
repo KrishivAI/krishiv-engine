@@ -73,6 +73,7 @@ impl SessionOpenCheck for Platform {
                 principal: None,
                 actor: None,
                 delegated_by: None,
+                acting_app: None,
                 grant: None,
             })
         };

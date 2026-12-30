@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
-use krishiv_server::guard::{Access, Caller, Guard, GuardRequest, Refusal};
-use krishiv_session::auth::{Authenticated, Method, Role};
+use krishiv_server::guard::{Access, Caller, Guard, GuardRequest, PeerAddr, Refusal};
+use krishiv_server::session_guard::SessionGuard;
+use krishiv_session::auth::{AuthFailure, Authenticated, Authenticator, Credentials, Method, Role};
 use krishiv_session::{
     AdmissionController, EngineRuntime, Permit, Principal, PrincipalKind, QueryOptions,
     QueryRequest, Session,
@@ -97,6 +99,22 @@ impl Roles {
     }
 }
 
+/// The same tokens, as the authenticator behind a real [`SessionGuard`].
+impl Authenticator for Roles {
+    fn authenticate<'a>(
+        &'a self,
+        c: &'a Credentials<'a>,
+    ) -> BoxFuture<'a, Result<Authenticated, AuthFailure>> {
+        let (name, role) = c.bearer.unwrap().split_once(':').unwrap();
+        let role = Role::parse(role).unwrap();
+        Box::pin(std::future::ready(Ok(Authenticated::new(
+            Principal::new(name, PrincipalKind::User),
+            Some(role),
+            Method::Token,
+        ))))
+    }
+}
+
 struct Fixture {
     app: Router,
     gate: Arc<Never>,
@@ -104,14 +122,22 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    fixture_on(EngineRuntime::builder().build().unwrap())
+    fixture_with(Arc::new(Roles))
 }
 
 fn fixture_on(rt: Arc<EngineRuntime>) -> Fixture {
+    fixture_full(rt, Arc::new(Roles))
+}
+
+fn fixture_with(guard: Arc<dyn Guard>) -> Fixture {
+    fixture_full(EngineRuntime::builder().build().unwrap(), guard)
+}
+
+fn fixture_full(rt: Arc<EngineRuntime>, guard: Arc<dyn Guard>) -> Fixture {
     let gate = Arc::new(Never::default());
     let app = router(
         Arc::new(SessionAdmin::new(Arc::clone(&rt))),
-        Arc::new(Roles),
+        guard,
         AdminConfig {
             loopback: true,
             allowed_hosts: Vec::new(),
@@ -187,6 +213,7 @@ impl Fixture {
             .header(header::HOST, "localhost:7700")
             .header(header::AUTHORIZATION, format!("Bearer {who}"))
             .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo(PeerAddr::new(([127, 0, 0, 1], 9).into())))
             .body(Body::from(body.unwrap_or_default().to_owned()))
             .unwrap();
         let response = self.app.clone().oneshot(req).await.unwrap();
@@ -242,6 +269,41 @@ async fn a_viewer_lists_only_its_own_queries_and_an_operator_lists_all() {
     assert_eq!(ids(&body, "sessions", "principal"), ["alice"]);
     let (_, body) = f.call("carol:admin", "GET", "/sessions", None).await;
     assert_eq!(ids(&body, "sessions", "principal"), ["alice", "bob"]);
+}
+
+/// On a compute the platform runs, an operator or admin of the install who may not run on this
+/// compute sees and ends its own work only.
+#[tokio::test]
+async fn an_operator_without_the_compute_sees_and_ends_only_its_own_queries() {
+    let guard = SessionGuard::new(Arc::new(Roles)).with_compute_check(Arc::new(|caller| {
+        let member = caller.principal.name == "carol";
+        Box::pin(std::future::ready(if member {
+            Ok(())
+        } else {
+            Err(Refusal::Denied)
+        }))
+    }));
+    let f = fixture_with(Arc::new(guard));
+    let (a, b) = (f.session("alice"), f.session("bob"));
+    let _ta = f.start(&a, 1, &[]);
+    let tb = f.start(&b, 2, &[]);
+    f.gate.queued(2).await;
+
+    for who in ["alice:operator", "alice:admin"] {
+        let (status, body) = f.call(who, "GET", "/queries", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(ids(&body, "queries", "queryId"), [qid(1)], "{who}");
+        let (_, body) = f.call(who, "GET", "/sessions", None).await;
+        assert_eq!(ids(&body, "sessions", "principal"), ["alice"], "{who}");
+        let cancel = format!("/queries/{}:cancel", qid(2));
+        let (status, _) = f.call(who, "POST", &cancel, Some("{}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{who}");
+    }
+    assert!(!tb.is_finished(), "bob's query is still queued");
+
+    // The same role with the compute sees every query.
+    let (_, body) = f.call("carol:operator", "GET", "/queries", None).await;
+    assert_eq!(ids(&body, "queries", "queryId"), [qid(1), qid(2)]);
 }
 
 #[tokio::test]
@@ -336,6 +398,45 @@ async fn a_cancel_leaves_the_same_operation_id_of_another_session_running() {
     tb.abort();
 }
 
+/// D-3: the answer names its scope and the server process, and `ended` covers only that scope.
+#[tokio::test]
+async fn cancel_by_tag_says_its_scope_and_whether_the_statements_ended() {
+    let f = fixture();
+    let (a, b) = (f.session("alice"), f.session("bob"));
+    let ta = f.start(&a, 1, &["etl"]);
+    let _tb = f.start(&b, 2, &["etl"]);
+    f.gate.queued(2).await;
+    let cancel = |who: &'static str, body: &'static str| {
+        f.call(who, "POST", "/queries:cancelByTag", Some(body))
+    };
+
+    let (status, _) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60001}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!ta.is_finished(), "a refused request cancels nothing");
+
+    let (status, own) = cancel("alice:viewer", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["scope"], "own");
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
+    assert_eq!(own["ended"], true, "bob's query still waits: {own}");
+    assert!(
+        own["runningIds"].as_array().is_none_or(Vec::is_empty),
+        "{own}"
+    );
+    assert_eq!(own["queryIds"], serde_json::json!([qid(1)]), "{own}");
+    let ended = ta.await.unwrap().unwrap_err();
+    assert_eq!(ended.error_class().name(), "OPERATION_CANCELED", "{ended}");
+
+    let (status, all) = cancel("carol:operator", r#"{"selector":"etl","waitMs":60000}"#).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all["scope"], "all");
+    assert_eq!(all["queryIds"], serde_json::json!([qid(2)]), "{all}");
+    assert_eq!(all["ended"], true, "{all}");
+    let instance = own["serverInstance"].as_str().unwrap_or_default();
+    assert!(!instance.is_empty(), "{own}");
+    assert_eq!(all["serverInstance"], instance);
+}
+
 #[tokio::test]
 async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
     let f = fixture();
@@ -349,7 +450,8 @@ async fn cancel_by_tag_answers_the_same_whether_or_not_others_queries_match() {
             "alice:viewer",
             "POST",
             "/queries:cancelByTag",
-            Some(r#"{"selector":"etl"}"#),
+            // Waits for its end, so the calls below do not see it still stopping.
+            Some(r#"{"selector":"etl","waitMs":60000}"#),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -713,6 +815,53 @@ async fn grpc_applies_the_same_ownership_rules_as_rest() {
     cancel(2, "olga:operator").await.unwrap();
     assert!(tb.await.unwrap().is_err());
     server.abort();
+}
+
+#[tokio::test]
+async fn a_diagnostic_bundle_holds_no_literal_and_is_its_owners_or_a_monitors() {
+    let f = fixture();
+    let alice = Session::builder()
+        .runtime(Arc::clone(&f.rt))
+        .principal(Principal::new("alice", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let options = QueryOptions::new().operation_id(qid(1));
+    alice
+        .sql_with("select 'sup3r-s3cret' as c", options)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let path = format!("/queries/{}/diagnostics", qid(1));
+    let bundle =
+        |body: &Value| -> Value { serde_json::from_str(body["bundle"].as_str().unwrap()).unwrap() };
+
+    let (status, body) = f.call("alice:viewer", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("sup3r"), "{body}");
+    let own = bundle(&body);
+    assert_eq!(own["format"], "krishiv.query-diagnostics");
+    assert_eq!(own["query"]["query_id"], qid(1));
+    assert_eq!(own["server_configuration"], Value::Null);
+    assert_eq!(own["profile_absent"], "krishiv.history.path is not set");
+
+    let (status, body) = f.call("bob:viewer", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        body["error"]["errorClass"], "INVALID_HANDLE.OPERATION_NOT_FOUND",
+        "{body}"
+    );
+    assert!(body.get("bundle").is_none(), "{body}");
+    let unused = format!("/queries/{}/diagnostics", qid(99));
+    let (status, missing) = f.call("bob:viewer", "GET", &unused, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["error"]["errorClass"], body["error"]["errorClass"]);
+
+    let (status, body) = f.call("carol:operator", "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("sup3r"), "{body}");
+    assert!(bundle(&body)["server_configuration"].is_array());
 }
 
 /// Keeps the audit events of the runtime's bus.

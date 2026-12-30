@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a statement stamps on its history row after it starts: tags and trace id.
+//! What a statement stamps on its history row after it starts: tags and trace.
 
 use std::sync::Arc;
 
@@ -8,12 +8,14 @@ use crate::table_commands::column_mapping::WriteLineage;
 
 /// What the request behind a statement gives its history row when the row is made: the `submitted`
 /// event goes out with the row, so neither can be stamped afterwards.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Asked<'a> {
     /// The caller's operation id, the row's id when there is one.
     pub(crate) operation: Option<&'a crate::QueryId>,
     /// The platform tags the statement is booked under.
     pub(crate) platform_tags: Option<&'a crate::auth::PlatformTags>,
+    /// The client's trace the statement belongs to.
+    pub(crate) trace: Option<crate::trace_context::RemoteParent>,
 }
 
 impl QueryLog {
@@ -35,13 +37,6 @@ impl QueryLog {
             ns = row.planning_ns.and_then(|p| u64::try_from(p).ok());
         });
         ns
-    }
-
-    /// Sets the trace id of row `id` (a statement with a trace of its own).
-    pub(crate) fn set_row_trace(&self, id: &str, trace_id: Option<String>) {
-        self.history.update(&self.session_id, id, |row| {
-            row.trace_id = trace_id;
-        });
     }
 
     /// Sets the column lineage of row `id`, once its write succeeded (LN-E2).

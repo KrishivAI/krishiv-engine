@@ -29,7 +29,10 @@ tonic = { workspace = true, features = ["router"] }
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+# The row filter and column mask of `tests/service/row_policies.rs` (E14).
+krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }

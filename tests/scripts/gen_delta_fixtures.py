@@ -14,6 +14,7 @@ different shape:
 Run it inside the Spark image (it fetches delta-spark from Maven Central):
 
     docker run --rm --user "$(id -u)" -e HOME=/tmp -v "$OUT:/out" \
+        -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
         -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit \
         apache/spark:4.2.0 \
         --packages io.delta:delta-spark_2.13:4.4.1 --conf spark.jars.ivy=/tmp/ivy \
@@ -43,6 +44,10 @@ with every commit's deletion vector descriptors and the change-data-feed rows Sp
 ``... /out dvs-no-stats`` writes the same for a table whose files carry no statistics, in
 ``dvs-no-stats/NOSTATS.json``.
 
+``... /out dvs-shapes`` writes the same into ``dvs-shapes/SHAPES.json`` for a table whose log holds
+an inline deletion vector (``inline_vectors``) and for one with arrays, maps and structs under
+column mapping.
+
 ``... /out options`` writes ``OPTIONS.json`` (``write_options``, PR-37e): delta-spark's handling
 of each Delta write option, and Spark 4.2.0's parse of the ``WITH (...)`` statement options.
 
@@ -54,6 +59,13 @@ Delta write options delta-spark reads from the DataFrame writers of a catalog ta
 ``... /out dml-user-metadata`` writes ``DML-USER-METADATA.json`` (``dml_user_metadata``): the
 ``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
 session conf, and ``insertInto``'s error for a frame with an extra column.
+
+``... /out sat-schema`` writes ``SAT-SCHEMA.json`` (``save_as_table_schema``): ``saveAsTable``
+overwrite with ``overwriteSchema`` on a catalog table.
+
+``... /out max-records-conf`` writes ``MAX-RECORDS-CONF.json`` (``max_records_conf``): the records
+in each file ``CREATE TABLE AS``, ``INSERT``, ``UPDATE``, ``DELETE`` and ``MERGE`` add with
+``spark.sql.files.maxRecordsPerFile`` set in the session.
 
 ``... /out ddl`` writes ``DDL.json`` (``ddl_cases``, DBT-E3): the ``COMMENT``, ``ALTER TABLE ... ADD
 COLUMNS``, ``ALTER COLUMN ... SET | DROP NOT NULL`` and ``COMMENT ON`` statements dbt-spark sends
@@ -74,9 +86,11 @@ is written without rows (``refused_tables``); what it cannot create is recorded 
 ``REFUSED.json`` with the error, never replaced by a hand-written table.
 """
 
+import glob
 import json
 import os
 import shutil
+import struct
 import sys
 from datetime import date, datetime
 from decimal import Decimal
@@ -857,6 +871,67 @@ def run_steps(spark: SparkSession, path: str, steps: list[tuple[str, Any]]) -> l
             record["rows"] = [[typed(r[i]) for i in range(len(r))] for r in df.orderBy("id").collect()]
         out.append(record)
     return out
+
+
+def save_as_table_schema(spark: SparkSession, out: str) -> None:
+    """``SAT-SCHEMA.json``: v1 ``saveAsTable(mode="overwrite")`` with ``overwriteSchema`` on a
+    partitioned catalog table that carries a comment and a property: another schema, another
+    partitioning, none, a missing partition column, ``overwriteSchema=false``, and beside
+    ``mergeSchema``. Each step records the oracle's error or its commit and rows, and then the
+    catalog's columns, partition columns and comment."""
+    path = os.path.join(out, "write-sat-schema")
+    spark.sql(
+        f"CREATE TABLE satschema (id BIGINT, v STRING, p STRING) USING delta PARTITIONED BY (p) "
+        f"LOCATION '{path}' COMMENT 'kept?' TBLPROPERTIES ('user.key' = 'u')"
+    )
+    spark.sql("INSERT INTO satschema VALUES (1, 'a', 'x')")
+
+    def save(query: str, options: dict[str, str], partition_by: tuple[str, ...] = ()):
+        def step(s: SparkSession) -> None:
+            writer = s.sql(query).write.format("delta").mode("overwrite").options(**options)
+            if partition_by:
+                writer = writer.partitionBy(*partition_by)
+            writer.saveAsTable("satschema")
+
+        return step
+
+    ws = {"overwriteSchema": "true"}
+    other = "SELECT CAST(2 AS BIGINT) AS id, 2 AS other, 'y' AS p"
+    cases = [
+        ("same_schema", save("SELECT CAST(2 AS BIGINT) AS id, 'b' AS v, 'y' AS p", ws, ("p",))),
+        ("other_schema", save(other, ws, ("p",))),
+        ("other_partitioning", save("SELECT CAST(3 AS BIGINT) AS id, 'z' AS q", ws, ("q",))),
+        ("no_partition_by_keeps_column", save("SELECT CAST(4 AS BIGINT) AS id, 'w' AS q", ws)),
+        ("no_partition_by_drops_column", save("SELECT CAST(5 AS BIGINT) AS id, 'n' AS r", ws)),
+        ("partition_column_missing", save("SELECT CAST(6 AS BIGINT) AS id", ws, ("p",))),
+        ("false_other_schema", save(other, {"overwriteSchema": "false"})),
+        ("with_merge_schema", save(other, {**ws, "mergeSchema": "true"}, ("p",))),
+    ]
+    steps = []
+    for name, step in cases:
+        record = run_steps(spark, path, [(name, step)])[0]
+        table = spark.catalog.getTable("satschema")
+        record["catalog_columns"] = [
+            [c.name, c.dataType, c.nullable, c.isPartition] for c in spark.catalog.listColumns("satschema")
+        ]
+        record["catalog_comment"] = table.description
+        steps.append(record)
+    spark.sql("DROP TABLE IF EXISTS satschema")
+    shutil.rmtree(path, ignore_errors=True)
+    with open(os.path.join(out, "SAT-SCHEMA.json"), "w") as f:
+        json.dump(
+            {
+                "format_version": FORMAT_VERSION,
+                "generator": "tests/scripts/gen_delta_fixtures.py",
+                "spark": spark.version,
+                "delta_spark": "4.4.1",
+                "save_as_table": steps,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+        )
+        f.write("\n")
 
 
 def write_modes(spark: SparkSession, out: str) -> None:
@@ -2178,6 +2253,111 @@ DV_NO_STATS_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] 
 ]
 
 
+#: Tables of other shapes: ``inline``'s vector is put into the log by ``inline_vectors``;
+#: ``nested`` has arrays, maps and structs under column mapping, one column renamed.
+DV_SHAPES_SCENARIOS: list[tuple[str, list[str], list[tuple[str, str, dict]]]] = [
+    (
+        "inline",
+        [
+            f"CREATE TABLE {{t}} ({DML_COLUMNS}) USING delta TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[0]}",
+            f"INSERT INTO {{t}} VALUES {DML_ROWS[1]}",
+            "DELETE FROM {t} WHERE id = 2",
+        ],
+        [
+            ("delete_more_rows_of_the_file", "DELETE FROM {t} WHERE id = 1", {}),
+            ("delete_the_rest_of_the_file", "DELETE FROM {t} WHERE id <= 3", {}),
+            ("update_rows", "UPDATE {t} SET v = 'u' WHERE id IN (1, 5)", {}),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            ("merge_update", merge_on(f"({MERGE_FILE_SOURCE}) s", "WHEN MATCHED THEN UPDATE SET v = s.v"), {}),
+        ],
+    ),
+    (
+        "nested",
+        [
+            "CREATE TABLE {t} (id BIGINT, tags ARRAY<STRING>, m MAP<STRING, INT>, "
+            "items ARRAY<STRUCT<k: STRING, q: INT>>, s STRUCT<a: INT, l: ARRAY<INT>>) USING delta "
+            "TBLPROPERTIES ('delta.enableDeletionVectors' = 'true', 'delta.columnMapping.mode' = 'name')",
+            "ALTER TABLE {t} RENAME COLUMN tags TO labels",
+            "INSERT INTO {t} SELECT /*+ COALESCE(1) */ * FROM VALUES "
+            "(1L, array('a', 'b'), map('x', 1), array(named_struct('k', 'p', 'q', 1)), "
+            "named_struct('a', 1, 'l', array(1, 2))), "
+            "(2L, array('b', NULL), map('y', NULL), array(), named_struct('a', NULL, 'l', NULL)), "
+            "(3L, NULL, NULL, NULL, NULL), "
+            "(4L, array(), map(), array(NULL), named_struct('a', 4, 'l', array())), "
+            "(5L, array('e'), map('x', 5), array(named_struct('k', NULL, 'q', 5)), "
+            "named_struct('a', 5, 'l', array(5)))",
+            "DELETE FROM {t} WHERE id = 5",
+        ],
+        [
+            ("delete_rows", "DELETE FROM {t} WHERE id = 1", {}),
+            ("delete_by_element", "DELETE FROM {t} WHERE array_contains(labels, 'b')", {}),
+            ("delete_by_map_value", "DELETE FROM {t} WHERE m['x'] = 1", {}),
+            (
+                "update_nested",
+                "UPDATE {t} SET labels = array('u'), m = map('z', 9), s.a = 7 WHERE id IN (1, 3)",
+                {},
+            ),
+            ("merge_delete", merge_on(MERGE_SRC, "WHEN MATCHED THEN DELETE"), {}),
+            ("merge_update", merge_on(MERGE_SRC, "WHEN MATCHED THEN UPDATE SET labels = array(s.v)"), {}),
+        ],
+    ),
+]
+
+
+def z85(data: bytes) -> str:
+    """``data`` in Z85, zero-padded to whole 4-byte groups as delta-spark's ``Base85Codec`` does."""
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    data += b"\0" * (-len(data) % 4)
+    out = []
+    for (word,) in struct.iter_unpack(">I", data):
+        out += [alphabet[word // 85**i % 85] for i in range(4, -1, -1)]
+    return "".join(out)
+
+
+def inline_vectors(spark: SparkSession, path: str) -> None:
+    """Moves every on-disk deletion vector of the table's log into the log itself (storage type
+    ``i``) and deletes the vector files. delta-spark reads inline vectors but its commands write
+    only on-disk ones, so the log is rewritten here and Spark reads the result."""
+    log = os.path.join(path, "_delta_log")
+    moved = set()
+    for commit in sorted(glob.glob(os.path.join(log, "*.json"))):
+        with open(commit) as f:
+            actions = [json.loads(line) for line in f]
+        changed = False
+        for action in actions:
+            dv = action.get("add", {}).get("deletionVector")
+            if not dv or dv["storageType"] != "u":
+                continue
+            (file,) = glob.glob(os.path.join(path, "**", "deletion_vector_*.bin"), recursive=True)
+            with open(file, "rb") as f:
+                raw = f.read()
+            at = dv.pop("offset")
+            (size,) = struct.unpack_from(">i", raw, at)
+            assert size == dv["sizeInBytes"], (size, dv)
+            dv["storageType"] = "i"
+            dv["pathOrInlineDv"] = z85(raw[at + 4 : at + 4 + size])
+            moved.add(file)
+            changed = True
+        if changed:
+            with open(commit, "w") as f:
+                f.writelines(json.dumps(a, separators=(",", ":")) + "\n" for a in actions)
+            # The version's checksum and Hadoop's side file describe the old bytes.
+            name = os.path.basename(commit)
+            for stale in (name.replace(".json", ".crc"), f".{name}.crc"):
+                if os.path.exists(os.path.join(log, stale)):
+                    os.remove(os.path.join(log, stale))
+    assert moved, "no vector to move"
+    for file in moved:
+        os.remove(file)
+    jvm: Any = spark._jvm
+    jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
+#: What a scenario changes in its table after the setup statements.
+DV_AFTER_SETUP = {"inline": inline_vectors}
+
+
 def dv_commits(path: str) -> list[dict]:
     """``commits`` with every add's and remove's deletion vector descriptor (``None`` without
     one) and ``dataChange``, and the commit's ``cdc`` action count."""
@@ -2236,7 +2416,8 @@ def dv_cases(
     (``DVS.json``, P3-T021 PR-37d): every step's commits with their deletion vector descriptors
     (``dv_commits``) and, on the change-data-feed table, the change rows Spark derives
     (``change_rows``). ``dvs-no-stats`` writes ``DV_NO_STATS_SCENARIOS`` the same way into
-    ``dvs-no-stats/NOSTATS.json``."""
+    ``dvs-no-stats/NOSTATS.json``, ``dvs-shapes`` ``DV_SHAPES_SCENARIOS`` into
+    ``dvs-shapes/SHAPES.json``."""
     if scenarios is None:
         scenarios = DV_SCENARIOS
     root = os.path.join(out, dirname)
@@ -2252,6 +2433,8 @@ def dv_cases(
         before = os.path.join(root, name, "before")
         for q in setup:
             spark.sql(q.format(t=f"delta.`{before}`")).collect()
+        if name in DV_AFTER_SETUP:
+            DV_AFTER_SETUP[name](spark, before)
         df = spark.read.format("delta").load(before)
         scenario: dict = {
             "setup": [q.replace("{t}", "<t>") for q in setup],
@@ -3014,12 +3197,12 @@ def ddl_table_state(spark: SparkSession, name: str) -> dict:
     return state
 
 
-def ddl_cases(spark: SparkSession, out: str) -> None:
+def ddl_cases(spark: SparkSession, out: str, suite: str = "ddl") -> None:
     """``DDL.json`` (DBT-E3): the DDL dbt's ``persist_docs`` and ``on_schema_change`` send to a
     Delta table. Each case creates a catalog table ``dN`` of its own at ``<path>`` (the ``setup``
     statements), runs its ``steps`` in order, and records per step the oracle's error or success,
     the commits it wrote (``log_actions`` of the new versions) and the table as read back."""
-    root = os.path.join(out, "ddl")
+    root = os.path.join(out, suite)
     os.makedirs(root)
     wide = (
         "id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, "
@@ -3051,7 +3234,14 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             before = len(log_actions(path))
             entry: dict = {"sql": sql.replace(path, "<path>")}
             try:
-                spark.sql(sql).collect()
+                if sql.startswith("DF:"):
+                    # ``DF:<mode>:<option>:<select>``: a DataFrame write of the select to the table's path.
+                    _, mode, option, select = sql.split(":", 3)
+                    writer = spark.sql(select).write.format("delta").mode(mode)
+                    writer = writer.option(option, "true") if option else writer
+                    writer.save(path)
+                else:
+                    spark.sql(sql).collect()
                 entry["error"] = None
             except Exception as e:  # the oracle's error is the record
                 entry["error"] = oracle_error(e, path)
@@ -3063,6 +3253,10 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             record["steps"].append(entry)
         cases.append(record)
 
+    if suite == "schema-evolution":
+        schema_evolution_steps(case)
+        write_ddl_record(spark, out, "SCHEMA-EVOLUTION.json", cases)
+        return
     # Table comments.
     case(
         "create_with_comments",
@@ -3222,7 +3416,11 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
             "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
         ],
     )
-    with open(os.path.join(out, "DDL.json"), "w") as f:
+    write_ddl_record(spark, out, "DDL.json", cases)
+
+
+def write_ddl_record(spark: SparkSession, out: str, name: str, cases: list[dict]) -> None:
+    with open(os.path.join(out, name), "w") as f:
         json.dump(
             {
                 "format_version": FORMAT_VERSION,
@@ -3239,10 +3437,310 @@ def ddl_cases(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+MAX_RECORDS_CONF = "spark.sql.files.maxRecordsPerFile"
+MAX_RECORDS_CONF_STEPS = [
+    ("ctas", "3", None, "CREATE TABLE {t} USING delta LOCATION '{path}' AS SELECT id FROM src"),
+    ("insert", "3", 0, "INSERT INTO {t} SELECT id FROM src"),
+    ("insert_overwrite", "3", 10, "INSERT OVERWRITE {t} SELECT id FROM src"),
+    ("update", "3", 10, "UPDATE {t} SET id = id + 100"),
+    ("delete", "3", 10, "DELETE FROM {t} WHERE id = 4"),
+    (
+        "merge",
+        "3",
+        10,
+        "MERGE INTO {t} t USING (SELECT id + 5 AS id FROM src) r ON t.id = r.id "
+        "WHEN MATCHED THEN UPDATE SET id = r.id + 100 WHEN NOT MATCHED THEN INSERT (id) VALUES (r.id)",
+    ),
+    ("insert_zero", "0", 0, "INSERT INTO {t} SELECT id FROM src"),
+    ("insert_negative", "-1", 0, "INSERT INTO {t} SELECT id FROM src"),
+]
+
+
+def max_records_conf(spark: SparkSession, out: str) -> None:
+    """``MAX-RECORDS-CONF.json``: the records in each file added by one statement
+    (``MAX_RECORDS_CONF_STEPS``) with ``spark.sql.files.maxRecordsPerFile`` set in the session.
+    ``src`` holds the ids 0 to 9 in one partition; the target holds the first ``rows`` of them
+    in one file, written without the setting (``null``: the statement creates the table).
+    ``append_option`` is a ``saveAsTable`` append under the setting 3 with the writer's own
+    ``maxRecordsPerFile``."""
+    base = "/tmp/krishiv-max-records-conf"
+    spark.conf.set("spark.sql.shuffle.partitions", "1")
+    spark.range(0, 10, 1, 1).createOrReplaceTempView("src")
+    record: dict = {
+        "format_version": FORMAT_VERSION,
+        "spark": spark.version,
+        "delta_spark": "4.4.1",
+        "generator": "gen_delta_fixtures.py max-records-conf",
+        "steps": [],
+        "append_option": {},
+    }
+
+    def fresh(name: str, rows: int | None) -> str:
+        path = os.path.join(base, name)
+        shutil.rmtree(path, ignore_errors=True)
+        spark.sql("DROP TABLE IF EXISTS mrc")
+        if rows is not None:
+            spark.sql(f"CREATE TABLE mrc (id BIGINT) USING delta LOCATION '{path}'")
+        if rows:
+            spark.sql(f"INSERT INTO mrc SELECT id FROM src WHERE id < {rows}")
+        return path
+
+    def added(path: str) -> list[int]:
+        return sorted(json.loads(a["stats"])["numRecords"] for a in added_files(path))
+
+    for name, conf, rows, sql in MAX_RECORDS_CONF_STEPS:
+        path = fresh(name, rows)
+        spark.conf.set(MAX_RECORDS_CONF, conf)
+        try:
+            spark.sql(sql.format(t="mrc", path=path))
+        finally:
+            spark.conf.unset(MAX_RECORDS_CONF)
+        ids = [r[0] for r in spark.sql("SELECT id FROM mrc ORDER BY id").collect()]
+        record["steps"].append({"step": name, "conf": conf, "rows": rows, "sql": sql, "added": added(path), "ids": ids})
+    for option in ["0", "5"]:
+        path = fresh(f"option-{option}", 0)
+        spark.conf.set(MAX_RECORDS_CONF, "3")
+        try:
+            spark.table("src").write.format("delta").mode("append").option("maxRecordsPerFile", option).saveAsTable(
+                "mrc"
+            )
+        finally:
+            spark.conf.unset(MAX_RECORDS_CONF)
+        record["append_option"][option] = added(path)
+    spark.sql("DROP TABLE IF EXISTS mrc")
+    with open(os.path.join(out, "MAX-RECORDS-CONF.json"), "w") as f:
+        json.dump(record, f, indent=1)
+        f.write("\n")
+
+
+def added_files(path: str) -> list[dict]:
+    """The ``add`` actions of the latest commit of the table at ``path``."""
+    log = os.path.join(path, "_delta_log")
+    last = max(n for n in os.listdir(log) if n.endswith(".json"))
+    with open(os.path.join(log, last)) as f:
+        return [a["add"] for a in map(json.loads, f) if "add" in a]
+
+
+def schema_evolution_steps(case) -> None:
+    """The cases of ``SCHEMA-EVOLUTION.json`` (D4, DF-6): column mapping, RENAME / DROP COLUMN,
+    column positions, type widening, and schema evolution on write (``mergeSchema``, ``overwriteSchema``,
+    ``autoMerge``, MERGE). Each runs on the ``wide`` table of ``ddl_cases``."""
+    cm = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', 'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"  # noqa: E501
+    reset = "SET spark.databricks.delta.schema.autoMerge.enabled = false"
+    case("rename_without_mapping", ["ALTER TABLE {T} RENAME COLUMN name TO nm", "ALTER TABLE {T} DROP COLUMN name"])
+    case(
+        "enable_column_mapping",
+        [
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')",
+            cm,
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'id')",
+            "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'none')",
+        ],
+    )
+    case(
+        "rename_column",
+        [
+            cm,
+            "ALTER TABLE {T} RENAME COLUMN name TO nm",
+            "ALTER TABLE {T} RENAME COLUMN nm TO NM",
+            "ALTER TABLE {T} RENAME COLUMN nm TO id",
+            "ALTER TABLE {T} RENAME COLUMN NM TO ID",
+            "ALTER TABLE {T} RENAME COLUMN missing TO x",
+            "ALTER TABLE {T} RENAME COLUMN s.x TO xx",
+            "ALTER TABLE {T} RENAME COLUMN s.xx TO y",
+            "ALTER TABLE {T} RENAME COLUMN arr.element.a TO aa",
+            "ALTER TABLE {T} RENAME COLUMN m.value.v TO vv",
+            "ALTER TABLE {T} RENAME COLUMN p TO part",
+            "INSERT INTO {T} VALUES (3, 'c', named_struct('xx', 3, 'y', 'w'), NULL, NULL, 'z')",
+            "UPDATE {T} SET NM = 'u' WHERE id = 1",
+            "ALTER TABLE {T} RENAME COLUMN nm TO nm",
+        ],
+    )
+    case(
+        "drop_column",
+        [
+            cm,
+            "ALTER TABLE {T} DROP COLUMN name",
+            "ALTER TABLE {T} DROP COLUMN name",
+            "ALTER TABLE {T} DROP COLUMN IF EXISTS name",
+            "ALTER TABLE {T} DROP COLUMN s.y",
+            "ALTER TABLE {T} DROP COLUMN arr.element.a",
+            "ALTER TABLE {T} DROP COLUMNS (m, id)",
+            "ALTER TABLE {T} DROP COLUMN p",
+            "ALTER TABLE {T} DROP COLUMN s.x",
+            "ALTER TABLE {T} DROP COLUMN s",
+            "ALTER TABLE {T} ADD COLUMNS (name INT)",
+            "ALTER TABLE {T} DROP COLUMN missing",
+        ],
+    )
+    case(
+        "drop_every_column",
+        [cm, "ALTER TABLE {T} DROP COLUMNS (id, name, s, arr, m)", "ALTER TABLE {T} DROP COLUMN p"],
+        create="CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT>, arr ARRAY<INT>, m MAP<STRING, INT>, p STRING) USING delta PARTITIONED BY (p) LOCATION '{PATH}'",  # noqa: E501
+    )
+    case(
+        "column_positions",
+        [
+            "ALTER TABLE {T} ALTER COLUMN id FIRST",
+            "ALTER TABLE {T} ALTER COLUMN name FIRST",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER p",
+            "ALTER TABLE {T} ALTER COLUMN id AFTER name",
+            "ALTER TABLE {T} CHANGE COLUMN p p STRING AFTER id",
+            "ALTER TABLE {T} ALTER COLUMN s.y FIRST",
+            "ALTER TABLE {T} ALTER COLUMN s.x AFTER y",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER missing",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER name",
+            "ALTER TABLE {T} ALTER COLUMN NAME AFTER ID",
+        ],
+    )
+    case(
+        "change_column_full_form",
+        [
+            "ALTER TABLE {T} CHANGE COLUMN name name STRING COMMENT 'full form'",
+            "ALTER TABLE {T} CHANGE COLUMN name name STRING",
+            "ALTER TABLE {T} CHANGE COLUMN name nm STRING",
+            "ALTER TABLE {T} CHANGE COLUMN id id INT",
+            "ALTER TABLE {T} CHANGE COLUMN id id BIGINT COMMENT 'same type' FIRST",
+            "ALTER TABLE {T} CHANGE COLUMN id id BIGINT NOT NULL",
+        ],
+    )
+    case(
+        "replace_columns",
+        [
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING, extra INT)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id STRING, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
+        ],
+    )
+    tw = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.enableTypeWidening' = 'true')"
+    narrow = "CREATE TABLE {T} (b TINYINT, sh SMALLINT, i INT, l BIGINT, f FLOAT, d DECIMAL(10, 2), dt DATE, s STRING) USING delta LOCATION '{PATH}'"  # noqa: E501
+    case(
+        "type_widening",
+        [
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            tw,
+            "ALTER TABLE {T} ALTER COLUMN b TYPE SMALLINT",
+            "ALTER TABLE {T} ALTER COLUMN b TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN sh TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE DOUBLE",
+            "ALTER TABLE {T} ALTER COLUMN f TYPE DOUBLE",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(12, 2)",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(12, 4)",
+            "ALTER TABLE {T} ALTER COLUMN d TYPE DECIMAL(8, 2)",
+            "ALTER TABLE {T} ALTER COLUMN dt TYPE TIMESTAMP_NTZ",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN s TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN i TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN l TYPE DECIMAL(20, 0)",
+            "SELECT b, sh, i, l, f, d, dt FROM {T}",
+        ],
+        create=narrow,
+        setup=[
+            "INSERT INTO {T} VALUES (1, 2, 3, 4, CAST(1.5 AS FLOAT), 1.25, DATE'2020-01-02', 'a')",
+        ],
+    )
+    case(
+        "type_widening_nested",
+        [
+            tw,
+            "ALTER TABLE {T} ALTER COLUMN s.x TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN arr.element.a TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN m.value.v TYPE BIGINT",
+            "ALTER TABLE {T} ALTER COLUMN p TYPE INT",
+        ],
+    )
+    mg = "SELECT CAST(7 AS BIGINT) AS id, 'q' AS name, named_struct('x', 7, 'y', 'v') AS s, array(named_struct('a', 7)) AS arr, map('k', named_struct('v', 7)) AS m, 'x' AS p"  # noqa: E501
+    case(
+        "merge_schema_append",
+        [
+            "DF:append::" + mg + ", 70 AS extra",
+            "DF:append:mergeSchema:" + mg + ", 70 AS extra",
+            "DF:append:mergeSchema:" + mg + ", 'str' AS extra",
+            "DF:append:mergeSchema:" + mg + ", 71 AS Extra",
+            "DF:append:mergeSchema:SELECT CAST(8 AS BIGINT) AS id, 'r' AS name",
+            "DF:append:mergeSchema:SELECT CAST(9 AS INT) AS id, 'r' AS name, 'x' AS p",
+            "DF:append:mergeSchema:SELECT 'text' AS id, 'r' AS name, 'x' AS p",
+            "DF:append:mergeSchema:SELECT CAST(10 AS BIGINT) AS id, 'r' AS name, 'x' AS p, 1 AS n1, 2 AS n2",
+            "DF:append:mergeSchema:SELECT CAST(11 AS BIGINT) AS id, 'r' AS name, named_struct('x', 1, 'y', 'u', 'z', 5) AS s, 'x' AS p",  # noqa: E501
+            "DF:append:mergeSchema:SELECT CAST(12 AS BIGINT) AS id, 'r' AS name, named_struct('x', CAST(1 AS BIGINT), 'y', 'u') AS s, 'x' AS p",  # noqa: E501
+        ],
+    )
+    case(
+        "auto_merge_conf",
+        [
+            "SET spark.databricks.delta.schema.autoMerge.enabled = true",
+            "DF:append::" + mg + ", 70 AS extra",
+            "INSERT INTO {T} " + mg.replace("SELECT", "SELECT", 1) + ", 70 AS extra",
+            "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra2",
+            "INSERT INTO {T} SELECT 6, 'q', named_struct('x', 7, 'y', 'v'), array(named_struct('a', 7)), map('k', named_struct('v', 7)), 'x', 1",  # noqa: E501
+            "SET spark.databricks.delta.schema.autoMerge.enabled = false",
+            "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 98 AS extra3",
+        ],
+    )
+    case(
+        "merge_into_auto_merge",
+        [
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "SET spark.databricks.delta.schema.autoMerge.enabled = true",
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(9 AS BIGINT) AS id, 'n' AS name, 'x' AS p, 6 AS extra, 7 AS extra2) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 'e' AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra3) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.extra3 = s.extra3",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra4) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
+            reset,
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra5) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
+        ],
+    )
+    case(
+        "merge_explicit_struct_evolution",
+        [
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 9, 'y', 'q', 'z', 3) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = named_struct('x', 2)",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, named_struct('x', 8, 'y', 'u', 'w', 4) AS s) src ON t.id = src.id WHEN MATCHED THEN UPDATE SET t.s = src.s",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(7 AS BIGINT) AS id, named_struct('x', 7, 'y', 'i', 'v', 5) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, src.s)",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(8 AS BIGINT) AS id, named_struct('x', 6, 'y', 'j', 'u', 6) AS s) src ON t.id = src.id WHEN NOT MATCHED THEN INSERT (id, s) VALUES (src.id, named_struct('x', 1))",  # noqa: E501
+        ],
+    )
+    case(
+        "insert_with_schema_evolution",
+        [
+            "INSERT WITH SCHEMA EVOLUTION INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra",  # noqa: E501
+        ],
+    )
+    case(
+        "overwrite_schema",
+        [
+            "DF:overwrite::SELECT CAST(1 AS BIGINT) AS id, 'a' AS other",
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'a' AS other",
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'a' AS other, 'x' AS p",
+            "DF:overwrite:mergeSchema:SELECT CAST(2 AS BIGINT) AS id, 'b' AS other, 'y' AS third",
+        ],
+    )
+    case(
+        "overwrite_schema_partitioned",
+        [
+            "DF:overwrite:overwriteSchema:" + mg,
+            "DF:overwrite:overwriteSchema:SELECT CAST(1 AS BIGINT) AS id, 'x' AS p",
+        ],
+    )
+    reset_case = ["SET spark.databricks.delta.schema.autoMerge.enabled = false"]
+    case("conf_reset", reset_case)
+
+
 def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
     if which == "ddl":
         ddl_cases(spark, out)
+        spark.stop()
+        return
+    elif which == "schema-evolution":
+        ddl_cases(spark, out, "schema-evolution")
+        spark.stop()
+        return
+    if which == "max-records-conf":
+        max_records_conf(spark, out)
         spark.stop()
         return
     if which == "dml-user-metadata":
@@ -3266,6 +3764,11 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         drop_hadoop_crc(out)
         spark.stop()
         return
+    if which == "dvs-shapes":
+        dv_cases(spark, out, "dvs-shapes", "SHAPES.json", DV_SHAPES_SCENARIOS)
+        drop_hadoop_crc(out)
+        spark.stop()
+        return
     if which == "dvs":
         dv_cases(spark, out)
         drop_hadoop_crc(out)
@@ -3286,6 +3789,10 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         write_modes(spark, out)
         write_feature_tables(spark, out)
         drop_hadoop_crc(out)
+        spark.stop()
+        return
+    if which == "sat-schema":
+        save_as_table_schema(spark, out)
         spark.stop()
         return
     if which == "insert-path":

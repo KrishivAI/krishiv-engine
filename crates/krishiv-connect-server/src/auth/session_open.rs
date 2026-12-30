@@ -133,7 +133,7 @@ pub struct AccessCheckRequest {
     pub session_id: String,
     /// Whom it is for.
     pub subject: CheckSubject,
-    /// Token case: the app the caller acts for (DP-E1); absent for a session of the person's own.
+    /// The app the caller acts for (DP-E1); absent for a session of the person's own.
     pub acting_app: Option<String>,
     /// Program case: the actor the role named.
     pub actor: Option<String>,
@@ -182,7 +182,7 @@ impl AccessCheckRequest {
                 method: None,
                 delegated_by: None,
             },
-            acting_app: None,
+            acting_app: caller.principal.acting_app.clone(),
             actor: Some(caller.principal.actor.clone()?),
             jti: Some(caller.token_id.clone()?),
             program: Some(ProgramIdentity {
@@ -313,6 +313,8 @@ pub enum AccessCheckAnswer {
         actor: Option<String>,
         /// The service principal that acts for the person, when the platform names one.
         delegated_by: Option<String>,
+        /// The app the session is for, when the platform names one.
+        acting_app: Option<String>,
         /// The grant, when the platform issues one.
         grant: Option<Grant>,
     },
@@ -401,6 +403,7 @@ struct AllowedAnswer {
     principal: Option<AnsweredPrincipal>,
     actor: Option<String>,
     delegated_by: Option<String>,
+    acting_app: Option<String>,
     grant: Option<Grant>,
 }
 
@@ -416,6 +419,7 @@ impl AllowedAnswer {
             self.principal.as_ref(),
             self.actor.as_deref(),
             self.delegated_by.as_deref(),
+            self.acting_app.as_deref(),
             request,
             principal,
         )
@@ -525,8 +529,10 @@ impl SessionOpenGate {
         }
         let (outcome, opening) = self.ask_joined(&request, opening).await;
         let (answer, opening) = self.allowed(outcome, caller, session_id, opening)?;
+        // A gate that keeps grants compares the name only (`ai-gateway.md` §4.0 point 3): the
+        // identity stays the caller's own tenant and groups whatever the answer names.
         if let Some(p) = &answer.principal
-            && (p.name != key.0.name || p.tenant != key.0.tenant)
+            && (p.name != key.0.name || (self.grants.is_none() && p.tenant != key.0.tenant))
         {
             return Err(self.deny(caller, session_id, "principal_mismatch", None));
         }
@@ -586,6 +592,9 @@ impl SessionOpenGate {
         }
         if answer.actor != request.actor {
             return refused("actor_mismatch");
+        }
+        if answer.acting_app != request.acting_app {
+            return refused("app_mismatch");
         }
         if answered.role != ROLE_USER {
             return refused("role_not_allowed");
@@ -685,12 +694,14 @@ impl SessionOpenGate {
                 principal,
                 actor,
                 delegated_by,
+                acting_app,
                 grant,
             }) => {
                 let answer = AllowedAnswer {
                     principal,
                     actor,
                     delegated_by,
+                    acting_app,
                     grant,
                 };
                 Ok((answer, opening))

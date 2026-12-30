@@ -568,6 +568,7 @@ impl Delegated {
         }
         let request = Request {
             post: true,
+            put: false,
             delete: false,
             url: endpoint.clone(),
             bearer: None,

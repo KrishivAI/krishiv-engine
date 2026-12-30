@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, PoisonError};
 
+use krishiv_common::secret::OptionValue;
 use krishiv_exec::planner::TableIdentity;
 use krishiv_plan::analyzer::{Securable, TableIdent};
 use krishiv_plan::{LogicalPlan, ReadSource, Scan};
@@ -91,6 +92,7 @@ impl QueryCatalog {
             } => {
                 let (_, effective) = reference_key(key, *known, *permanent, source, options);
                 self.path_identity(&effective)
+                    .or_else(|| files_location(&effective))
             }
             _ => None,
         }
@@ -128,6 +130,21 @@ impl QueryCatalog {
     fn path_identity(&self, _: &ReadSource) -> Option<TableIdentity> {
         None
     }
+}
+
+/// Where a table over one path of plain files is, for lineage and audit. It has no version to report, and
+/// a table over several paths has no one location.
+fn files_location(source: &ReadSource) -> Option<TableIdentity> {
+    let ReadSource::Files { paths, .. } = source else {
+        return None;
+    };
+    // A path held as a secret is left out.
+    let [OptionValue::Plain(path)] = paths.as_slice() else {
+        return None;
+    };
+    let mut identity = TableIdentity::default();
+    identity.location = Some(krishiv_common::redact::redact(path).into_owned());
+    Some(identity)
 }
 
 /// The name a scan of `parts` was authorized under: the analyzer's own `securable_ident`, which names a

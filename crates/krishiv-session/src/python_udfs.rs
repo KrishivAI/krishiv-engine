@@ -265,6 +265,7 @@ pub(crate) fn entry_of(def: &PythonUdfDef, version: u32) -> FunctionEntry {
             version,
             eval_type: def.eval_type,
             thread_safe: def.thread_safe,
+            arg_names: Vec::new(),
         },
         kind: if def.eval_type.kind() == PythonUdfKind::GroupedAgg {
             FunctionKind::Aggregate
@@ -502,7 +503,10 @@ const ANONYMOUS_UDTF_TAG: &str = "krishiv.python_udtf";
 
 /// The encoded name of an unregistered (inline) UDTF's call: `def` at `version` (whose
 /// [`ANONYMOUS_VERSION_BIT`] must be set), the return type as Spark's JSON (empty without one).
-fn anonymous_udtf_name(def: &PythonUdtfDef, version: u32) -> Result<String, KrishivError> {
+pub(crate) fn anonymous_udtf_name(
+    def: &PythonUdtfDef,
+    version: u32,
+) -> Result<String, KrishivError> {
     if version & ANONYMOUS_VERSION_BIT == 0 || def.name.contains(ANONYMOUS_MARK) {
         return Err(InternalError {
             message: format!(
@@ -1190,6 +1194,7 @@ mod tests {
                 version: 1,
                 eval_type: PythonEvalType::ArrowBatched,
                 thread_safe: false,
+                arg_names: Vec::new(),
             }
         );
         assert!(!entry.deterministic);

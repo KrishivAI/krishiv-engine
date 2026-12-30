@@ -25,6 +25,7 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::{PolicyConnector, Redirects};
 use url::Url;
 
+use crate::iceberg_rest::encode::prefix_is_safe;
 use crate::iceberg_rest::{
     DelegationLimits, RestAuth, RestCaller, RestClient, RestConfig, SubjectToken,
 };
@@ -40,6 +41,44 @@ fn key_of(decl: &CatalogDecl, field: &str) -> String {
 
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
+}
+
+/// `option.metricViewsUrl` of `decl`: where the catalog keeps metric views. The catalog's token is sent
+/// there, so it is `https` except on this machine, and an error never shows the value.
+fn metric_views_url(decl: &CatalogDecl) -> Result<Option<Url>, KrishivError> {
+    let Some(value) = decl.options.get("metricViewsUrl") else {
+        return Ok(None);
+    };
+    let refuse = |reason: &str| -> KrishivError {
+        KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.metricViewsUrl")),
+            reason: reason.to_owned(),
+        }
+        .into()
+    };
+    let url = Url::parse(value).map_err(|_| refuse("it is not a URL"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => return Err(refuse("it has no host")),
+    };
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        return Err(refuse(
+            "it must be an https URL (http only to a loopback address)",
+        ));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refuse(
+            "it must not have a user, a password, a query or a fragment",
+        ));
+    }
+    Ok(Some(url))
 }
 
 /// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
@@ -62,6 +101,55 @@ fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, Kr
     }
 }
 
+/// `AWS` SigV4 request signing, asked for by `option.signingName`.
+fn sigv4_auth(decl: &CatalogDecl, resolve: bool) -> Result<RestAuth, KrishivError> {
+    let option = |field: &str| {
+        decl.options
+            .get(field)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    };
+    let required = |field: &str| {
+        option(field).ok_or_else(|| {
+            KrishivError::from(KrishivInvalidConfigValue {
+                value: "(not set)".to_owned(),
+                key: format!("\"{}\"", key_of(decl, &format!("option.{field}"))),
+                reason: "SigV4 request signing needs this option".to_owned(),
+            })
+        })
+    };
+    let secret = |field: &str, raw: &str| -> Result<_, KrishivError> {
+        let key = key_of(decl, &format!("option.{field}"));
+        let reference = krishiv_session::auth::SecretRef::parse(&key, raw, false)?;
+        if resolve {
+            reference.resolve(&key)
+        } else {
+            Ok(krishiv_common::secret::SecretString::new("placeholder"))
+        }
+    };
+    let access_key = required("accessKeyId")?;
+    let access_key_id = if access_key.starts_with("env:") || access_key.starts_with("file:") {
+        if resolve {
+            secret("accessKeyId", access_key)?
+                .expose_secret()
+                .to_owned()
+        } else {
+            "AKIDPLACEHOLDER".to_owned()
+        }
+    } else {
+        access_key.to_owned()
+    };
+    Ok(RestAuth::SigV4 {
+        region: required("region")?.to_owned(),
+        service: required("signingName")?.to_owned(),
+        access_key_id,
+        secret_access_key: secret("secretAccessKey", required("secretAccessKey")?)?,
+        session_token: option("sessionToken")
+            .map(|raw| secret("sessionToken", raw))
+            .transpose()?,
+    })
+}
+
 /// The REST authentication `decl` declares, the same for every REST catalog type; secrets are
 /// resolved only with `resolve`.
 fn rest_auth(
@@ -69,6 +157,16 @@ fn rest_auth(
     deps: &CatalogDeps,
     resolve: bool,
 ) -> Result<RestAuth, KrishivError> {
+    // SigV4 is chosen by `option.signingName` and replaces every other auth
+    // kind, so declaring both is refused rather than silently ignoring one.
+    if !matches!(decl.auth, CatalogAuth::None) && decl.options.contains_key("signingName") {
+        return Err(KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.signingName")),
+            reason: "cannot be combined with another auth setting".to_owned(),
+        }
+        .into());
+    }
     let endpoint = |e: &str| -> Result<Url, KrishivError> {
         Url::parse(e).map_err(|_| -> KrishivError {
             KrishivInvalidConfigValue {
@@ -87,6 +185,7 @@ fn rest_auth(
         }
     };
     Ok(match &decl.auth {
+        CatalogAuth::None if decl.options.contains_key("signingName") => sigv4_auth(decl, resolve)?,
         CatalogAuth::None => RestAuth::None,
         // A token file is read again for every request, so a token its issuer rotates is used at
         // once; it is read here too, so a missing or unreadable file still stops the start.
@@ -169,6 +268,19 @@ fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     Ok(on)
 }
 
+/// `option.prefix`: the path segments after `v1/`, checked as the server's own `prefix` is.
+fn declared_prefix(decl: &CatalogDecl) -> Result<Option<String>, KrishivError> {
+    match decl.options.get("prefix") {
+        Some(p) if !prefix_is_safe(p) => Err(KrishivInvalidConfigValue {
+            value: "(not shown)".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.prefix")),
+            reason: "it is not a relative path of plain segments".to_owned(),
+        }
+        .into()),
+        prefix => Ok(prefix.cloned()),
+    }
+}
+
 impl IcebergRestFactory {
     /// The client configuration `decl` declares; secrets are resolved only with `resolve`
     /// (startup validation checks the shape without reading them again).
@@ -179,13 +291,7 @@ impl IcebergRestFactory {
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
         let act_as_user = acts_as_user(decl)?;
-        if decl.options.contains_key("prefix") {
-            // The client takes the prefix from the catalog's `/v1/config` only.
-            return Err(unsupported(format!(
-                "option.prefix for the Iceberg REST catalog `{}`",
-                decl.name
-            )));
-        }
+        let prefix = declared_prefix(decl)?;
         let uri = decl.uri.as_deref().ok_or_else(|| -> KrishivError {
             KrishivInvalidConfigValue {
                 value: "''".to_owned(),
@@ -196,9 +302,11 @@ impl IcebergRestFactory {
         })?;
         let mut config = RestConfig::new(uri)?;
         config.warehouse.clone_from(&decl.warehouse);
+        config.prefix = prefix;
         config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;
+        config.metric_views = metric_views_url(decl)?;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
         config.allow_http = decl.allow_insecure || uri.to_ascii_lowercase().starts_with("http://");
         config.limits.request_timeout = deps.request_timeout;
@@ -350,6 +458,7 @@ mod hive_commit_tests;
 mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+mod metric_views;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -376,9 +485,21 @@ pub use unity::UnityFactory;
 #[cfg(all(test, unix))]
 mod act_as_tests;
 #[cfg(test)]
+mod alter_tests;
+#[cfg(test)]
 mod call_tests;
 #[cfg(test)]
 mod commit_events_tests;
+#[cfg(test)]
+mod compute_table_stats_tests;
+#[cfg(test)]
+mod conflict_tests;
+#[cfg(test)]
+mod convert_equality_deletes_tests;
+#[cfg(test)]
+mod ddl_tests;
+#[cfg(test)]
+mod default_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -387,10 +508,24 @@ mod dml_tests;
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
+#[cfg(all(test, unix))]
+mod metric_views_tests;
+#[cfg(test)]
+mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod register_tests;
+#[cfg(test)]
+mod rewrite_curve_tests;
+#[cfg(test)]
+mod rewrite_partial_tests;
+#[cfg(test)]
+mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]

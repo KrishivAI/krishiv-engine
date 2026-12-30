@@ -49,8 +49,8 @@ CLASSES = {
     "Window": ("window.py", ["Window", "WindowSpec"], ["Window"]),
     "WindowSpec": ("window.py", ["WindowSpec"], ["WindowSpec"]),
     "DataFrameReader": ("readwriter.py", ["DataFrameReader"], ["Reader"]),
-    "DataFrameWriter": ("readwriter.py", ["DataFrameWriter"], []),
-    "DataFrameWriterV2": ("readwriter.py", ["DataFrameWriterV2"], []),
+    "DataFrameWriter": ("readwriter.py", ["DataFrameWriter"], ["DataFrameWriter"]),
+    "DataFrameWriterV2": ("readwriter.py", ["DataFrameWriterV2"], ["DataFrameWriterV2"]),
     "Catalog": ("catalog.py", ["Catalog"], []),
 }
 
@@ -221,7 +221,7 @@ def js_api(src: pathlib.Path) -> tuple[set[str], dict[str, set[str]]]:
     """Exported functions and the public members of every exported class of the JS/TS package."""
     functions: set[str] = set()
     classes: dict[str, set[str]] = {}
-    for file in ("dataframe.ts", "session.ts"):
+    for file in ("dataframe.ts", "session.ts", "writer.ts"):
         current = None
         for line in (src / file).read_text(encoding="utf-8").splitlines():
             if m := re.match(r"export class (\w+)", line):
@@ -238,7 +238,8 @@ def js_api(src: pathlib.Path) -> tuple[set[str], dict[str, set[str]]]:
                 pattern = r"  (?:static )?(?:readonly )?(?:async )?\*?(?:get )?(\w+)(?:[(<]|: )"
                 if (m := re.match(pattern, line)) and m.group(1) != "constructor":
                     classes[current].add(m.group(1))
-    for file in sorted((src / "functions/generated").glob("*.ts")):
+    # `lambda.ts` holds the builders the generator has no form for (written by hand, as Python's are).
+    for file in sorted([*(src / "functions/generated").glob("*.ts"), src / "functions/lambda.ts"]):
         functions.update(re.findall(r"^export function (\w+)", file.read_text(encoding="utf-8"), re.M))
     return functions, classes
 

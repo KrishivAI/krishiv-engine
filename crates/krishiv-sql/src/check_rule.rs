@@ -176,6 +176,10 @@ pub fn check_rule(statement: &Statement) -> CheckRule<'_> {
         | Statement::Undrop(_)
         | Statement::CreateMetricView(_)
         | Statement::AnalyzeTables(_)
+        | Statement::AlterPipeline(_)
+        | Statement::Optimize(_)
+        | Statement::Reorg(_)
+        | Statement::DeltaCommand(_)
         | Statement::Call(_) => Incomplete(R::Other),
     }
 }
@@ -201,7 +205,7 @@ fn alter_table(action: &AlterTableAction) -> CheckRule<'_> {
         AlterTableAction::RenameTo { .. }
         | AlterTableAction::SetLocation(_)
         | AlterTableAction::AddColumns(..)
-        | AlterTableAction::DropColumns(_)
+        | AlterTableAction::DropColumns(..)
         | AlterTableAction::RenameColumn { .. }
         | AlterTableAction::ChangeColumn { .. }
         | AlterTableAction::AlterColumn { .. }
@@ -213,7 +217,16 @@ fn alter_table(action: &AlterTableAction) -> CheckRule<'_> {
         | AlterTableAction::DropRef { .. } => CheckRule::Analyze(Vec::new()),
         // The table's options: a store key in them is a question about the cluster.
         AlterTableAction::SetSerdeProperties(_)
-        | AlterTableAction::SetPartitionSerdeProperties { .. } => CheckRule::Incomplete(R::Other),
+        | AlterTableAction::SetPartitionSerdeProperties { .. }
+        // What a run of these asks has not been worked out: say so rather than guess.
+        | AlterTableAction::ClusterBy(_)
+        | AlterTableAction::ReplaceColumns(_)
+        | AlterTableAction::AlterColumns(_)
+        | AlterTableAction::PartitionField(_)
+        | AlterTableAction::WriteOrder(_)
+        | AlterTableAction::IdentifierFields(_)
+        | AlterTableAction::AddConstraint(_)
+        | AlterTableAction::DropConstraint { .. } => CheckRule::Incomplete(R::Other),
         AlterTableAction::SetPartitionLocation { .. }
         | AlterTableAction::AddPartition { .. }
         | AlterTableAction::DropPartition { .. }

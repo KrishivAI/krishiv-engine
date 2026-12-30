@@ -35,7 +35,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
-use crate::call::{CallSession, shutting_down, traced};
+use crate::call::{CallSession, operation_tags, shutting_down, traced};
 use crate::cookies::{SessionCookie, session_cookie};
 use crate::encode::{RESPONSE_CONSUMER, encode_results};
 use crate::handles::HandleId;
@@ -157,6 +157,8 @@ pub(crate) struct Marks {
     _fetch: FetchGuard,
     _budget: OwnedSemaphorePermit,
     _call: CallSession,
+    /// The fetch as work of the runtime (`GetLoad`'s `idle_since`).
+    _work: krishiv_session::WorkGuard,
 }
 
 /// What the sweep shares with a `DoGet` stream (design §4.2, M3 of v3): since when tonic owes the
@@ -426,6 +428,8 @@ impl FlightSqlServer {
     ) -> Result<(SchemaRef, SlotGuard), Status> {
         let inner = &self.inner;
         let cap = call.owner.cap_key();
+        // A query takes its tags from its DoGet; refused here too, so that a bad header fails at once.
+        let tags = operation_tags(metadata)?;
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
@@ -434,6 +438,9 @@ impl FlightSqlServer {
             kind: Kind::Pending,
             live: Arc::default(),
             fetched: Arc::default(),
+            work: Arc::new(Mutex::new(Some(
+                call.entry.session().runtime().begin_work(),
+            ))),
             platform_tags: call.platform_tags.clone(),
         };
         // 1. The slot (count and text bytes, with eviction); a refusal here runs nothing.
@@ -469,13 +476,11 @@ impl FlightSqlServer {
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
         let session = entry.session();
+        let options = QueryOptions::new()
+            .query_start(query_start)
+            .tags(tags.iter());
         let classified = session
-            .sql_query_with(
-                &sql,
-                QueryOptions::new()
-                    .query_start(query_start)
-                    .platform_tags(call.platform_tags.clone()),
-            )
+            .sql_query_with(&sql, options.platform_tags(call.platform_tags.clone()))
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {
@@ -492,7 +497,7 @@ impl FlightSqlServer {
                         .query_start(query_start),
                     metadata,
                     &call.platform_tags,
-                );
+                )?;
                 session
                     .sql_command_with(&sql, options)
                     .await
@@ -653,6 +658,15 @@ impl FlightSqlServer {
         payload
             .fetched
             .store(true, std::sync::atomic::Ordering::Release);
+        // The fetch starts before the ticket ends, so the runtime is never idle in between.
+        let work = call.entry.session().runtime().begin_work();
+        drop(
+            payload
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
         let fetch = FetchGuard {
             server: self.clone(),
             id,
@@ -690,7 +704,7 @@ impl FlightSqlServer {
                         .admitted_before_drain(),
                     metadata,
                     &payload.platform_tags,
-                );
+                )?;
                 let df = session
                     .sql_query_with(&payload.sql, options)
                     .await
@@ -730,6 +744,7 @@ impl FlightSqlServer {
                 _fetch: fetch,
                 _budget: budget,
                 _call: call,
+                _work: work,
             },
         ));
         self.watch_fetch(&cell);

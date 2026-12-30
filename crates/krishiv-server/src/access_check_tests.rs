@@ -432,6 +432,7 @@ fn nulls_are_absent_values() {
             principal: None,
             actor: None,
             delegated_by: None,
+            acting_app: None,
             grant: None,
         }
     );
@@ -776,4 +777,28 @@ async fn a_redirect_is_not_followed() {
     assert!(f.check().await.is_err());
     assert!(other.seen.lock().unwrap().paths.is_empty());
     task.abort();
+}
+
+#[tokio::test]
+async fn the_renewal_of_an_app_session_names_the_app_and_takes_no_answer_without_it() {
+    let principal = alice().with_acting_app("orders");
+    for (change, fits) in [
+        (json!({"acting_app": "orders"}), true),
+        (json!({}), false),
+        (json!({"acting_app": "billing"}), false),
+    ] {
+        let f = Fixture::new(ok(renewal(&change))).await;
+        let grant = session_grant(GRANT);
+        let renewed = f
+            .client
+            .renew(GrantRef {
+                session: SESSION,
+                grant: &grant,
+                principal: &principal,
+            })
+            .await;
+        assert_eq!(renewed.is_ok(), fits, "{change}");
+        let seen = f.platform.seen.lock().unwrap();
+        assert_eq!(seen.bodies[0]["acting_app"], "orders");
+    }
 }

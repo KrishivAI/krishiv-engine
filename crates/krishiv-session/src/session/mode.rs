@@ -16,6 +16,9 @@ pub(crate) enum SessionMode {
     Full,
     /// Only reads (ON-E1), and only by name: no path.
     ReadOnly,
+    /// [`Self::ReadOnly`], and only with built-in functions: no user function runs, whoever named
+    /// it (a remote MCP caller's session).
+    ReadOnlyBuiltins,
     /// Reads, writes and DDL under the principal's grants, but no path, no client code and no
     /// change of the session beyond its own current catalog and namespace (WR-1).
     NoPaths,
@@ -23,18 +26,31 @@ pub(crate) enum SessionMode {
     /// and never runs one. Its denials are not recorded, SQL text reads no environment variable,
     /// and catalogs are asked for metadata only.
     Check,
+    /// [`Self::NoPaths`], and only with built-in functions (a remote MCP caller's session for a
+    /// write tool).
+    NoPathsBuiltins,
 }
 
 impl SessionMode {
     /// Whether the session is restricted at all: the changes of its own state, client code and
     /// the bookkeeping calls of a restricted session are refused.
     pub(crate) fn restricted(self) -> bool {
-        matches!(self, Self::ReadOnly | Self::NoPaths)
+        !matches!(self, Self::Full | Self::Check)
     }
 
     /// Whether the session only reads.
     pub(crate) fn reads_only(self) -> bool {
-        self == Self::ReadOnly
+        matches!(self, Self::ReadOnly | Self::ReadOnlyBuiltins)
+    }
+
+    /// Whether the session reads and writes by name only (WR-1).
+    pub(crate) fn no_paths(self) -> bool {
+        matches!(self, Self::NoPaths | Self::NoPathsBuiltins)
+    }
+
+    /// Whether the session runs built-in functions only, and replaces no `${...}`.
+    pub(crate) fn builtins_only(self) -> bool {
+        matches!(self, Self::ReadOnlyBuiltins | Self::NoPathsBuiltins)
     }
 
     /// The mode's name in `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
@@ -42,8 +58,10 @@ impl SessionMode {
         match self {
             Self::Full => "full",
             Self::ReadOnly => "read-only",
+            Self::ReadOnlyBuiltins => "read-only, built-in functions only",
             Self::NoPaths => "no-paths",
             Self::Check => "check",
+            Self::NoPathsBuiltins => "no-paths, built-in functions only",
         }
     }
 }
@@ -58,6 +76,7 @@ pub(super) struct SessionParts {
     pub(super) functions: Option<Arc<dyn FunctionRegistry>>,
     pub(super) admission: Option<Arc<dyn AdmissionController>>,
     pub(super) mode: SessionMode,
+    pub(super) data_only: bool,
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
     pub(super) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
 }

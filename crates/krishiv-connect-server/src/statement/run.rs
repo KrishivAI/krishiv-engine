@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Running one statement (ADR 0067 §2, §4, §5): a fresh session of the caller from the Connect
+//! Running one statement (ADR 0067 §2, §4, §5): a session of the caller from the Connect
 //! session manager (transport `statement`, opened before admission so a session limit is a `429`),
 //! the request's settings, catalog and schema, the text with its tags, then the result batches in
-//! Spark's Arrow shapes into the result store (kept) or onto the response (stream). The session is
-//! released, without a tombstone, when the statement ends.
+//! Spark's Arrow shapes into the result store (kept) or onto the response (stream). A fresh session
+//! is released, without a tombstone, when the statement ends; the one a request names with
+//! `session_id` is kept (NB-E1) and ends as a Connect session does.
 //!
 //! Every await of a running statement goes through [`guarded`]: it ends at once on a cancel (the
 //! flag stays set, so a cancel between two steps is never lost) and, for a stream, when the client
@@ -12,25 +13,27 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use bytes::Bytes;
 use futures::StreamExt as _;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivStatementInvalidRequest};
 use krishiv_plan::SqlArgs;
 use krishiv_session::auth::Authenticated;
-use krishiv_session::{QueryOptions, RecordBatchStream, Session, Transport};
+use krishiv_session::{QueryOptions, RecordBatchStream, Session, SqlOutcome, Transport};
 use krishiv_types::DataType as SparkType;
 use tokio::sync::{mpsc, oneshot};
 
 use super::StatementInner;
-use super::model::{Column, ErrorBody, Manifest, State, SubmitRequest};
-use super::registry::{Record, Removal};
+use super::model::{Column, ErrorBody, KeptSession, Manifest, State, SubmitRequest};
+use super::registry::{Record, Removal, query_id};
+use super::remote::Stored;
 use crate::auth::SessionOwner;
 use crate::execute::arrow::spark_batch;
+use crate::manager::StatementUse;
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
     InternalError {
@@ -61,43 +64,114 @@ fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-/// The statement's session, released when dropped. Its id is random and never shown to a client,
-/// so the release leaves no tombstone (the manager's tombstones are for Connect clients' ids).
+/// The statement's session. Its own is released when this drops: the id is random and never shown
+/// to a client, so the release leaves no tombstone (tombstones are for clients' ids). A kept one
+/// is only counted as in use.
 pub(super) struct StatementSession {
+    /// The caller's role.
+    role: Option<String>,
     inner: Arc<StatementInner>,
     owner: SessionOwner,
     id: String,
     session: Session,
+    kept: Option<StatementUse>,
+    /// The kept session was made by opening this.
+    created: bool,
+}
+
+impl StatementSession {
+    /// The kept session's two ids: the caller's and the server-side one (NB-E1).
+    pub(super) fn kept_ids(&self) -> Option<(String, String)> {
+        let kept = self.kept.as_ref()?;
+        Some((self.id.clone(), kept.entry().server_side_id().to_string()))
+    }
+
+    /// The caller is told the server-side id: its next request must send it back.
+    pub(super) fn answered(&self) {
+        if let Some(kept) = &self.kept {
+            kept.entry().set_statement_answered();
+        }
+    }
 }
 
 impl Drop for StatementSession {
     fn drop(&mut self) {
-        self.inner
-            .manager
-            .release_owned(&self.owner, &self.id, true);
+        match &self.kept {
+            None => {
+                self.inner
+                    .manager
+                    .release_owned(&self.owner, &self.id, true);
+            }
+            // Refused after the session was made (429, replay, conflict, expired key): a kept
+            // session no answer named must not hold a session slot.
+            Some(kept) if self.created => {
+                self.inner
+                    .manager
+                    .release_unused(&self.owner, &self.id, kept.entry());
+            }
+            Some(_) => {}
+        }
     }
 }
 
-/// Opens a fresh session of `caller` for one statement.
+/// The session of one statement: a fresh one of `caller`, or the one `kept` names (NB-E1). With an
+/// observed server-side id the session is only looked up, never created (NB-E3).
 ///
 /// # Errors
 /// What the session manager refuses: `KRISHIV_SESSION_LIMIT` past `krishiv.connect.maxSessions`
-/// or `maxSessionsPerPrincipal`, `INVALID_HANDLE.SESSION_CLOSED` while it shuts down.
+/// or `maxSessionsPerPrincipal`, `INVALID_HANDLE.SESSION_CLOSED` for a released session or while
+/// it shuts down, `INVALID_HANDLE.SESSION_CHANGED` for an observed id that no longer holds; and
+/// `KRISHIV_STATEMENT_INVALID_REQUEST` for a later request without the observed id.
 pub(super) async fn open_session(
     inner: &Arc<StatementInner>,
     caller: &Authenticated,
+    kept: Option<&KeptSession>,
 ) -> Result<StatementSession, KrishivError> {
-    let id = session_uuid()?;
-    let entry = inner
-        .manager
-        .open_with(caller, &id, None, "", Transport::Statement)
-        .await?;
+    let mut created = false;
+    let (id, entry) = match kept {
+        Some(KeptSession {
+            id,
+            observed: Some(observed),
+        }) => (id.clone(), inner.manager.get_kept(caller, id, observed)?),
+        kept => {
+            let id = match kept {
+                Some(k) => k.id.clone(),
+                None => session_uuid()?,
+            };
+            created = kept.is_some() && !inner.manager.is_live(&SessionOwner::of(caller), &id);
+            let entry = inner
+                .manager
+                .open_with(caller, &id, None, "", Transport::Statement)
+                .await?;
+            if kept.is_some() && entry.statement_answered() {
+                return Err(KrishivStatementInvalidRequest {
+                    reason: "a later statement of a session needs server_side_session_id"
+                        .to_owned(),
+                }
+                .into());
+            }
+            (id, entry)
+        }
+    };
+    let session = entry.session().clone();
     Ok(StatementSession {
         inner: Arc::clone(inner),
         owner: SessionOwner::of(caller),
+        role: caller.role.map(|r| r.as_str().to_owned()),
         id,
-        session: entry.session().clone(),
+        session,
+        kept: kept.map(|_| StatementUse::new(Arc::clone(&inner.manager), entry)),
+        created,
     })
+}
+
+impl StatementSession {
+    /// The caller's role and the policy version, when both still mean the same after a restart:
+    /// `None` for a version the process counts itself (top bit set, `access_external`).
+    pub(super) fn durable_identity(&self) -> Option<(Option<String>, u64)> {
+        let version = self.session.access_policy_version();
+        (version >> 63 == 0).then(|| (self.role.clone(), version))
+    }
 }
 
 /// The sending half of a streamed statement's body.
@@ -145,12 +219,20 @@ async fn start(
     request: &SubmitRequest,
     client: Option<&BodySender>,
 ) -> Result<Started, KrishivError> {
-    if !record.attach_session(&session.session) {
+    if !record.attach_session(&session.session, session.kept.is_some()) {
         return Err(cancelled());
     }
     record.set_running();
     let s = &session.session;
     let conf = s.conf();
+    // A kept session's setup holds its statement gate as `ExecutePlan` does, so `CloneSession`
+    // never copies it half-changed.
+    let gate = match &session.kept {
+        Some(kept) => {
+            Some(guarded(record, client, async { Ok(kept.entry().shared().await) }).await?)
+        }
+        None => None,
+    };
     // A setting with a bad value (`spark.sql.session.timeZone: "Mars/X"`) is applied as a Connect
     // `SET` is: the statement is admitted and ends `failed` with the config's error class. ADR
     // 0067 §6's `400` is for the request's own shape (unknown fields, a reserved key, size).
@@ -174,7 +256,12 @@ async fn start(
         let text = format!("USE {target}");
         guarded(record, client, s.sql_boxed(&text)).await?;
     }
-    let options = QueryOptions::new().tags(request.tags.iter().cloned());
+    // `system.queries.query_id` is the statement's id, so a caller finds its query's row, profile
+    // and events by the id it was given. The id is the statement's own, also in a kept session: a
+    // cancel ends this statement's queries only, not the session's others.
+    let options = QueryOptions::new()
+        .operation_id(query_id(&record.id))
+        .tags(request.tags.iter().cloned());
     // The values are written into the text as literals (Spark Connect's parameterised
     // `SqlCommand`); the client's text never holds a value.
     let text = if matches!(request.args, SqlArgs::None) {
@@ -182,7 +269,18 @@ async fn start(
     } else {
         s.bind_sql_args(&request.statement, &request.args)?
     };
-    let frame = guarded(record, client, s.sql_with_boxed(&text, options)).await?;
+    let outcome = guarded(record, client, s.sql_command_with_boxed(&text, options)).await?;
+    let (frame, kind) = match outcome {
+        SqlOutcome::Query(frame) => (frame, "relation"),
+        SqlOutcome::Command(frame) => (frame, "command"),
+        _ => {
+            return Err(InternalError {
+                message: "an unknown kind of statement outcome".to_owned(),
+            }
+            .into());
+        }
+    };
+    record.set_kind(kind);
     let schema = guarded(record, client, frame.schema()).await?;
     let columns = schema
         .fields()
@@ -204,10 +302,11 @@ async fn start(
     // The query is registered now: a cancel that landed while it started ends it here, whatever
     // the interrupt it sent found running.
     if record.cancel_requested() {
-        s.interrupt_all();
+        record.interrupt();
         return Err(cancelled());
     }
     let time_zone = conf.get("spark.sql.session.timeZone").map(Arc::from);
+    drop(gate);
     Ok(Started {
         session,
         columns,
@@ -315,12 +414,20 @@ fn same_layout(a: &ArrowType, b: &ArrowType) -> bool {
 }
 
 /// Removes the kept results `removals` names (on the blocking pool; from a drop, as a task).
-fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
+pub(super) fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
     if removals.is_empty() {
         return;
     }
     let store = Arc::clone(&inner.store);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Some(remote) = inner.config.result_object_store.clone() {
+            let ids: Vec<String> = removals.iter().map(|(id, _)| id.clone()).collect();
+            drop(handle.spawn(async move {
+                for id in ids {
+                    remote.remove(&id).await;
+                }
+            }));
+        }
         drop(handle.spawn_blocking(move || {
             for (id, bytes) in removals {
                 store.remove(&id, bytes);
@@ -390,7 +497,14 @@ pub(super) async fn run_kept(
     request: SubmitRequest,
 ) {
     let finisher = Finisher::new(&inner, &record);
-    match Box::pin(kept(&inner, &record, session, &request)).await {
+    // Read before the session is given to the statement.
+    let durable = session.durable_identity();
+    let outcome = Box::pin(kept(&inner, &record, session, &request)).await;
+    let outcome = match outcome {
+        Ok((manifest, bytes)) => keep_remote(&inner, &record, durable, manifest, bytes).await,
+        Err(e) => Err(e),
+    };
+    match outcome {
         Ok((manifest, bytes)) => finisher.finish(State::Succeeded, None, Some(manifest), bytes),
         Err(e) => {
             let (state, error) = failure(&record, &e);
@@ -455,6 +569,39 @@ async fn kept(
         },
         bytes,
     ))
+}
+
+/// Uploads a finished result when `krishiv.statement.resultUrl` is set. A result the policy
+/// cannot vouch for after a restart is kept on local disk only. A failed upload fails the
+/// statement: `succeeded` never promises a result that is not there.
+async fn keep_remote(
+    inner: &Arc<StatementInner>,
+    record: &Record,
+    durable: Option<(Option<String>, u64)>,
+    manifest: Manifest,
+    bytes: u64,
+) -> Result<(Manifest, u64), KrishivError> {
+    let (Some(remote), Some((role, policy_version))) = (&inner.config.result_object_store, durable)
+    else {
+        return Ok((manifest, bytes));
+    };
+    let stored = Stored {
+        owner: record.owner.fingerprint(),
+        role,
+        policy_version,
+        created_at: record.created_at,
+        finished_at: SystemTime::now(),
+        manifest,
+    };
+    let dir = inner.store.statement_dir(&record.id);
+    match guarded(record, None, remote.publish(&record.id, &dir, &stored)).await {
+        Ok(()) => Ok((stored.manifest, bytes)),
+        Err(e) => {
+            remote.remove(&record.id).await;
+            remove_results(inner, vec![(record.id.clone(), bytes)]);
+            Err(e)
+        }
+    }
 }
 
 /// How a streamed statement began.

@@ -446,7 +446,8 @@ fn drive(
                     return Err(OperationCanceled {}.into());
                 };
                 ended = matches!(frame, Frame::End);
-                worker.send_frame(&frame)?;
+                // The scalar iterator kinds convert a VARIANT to `VariantVal` as the other scalar UDFs do.
+                worker.send_frame(&frame, matches!(site.eval_type, 204 | 251))?;
             }
             TaskEvent::Result(batch, held) => {
                 if block_on(ending.results.send((batch, held))).is_err() {

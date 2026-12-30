@@ -93,6 +93,7 @@ fn allowed(name: &str, actor: Option<&str>) -> AccessCheckAnswer {
         }),
         actor: actor.map(str::to_owned),
         delegated_by: None,
+        acting_app: None,
         grant: None,
     }
 }

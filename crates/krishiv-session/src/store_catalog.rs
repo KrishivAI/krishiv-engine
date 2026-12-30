@@ -48,7 +48,7 @@ use crate::store::{
     managed_location,
 };
 use crate::table_commands::{
-    OwnedDirectory, OwnedDirectoryError, PROVIDERS, TableName, check_new_name,
+    OwnedDirectory, OwnedDirectoryError, TableName, check_new_name, is_file_provider,
 };
 
 fn internal(message: String) -> KrishivError {
@@ -223,7 +223,7 @@ impl StoreCatalog {
             info.columns.iter().map(|c| c.name.as_str()),
             self.case_sensitive,
         )?;
-        krishiv_io::check_declared_schema(
+        crate::vortex::check_declared_schema(
             provider,
             &arrow_schema::Schema::new(
                 info.columns
@@ -485,7 +485,7 @@ impl CatalogWrite for StoreCatalog {
             let mut properties = info.properties.clone();
             let written = properties.remove("provider");
             let provider = written.clone().unwrap_or_else(|| "parquet".to_owned());
-            if !PROVIDERS.contains(&provider.to_lowercase().as_str()) {
+            if !is_file_provider(&provider.to_lowercase()) {
                 return Err(DataSourceNotFound { provider }.into());
             }
             if info.location.as_deref().is_some_and(str::is_empty) {
@@ -515,6 +515,7 @@ impl CatalogWrite for StoreCatalog {
                 layout,
                 column_stats: BTreeMap::new(),
                 collation: None,
+                created_with_path: None,
                 incarnation: 0,
                 data_version: 0,
                 stamp: 0,
@@ -583,7 +584,7 @@ impl CatalogWrite for StoreCatalog {
             };
             let altered = apply_changes(&input, changes, AlterRules::new(self.case_sensitive))?;
             // The provider must be able to write the columns that result, as at create.
-            krishiv_io::check_declared_schema(
+            crate::vortex::check_declared_schema(
                 &current.provider,
                 &arrow_schema::Schema::new(
                     altered
@@ -1526,6 +1527,7 @@ mod tests {
             definer: None,
             cte_precedence: None,
             timestamp_ntz: None,
+            relation_precedence: None,
             functions: None,
             revision: 0,
             author: String::new(),
@@ -1884,6 +1886,7 @@ mod tests {
             definer: None,
             cte_precedence: None,
             timestamp_ntz: None,
+            relation_precedence: None,
             functions: None,
             revision: 0,
             author: String::new(),

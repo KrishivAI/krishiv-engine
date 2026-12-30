@@ -19,7 +19,7 @@ use krishiv_plan::analyzer::{
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
-use super::log_denial_by;
+use super::audit_records::log_denial_by;
 use super::own_refusals::OwnRefusals;
 use crate::session::{Session, SessionState};
 

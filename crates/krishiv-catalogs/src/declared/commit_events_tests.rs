@@ -172,6 +172,10 @@ fn each_write_sends_one_commit_with_the_snapshot_its_event_names() {
     lake.commits("DELETE FROM lake.db.t WHERE id = 1", 1);
     lake.commits("DELETE FROM lake.db.t WHERE id = 3", 1);
     lake.commits("UPDATE lake.db.t SET name = 'z' WHERE id = 4", 1);
+    lake.commits(
+        "MERGE INTO lake.db.t USING (SELECT 5L AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
+        1,
+    );
 }
 
 /// Spark commits a write that matches no row, as a snapshot with no files (`SparkTable.deleteWhere`
@@ -211,21 +215,14 @@ fn a_refused_write_sends_no_commit_and_reports_none() {
     let table = write_table(dir.path()).unwrap();
     let (server, _state) = catalog(&table, &[]);
     let mut lake = Lake::new(server);
-    for sql in [
-        "MERGE INTO lake.db.t USING (SELECT 1L AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
-        "CREATE TABLE lake.db.u AS SELECT 1 AS id",
-    ] {
-        let e = lake.run(sql).unwrap_err();
-        assert!(
-            e.to_string().contains("KRISHIV_UNSUPPORTED_FEATURE"),
-            "{sql}: {e}"
-        );
-        assert!(
-            lake.server.seen().iter().all(|s| s.method != "POST"),
-            "{sql}"
-        );
-        assert_eq!(lake.reported(), Reported::new(), "{sql}");
-    }
+    let sql = "CREATE TABLE lake.db.u AS SELECT 1 AS id";
+    let e = lake.run(sql).unwrap_err();
+    assert!(
+        e.to_string().contains("KRISHIV_UNSUPPORTED_FEATURE"),
+        "{sql}: {e}"
+    );
+    assert!(lake.server.seen().iter().all(|s| s.method != "POST"));
+    assert_eq!(lake.reported(), Reported::new(), "{sql}");
 }
 
 /// Each file group of a rewrite is one commit, reported by the query that rewrote it (the test table

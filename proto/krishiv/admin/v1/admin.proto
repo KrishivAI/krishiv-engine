@@ -78,13 +78,93 @@ service AdminService {
 
   // Changes the session defaults of new sessions, all or none. Needs `Manage` on the cluster.
   rpc SetConfigDefaults(SetConfigDefaultsRequest) returns (SetConfigDefaultsResponse);
+  // Raises the structured logs of one session or one tenant to DEBUG for at most 2 hours, or ends
+  // a raise. A raised record never holds a statement's values. Needs `manage`, and structured
+  // logs on (KRISHIV_LOG=json).
+  rpc SetLogLevel(SetLogLevelRequest) returns (SetLogLevelResponse);
+  // One query's diagnostic document: versions, state, error class, statement and plan with every
+  // literal masked, and no rows. The caller's own query needs no privilege; another principal's
+  // needs `monitor`, and so does the configuration section.
+  rpc GetDiagnosticBundle(GetDiagnosticBundleRequest) returns (GetDiagnosticBundleResponse);
 
+  // Runs every member of a pipeline and answers when the run has ended; `RunPipeline` answers at once.
+  // Its owner, or `Manage`.
+  rpc RefreshPipeline(RefreshPipelineRequest) returns (RefreshPipelineResponse);
+
+  // Refuses token ids and principals from now on, on every surface of this server. It does not reach
+  // other servers: call each. Needs `Manage` on the cluster; the caller's own principal is refused.
+  rpc RevokeCredentials(RevokeCredentialsRequest) returns (RevokeCredentialsResponse);
+
+  // Takes token ids and principals off the revocation list. A static token that leaked must leave the
+  // configuration first: lifting its principal accepts it again. Needs `Manage` on the cluster.
+  rpc LiftRevocation(LiftRevocationRequest) returns (LiftRevocationResponse);
+
+  // The revocation list: ids, names and times, never a token. Needs `Monitor`.
+  rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
+
+  // How busy this server is, for an autoscaler: work per class, totals since start, and since when
+  // nothing runs. Runs no query. Needs `Monitor`.
+  rpc GetLoad(GetLoadRequest) returns (GetLoadResponse);
+
+  // The streaming queries of this server, the rows of `system.streams`. The caller's own streams;
+  // with `Monitor`, everybody's.
+  rpc ListStreams(ListStreamsRequest) returns (ListStreamsResponse);
   // The objects one SQL statement needs, without running it (ADR 0077). Needs the principal
   // privilege `check-statement`: a service principal acting for no one, on a server with
   // authentication. A role, administrator included, is not enough. The answer grants nothing: a run
   // is analyzed and authorized again. At most 8 checks run at once on a server
   // (`RESOURCE_EXHAUSTED`), each for at most 10 seconds.
   rpc CheckStatement(CheckStatementRequest) returns (CheckStatementResponse);
+
+  // The pipelines the caller owns, or every pipeline with `Manage` on the cluster. A pipeline RPC answers
+  // the same for a pipeline the caller may not see as for one that does not exist.
+  rpc ListPipelines(ListPipelinesRequest) returns (ListPipelinesResponse);
+
+  // One pipeline: its state, its last run and the members that are behind. Its owner, or `Manage`.
+  rpc GetPipeline(GetPipelineRequest) returns (GetPipelineResponse);
+
+  // The recorded runs of a pipeline, newest first. Its owner, or `Manage`.
+  rpc ListPipelineRuns(ListPipelineRunsRequest) returns (ListPipelineRunsResponse);
+
+  // One recorded run. Its pipeline's owner, or `Manage`.
+  rpc GetPipelineRun(GetPipelineRunRequest) returns (GetPipelineRunResponse);
+
+  // Queues a run of the deployed pipeline and returns its id at once; `GetPipelineRun` tells how it
+  // goes. Its owner, or `Manage`.
+  rpc RunPipeline(RunPipelineRequest) returns (RunPipelineResponse);
+
+  // Stops a pipeline: no run starts, and one at work ends before its next member. Its owner, or
+  // `Manage`.
+  rpc StopPipeline(StopPipelineRequest) returns (StopPipelineResponse);
+
+  // Lets no further run start; one at work finishes. Its owner, or `Manage`.
+  rpc PausePipeline(PausePipelineRequest) returns (PausePipelineResponse);
+
+  // Lets a paused or stopped pipeline run again. After a transfer only the new owner may.
+  rpc ResumePipeline(ResumePipelineRequest) returns (ResumePipelineResponse);
+}
+
+message GetDiagnosticBundleRequest {
+  string query_id = 1;
+}
+
+message GetDiagnosticBundleResponse {
+  // A JSON document: {"format": "krishiv.query-diagnostics", "version": 1, ...}.
+  string bundle = 1;
+}
+
+message SetLogLevelRequest {
+  // Exactly one of session_id and tenant.
+  string session_id = 1;
+  string tenant = 2;
+  // How long the raise lasts; 0 ends it. More than 7200 is cut to 7200.
+  uint32 duration_seconds = 3;
+  string request_id = 4;
+}
+
+message SetLogLevelResponse {
+  // How long the raise now lasts: 0 when it was ended.
+  uint32 duration_seconds = 1;
 }
 
 message GetVersionRequest {}
@@ -207,15 +287,37 @@ message CancelQueryRequest {
 
 message CancelQueryResponse {}
 
+message RefreshPipelineRequest {
+  string pipeline_id = 1;
+  bool full_refresh = 2;
+  string request_id = 3;
+}
+
+message RefreshPipelineResponse {
+  string run_id = 1;
+}
+
 message CancelQueriesByTagRequest {
   // `k` or `k=v`.
   string selector = 1;
   string request_id = 2;
+  // How long to wait for the matched statements to end, at most 60000; 0 answers at once.
+  uint32 wait_ms = 3;
 }
 
 message CancelQueriesByTagResponse {
   // The queries cancelled.
   repeated string query_ids = 1;
+  // Whether no matched statement has work left, a running commit included. It speaks for `scope`
+  // and `server_instance` only, and not for statements that arrive after the answer.
+  bool ended = 2;
+  // When not `ended`: the ids of matched statements that have not ended, at most 1000. A
+  // statement with no id yet is not listed.
+  repeated string running_ids = 3;
+  // `own`: only the caller's statements were matched. `all`: every principal's.
+  string scope = 4;
+  // The server process that answered; it changes on restart.
+  string server_instance = 5;
 }
 
 message GetReadinessRequest {}
@@ -404,6 +506,299 @@ message SetConfigDefaultsResponse {
   // The keys set and unset.
   int32 set_count = 1;
   int32 unset_count = 2;
+}
+
+message RevokeCredentialsRequest {
+  // Token ids (the `jti` claim). An entry stays for the longest time a token can be valid.
+  repeated string token_ids = 1;
+  // Principals: their signed tokens issued up to now, and their static tokens, client certificates and
+  // act-as assertions, which carry no issue time, until the entry ends or is lifted.
+  repeated string principals = 2;
+  // When the entries of `principals` end for credentials without an issue time. Unset: no end.
+  google.protobuf.Timestamp until = 3;
+  // Also ends the open sessions of `principals` and their queries, as `KillSession` does. Refused
+  // without `principals`: a session does not record the token that opened it.
+  bool end_live_work = 4;
+  string request_id = 5;
+}
+
+message RevokeCredentialsResponse {
+  // The token ids and principals named, whether or not they were revoked before.
+  int32 revoked_count = 1;
+  int64 sessions_ended = 2;
+  int64 queries_cancelled = 3;
+}
+
+message LiftRevocationRequest {
+  repeated string token_ids = 1;
+  repeated string principals = 2;
+  string request_id = 3;
+}
+
+message LiftRevocationResponse {
+  // The entries that were on the list.
+  int32 lifted_count = 1;
+}
+
+message ListRevocationsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListRevocationsResponse {
+  // Token ids first, then principals, each by name.
+  repeated Revocation revocations = 1;
+  string next_page_token = 2;
+}
+
+// One entry of the revocation list.
+message Revocation {
+  // `token_id` or `principal`.
+  string kind = 1;
+  string name = 2;
+  google.protobuf.Timestamp revoked = 3;
+  // When the entry ends; unset when it stays until it is lifted.
+  google.protobuf.Timestamp until = 4;
+}
+
+message GetLoadRequest {}
+
+// A histogram whose counts only grow while the process lives.
+message LoadHistogram {
+  // The upper bounds in seconds, ascending; the last bucket has none and is `count`.
+  repeated double upper_bounds = 1;
+  // Per bound, how many observations were at or below it.
+  repeated int64 cumulative_counts = 2;
+  int64 count = 3;
+  // The sum of the observations, in seconds.
+  double sum = 4;
+}
+
+// The load of one workload class.
+message ClassLoad {
+  // `interactive`, `batch`, `background` or `agent`.
+  string workload_class = 1;
+  // Queries executing now.
+  int64 running = 2;
+  // Queries waiting for a slot now. Unset without resource groups.
+  optional int64 queued = 3;
+  // Memory admitted queries reserve now. Unset without resource groups.
+  optional int64 memory_reserved_bytes = 4;
+  // How long admitted queries waited for a slot, since start; one that ran at once counts as 0, one
+  // cancelled while it waited is not in it.
+  LoadHistogram queue_wait = 5;
+  // Compute time of finished queries since start, in seconds. Like the spill and cache totals, it
+  // counts only queries that ran with `krishiv.metrics.enabled` set.
+  double cpu_seconds = 6;
+}
+
+// The hits of one cache.
+message CacheLoad {
+  string cache = 1;
+  // Hits of finished queries since start.
+  int64 hits = 2;
+}
+
+// Totals since start restart from 0 with the process, and a query adds to them when it finishes, so
+// a long query shows late. Spill, cache hits and `cpu_seconds` count only queries that ran with
+// `krishiv.metrics.enabled` set; the other numbers do not depend on it.
+message GetLoadResponse {
+  // Every class, busy or not.
+  repeated ClassLoad classes = 1;
+  // Queries waiting for a slot, over all classes.
+  int64 queued = 2;
+  // Bytes and files finished queries spilled, since start.
+  int64 spill_bytes = 3;
+  int64 spill_files = 4;
+  repeated CacheLoad caches = 5;
+  // Work a drain would wait for: running and queued queries, running fetches, and tickets nobody
+  // fetched yet, until their handle expires. Unset on a server that cannot drain.
+  optional int64 held = 6;
+  // Streaming queries starting or running, as the runtime's stream registry knows them. No query
+  // registers there yet, so this stays 0 until they do.
+  int64 live_streams = 7;
+  // Since when the server has had no work at all; unset while it has any. Open sessions without
+  // work do not count as work. Any query does, a read of a `system` table too.
+  google.protobuf.Timestamp idle_since = 8;
+}
+
+// A streaming query. A number that is unset was not measured; it is not zero.
+message Stream {
+  string stream_id = 1;
+  // Unset when the query has no name.
+  optional string name = 2;
+  string principal = 3;
+  // `starting`, `running`, `stopped` or `failed`.
+  string state = 4;
+  // The query is starting or running on this server.
+  bool live = 5;
+  google.protobuf.Timestamp started = 6;
+  google.protobuf.Timestamp last_progress = 7;
+  // `at_least_once` or `exactly_once`.
+  string delivery_guarantee = 8;
+  // How far the query is behind the head of its source, in records (or bytes, per source).
+  optional int64 source_lag = 9;
+  optional int64 watermark_lag_ms = 10;
+  optional double input_rows_per_sec = 11;
+  optional int64 epoch_latency_ms = 12;
+  google.protobuf.Timestamp last_checkpoint = 13;
+  optional int64 checkpoint_duration_ms = 14;
+  optional int64 checkpoint_size_bytes = 15;
+  optional int64 checkpoint_alignment_ms = 16;
+  optional double backpressure_ratio = 17;
+  optional int64 state_size_bytes = 18;
+  int64 late_rows_dropped = 19;
+  // Why the query failed; empty otherwise.
+  string error = 20;
+}
+
+message ListStreamsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  // Keeps the stream with this id. An empty answer means that this server does not know it, or that
+  // the caller may not see it: the query may still run on another server.
+  string stream_id = 3;
+  // Keeps the streams that are starting or running.
+  bool live_only = 4;
+}
+
+// Oldest first. Stopped and failed streams stay listed for a while, and the server forgets them all
+// when it restarts.
+message ListStreamsResponse {
+  repeated Stream streams = 1;
+  string next_page_token = 2;
+}
+
+message Pipeline {
+  string pipeline_id = 1;
+  string name = 2;
+  // The storage root of a pipeline that has one.
+  string storage = 3;
+  string owner = 4;
+  // `active`, `paused` or `stopped`.
+  string state = 5;
+  // Set after a transfer until the new owner accepts it.
+  bool awaiting_owner = 6;
+  // The current deployment.
+  int64 version = 7;
+  string graph_fingerprint = 8;
+  int32 member_count = 9;
+  google.protobuf.Timestamp updated = 10;
+  // Unset before the first run.
+  PipelineRun last_run = 11;
+  // The epoch of the last run that ended with one.
+  optional int64 last_epoch = 12;
+  // Members whose last refresh did not succeed.
+  repeated string stale_members = 13;
+}
+
+message PipelineRun {
+  string run_id = 1;
+  string pipeline_id = 2;
+  // The deployment it ran.
+  int64 version = 3;
+  // `schedule`, `manual`, `sdp` or `admin`.
+  string trigger = 4;
+  string triggered_by = 5;
+  string run_as = 6;
+  google.protobuf.Timestamp started = 7;
+  // Unset while it is open.
+  google.protobuf.Timestamp ended = 8;
+  // `queued`, `running`, `succeeded`, `failed` or `cancelled`.
+  string status = 9;
+  string error_class = 10;
+  string sql_state = 11;
+  optional int64 epoch = 12;
+  repeated PipelineMemberRun members = 13;
+}
+
+message PipelineMemberRun {
+  string member = 1;
+  string status = 2;
+  string refresh_id = 3;
+  string error_class = 4;
+  // The run added it because it reads a selected dataset.
+  bool downstream = 5;
+}
+
+message ListPipelinesRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListPipelinesResponse {
+  repeated Pipeline pipelines = 1;
+  string next_page_token = 2;
+}
+
+message GetPipelineRequest {
+  string pipeline_id = 1;
+}
+
+message GetPipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message ListPipelineRunsRequest {
+  string pipeline_id = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListPipelineRunsResponse {
+  repeated PipelineRun runs = 1;
+  string next_page_token = 2;
+}
+
+message GetPipelineRunRequest {
+  string pipeline_id = 1;
+  string run_id = 2;
+}
+
+message GetPipelineRunResponse {
+  PipelineRun run = 1;
+}
+
+message RunPipelineRequest {
+  string pipeline_id = 1;
+  // Refreshes only these datasets and the ones that read them; empty refreshes all.
+  repeated string refresh = 2;
+  // Recomputes these datasets from the start.
+  repeated string full_refresh = 3;
+  // Recomputes every dataset from the start; not together with a selection.
+  bool full_refresh_all = 4;
+  string request_id = 5;
+}
+
+message RunPipelineResponse {
+  string run_id = 1;
+}
+
+message StopPipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message StopPipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message PausePipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message PausePipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message ResumePipelineRequest {
+  string pipeline_id = 1;
+  string request_id = 2;
+}
+
+message ResumePipelineResponse {
+  Pipeline pipeline = 1;
 }
 
 message CheckStatementRequest {

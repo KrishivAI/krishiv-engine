@@ -118,6 +118,8 @@ createTempView(name: string): Promise<void>
 createOrReplaceTempView(name: string): Promise<void>
 createGlobalTempView(name: string): Promise<void>
 createOrReplaceGlobalTempView(name: string): Promise<void>
+write: DataFrameWriter
+writeTo(table: string): DataFrameWriterV2
 toArrow(): Promise<Table>
 collect(options?: ObjectOptions): Promise<Row[]>
 schema(): Promise<Schema>
@@ -148,11 +150,61 @@ show(n?: number): Promise<string>
 - `agg`: Aggregates the whole DataFrame into one row.
 - `join`: Join on a condition, or on shared column names (USING).
 - `createTempView`: A temporary view of this query; fails when the name is taken.
+- `write`: Writes the result to files or a table.
+- `writeTo`: Creates, replaces or appends to the table `table` from this query.
 - `columns`: The column names.
 - `take`: The first `n` rows.
 - `head`: The first row (`undefined` when there is none), or with `n` the first `n` rows.
 - `tail`: The last `n` rows. Reads every row, as Spark does, and holds `n` of them and one batch at a time.
 - `toLocalIterator`: The rows one at a time, a batch in memory at once.
+
+### `DataFrameWriter`
+
+`df.write`, Spark's `DataFrameWriter`. Each save renders one statement; a combination that statement cannot express fails with `KRISHIV_UNSUPPORTED_FEATURE` and writes nothing.
+
+```ts
+format(name: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+mode(mode: SaveMode): this
+partitionBy(...names: string[]): this
+bucketBy(numBuckets: number, name: string, ...names: string[]): this
+sortBy(name: string, ...names: string[]): this
+clusterBy(name: string, ...names: string[]): this
+save(path: string): Promise<void>
+parquet(path: string): Promise<void>
+csv(path: string): Promise<void>
+json(path: string): Promise<void>
+orc(path: string): Promise<void>
+text(path: string): Promise<void>
+xml(path: string): Promise<void>
+saveAsTable(name: string): Promise<void>
+insertInto(name: string, overwrite?: boolean): Promise<void>
+```
+
+- `save`: Writes files under `path`. Only `mode("overwrite")`, which replaces what the directory holds.
+- `saveAsTable`: Creates the table from this query. Modes: error (the default) and ignore.
+- `insertInto`: Inserts into an existing table by position; `overwrite` defaults to `mode("overwrite")`.
+
+### `DataFrameWriterV2`
+
+`df.writeTo(table)`, Spark's `DataFrameWriterV2`.
+
+```ts
+using(provider: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+tableProperty(property: string, value: string): this
+partitionedBy(column: Column | string, ...others: (Column | string)[]): this
+clusterBy(name: string, ...names: string[]): this
+create(): Promise<void>
+replace(): Promise<void>
+createOrReplace(): Promise<void>
+append(): Promise<void>
+```
+
+- `partitionedBy`: Columns, or transforms such as `years(col("ts"))`.
+- `append`: Appends to an existing table, matching columns by name.
 
 ### `GroupedData`
 
@@ -184,17 +236,65 @@ constructor(message: string, opts?: { errorClass?: string; sqlState?: string; me
 
 - `messageParameters`: The error class's message parameters (Spark's `getMessageParameters`); empty when the engine gave none.
 
-### `Reader`
+### `Pipeline`
+
+A pipeline to run: a specification file with its SQL files, or a definition in code.
 
 ```ts
+readonly name: string
+readonly storage: string
+dryRun(options?: PipelineSelection): Promise<PipelinePlan>
+run(options?: PipelineRunOptions): Promise<PipelineRunResult>
+```
+
+- `dryRun`: What `run` with the same options would do. Nothing is written.
+- `run`: Deploys the definition and refreshes its datasets, resolving when the run has ended. A run that failed resolves too: its `status` says so, and `status()` and `runs()` hold its error class. The files of a loaded pipeline are read again by every run.
+
+### `Pipelines`
+
+Declarative pipelines, as `session.pipelines`. Embedded sessions only for now.
+
+```ts
+load(path: string): Promise<Pipeline>
+define(definition: PipelineDefinition): Promise<Pipeline>
+list(): Promise<PipelineStatus[]>
+runs(key: PipelineKey, options?: { limit?: number }): Promise<PipelineRun[]>
+status(key: PipelineKey): Promise<PipelineStatus>
+stop(key: PipelineKey): Promise<PipelineStatus>
+pause(key: PipelineKey): Promise<PipelineStatus>
+resume(key: PipelineKey): Promise<PipelineStatus>
+```
+
+- `load`: The pipeline of a specification file, or of the folder that holds `spark-pipeline.yml`. Its members are SQL files.
+- `define`: A pipeline whose members are given as SQL text.
+- `list`: The pipelines the session's user may see.
+- `runs`: The newest runs of a pipeline, the newest first.
+- `status`: Where a pipeline stands.
+- `stop`: Cancels the running run and refuses new ones until `resume`.
+- `pause`: Lets the running run end and refuses new ones until `resume`.
+- `resume`: Allows runs again after `stop` or `pause`.
+
+### `Reader`
+
+`spark.read`, Spark's `DataFrameReader`: a file read is `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files, with the options in `WITH (...)`.
+
+```ts
+format(name: string): this
+option(key: string, value: OptionValue): this
+options(options: Record<string, OptionValue>): this
+schema(_schema: string): never
+load(path?: string | string[]): DataFrame
 parquet(path: string): DataFrame
 csv(path: string): DataFrame
 json(path: string): DataFrame
 orc(path: string): DataFrame
 text(path: string): DataFrame
+xml(path: string): DataFrame
 table(name: string): DataFrame
 ```
 
+- `schema`: Not supported yet: a file read takes the schema the files give.
+- `load`: Reads one path in the format `format(...)` set; the session's default source is not read here.
 - `table`: A table or view by name, as `SELECT * FROM <name>`: a dotted name is quoted part by part, and a part already in backticks keeps its dots.
 
 ### `RemoteBackend`
@@ -216,17 +316,22 @@ close(): Promise<void>
 
 ```ts
 readonly conf: Conf
-readonly read: Reader
+readonly pipelines: Pipelines
+read: Reader
 sql(text: string): DataFrame
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
+
+- `pipelines`: Declarative pipelines: define, run and follow them.
+- `read`: A new reader, so the options of one read do not reach the next.
 
 ### `SessionBuilder`
 
 ```ts
 remote(url: string): this
 token(token: string): this
+tokenFile(path: string): this
 header(name: string, value: string): this
 timeoutMs(ms: number): this
 config(key: string, value: string | number | boolean): this
@@ -235,6 +340,7 @@ getOrCreate(): Promise<Session>
 
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
+- `tokenFile`: A file holding the bearer token, read on every call, so a renewed token keeps the session. Without `token()` and `tokenFile()`, the file named by `KRISHIV_TOKEN_FILE` is used.
 
 ### `Window`
 
@@ -307,6 +413,14 @@ Spark's `aes_encrypt`.
 
 ```ts
 aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, iv?: ColumnOrName, aad?: ColumnOrName): Column
+```
+
+### `aggregate`
+
+Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given.
+
+```ts
+aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
 ### `anyValue`
@@ -467,6 +581,14 @@ Spark's `array_size`.
 
 ```ts
 arraySize(col: ColumnOrName): Column
+```
+
+### `arraySort`
+
+Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one).
+
+```ts
+arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column
 ```
 
 ### `arraysOverlap`
@@ -1249,6 +1371,14 @@ Spark's `every`.
 every(col: ColumnOrName): Column
 ```
 
+### `exists`
+
+Spark's `exists`: whether `f(element)` holds for at least one element.
+
+```ts
+exists(column: ColumnOrName, f: (x: Column) => Column): Column
+```
+
 ### `exp`
 
 Spark's `exp`.
@@ -1297,6 +1427,14 @@ Spark's `factorial`.
 factorial(col: ColumnOrName): Column
 ```
 
+### `filter`
+
+Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`.
+
+```ts
+filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
 ### `findInSet`
 
 Spark's `find_in_set`.
@@ -1335,6 +1473,14 @@ Spark's `floor`.
 
 ```ts
 floor(col: ColumnOrName, scale?: Column | number | bigint): Column
+```
+
+### `forall`
+
+Spark's `forall`: whether `f(element)` holds for every element.
+
+```ts
+forall(column: ColumnOrName, f: (x: Column) => Column): Column
 ```
 
 ### `formatNumber`
@@ -1985,6 +2131,14 @@ Spark's `locate`.
 locate(substr: string, str: ColumnOrName, pos?: number | bigint): Column
 ```
 
+### `log`
+
+Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column.
+
+```ts
+log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column
+```
+
 ### `log10`
 
 Spark's `log10`.
@@ -2129,6 +2283,14 @@ Spark's `map_entries`.
 mapEntries(col: ColumnOrName): Column
 ```
 
+### `mapFilter`
+
+Spark's `map_filter`: the entries for which `f(key, value)` holds.
+
+```ts
+mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
 ### `mapFromArrays`
 
 Spark's `map_from_arrays`.
@@ -2159,6 +2321,14 @@ Spark's `map_values`.
 
 ```ts
 mapValues(col: ColumnOrName): Column
+```
+
+### `mapZipWith`
+
+Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`.
+
+```ts
+mapZipWith(col1: ColumnOrName, col2: ColumnOrName, f: (k: Column, v1: Column, v2: Column) => Column): Column
 ```
 
 ### `mask`
@@ -2571,6 +2741,14 @@ Spark's `rank`.
 
 ```ts
 rank(): Column
+```
+
+### `reduce`
+
+Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is).
+
+```ts
+reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column
 ```
 
 ### `regexp`
@@ -3027,6 +3205,14 @@ Spark's `sqrt`.
 
 ```ts
 sqrt(col: ColumnOrName): Column
+```
+
+### `stack`
+
+Spark's `stack`: separates the columns after the first into that many rows (the first is a count).
+
+```ts
+stack(...cols: (ColumnOrName | number | bigint)[]): Column
 ```
 
 ### `startswith`
@@ -3513,6 +3699,30 @@ Spark's `to_xml`.
 
 ```ts
 toXml(col: ColumnOrName, options?: Record<string, string>): Column
+```
+
+### `transform`
+
+Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+
+```ts
+transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column
+```
+
+### `transformKeys`
+
+Spark's `transform_keys`: the map with the keys `f(key, value)`.
+
+```ts
+transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
+```
+
+### `transformValues`
+
+Spark's `transform_values`: the map with the values `f(key, value)`.
+
+```ts
+transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column
 ```
 
 ### `translate`
@@ -4019,6 +4229,14 @@ Spark's `unix_seconds`.
 unixSeconds(col: ColumnOrName): Column
 ```
 
+### `unixTimestamp`
+
+Spark's `unix_timestamp`: the current time in seconds, or `timestamp` parsed with `format`.
+
+```ts
+unixTimestamp(timestamp?: ColumnOrName, format?: string): Column
+```
+
 ### `upper`
 
 Spark's `upper`.
@@ -4331,17 +4549,57 @@ Spark's `zeroifnull`.
 zeroifnull(col: ColumnOrName): Column
 ```
 
+### `zipWith`
+
+Spark's `zip_with`: the arrays merged element by element with `f(left, right)`.
+
+```ts
+zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column
+```
+
 ## Interfaces
 
 ### `Backend`
-
-What a backend (embedded engine or remote server) implements; nothing else of it reaches `Session`.
 
 ```ts
 execute(sql: string, opts?: { signal?: AbortSignal }): Promise<ResultStream>
 setConf(key: string, value: string): Promise<void>
 getConf(key: string): Promise<string | undefined>
 close(): Promise<void>
+```
+
+### `MemberPlan`
+
+What a run does, or would do, to one dataset.
+
+```ts
+name: string
+change: string
+decision: string | null
+effect: string
+refreshReasons: string[]
+lints: string[]
+schema: unknown
+downstream: boolean
+```
+
+- `change`: How the dataset differs from the deployed version.
+- `decision`: What happens to the state of a changed dataset, `null` for an unchanged one.
+- `effect`: The effect on the next refresh.
+- `refreshReasons`: Why the next refresh is expected to recompute the dataset, if it is.
+- `schema`: The schema as Spark's schema JSON, `null` for a removed dataset.
+- `downstream`: Whether it is refreshed only because it reads a selected dataset.
+
+### `MemberRun`
+
+What a run did to one dataset.
+
+```ts
+member: string
+status: string
+refreshId: string | null
+errorClass: string | null
+downstream: boolean
 ```
 
 ### `ObjectOptions`
@@ -4354,6 +4612,126 @@ decimal?: "string" | "number"
 - `bigint`: 64-bit integers: `"bigint"` (default, lossless), `"number"` (throws past 2^53) or `"string"`.
 - `decimal`: Decimals: `"string"` (default, exact) or `"number"`.
 
+### `PipelineDefinition`
+
+A pipeline whose members are given as SQL text instead of files.
+
+```ts
+storage: string
+sql: string
+name?: string
+catalog?: string
+database?: string
+configuration?: Record<string, string>
+```
+
+- `storage`: The storage location, which identifies the pipeline: the same location is the same pipeline.
+- `sql`: `CREATE MATERIALIZED VIEW`, `CREATE STREAMING TABLE`, `CREATE TEMPORARY VIEW` and `CREATE FLOW` statements.
+- `name`: The display name; the storage location by default.
+- `catalog`: The catalog of unqualified dataset names; the session's by default.
+- `database`: The database of unqualified dataset names; the session's by default.
+- `configuration`: SQL configuration of every member.
+
+### `PipelineEvent`
+
+Something that happened to a dataset during a run.
+
+```ts
+member: string | null
+message: string
+```
+
+- `member`: The dataset, or `null` for an event of the whole pipeline.
+
+### `PipelinePlan`
+
+```ts
+pipelineId: string | null
+version: number | null
+members: MemberPlan[]
+```
+
+- `pipelineId`: `null` for a dry run of a pipeline that does not exist yet.
+- `version`: The deployed version, `null` when nothing is deployed.
+
+### `PipelineRun`
+
+One run of a pipeline.
+
+```ts
+runId: string
+pipelineId: string
+version: number
+trigger: string
+triggeredBy: string
+runAs: string
+startedAt: Date
+endedAt: Date | null
+status: string
+errorClass: string | null
+sqlState: string | null
+epoch: number | null
+members: MemberRun[]
+```
+
+- `endedAt`: `null` while the run is queued or running.
+- `epoch`: The epoch the run published; only a run whose datasets all succeeded has one.
+
+### `PipelineRunOptions`
+
+```ts
+onEvent?: (event: PipelineEvent) => void
+```
+
+- `onEvent`: Called with each event of the run, in order, before `run` resolves. A throw cancels the run and rejects it.
+
+### `PipelineRunResult`
+
+```ts
+runId: string
+status: string
+plan: PipelinePlan
+```
+
+### `PipelineSelection`
+
+Which datasets a run refreshes. Without any of these, a run refreshes every dataset.
+
+```ts
+refresh?: string[]
+fullRefresh?: string[]
+fullRefreshAll?: boolean
+force?: boolean
+signal?: AbortSignal
+```
+
+- `refresh`: Datasets to refresh. The datasets that read them are refreshed too.
+- `fullRefresh`: Datasets to recompute from their sources, and the datasets that read them to refresh.
+- `fullRefreshAll`: Recompute every dataset from its sources.
+- `force`: Accept a change that loses the state or data of a dataset.
+- `signal`: Cancels the run.
+
+### `PipelineStatus`
+
+```ts
+pipelineId: string
+name: string
+storage: string | null
+owner: string
+state: string
+awaitingOwner: boolean
+version: number
+graphFingerprint: string
+members: number
+updatedAt: Date
+lastRun: PipelineRun | null
+lastEpoch: number | null
+staleMembers: string[]
+```
+
+- `members`: How many datasets the deployed version has.
+- `updatedAt`: When that version was deployed.
+
 ### `RemoteOptions`
 
 ```ts
@@ -4361,11 +4739,13 @@ host: string
 port: number
 tls: boolean
 token?: string
+tokenFile?: string
 headers?: Record<string, string>
 timeoutMs?: number
 maxReceiveBytes?: number
 ```
 
+- `tokenFile`: A file holding the bearer token. Default: `KRISHIV_TOKEN_FILE`.
 - `headers`: Extra gRPC metadata sent with every call.
 - `timeoutMs`: Milliseconds to wait for a call; 0 or unset: no deadline.
 - `maxReceiveBytes`: Largest gRPC message accepted, in bytes (default 256 MiB; grpc-js alone allows 4 MiB).
@@ -4403,8 +4783,28 @@ What a comparison or arithmetic method takes: a column, or a value used as a lit
 type Operand = Column | string | number | boolean | bigint | null
 ```
 
+### `OptionValue`
+
+```ts
+type OptionValue = string | number | boolean
+```
+
+### `PipelineKey`
+
+Which pipeline a call is about: exactly one of its storage location, its name and its id.
+
+```ts
+type PipelineKey = { storage: string } | { name: string } | { id: string }
+```
+
 ### `Row`
 
 ```ts
 type Row = Record<string, unknown>
+```
+
+### `SaveMode`
+
+```ts
+type SaveMode = "error" | "errorifexists" | "default" | "ignore" | "overwrite" | "append"
 ```

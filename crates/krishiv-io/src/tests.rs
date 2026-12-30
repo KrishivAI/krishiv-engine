@@ -1728,6 +1728,7 @@ fn capabilities_and_metadata_needs() {
         write: false,
         variant_requests: false,
         random_access: None,
+        dates_as_numbers: false,
         fixed_schema: Default::default(),
         suffixes: crate::text::codec::CompressionSuffixes::default(),
     };
@@ -1945,7 +1946,9 @@ fn a_projector_reuses_its_plan_across_batches_and_follows_a_schema_change() {
     assert!(p.project(&batch(&["a", "c"])).is_err());
 }
 
+mod dates_as_numbers;
 mod field_ids;
+mod iceberg_types;
 
 /// A column read floored to a lower nanosecond precision takes no pushed
 /// predicate: the file holds the unfloored digits, which a filter of the

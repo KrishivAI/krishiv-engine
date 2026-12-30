@@ -173,12 +173,15 @@ fn query(kind: QueryEventKind) -> QueryEvent {
             acting_app: None,
             compute_id: "c".into(),
             trace_id: None,
+            client_trace_id: None,
+            client_span_id: None,
             tags: Vec::new(),
             platform_tags: Default::default(),
             stage_id: None,
             task_id: None,
             attempt: None,
             worker_id: None,
+            owner: "someone@example.com".into(),
         },
         kind,
     }
@@ -196,6 +199,8 @@ fn finished(state: &str, reads: Vec<SecurableRef>, writes: Vec<SecurableRef>) ->
         reads,
         writes,
         result_cache_hit: false,
+        plan_shape: None,
+        refused: false,
     })))
 }
 
@@ -340,6 +345,11 @@ fn what_says_nothing_of_lineage_is_not_sent() {
     assert_eq!(run(&cancelled(false)), None);
     assert_eq!(run(&finished("denied", a(), Vec::new())), None);
     assert_eq!(run(&finished("finished", Vec::new(), Vec::new())), None);
+    let mut refused = finished("failed", a(), Vec::new());
+    if let QueryEventKind::Finished(f) = &mut refused.kind {
+        f.refused = true;
+    }
+    assert_eq!(run(&refused), None);
     let function = SecurableRef {
         kind: "function".into(),
         ..table("f", "s3://lake/f")
@@ -482,6 +492,36 @@ fn a_setting_that_cannot_work_stops_the_start() {
     ];
     assert!(
         sinks_of(&same)
+            .unwrap_err()
+            .contains("writes there already")
+    );
+    // The same place spelled another way is the same place.
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut spellings = vec![dir.path().join("./ol"), dir.path().join("sub/../ol")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("link")).unwrap();
+        spellings.push(dir.path().join("link/ol"));
+    }
+    for events in spellings {
+        let events = events.display().to_string();
+        let both = [
+            (&c::OPENLINEAGE_FILE_PATH, file.as_str()),
+            (&c::EVENTS_FILE_PATH, events.as_str()),
+        ];
+        assert!(
+            sinks_of(&both)
+                .unwrap_err()
+                .contains("writes there already"),
+            "{events}"
+        );
+    }
+    let relative = [
+        (&c::OPENLINEAGE_FILE_PATH, "ol"),
+        (&c::EVENTS_FILE_PATH, "./ol"),
+    ];
+    assert!(
+        sinks_of(&relative)
             .unwrap_err()
             .contains("writes there already")
     );

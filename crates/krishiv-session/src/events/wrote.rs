@@ -75,7 +75,17 @@ impl RowUses {
     /// Applies `change` to every entry of the securable `target` names (one per privilege). A target that
     /// fits two securables changes none: the event then says nothing rather than something wrong.
     fn change(&mut self, target: &Wrote, change: impl Fn(&mut SecurableRef)) {
-        let mut named = self.writes.iter().filter(|r| target.names(r));
+        // A row-level statement on ``delta.`/p` `` was checked as a table of that name, not as a path.
+        let as_table =
+            matches!(target, Wrote::Path) && !self.writes.iter().any(|r| r.kind == "path");
+        let names = |r: &SecurableRef| {
+            if as_table {
+                r.kind == "table" && r.name.contains(".`delta`.`")
+            } else {
+                target.names(r)
+            }
+        };
+        let mut named = self.writes.iter().filter(|r| names(r));
         let Some(first) = named.next() else {
             return;
         };
@@ -83,10 +93,22 @@ impl RowUses {
             return;
         }
         let mut writes = self.writes.to_vec();
-        for r in writes.iter_mut().filter(|r| target.names(r)) {
+        for r in writes.iter_mut().filter(|r| names(r)) {
             change(r);
         }
         self.writes = writes.into();
+    }
+
+    /// Gives the written table the directory its files go to, when its
+    /// reference carries no location of its own.
+    pub(crate) fn files_location(&mut self, target: &Wrote, location: &str) {
+        if matches!(target, Wrote::Table(_)) {
+            self.change(target, |r| {
+                if r.location.is_none() {
+                    r.location = Some(location.to_owned());
+                }
+            });
+        }
     }
 
     /// Records what a table's sink reported.

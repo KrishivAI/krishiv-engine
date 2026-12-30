@@ -7,8 +7,17 @@ name: Docker
 # multi-arch manifest to ghcr.io on the tag.
 on:
   workflow_call:
+    inputs:
+      unpublished:
+        description: "main-push.yml and nightly.yml only: a PGO profile that is not this build's warns instead of failing"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
   pull_request:
+    # A draft runs no job here (owner 2026-12-24); marking it ready starts the run, and converting to
+    # draft cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - docker/**
       - .dockerignore
@@ -30,9 +39,12 @@ concurrency:
 
 jobs:
   image-amd64:
+    if: github.event.pull_request.draft != true
     name: image (linux/amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      PGO_UNPUBLISHED: ${{ inputs.unpublished }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -95,6 +107,7 @@ jobs:
         run: examples/docker-compose/smoke.sh krishiv:ci
 
   image-arm64:
+    if: github.event.pull_request.draft != true
     name: image (linux/arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -111,7 +124,7 @@ jobs:
       # runner is shut down during the link.
       - name: Add swap for the release link
         run: |
-          sudo fallocate -l 8G /swap-link
+          sudo fallocate -l 16G /swap-link
           sudo chmod 600 /swap-link
           sudo mkswap /swap-link
           sudo swapon /swap-link
@@ -171,6 +184,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: artifact-sizes
       - uses: $/.github/actions/setup-mold
       - name: Image sizes

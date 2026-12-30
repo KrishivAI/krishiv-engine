@@ -481,30 +481,49 @@ fn delta_conflict_matrix() {
 fn metadata_protocol_and_app_id_winners() {
     let commit_info = json!({"commitInfo": {"operation": "SET TBLPROPERTIES", "timestamp": 1}});
     // The table's own metaData action, as a winner would write it again.
-    let metadata = std::fs::read_to_string(fixture().join("_delta_log/00000000000000000000.json"))
+    let same = std::fs::read_to_string(fixture().join("_delta_log/00000000000000000000.json"))
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .find(|a| a.get("metaData").is_some())
         .unwrap();
+    let mut metadata = same.clone();
+    metadata["metaData"]["description"] = json!("changed by the winner");
 
-    // 2. Metadata: any winner metaData conflicts, with the winner's commitInfo.
+    // 2. Metadata: a winner that changes the metaData conflicts, with the winner's commitInfo.
+    let mut configured = same.clone();
+    configured["metaData"]["configuration"]["krishiv.winner"] = json!("x");
+    for winner in [&metadata, &configured] {
+        let env = Env::new();
+        let s = env.snapshot();
+        env.write_commit(2, &[commit_info.clone(), winner.clone()]);
+        let (c, m) = class(env.commit(
+            &s,
+            staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
+        ));
+        assert_eq!(c, ErrorClass::DeltaMetadataChanged, "{m}");
+        assert!(
+            m.contains("The metadata of the Delta table delta.`t` has been changed"),
+            "{m}"
+        );
+        assert!(m.contains("Conflicting commit: {"), "{m}");
+        assert!(m.contains("\"version\":2"), "{m}");
+    }
+
+    // 2. ... except one that writes the same metadata again: delta-spark 4.4.1
+    // `attemptToResolveMetadataConflicts` finds no differing field.
     let env = Env::new();
     let s = env.snapshot();
-    env.write_commit(2, &[commit_info.clone(), metadata.clone()]);
-    let (c, m) = class(env.commit(
-        &s,
-        staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
-    ));
-    assert_eq!(c, ErrorClass::DeltaMetadataChanged, "{m}");
-    assert!(
-        m.contains("The metadata of the Delta table delta.`t` has been changed"),
-        "{m}"
-    );
-    assert!(m.contains("Conflicting commit: {"), "{m}");
-    assert!(m.contains("\"version\":2"), "{m}");
+    env.write_commit(2, &[commit_info.clone(), same]);
+    let ok = env
+        .commit(
+            &s,
+            staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
+        )
+        .unwrap();
+    assert_eq!(ok.version, 3);
 
-    // 2. ... except an identity high-water-mark update.
+    // 2. ... and except an identity high-water-mark update.
     let env = Env::new();
     let s = env.snapshot();
     env.write_commit(
@@ -729,7 +748,9 @@ fn a_remove_carries_its_path_and_partition_values() {
     let FileAction {
         path,
         partition_values,
+        data_change,
     } = &actions[0];
+    assert!(data_change);
     assert!(path.starts_with("p=a%253Db/"), "{path}");
     assert_eq!(partition_values["p"].as_deref(), Some("a=b"));
     assert_eq!(partition_values["n"].as_deref(), Some("-1"));
@@ -773,6 +794,8 @@ fn delta_commit_response_lost() {
     assert_eq!(env.latest(), 3);
     let ours = env.log(2);
     assert!(ours.iter().any(|a| a["add"]["path"] == "w.parquet"));
+    // The recovered commit gets its version checksum, as an answered one does.
+    assert!(env.dir.join("_delta_log/00000000000000000002.crc").exists());
 }
 
 /// A put that fails before writing: the landed check finds nothing and the failure is raised.
@@ -1172,6 +1195,7 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
 }
 
+mod matrix;
 mod writer;
 
 #[test]
@@ -1247,8 +1271,9 @@ fn describe(snapshot: &SnapshotRef, description: &str) -> metadata::MetadataComm
         table: "delta.`t`".to_owned(),
         operation: "SET TBLPROPERTIES".to_owned(),
         parameters,
-        metadata: body,
+        metadata: Some(body),
         protocol: None,
+        domain: None,
         user_metadata: Some("um".to_owned()),
     }
 }
@@ -1385,3 +1410,5 @@ fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
 }
 
 mod sink;
+
+mod rearrange;

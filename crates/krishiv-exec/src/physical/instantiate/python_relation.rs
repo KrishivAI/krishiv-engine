@@ -16,6 +16,7 @@ use krishiv_types::arrow::client_arrow_type;
 use super::python_eval::udf_arg_types;
 use crate::operators::ScalarExpr;
 use crate::physical::{PythonCallPlan, PythonRelationPlan, PythonUdtfPlan};
+use crate::python_eval::{ARG_NAMES_CONF, arg_names_conf};
 use crate::python_relation::{
     DEFAULT_WINDOW, InputColumn, PreparedRelationUdf, RelationCallSpec, RelationLane,
     RelationLimits, RelationShape, RelationSink, RunnerConf,
@@ -511,7 +512,7 @@ impl Instantiation<'_> {
                     .ok_or_else(|| internal(format!("key column {k} out of range")))
             })
             .collect::<Result<_>>()?;
-        let mut lanes = Vec::with_capacity(calls.len());
+        let mut built = Vec::with_capacity(calls.len());
         for (i, c) in calls.iter().enumerate() {
             let ExprNode::Resolved(ResolvedExpr::Function(f)) = &c.call.node else {
                 return Err(internal(
@@ -530,7 +531,7 @@ impl Instantiation<'_> {
             let client = client_arrow_type(&canonical);
             let name = format!("{}{i}", prefix.unwrap_or("pythonUDAF"));
             let arg_names: Vec<String> = (0..args.len()).map(|j| format!("_{j}")).collect();
-            let spec = RelationCallSpec {
+            let mut spec = RelationCallSpec {
                 name: udf.name.clone(),
                 version: udf.version,
                 eval_type: udf.eval_type,
@@ -545,9 +546,16 @@ impl Instantiation<'_> {
                 conf: conf.clone(),
                 udtf: None,
             };
-            let spec = match window.and_then(|w| w.get(i)) {
-                Some(&bounded) => {
-                    let mut spec = spec;
+            let bound = window.and_then(|w| w.get(i)).copied();
+            // The names of the UDF's own arguments: a bounded window's two frame
+            // columns are not among them.
+            let own = if bound == Some(true) { 2 } else { 0 };
+            let named = f.id.arg_names().get(own..).unwrap_or_default();
+            if let Some(names) = arg_names_conf(named) {
+                spec.conf.settings.insert(ARG_NAMES_CONF.to_owned(), names);
+            }
+            let spec = match bound {
+                Some(bounded) => {
                     spec.conf.settings.insert(
                         WINDOW_BOUND_TYPES.to_owned(),
                         if bounded { "bounded" } else { "unbounded" }.to_owned(),
@@ -556,17 +564,52 @@ impl Instantiation<'_> {
                 }
                 None => spec,
             };
-            let prepared = self.prepare_relation(&udf, &spec)?;
             fields.push(Field::new(&name, canonical, true));
+            let side: Vec<Arc<dyn ScalarExpr>> = args
+                .into_iter()
+                .map(|e| Arc::new(Compiled(e)) as Arc<dyn ScalarExpr>)
+                .collect();
+            built.push((udf, spec, arg_names, side, client));
+        }
+        // Grouped aggregates over one grouping run as one call, in one worker: a
+        // call per aggregate takes its own pool slot and they wait for each other.
+        if window.is_none() && built.len() > 1 {
+            let specs: Vec<RelationCallSpec> = built.iter().map(|b| b.1.clone()).collect();
+            let runtime = self.worker.python.as_ref();
+            if let Some(prepared) = runtime
+                .map(|r| r.prepare_grouped_aggs(&specs))
+                .transpose()?
+                .flatten()
+            {
+                let name = built[0].0.name.clone();
+                let mut names = Vec::new();
+                let mut side = Vec::new();
+                let mut clients = Vec::with_capacity(built.len());
+                for (_, _, arg_names, args, client) in built {
+                    // Numbered over all calls, as the merged spec names them.
+                    let first = names.len();
+                    names.extend((first..first + arg_names.len()).map(|j| format!("_{j}")));
+                    side.extend(args);
+                    clients.push(client);
+                }
+                let lane = RelationLane {
+                    name,
+                    udf: prepared,
+                    names: vec![names],
+                    sides: vec![side],
+                    client: clients,
+                };
+                return Ok((vec![lane], Arc::new(Schema::new(fields))));
+            }
+        }
+        let mut lanes = Vec::with_capacity(built.len());
+        for (udf, spec, arg_names, side, client) in built {
+            let prepared = self.prepare_relation(&udf, &spec)?;
             lanes.push(RelationLane {
                 name: udf.name.clone(),
                 udf: prepared,
                 names: vec![arg_names],
-                sides: vec![
-                    args.into_iter()
-                        .map(|e| Arc::new(Compiled(e)) as Arc<dyn ScalarExpr>)
-                        .collect(),
-                ],
+                sides: vec![side],
                 client: vec![client],
             });
         }

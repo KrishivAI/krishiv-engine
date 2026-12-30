@@ -8,7 +8,7 @@
 //! arm, so a new statement does not compile until someone decides whether an app may run it.
 
 use crate::ast::{
-    CacheKind, ExplainMode, Expr, ExprKind, Literal, SetKind, Statement, TableOption,
+    CacheKind, DeltaCommand, ExplainMode, Expr, ExprKind, Literal, SetKind, Statement, TableOption,
 };
 
 /// The setting that lets a write add columns to its table; an app session may not turn it on.
@@ -104,6 +104,10 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
         Statement::DropPermanentView(_) => Some("DROP VIEW of a stored view"),
         Statement::AlterTable(_) => Some("ALTER TABLE"),
         Statement::AlterView(_) => Some("ALTER VIEW"),
+        Statement::AlterPipeline(_) => Some("ALTER PIPELINE"),
+        // They change no row, but rewrite the table's files for every reader.
+        Statement::Optimize(_) => Some("OPTIMIZE"),
+        Statement::Reorg(_) => Some("REORG TABLE"),
         Statement::AlterNamespace(_) => Some("ALTER SCHEMA"),
         Statement::Repair(_) => Some("REPAIR TABLE"),
         Statement::Undrop(_) => Some("UNDROP"),
@@ -117,6 +121,11 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
         Statement::Update(u) => changes_schema(&u.options).then_some(EVOLUTION),
         Statement::Merge(m) => changes_schema(&m.options).then_some(EVOLUTION),
         Statement::Truncate(_) => Some("TRUNCATE TABLE"),
+        // `VACUUM` deletes files; `DESCRIBE HISTORY` and `DETAIL` only read the log.
+        Statement::DeltaCommand(c) => match c {
+            DeltaCommand::Vacuum(_) => Some("VACUUM"),
+            DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => None,
+        },
         Statement::LoadData(_) => Some("LOAD DATA"),
         Statement::InsertDirectory(_) => Some("INSERT OVERWRITE DIRECTORY"),
         Statement::Analyze(_) | Statement::AnalyzeTables(_) => Some("ANALYZE TABLE"),
@@ -208,14 +217,35 @@ mod tests {
             "DROP FUNCTION f",
             "TRUNCATE TABLE t",
             "ANALYZE TABLE t COMPUTE STATISTICS",
+            "ALTER PIPELINE p OWNER TO `a@b.c`",
+            "OPTIMIZE t",
+            "REORG TABLE t APPLY (PURGE)",
             "MSCK REPAIR TABLE t",
             "REFRESH TABLE t",
             "CLEAR CACHE",
-            "GRANT SELECT ON TABLE t TO `a@b.c`",
+            "GRANT SELECT ON TABLE t TO USER:`a@b.c`",
             "EXPLAIN ANALYZE DROP TABLE t",
             "BEGIN SELECT 1; IF 1 = 1 THEN DROP TABLE t; END IF; END",
         ] {
             assert!(refused(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_app_reads_a_delta_log_and_does_not_vacuum() {
+        let delta = crate::ParserOptions {
+            delta_grammar: true,
+            ..crate::ParserOptions::default()
+        };
+        for (sql, expected) in [
+            ("VACUUM t", true),
+            ("VACUUM t DRY RUN", true),
+            ("DESCRIBE HISTORY t", false),
+            ("DESCRIBE DETAIL t", false),
+        ] {
+            let s = crate::parse_statement(sql, &delta)
+                .unwrap_or_else(|e| panic!("{sql}: {:?}", e.error));
+            assert_eq!(app_refusal(&s).is_some(), expected, "{sql}");
         }
     }
 

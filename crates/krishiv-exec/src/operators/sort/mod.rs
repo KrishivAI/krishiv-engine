@@ -71,11 +71,13 @@ mod sort;
 mod topn;
 
 pub(crate) use bound::TopBound;
+pub(crate) use budget::sort_estimate;
 pub(crate) use keys::KeyEncoder;
 pub use keys::SortKey;
 pub(crate) use merge::{data_bytes, owned_rows};
 pub use sort::{DEFAULT_MAX_MERGE_FAN_IN, Sort, SortMetrics};
 pub use topn::TopN;
+pub(crate) use topn::topn_estimate;
 
 use std::sync::Arc;
 
@@ -107,11 +109,12 @@ where
     F: FnOnce() -> Result<T> + Send + 'static,
 {
     let guard = query.blocking_started();
-    run_blocking(&**executor, move || {
-        let _guard = guard;
-        f()
-    })
-    .await
+    // As [`TaskContext::run_blocking`]: the guard travels with the result,
+    // so a result holding memory and dropped by a cancelled caller is
+    // dropped before the query counts the closure as done.
+    let (out, guard) = run_blocking(&**executor, move || f().map(|v| (v, guard))).await?;
+    drop(guard);
+    Ok(out)
 }
 
 /// [`blocking`] whose run time is added to `ran`, a source's

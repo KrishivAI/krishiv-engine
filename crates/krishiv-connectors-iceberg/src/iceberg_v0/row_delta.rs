@@ -74,7 +74,7 @@ use super::types::arrow_schema;
 use arrow_array::RecordBatch;
 use iceberg::spec::{DataFile, FormatVersion, TableMetadata};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::SinkMark;
+use krishiv_exec::mv_table::{SinkLineage, SinkMark};
 use krishiv_exec::planner::{RowLevelOperation, TableWriteOutcome};
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, Reservation};
@@ -90,6 +90,7 @@ use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
 use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use super::write_outcome;
@@ -184,6 +185,8 @@ pub(crate) struct MvRowDelta {
     pub(crate) extra: Vec<(&'static str, String)>,
     /// The sink's mark and the epoch committed ([`Validation::own_mark`]).
     pub(crate) own_mark: (SinkMark, u64),
+    /// The commit's writer ([`Validation::writer`]).
+    pub(crate) writer: Option<SinkLineage>,
     /// The head `check` read: validation starts there on every attempt.
     pub(crate) start: Option<i64>,
 }
@@ -453,6 +456,7 @@ impl MergeOnReadWrite {
             isolation: self.isolation,
             filter: self.filter.clone(),
             filter_text: self.filter_text.clone(),
+            planned_schema_id: Some(self.target.base.current_schema_id()),
             references,
             references_skip_deletes: !row_change,
             dvs_for,
@@ -460,9 +464,12 @@ impl MergeOnReadWrite {
             start: mv.map(|m| m.start),
             own_mark: mv.map(|m| m.own_mark.clone()),
             own_conflicts: mv.is_some(),
+            writer: mv.and_then(|m| m.writer.clone()),
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
             staged_schema_id: mv.map(|_| t.base.current_schema_id()),
+            // An MV sink checked a freshly loaded head already.
+            load_first: mv.is_none(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).
@@ -556,7 +563,7 @@ impl MergeOnReadWrite {
                 // A failed delete leaves the path on the list, so the commit's cleanup retries it, but only
                 // while `written` is armed (before the commit loop); after a commit, or a failure inside
                 // the loop, the file stays an orphan.
-                if t.file_io.delete(f).await.is_ok() {
+                if delete_or_warn(&t.file_io, f).await {
                     written.data.retain(|p| p != f);
                 }
             }

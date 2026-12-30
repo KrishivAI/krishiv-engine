@@ -1,5 +1,5 @@
 ---
-description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups over gRPC or REST."
+description: "The krishiv.admin.v1 control API of krishiv server: inspect and end sessions and queries, drain the server, and manage resource groups and pipelines over gRPC or REST."
 ---
 
 # Admin API (`krishiv.admin.v1`)
@@ -10,7 +10,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 
 `krishiv server` serves the admin API on its admin listener (port `8080` by default), over gRPC and over REST under
 `/api/admin/v1`. With authentication configured, every call needs a token, and the caller's role decides what it may do
-(viewer, operator or admin). See [Securing a single-node server](../guides/single-node-server-security.md).
+(viewer, operator or admin). See [Securing a single-node server](../deploy/single-node-server-security.md).
 
 | Method | REST | What it does |
 |---|---|---|
@@ -24,13 +24,25 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `GetReadiness` | `GET /readiness` | whether the server accepts new queries |
 | `GetDrainStatus`, `Drain`, `ResumeServing` | `GET`, `POST`, `DELETE /drain` | stop taking new queries, wait for running ones, resume |
 | `ListResourceGroups` | `GET /resourceGroups` | the resource groups and their current load |
-| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../guides/resource-groups.md)) |
+| `GetResourceGroupConfig`, `ValidateResourceGroupConfig`, `ReplaceResourceGroupConfig`, `ReloadResourceGroupConfig` | `GET`, `PUT /resourceGroups/config`, `POST /resourceGroups/config:validate`, `POST /resourceGroups/config:reload` | read, check, replace or reload the resource-group file ([Resource groups](../deploy/resource-groups.md)) |
 | `GetConfig`, `SetConfigDefaults` | `GET /config`, `PATCH /config/defaults` | read the server's settings and change session defaults |
 | `CheckStatement` | `POST /statements:check` | the objects one SQL statement needs, without running it ([below](#checking-a-statement)) |
+| `RevokeCredentials`, `LiftRevocation`, `ListRevocations` | `POST /revocations`, `POST /revocations:lift`, `GET /revocations` | refuse credentials before they expire, take that back, and list what is refused ([Revoke a credential](../deploy/single-node-server-security.md#revoke-a-credential)) |
+| `GetLoad` | `GET /load` | how busy the server is, for an autoscaler: queries running and queued, queue waits, spill, cache hits, what a drain would wait for, and since when there has been no work; the numbers are this server's own, not a sum over several servers; CPU time, spill and cache hits count only queries that ran with `krishiv.metrics.enabled` set (off by default) |
+| `ListStreams` | `GET /streams` | the streaming queries of this server, oldest first: state, lag, checkpoint and throughput numbers; your own, or everyone's with `Monitor`; `streamId` keeps one stream, `liveOnly` those that are starting or running; a number the stream did not report is left out, and an unknown id gives an empty list; the list is this server's own and is empty after a restart |
+| `ListPipelines`, `GetPipeline` | `GET /pipelines`, `GET /pipelines/{pipeline_id}` | the deployed [pipelines](../guides/pipelines.md) that the caller owns, or all with `Manage` |
+| `ListPipelineRuns`, `GetPipelineRun` | `GET /pipelines/{pipeline_id}/runs`, `GET /pipelines/{pipeline_id}/runs/{run_id}` | the recorded runs of a pipeline, newest first |
+| `RunPipeline` | `POST /pipelines/{pipeline_id}:run` | queue a run and return its id |
+| `RefreshPipeline` | `POST /pipelines/{pipeline_id}:refresh` | run every member and answer when the run has ended |
+| `StopPipeline`, `PausePipeline`, `ResumePipeline` | `POST /pipelines/{pipeline_id}:stop`, `:pause`, `:resume` | end the current run and start no more, only start no more, allow runs again |
 
 The machine-readable definitions are `descriptor.json` (the gRPC service), `openapi.json` and `routes.json` in
 `crates/krishiv-server/admin-v1/` of the repository. The API revision that a server speaks is in its
 `system.capabilities` rows.
+
+Before an upgrade or a rollback, read `GetCapabilities` from both builds. The `build` row `version` is the exact version
+to match on, and the `format` rows say which versions of each stored file a build writes and reads
+([Stored formats](system-tables.md#stored-formats)).
 
 ## Checking a statement
 
@@ -85,3 +97,17 @@ A server checks at most 8 statements at once (`KRISHIV_STATEMENT_CHECK_LIMIT`, H
 (`KRISHIV_STATEMENT_CHECK_TIMEOUT`, HTTP 503), and a request is at most 1 MiB. These limits are first values and may
 change. A statement that does not parse, or names a table that does not exist, answers the error its run would give. The
 audit log records each call with the hash of the statement, never its text.
+
+## Cancel by tag and waiting for the end
+
+A cancel returns before the cancelled statements have finished: a commit that is already running goes on.
+`CancelQueriesByTag` takes `waitMs` (default 0, at most 60000) and answers `ended`, `runningIds` (at most 1000),
+`scope` (`own` without `Operate`, else `all`) and `serverInstance`.
+
+To stop a principal's work, first revoke its access, then call with the tag and repeat until `ended` is true,
+each time with a new `requestId` (a repeated `requestId` returns the first answer). A statement that arrives
+during a wait is not cancelled by that call; it keeps `ended` false. The call goes on if the client disconnects.
+
+`ended` speaks only of the matched statements on the server named by `serverInstance`; after a restart,
+compare it. It does not say that a streaming query started by one of them has stopped, that maintenance after
+a commit is over, or that a remote commit whose caller went away has finished.

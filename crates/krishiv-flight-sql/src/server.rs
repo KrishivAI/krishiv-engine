@@ -161,6 +161,9 @@ pub(crate) struct Payload {
     /// Whether a fetch of this ticket has begun: until then it is work the server accepted and a
     /// client has not collected, which a drain waits for (design P3-T066 §5.1).
     pub(crate) fetched: Arc<std::sync::atomic::AtomicBool>,
+    /// The unfetched ticket as work of the runtime (`GetLoad`'s `idle_since`): dropped when a
+    /// fetch begins or when the handle goes. Empty for a prepared handle.
+    pub(crate) work: Arc<Mutex<Option<krishiv_session::WorkGuard>>>,
     /// The platform tags of the `GetFlightInfo` that made the ticket: its fetch is booked under
     /// them, and one that asks for others is refused. Empty on a prepared handle, whose runs
     /// are each booked under the call's own.
