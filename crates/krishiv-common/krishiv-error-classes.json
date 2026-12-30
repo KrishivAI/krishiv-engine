@@ -95,16 +95,16 @@
     ],
     "sqlState" : "08000"
   },
-  "KRISHIV_COMMIT_LOG_CORRUPT" : {
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
     "message" : [
-      "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
   },
-  "KRISHIV_COMMITTED_FILE_MISSING" : {
+  "KRISHIV_COMMIT_LOG_CORRUPT" : {
     "message" : [
-      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
+      "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
@@ -343,12 +343,6 @@
     ],
     "sqlState" : "40003"
   },
-  "KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED" : {
-    "message" : [
-      "<message>"
-    ],
-    "sqlState" : "55000"
-  },
   "KRISHIV_ICEBERG_INVALID_DELETES" : {
     "message" : [
       "<message>"
@@ -385,6 +379,12 @@
       "<message>"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND" : {
     "message" : [
@@ -471,21 +471,15 @@
     ],
     "sqlState" : "22023"
   },
-  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
-    "message" : [
-      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
-    ],
-    "sqlState" : "22023"
-  },
-  "KRISHIV_INVALID_PYTHON_RELATION" : {
-    "message" : [
-      "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
-    ],
-    "sqlState" : "42000"
-  },
   "KRISHIV_INVALID_OPERATION_TAG" : {
     "message" : [
       "<reason>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INVALID_PARTITION_NUMBER" : {
+    "message" : [
+      "Number of partitions (<numPartitions>) must be positive."
     ],
     "sqlState" : "22023"
   },
@@ -495,9 +489,15 @@
     ],
     "sqlState" : "22000"
   },
-  "KRISHIV_INVALID_PARTITION_NUMBER" : {
+  "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
-      "Number of partitions (<numPartitions>) must be positive."
+      "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
+    ],
+    "sqlState" : "42000"
+  },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
     ],
     "sqlState" : "22023"
   },
@@ -532,17 +532,17 @@
     ],
     "sqlState" : "22003"
   },
-  "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
-    "message" : [
-      "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
-    ],
-    "sqlState" : "53200"
-  },
   "KRISHIV_JDBC_MESSAGE_TOO_LARGE" : {
     "message" : [
       "The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
+    "message" : [
+      "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
+    ],
+    "sqlState" : "53200"
   },
   "KRISHIV_JSON_NUMBER_NOT_DECIMAL" : {
     "message" : [
@@ -726,6 +726,13 @@
       "The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE" : {
+    "message" : [
+      "Krishiv cannot commit safely to <location>: a second \"create if absent\" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
   },
   "KRISHIV_OBJECT_STORE_REQUEST_FAILED" : {
     "message" : [
@@ -1295,6 +1302,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
@@ -1312,6 +1325,13 @@
       "Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
+    "message" : [
+      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
     "message" : [
@@ -1360,6 +1380,27 @@
       "Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own \"cloudFiles.schemaLocation\"; a query with a new checkpoint needs a new one too."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE" : {
+    "message" : [
+      "The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_KEY_UNPROVEN" : {
+    "message" : [
+      "The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_MARK_TABLE" : {
+    "message" : [
+      "The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_STREAM_SOURCE_CHANGED" : {
     "message" : [
@@ -1437,6 +1478,18 @@
     },
     "sqlState" : "40001"
   },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [
       "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
@@ -1470,24 +1523,6 @@
     },
     "sqlState" : "0A000"
   },
-  "KRISHIV_SUBSTITUTION_LIMIT" : {
-    "message" : [
-      "The <what> of a ${..} substitution exceeds <limit>."
-    ],
-    "sqlState" : "54000"
-  },
-  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
-    "message" : [
-      "requirement failed: Circular reference in <text>: <reference>"
-    ],
-    "sqlState" : "22023"
-  },
-  "KRISHIV_STATISTICS_REQUIREMENT" : {
-    "message" : [
-      "requirement failed: <message>"
-    ],
-    "sqlState" : "22023"
-  },
   "KRISHIV_THREAD_START_FAILED" : {
     "message" : [
       "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
@@ -1499,12 +1534,6 @@
       "<message>"
     ],
     "sqlState" : "42K0E"
-  },
-  "KRISHIV_UNKNOWN_CONFIG" : {
-    "message" : [
-      "The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference."
-    ],
-    "sqlState" : "42K0I"
   },
   "KRISHIV_UDF_NOT_AVAILABLE" : {
     "message" : [
@@ -1519,6 +1548,12 @@
     ],
     "sqlState" : "0A000",
     "audience" : "operator"
+  },
+  "KRISHIV_UNKNOWN_CONFIG" : {
+    "message" : [
+      "The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference."
+    ],
+    "sqlState" : "42K0I"
   },
   "KRISHIV_UNKNOWN_FIELD_IN_RECORD" : {
     "message" : [
