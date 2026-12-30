@@ -17,7 +17,7 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, WorkerContext,
-    stream_aggregate_rules, stream_operators, stream_operators_from,
+    stream_aggregate_rules, stream_operators, stream_operators_over,
 };
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
@@ -196,7 +196,7 @@ fn lower_chain(
     bind: impl FnOnce(&StreamSourcePlan) -> Result<SourceBinding, KrishivError>,
 ) -> Result<LoweredQuery, KrishivError> {
     let mut below = None;
-    let chain = stream_operators_from(plan, node, worker, |node| {
+    let chain = stream_operators_over(node, plan.env(), worker, |node| {
         let lowered = lower_source(node, bind)?;
         let schema = Arc::clone(&lowered.schema);
         below = Some(lowered);
@@ -403,7 +403,10 @@ impl LoweredQuery {
                 input: LocalInput::Source(self.source.id()),
                 output: LocalOutput::Sink,
                 stages: stages.clone(),
-                contexts: self.contexts(run.clone()),
+                contexts: stage_contexts(
+                    self.stages.iter().map(StagePlan::name).collect(),
+                    run.clone(),
+                ),
             }
         };
         Ok((0..count).map(task).collect())
@@ -442,42 +445,41 @@ impl LoweredQuery {
             None => Ok(stages),
         }
     }
+}
 
-    /// Each stage's context for one epoch, whose batch time is the clock of the stage's
-    /// expressions. Operator 0 is the task itself.
-    fn contexts(&self, run: TaskRun) -> EpochContexts {
-        let names: Vec<&'static str> = self.stages.iter().map(StagePlan::name).collect();
-        Box::new(move |epoch, stage| {
-            let name = names.get(stage).copied();
-            let op = u32::try_from(stage).ok().and_then(|s| s.checked_add(1));
-            let (Some(name), Some(op)) = (name, op) else {
-                return Err(InternalError {
-                    message: format!("a streaming task has no stage {stage}"),
-                }
-                .into());
-            };
-            let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
-            let ctx = TaskContext::for_stream(query, executor, OperatorId(op), name);
-            Ok(Arc::new(ctx.with_epoch_time(epoch.batch_timestamp_us)))
-        })
-    }
+/// The context of each stage, by its name, for one epoch, whose batch time is the clock of the stage's
+/// expressions. Operator 0 is the task itself.
+pub(crate) fn stage_contexts(names: Vec<&'static str>, run: TaskRun) -> EpochContexts {
+    Box::new(move |epoch, stage| {
+        let name = names.get(stage).copied();
+        let op = u32::try_from(stage).ok().and_then(|s| s.checked_add(1));
+        let (Some(name), Some(op)) = (name, op) else {
+            return Err(InternalError {
+                message: format!("a streaming task has no stage {stage}"),
+            }
+            .into());
+        };
+        let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));
+        let ctx = TaskContext::for_stream(query, executor, OperatorId(op), name);
+        Ok(Arc::new(ctx.with_epoch_time(epoch.batch_timestamp_us)))
+    })
 }
 
 /// The node's name as its `Debug` form starts.
-fn node_name(node: &PhysNode) -> String {
+pub(crate) fn node_name(node: &PhysNode) -> String {
     let text = format!("{node:?}");
     let end = text.find(|c: char| !c.is_alphanumeric());
     text[..end.unwrap_or(text.len())].to_owned()
 }
 
 /// The first stage of every chain: the leaf's columns out of the source's.
-struct Select {
+pub(crate) struct Select {
     columns: Vec<usize>,
     schema: SchemaRef,
 }
 
 impl Select {
-    fn new(source: &SchemaRef, columns: Vec<usize>) -> Result<Self, KrishivError> {
+    pub(crate) fn new(source: &SchemaRef, columns: Vec<usize>) -> Result<Self, KrishivError> {
         let schema = source.project(&columns).map_err(|e| InternalError {
             message: format!("a streaming plan reads a column its source does not have: {e}"),
         })?;

@@ -38,6 +38,7 @@ use crate::mv::store::{
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
+use crate::store::CatalogStore as _;
 
 /// How many refresh records a view keeps.
 pub(super) const HISTORY_KEEP: usize = 100;
@@ -51,6 +52,7 @@ const TABLE_PROPERTIES: [(&str, &str); 4] = [
 ];
 
 /// How long the table keeps the sink's mark (design §2.4).
+// `pending::REMEMBER_US` is the same time.
 const RETENTION: &str = "interval 14 days";
 
 /// How one successful refresh ended.
@@ -111,28 +113,17 @@ pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (St
 }
 
 impl Session {
-    /// Records the materialized view `name` over `definition`, with its table at the local
-    /// directory `location`, and runs its first refresh. The view stays recorded when that
-    /// refresh fails, and `REFRESH MATERIALIZED VIEW` retries it.
+    /// The record of a new view `parts` over `definition`, with its table at the local directory
+    /// `location`, after every check of the caller's rights. Nothing is written.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_ALREADY_EXISTS` for a taken name, a denial of `CREATE` on `location`, and
-    /// the errors of the first refresh.
-    // `pipeline deploy` (design 0.4-M4) is the caller to come; SQL CREATE stays refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by pipeline deploy, which is not built yet"
-        )
-    )]
-    pub(crate) async fn create_materialized_view(
+    /// A denial of `CREATE` on `location`, and a caller that acts for somebody else.
+    pub(super) async fn new_view_entry(
         &self,
         parts: &[String],
         definition: MvDefinition,
         location: &Path,
-    ) -> Result<(), KrishivError> {
-        let name = self.mv_name(parts);
+    ) -> Result<MvEntry, KrishivError> {
         let principal = &self.state.principal;
         if principal.delegated_by.is_some() {
             return Err(unsupported("a materialized view owned through delegation"));
@@ -140,10 +131,10 @@ impl Session {
         let checked = self
             .authorize_path(location, &[Privilege::Create], StatementClass::Ddl)
             .await?;
-        let entry = MvEntry {
+        Ok(MvEntry {
             entry_format_version: ENTRY_FORMAT_VERSION,
             id: crate::session::job_uuid(),
-            name: name.clone(),
+            name: self.mv_name(parts),
             owner: MvOwner::new(
                 principal.name.clone(),
                 principal.tenant.clone(),
@@ -158,18 +149,46 @@ impl Session {
             },
             table_id: None,
             state: MvState::default(),
-        };
-        if self.runtime().mvs.store.create(entry)?.is_none() {
-            return Err(TableOrViewAlreadyExists {
-                relation_name: quoted(&name),
-            }
-            .into());
+        })
+    }
+
+    /// Records `entry`.
+    ///
+    /// # Errors
+    /// `TABLE_OR_VIEW_ALREADY_EXISTS` for a taken name.
+    pub(super) fn record_view(&self, entry: MvEntry) -> Result<(), KrishivError> {
+        let relation_name = quoted(&entry.name);
+        match self.runtime().mvs.store.create(entry)? {
+            Some(_) => Ok(()),
+            None => Err(TableOrViewAlreadyExists { relation_name }.into()),
         }
+    }
+
+    /// The first refresh of the recorded view `name`. The view stays recorded when it fails, and
+    /// `REFRESH MATERIALIZED VIEW` retries it.
+    ///
+    /// # Errors
+    /// The refresh's errors.
+    pub(super) async fn first_refresh(&self, name: &MvName) -> Result<(), KrishivError> {
         let request = RefreshRequest::new(RefreshTrigger::Create, RefreshMode::Auto);
         MvRefresher::new(self.clone())
-            .refresh(&name, request)
+            .refresh(name, request)
             .await?;
         Ok(())
+    }
+
+    /// A view with its table at any `location`, as no statement creates one.
+    #[cfg(test)]
+    pub(crate) async fn create_materialized_view(
+        &self,
+        parts: &[String],
+        definition: MvDefinition,
+        location: &Path,
+    ) -> Result<(), KrishivError> {
+        let entry = self.new_view_entry(parts, definition, location).await?;
+        let name = entry.name.clone();
+        self.record_view(entry)?;
+        self.first_refresh(&name).await
     }
 
     /// `REFRESH MATERIALIZED VIEW`: `false`, doing nothing, when the principal owns no view of
@@ -212,7 +231,7 @@ impl Session {
     }
 
     /// The full name of the view `parts` names, folded unless the session is case sensitive.
-    fn mv_name(&self, parts: &[String]) -> MvName {
+    pub(super) fn mv_name(&self, parts: &[String]) -> MvName {
         let case_sensitive = self.parser_options().case_sensitive;
         let fold = |p: &String| {
             if case_sensitive {
@@ -247,12 +266,13 @@ impl Session {
         let location = self.check_refresh(&entry).await?;
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let df = self.mv_frame(&entry.definition.query).await?.refreshing();
-        let analysis = df.analysis().await?;
-        self.authorize_shown_definer_reads(&analysis.analyzed)
-            .await?;
+        let (df, analysis) = self.view_query(&entry.definition.query).await?;
         let inputs = inputs_of(&analysis).await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
+        // Without a recorded version the table was not looked at.
+        if entry.state.table_version.is_some() {
+            entry.state.forget_old_roots(now_us());
+        }
         let found = Found {
             entry: &entry,
             mode,
@@ -294,14 +314,7 @@ impl Session {
         let table_id = if let Some(id) = entry.table_id.clone() {
             id
         } else {
-            let properties = TABLE_PROPERTIES
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect();
-            let new =
-                env.catalog
-                    .delta
-                    .new_table(&source, &schema, Vec::new(), properties, None)?;
+            let new = new_view_table(&env.catalog.delta, &source, &schema)?;
             crate::table_commands::create_local_root(&source).await?;
             // Refused when a table is already there: the view takes no existing table over.
             // The id of this CREATE, so a retry after a failed first refresh finds its own table.
@@ -384,11 +397,42 @@ impl Session {
             .ok()
             .and_then(|u| u.to_file_path().ok())
             .ok_or_else(|| unsupported("a materialized view outside the local filesystem"))?;
-        let checked = self
-            .authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl)
-            .await?;
+        let managed = self.in_managed_table(&entry.name, &url);
+        let asked = self.authorize_path(&url, &[Privilege::Modify], StatementClass::Ddl);
+        let checked = crate::grants::engine_dir(managed, &url, asked).await?;
         // Callers read and write this path, never the recorded one.
         self.qualify_path(&checked.path.display().to_string())
+    }
+
+    /// Whether `location` is the directory the engine chose for the view `name`: that of its
+    /// managed table in the catalog.
+    fn in_managed_table(&self, name: &MvName, location: &Path) -> bool {
+        let [catalog, namespace, view] = name.as_slice() else {
+            return false;
+        };
+        catalog == crate::catalog::CATALOG
+            && self
+                .state
+                .catalog
+                .store
+                .table(namespace, view)
+                .is_some_and(|t| {
+                    t.managed && t.view.is_none() && resolved(&t.location) == resolved(location)
+                })
+    }
+
+    /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
+    /// for a principal that may read everything it shows and write what it reads.
+    pub(super) async fn view_query(
+        &self,
+        query: &str,
+    ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
+        let df = self.mv_frame(query).await?.refreshing();
+        let analysis = df.analysis().await?;
+        self.authorize_shown_definer_reads(&analysis.analyzed)
+            .await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
+        Ok((df, analysis))
     }
 
     /// The view's query as a frame of this session.
@@ -411,6 +455,34 @@ impl Session {
             .replace(entry, revision)?
             .ok_or_else(|| internal("the materialized view changed during its refresh"))
     }
+}
+
+/// `path` with the links of its existing part resolved: a view's directory is made by its first
+/// refresh, so it may not exist yet.
+fn resolved(path: &Path) -> std::path::PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// The table of a new view with the columns of `schema`, checked and not created yet.
+///
+/// # Errors
+/// A column name or type Delta cannot store.
+pub(super) fn new_view_table(
+    tables: &crate::delta::DeltaReads,
+    source: &krishiv_plan::ReadSource,
+    schema: &SchemaRef,
+) -> Result<krishiv_connectors_delta::write::NewDeltaTable, KrishivError> {
+    let properties = TABLE_PROPERTIES
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    tables.new_table(source, schema, Vec::new(), properties, None)
 }
 
 /// The view's table compared with what the catalog entry recorded (design §1 steps 2 and 3).
@@ -537,7 +609,7 @@ async fn mv_rows(
 }
 
 /// `schema` as the view's table holds it: every field nullable.
-fn nullable_schema(schema: &Schema) -> SchemaRef {
+pub(super) fn nullable_schema(schema: &Schema) -> SchemaRef {
     let fields: Fields = schema.fields().iter().map(nullable).collect();
     Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
@@ -599,4 +671,4 @@ fn map_entries(entries: &FieldRef) -> FieldRef {
 
 mod drift;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

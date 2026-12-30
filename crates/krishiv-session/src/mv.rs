@@ -5,7 +5,15 @@ pub(crate) mod checks;
 #[cfg(feature = "delta")]
 mod choose;
 #[cfg(feature = "delta")]
+pub(crate) mod create;
+#[cfg(feature = "delta")]
 mod data_time;
+#[cfg(feature = "delta")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no refresh saves its state yet")
+)]
+mod pending;
 #[cfg(feature = "delta")]
 mod plan_reasons;
 #[cfg(feature = "delta")]

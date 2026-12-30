@@ -46,6 +46,7 @@ default = ["collations-icu"]
 collations-icu = ["krishiv-session/collations-icu"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The batch == stream check runs a real streaming query.
 arrow-cast.workspace = true
 futures = { workspace = true, features = ["executor"] }

@@ -626,7 +626,7 @@ fn scan_column(node: &PhysNode, column: usize) -> bool {
 
 /// `e` with aggregate calls and computed grouping keys replaced by the
 /// columns holding them.
-fn replace(
+pub(super) fn replace(
     e: &Arc<Expr>,
     keys: &HashMap<String, BoundColumn>,
     calls: &HashMap<&str, BoundColumn>,

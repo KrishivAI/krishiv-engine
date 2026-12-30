@@ -88,6 +88,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
 - `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
 - `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
+- `refresh.rs` + `refresh/` a view's refresh as a query of one epoch: `refresh/lower.rs` cuts a change plan into fragments
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018
