@@ -237,20 +237,23 @@ pub(crate) fn qualified(path: &str, qualify: &QualifyPath<'_>) -> Result<String,
 }
 
 fn in_expr(e: Arc<Expr>, qualify: &QualifyPath<'_>) -> Result<Arc<Expr>, KrishivError> {
-    let e = e.map_children(|c| in_expr(c, qualify))?;
-    if let ExprNode::Subquery { kind, plan } = &e.node {
+    // A node that several parents share is rewritten once.
+    e.transform_up(&mut |e| {
+        let ExprNode::Subquery { kind, plan } = &e.node else {
+            return Ok(e);
+        };
         let replaced = rewrite_in(Arc::clone(plan), qualify)?;
-        if !Arc::ptr_eq(&replaced, plan) {
-            return Ok(Arc::new(Expr {
-                node: ExprNode::Subquery {
-                    kind: kind.clone(),
-                    plan: replaced,
-                },
-                origin: e.origin,
-            }));
+        if Arc::ptr_eq(&replaced, plan) {
+            return Ok(e);
         }
-    }
-    Ok(e)
+        Ok(Arc::new(Expr {
+            node: ExprNode::Subquery {
+                kind: kind.clone(),
+                plan: replaced,
+            },
+            origin: e.origin,
+        }))
+    })
 }
 
 /// Whether `plan` (subqueries included) holds a read this module changes: a cheap check before a
