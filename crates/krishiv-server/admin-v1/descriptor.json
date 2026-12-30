@@ -38,15 +38,55 @@
           "oneof": null,
           "optional": false,
           "type": "string"
+        },
+        "wait_ms": {
+          "jsonName": "waitMs",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "uint32"
         }
       }
     },
     "CancelQueriesByTagResponse": {
       "fields": {
+        "ended": {
+          "jsonName": "ended",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
         "query_ids": {
           "jsonName": "queryIds",
           "label": "repeated",
           "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "running_ids": {
+          "jsonName": "runningIds",
+          "label": "repeated",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "scope": {
+          "jsonName": "scope",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "server_instance": {
+          "jsonName": "serverInstance",
+          "label": "singular",
+          "number": 5,
           "oneof": null,
           "optional": false,
           "type": "string"
@@ -1170,6 +1210,38 @@
         }
       }
     },
+    "PausePipelineRequest": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "PipelineStateResponse": {
+      "fields": {
+        "state": {
+          "jsonName": "state",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "Query": {
       "fields": {
         "bytes_read": {
@@ -1659,6 +1731,46 @@
         }
       }
     },
+    "RefreshPipelineRequest": {
+      "fields": {
+        "full_refresh": {
+          "jsonName": "fullRefresh",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "bool"
+        },
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "RefreshPipelineResponse": {
+      "fields": {
+        "run_id": {
+          "jsonName": "runId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
     "ReloadResourceGroupConfigRequest": {
       "fields": {
         "request_id": {
@@ -1897,6 +2009,26 @@
           "jsonName": "workloadClass",
           "label": "singular",
           "number": 7,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "ResumePipelineRequest": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 2,
           "oneof": null,
           "optional": false,
           "type": "string"
@@ -2723,6 +2855,28 @@
       "response": "ListStreamsResponse",
       "serverStreaming": false
     },
+    "PausePipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:pause"
+      },
+      "privilege": "authenticated",
+      "request": "PausePipelineRequest",
+      "response": "PipelineStateResponse",
+      "serverStreaming": false
+    },
+    "RefreshPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:refresh"
+      },
+      "privilege": "authenticated",
+      "request": "RefreshPipelineRequest",
+      "response": "RefreshPipelineResponse",
+      "serverStreaming": false
+    },
     "ReloadResourceGroupConfig": {
       "clientStreaming": false,
       "http": {
@@ -2743,6 +2897,17 @@
       "privilege": "authenticated",
       "request": "ReplaceResourceGroupConfigRequest",
       "response": "ReplaceResourceGroupConfigResponse",
+      "serverStreaming": false
+    },
+    "ResumePipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline}:resume"
+      },
+      "privilege": "authenticated",
+      "request": "ResumePipelineRequest",
+      "response": "PipelineStateResponse",
       "serverStreaming": false
     },
     "ResumeServing": {
@@ -2802,5 +2967,5 @@
     }
   },
   "package": "krishiv.admin.v1",
-  "revision": 8
+  "revision": 10
 }

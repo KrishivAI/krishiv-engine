@@ -16,10 +16,10 @@ use super::{
     GetDrainStatusRequest, GetLoadRequest, GetQueryRequest, GetReadinessRequest,
     GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest, LiftRevocationRequest,
     ListPartitionAdviceRequest, ListQueriesRequest, ListResourceGroupsRequest,
-    ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest,
-    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumeServingRequest,
-    RevokeCredentialsRequest, SetConfigDefaultsRequest, SetLogLevelRequest,
-    ValidateResourceGroupConfigRequest,
+    ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest, PausePipelineRequest,
+    RefreshPipelineRequest, ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest,
+    ResumePipelineRequest, ResumeServingRequest, RevokeCredentialsRequest,
+    SetConfigDefaultsRequest, SetLogLevelRequest, ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -33,6 +33,9 @@ const MUTATING: &[&str] = &[
     "ReplaceResourceGroupConfig",
     "ReloadResourceGroupConfig",
     "SetConfigDefaults",
+    "PausePipeline",
+    "ResumePipeline",
+    "RefreshPipeline",
     "SetLogLevel",
     "RevokeCredentials",
     "LiftRevocation",
@@ -246,6 +249,18 @@ impl Core {
                 let r = GetConfigRequest::decode(request).map_err(bad)?;
                 Ok(api.get_config(call, r).await?.encode_to_vec())
             }
+            "PausePipeline" => {
+                let r = PausePipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.pause_pipeline(call, r).await?.encode_to_vec())
+            }
+            "ResumePipeline" => {
+                let r = ResumePipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.resume_pipeline(call, r).await?.encode_to_vec())
+            }
+            "RefreshPipeline" => {
+                let r = RefreshPipelineRequest::decode(request).map_err(bad)?;
+                Ok(api.refresh_pipeline(call, r).await?.encode_to_vec())
+            }
             "SetConfigDefaults" => {
                 let r = SetConfigDefaultsRequest::decode(request).map_err(bad)?;
                 Ok(api.set_config_defaults(call, r).await?.encode_to_vec())
@@ -293,6 +308,21 @@ fn request_id_in(rpc: &str, request: &[u8]) -> AdminResult<String> {
     Ok(match rpc {
         "KillSession" => KillSessionRequest::decode(request).map_err(bad)?.request_id,
         "CancelQuery" => CancelQueryRequest::decode(request).map_err(bad)?.request_id,
+        "PausePipeline" => {
+            PausePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "ResumePipeline" => {
+            ResumePipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
+        "RefreshPipeline" => {
+            RefreshPipelineRequest::decode(request)
+                .map_err(bad)?
+                .request_id
+        }
         "CancelQueriesByTag" => {
             CancelQueriesByTagRequest::decode(request)
                 .map_err(bad)?
@@ -341,6 +371,21 @@ fn without_request_id(rpc: &str, request: &[u8]) -> AdminResult<Vec<u8>> {
     Ok(match rpc {
         "KillSession" => {
             let mut m = KillSessionRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "PausePipeline" => {
+            let mut m = PausePipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "ResumePipeline" => {
+            let mut m = ResumePipelineRequest::decode(request).map_err(bad)?;
+            m.request_id.clear();
+            m.encode_to_vec()
+        }
+        "RefreshPipeline" => {
+            let mut m = RefreshPipelineRequest::decode(request).map_err(bad)?;
             m.request_id.clear();
             m.encode_to_vec()
         }

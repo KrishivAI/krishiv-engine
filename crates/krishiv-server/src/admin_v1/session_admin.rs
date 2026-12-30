@@ -15,12 +15,15 @@
 use krishiv_session::log_levels;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::{BoxFuture, FutureExt};
 use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, ServerAuth, Surface};
+
+use crate::session_source::CallerSessions;
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
-    QueryInfo, Securable, SessionInfo,
+    QueryInfo, RunningStatements, Securable, SessionInfo,
 };
 use prost_types::Timestamp;
 
@@ -31,7 +34,8 @@ use super::{
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
     GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
     ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    Query, Session,
+    PausePipelineRequest, PipelineStateResponse, Query, RefreshPipelineRequest,
+    RefreshPipelineResponse, ResumePipelineRequest, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
@@ -88,10 +92,34 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// Builds the session an authenticated caller's pipeline operations run in.
+    pub(super) caller_sessions: Option<Arc<CallerSessions>>,
     /// `krishiv.server.memberId`; empty when none was given.
     member_id: Arc<str>,
     /// The authentication whose revocation list the revocation RPCs change.
     pub(super) auth: Option<Arc<ServerAuth>>,
+    /// Names this process in answers that hold for it alone.
+    instance: String,
+    /// Bounds the calls that wait for statements to end.
+    waiting: Arc<tokio::sync::Semaphore>,
+}
+
+/// The longest a cancel waits for statements to end; the listener's request timeout allows it.
+const MAX_WAIT_MS: u32 = crate::admin::MAX_CANCEL_WAIT_MS;
+/// The calls that may wait at once; further ones answer at once.
+const MAX_WAITING: usize = 64;
+/// The most ids `running_ids` lists.
+const MAX_RUNNING_IDS: usize = 1000;
+/// How often a waiting cancel looks again.
+const WAIT_POLL: Duration = Duration::from_millis(50);
+
+/// The process id and the start time.
+fn process_instance() -> String {
+    let started = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{started}", std::process::id())
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -101,6 +129,11 @@ impl std::fmt::Debug for SessionAdmin {
 }
 
 impl SessionAdmin {
+    /// The runtime, to build a session over.
+    pub(super) fn shared_runtime(&self) -> Arc<EngineRuntime> {
+        Arc::clone(&self.runtime)
+    }
+
     pub(super) fn runtime(&self) -> &EngineRuntime {
         &self.runtime
     }
@@ -119,9 +152,31 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            instance: process_instance(),
+            waiting: Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)),
+            caller_sessions: None,
             member_id: Arc::from(""),
             auth: None,
         }
+    }
+
+    /// The matched statements still running, looking again until none is or `wait` passes.
+    async fn wait_ended(&self, selector: &str, who: &Who, wait: Duration) -> RunningStatements {
+        let look = || {
+            self.runtime
+                .running_by_tag(selector, &who.principal, who.operate_queries)
+        };
+        let mut running = look();
+        let Ok(_slot) = self.waiting.try_acquire() else {
+            return running;
+        };
+        let deadline = tokio::time::Instant::now() + wait;
+        while !running.ended && tokio::time::Instant::now() < deadline {
+            let next = tokio::time::Instant::now() + WAIT_POLL;
+            tokio::time::sleep_until(next.min(deadline)).await;
+            running = look();
+        }
+        running
     }
 
     /// The same, listing the `krishiv.auth.*` startup settings (as written, so a secret reference
@@ -705,6 +760,41 @@ impl AdminApi for SessionAdmin {
         .boxed()
     }
 
+    fn pause_pipeline(
+        &self,
+        call: &Call,
+        request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "PausePipeline", request.pipeline, false)
+                .await
+        }
+        .boxed()
+    }
+
+    fn resume_pipeline(
+        &self,
+        call: &Call,
+        request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "ResumePipeline", request.pipeline, true)
+                .await
+        }
+        .boxed()
+    }
+
+    fn refresh_pipeline(
+        &self,
+        call: &Call,
+        request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        let call = call.clone();
+        async move { self.run_pipeline(&call, request).await }.boxed()
+    }
+
     fn cancel_query(
         &self,
         call: &Call,
@@ -795,6 +885,19 @@ impl AdminApi for SessionAdmin {
                 );
                 return Err(error);
             }
+            if request.wait_ms > MAX_WAIT_MS {
+                let error =
+                    AdminError::invalid_argument(format!("waitMs must be at most {MAX_WAIT_MS}"));
+                self.log(
+                    &call,
+                    "CancelQueriesByTag",
+                    &request.selector,
+                    !who.operate_queries,
+                    "failed",
+                    &error.error_class,
+                );
+                return Err(error);
+            }
             // Without `Operate` only the caller's own queries match, so the answer never depends
             // on other principals' queries.
             let ids =
@@ -811,7 +914,25 @@ impl AdminApi for SessionAdmin {
                 "ok",
                 "",
             );
-            Ok(CancelQueriesByTagResponse { query_ids: ids })
+            let running = self
+                .wait_ended(
+                    &request.selector,
+                    &who,
+                    Duration::from_millis(request.wait_ms.into()),
+                )
+                .await;
+            Ok(CancelQueriesByTagResponse {
+                query_ids: ids,
+                ended: running.ended,
+                running_ids: running
+                    .query_ids
+                    .iter()
+                    .take(MAX_RUNNING_IDS)
+                    .map(ToString::to_string)
+                    .collect(),
+                scope: if who.operate_queries { "all" } else { "own" }.to_owned(),
+                server_instance: self.instance.clone(),
+            })
         }
         .boxed()
     }

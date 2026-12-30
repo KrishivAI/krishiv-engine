@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import datetime as dt
 import threading
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
@@ -8,8 +9,17 @@ from dbt.adapters.contracts.connection import Connection, ConnectionState, Ident
 from dbt_common.exceptions import DbtDatabaseError, DbtRuntimeError
 
 from dbt.adapters.krishiv import Plugin
+from dbt.adapters.krishiv import tags as tags_module
 from dbt.adapters.krishiv.__version__ import version
-from dbt.adapters.krishiv.connections import Cursor, Handle, KrishivConnectionManager, KrishivCredentials, spark_type
+from dbt.adapters.krishiv.connections import (
+    TAGS_HEADER,
+    Cursor,
+    Handle,
+    KrishivConnectionManager,
+    KrishivCredentials,
+    spark_type,
+)
+from dbt.adapters.krishiv.tags import query_tags
 
 
 class FakeCursor:
@@ -20,6 +30,9 @@ class FakeCursor:
         self.hangs = hangs
         self.sql = []
         self.cancelled = threading.Event()
+        self.options = []
+        # The ADBC statement under the cursor, where the adapter sets the query tags header.
+        self.adbc_statement = SimpleNamespace(set_options=lambda **kwargs: self.options.append(kwargs))
 
     def cursor(self):
         return self
@@ -278,3 +291,30 @@ def test_open_makes_the_catalog_current(monkeypatch):
     connection.credentials = KrishivCredentials(schema="shop", catalog="main")
     KrishivConnectionManager.open(connection)
     assert fake.sql == SET_UP
+
+
+def test_each_statement_carries_the_tags_of_the_node_that_runs_it(monkeypatch):
+    monkeypatch.setattr(tags_module, "get_invocation_id", lambda: "run-1")
+    fake = FakeCursor()
+    connection = opened(monkeypatch, fake)
+    KrishivConnectionManager.open(connection)
+    for name in ("model.p.a", "model.p.b"):
+        connection.name = name
+        connection.handle.cursor().execute("SELECT 1")
+    values = [options[TAGS_HEADER] for options in fake.options]
+    # Each value follows a clearing one, or the driver would keep the tags of earlier statements.
+    assert values[::2] == [""] * (len(values) // 2)
+    sent = [value.split(",") for value in values[1::2][-2:]]
+    assert sent == [["dbt-run:run-1", "dbt-model:model.p.a"], ["dbt-run:run-1", "dbt-model:model.p.b"]]
+
+
+def test_a_tag_holds_no_comma_and_only_printable_ascii():
+    _, task = query_tags("master", "nightly, é\n" + "x" * 2000)
+    assert task == ("dbt-task:nightly_ __" + "x" * 2000)[:1024]
+
+
+@pytest.mark.parametrize("name", ["nightly  ", "x" * 1010 + "     cut"])
+def test_a_tag_ends_in_no_space(name):
+    # The second one is cut inside its spaces.
+    _, task = query_tags("master", name)
+    assert task == "dbt-task:" + name[:1015].rstrip(" ")

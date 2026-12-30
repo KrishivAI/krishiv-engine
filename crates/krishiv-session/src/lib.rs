@@ -126,6 +126,7 @@ mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
+mod rows_reservation;
 mod run_site;
 mod runtime;
 mod scripting;
@@ -142,6 +143,8 @@ mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;
@@ -151,6 +154,7 @@ mod variable_substitution;
 mod variables;
 mod view_schema;
 mod view_session_refs;
+mod vortex;
 mod window;
 mod work_clock;
 
@@ -216,7 +220,7 @@ pub use python_udfs::{
 pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
-pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
+pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};

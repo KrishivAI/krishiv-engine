@@ -310,9 +310,18 @@ where
         }
         .into()
     };
+    // The task outlives a dropped statement until the cancel reaches it, so the statement stays
+    // not ended for that long: the counts go with it, and with the pool work it starts.
+    let in_flight = engine.in_flight();
+    let kept = krishiv_exec::kept();
     let task = engine.handle().spawn(async move {
+        let _in_flight = in_flight;
         let _cancel = CancelOnDrop(token);
-        tokio::time::timeout(budget, work).await
+        let run = tokio::time::timeout(budget, work);
+        match kept {
+            Some(kept) => krishiv_exec::keeping(kept, run).await,
+            None => run.await,
+        }
     });
     match task.await {
         Ok(Ok(done)) => done,
