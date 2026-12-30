@@ -8,7 +8,7 @@
 //!
 //! Starting a thread costs more than planning a small query's operator, and passes nest (the planner
 //! asks for estimates, which recurse on their own). So a call made on a big-stack thread that still
-//! has the whole guaranteed stack (`GUARANTEED`) left runs in place: a thread's stack is
+//! has the whole guaranteed stack (`BIG_STACK`) left runs in place: a thread's stack is
 //! `IN_PLACE` larger than what is guaranteed, and only a call deeper than that starts another.
 
 /// Levels a recursive pass may take on one stack segment. Windows debug frames are several times
@@ -16,16 +16,17 @@
 /// `krishiv-connect` depth tests), so a segment takes fewer levels there.
 pub const STEP: usize = if cfg!(windows) { 8 } else { 32 };
 
-/// The stack every [`on_big_stack`] closure has at least, whether it runs on a new thread or in place.
-const GUARANTEED: usize = if cfg!(debug_assertions) {
+/// The stack of a thread that runs whole queries: 64 MiB, or 16 MiB in release builds. Every
+/// [`on_big_stack`] closure has at least this much, whether it runs on a new thread or in place.
+pub const BIG_STACK: usize = if cfg!(debug_assertions) {
     64 << 20
 } else {
     16 << 20
 };
 
 /// How much of a big-stack thread's stack may be used when a nested call still runs in place. A
-/// quarter of [`GUARANTEED`]: two release stacks still fit glibc's 40 MiB cache of thread stacks.
-const IN_PLACE: usize = GUARANTEED / 4;
+/// quarter of [`BIG_STACK`]: two release stacks still fit glibc's 40 MiB cache of thread stacks.
+const IN_PLACE: usize = BIG_STACK / 4;
 
 type Inherited = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
@@ -43,7 +44,7 @@ fn here() -> usize {
     std::ptr::from_ref(std::hint::black_box(&local)).addr()
 }
 
-/// Whether this is a big-stack thread with [`GUARANTEED`] bytes of its stack left.
+/// Whether this is a big-stack thread with [`BIG_STACK`] bytes of its stack left.
 fn fits_in_place() -> bool {
     BASE.get()
         .is_some_and(|base| base.abs_diff(here()) <= IN_PLACE)
@@ -92,7 +93,7 @@ pub fn try_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Resul
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("krishiv-deep".to_owned())
-            .stack_size(GUARANTEED + IN_PLACE)
+            .stack_size(BIG_STACK + IN_PLACE)
             .spawn_scoped(scope, move || {
                 INHERITED.with(|c| *c.borrow_mut() = inherited);
                 BASE.set(Some(here()));
@@ -163,7 +164,7 @@ mod tests {
     fn a_nested_call_has_the_guaranteed_stack() {
         // Nested just inside the limit, and then all but 1 MiB of the guarantee is used.
         let before = super::IN_PLACE * 3 / 4;
-        let after = super::GUARANTEED - (1 << 20);
+        let after = super::BIG_STACK - (1 << 20);
         let ran = super::on_big_stack(|| {
             let outer = id();
             deeper(super::here(), before, || {

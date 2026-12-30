@@ -18,6 +18,7 @@
 //!   `left - right` (except) copies.
 //! - `DISTINCT` is an aggregate grouping every column
 //!   (`ReplaceDistinctWithAggregate`).
+//! - Over a stream, `INTERSECT`, `EXCEPT` and `DISTINCT` stay as written, for the checks of [`super::streaming`].
 //! - A hint passes rows through; [`super::hints`] resolves it once the
 //!   whole plan is resolved (a hint names relations of its subtree).
 
@@ -642,11 +643,6 @@ impl Resolver<'_> {
         let kids = self.widen_inputs(&[l, r], op.sql(all), o)?;
         let (l, r) = (&kids[0], &kids[1]);
         no_map_columns(l, o)?;
-        let rel = if all {
-            self.set_op_all(l, r, op, env)?
-        } else {
-            self.set_op_distinct(l, r, op, env)?
-        };
         // The left attributes; an intersection's are nullable only where
         // both sides' columns are.
         let out: Vec<Attr> = l
@@ -659,6 +655,22 @@ impl Resolver<'_> {
                 a
             })
             .collect();
+        // Over a stream the operation stays as written: the checks of a streaming query name it, and the joins and
+        // aggregates below would hide it.
+        if self.streams(&l.plan) || self.streams(&r.plan) {
+            let node = PlanNode::SetOp {
+                left: Arc::clone(&l.plan),
+                right: Arc::clone(&r.plan),
+                op,
+                all,
+            };
+            return Ok(self.make(o, node, out, &[l, r]));
+        }
+        let rel = if all {
+            self.set_op_all(l, r, op, env)?
+        } else {
+            self.set_op_distinct(l, r, op, env)?
+        };
         let exprs = out
             .iter()
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
@@ -917,11 +929,17 @@ impl Resolver<'_> {
             .map(|a| col_expr(&a.col, Origin::UNKNOWN))
             .collect();
         self.refuse_session_range(cols.iter().map(|e| &**e), origin)?;
-        let node = PlanNode::Aggregate {
-            input: Arc::clone(&c.plan),
-            grouping: Grouping::GroupBy(cols.clone()),
-            aggregates: cols,
-            unsorted_map_keys_from: None,
+        let input = Arc::clone(&c.plan);
+        // Kept over a stream, as a set operation is.
+        let node = if self.streams(&c.plan) {
+            PlanNode::Distinct { input }
+        } else {
+            PlanNode::Aggregate {
+                input,
+                grouping: Grouping::GroupBy(cols.clone()),
+                aggregates: cols,
+                unsorted_map_keys_from: None,
+            }
         };
         Ok(self.make(origin, node, c.out.to_vec(), &[c]))
     }

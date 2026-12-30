@@ -36,6 +36,14 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether the source refuses `Trigger.AvailableNow` and `Trigger.Once`. An inbox source does:
+    /// at the start of such a run its messages are still at the broker, so the query would succeed
+    /// and read nothing (design 0.4-queues §3). The query's start then fails with
+    /// `KRISHIV_UNSUPPORTED_FEATURE`. Default: no.
+    fn refuses_bounded_triggers(&self) -> bool {
+        false
+    }
+
     /// The gaps the source found since the last call, while it listed its splits or cut an epoch
     /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
     fn take_gaps(&self) -> Vec<SourceGap> {
