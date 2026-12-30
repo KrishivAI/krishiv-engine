@@ -212,11 +212,6 @@ impl TableProvider for Target {
         }
     }
 
-    fn merge_on_read(&self) -> Option<krishiv_exec::planner::MergeOnRead> {
-        // The files of a rewrite are read as they are.
-        self.files.is_none().then(|| self.table.merge_reads())?
-    }
-
     fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
         self.table.identity()
     }
@@ -341,18 +336,6 @@ impl Session {
             if a.value.is_none() {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!("{} with SET {} = DEFAULT", op.name(), a.column),
-                }
-                .into());
-            }
-        }
-        if op == RowLevelOperation::Update {
-            let fixed = table.fixed_columns();
-            let is_fixed =
-                |a: &&Assignment| fixed.iter().any(|f| f.eq_ignore_ascii_case(&a.column));
-            if let Some(a) = assignments.iter().find(is_fixed) {
-                return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
-                    table_name: quoted.to_owned(),
-                    operation: format!("UPDATE of the key or partition column {}", a.column),
                 }
                 .into());
             }

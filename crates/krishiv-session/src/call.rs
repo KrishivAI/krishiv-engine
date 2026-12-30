@@ -26,9 +26,6 @@ use crate::dataframe::DataFrame;
 use crate::session::Session;
 use crate::store::CatalogStore as _;
 
-#[cfg(feature = "hudi")]
-mod hudi;
-
 /// Spark's documentation root, as the other arity errors name it.
 const DOC_ROOT: &str = "https://spark.apache.org/docs/latest";
 
@@ -53,13 +50,6 @@ impl Session {
             ));
         };
         let parts: Vec<String> = name.parts.iter().map(|p| p.value.clone()).collect();
-        // Hudi's procedures are in no catalog.
-        #[cfg(feature = "hudi")]
-        if let [procedure] = parts.as_slice()
-            && procedure.eq_ignore_ascii_case(hudi::RUN_COMPACTION)
-        {
-            return self.run_hudi_compaction(call, query).await;
-        }
         // `cat.system.p`, or `system.p` in the current catalog.
         let (catalog, namespace, procedure) = match parts.as_slice() {
             [c, n, p] => (c.clone(), n.clone(), p.clone()),

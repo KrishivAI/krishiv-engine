@@ -5,7 +5,6 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
-use krishiv_exec::{KeyedMergePlan, MergeRule};
 
 use crate::arrow::type_from;
 use crate::decode::{aggregate_expr, enum_map, required, sort_keys, usize_of, usizes};
@@ -120,21 +119,5 @@ pub(crate) fn window_function(f: &pb::WindowFunctionPlan) -> Result<WindowFuncti
         },
         filter: f.filter.map(usize_of).transpose()?,
         name: f.name.clone(),
-    })
-}
-
-/// A keyed merge of one key's rows.
-pub(crate) fn keyed_merge(m: &pb::KeyedMergeNode) -> Result<KeyedMergePlan> {
-    if m.key.is_empty() {
-        return Err(corrupt("a keyed merge without a key"));
-    }
-    let pb::keyed_merge_node::Rule::Hudi(rule) = required(&m.rule, "a keyed merge's rule")?;
-    Ok(KeyedMergePlan {
-        key: usizes(&m.key)?,
-        sequence: usize_of(m.sequence)?,
-        rule: MergeRule::Hudi {
-            kind: usize_of(rule.kind)?,
-            ordering: rule.ordering.map(usize_of).transpose()?,
-        },
     })
 }

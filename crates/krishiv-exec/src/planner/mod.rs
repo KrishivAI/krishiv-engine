@@ -39,7 +39,6 @@ mod footer_summary;
 mod join;
 mod key_count;
 mod late_fetch;
-mod merge_on_read;
 mod metadata_answer;
 mod ndv_sample;
 pub(crate) mod nodes;
@@ -77,7 +76,6 @@ pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
-pub use merge_on_read::{MergeOnRead, NamedMerge};
 pub use metadata_answer::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };

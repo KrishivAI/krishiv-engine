@@ -275,7 +275,7 @@ fn variant_shaped(children: &arrow_schema::Fields) -> bool {
 }
 
 /// `field` without the empty extension metadata that arrow-rs adds to a decoded variant when
-/// parquet's `variant_experimental` is linked (`hudi-core` enables it), at any depth.
+/// parquet's `variant_experimental` is linked (a dependency may enable it), at any depth.
 fn without_extension_metadata(field: &FieldRef) -> FieldRef {
     let data_type = map_children(field.data_type(), &without_extension_metadata);
     let mut metadata = field.metadata().clone();

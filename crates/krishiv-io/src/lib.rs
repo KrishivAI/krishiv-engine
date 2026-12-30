@@ -31,7 +31,6 @@ pub mod avro;
 mod bad_record;
 mod binary_file;
 pub mod calendar_switch;
-mod changed_types;
 mod commit;
 pub mod commit_log;
 mod constants;

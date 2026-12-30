@@ -86,9 +86,6 @@ use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
 use crate::session::{Session, internal};
 
-/// The position of a source row, carried so that the rows are written in the source's order.
-const SOURCE_ORDINAL: &str = "__krishiv_source_ordinal";
-
 /// The rewrite's option holding the statement's counts, a JSON object: `source_rows`,
 /// `matched_updated`, `matched_deleted`, `not_matched_by_source_updated`,
 /// `not_matched_by_source_deleted`, `inserted` (`null`: every written row is an insert),
@@ -400,7 +397,6 @@ impl Session {
         } else {
             super::row_level::refuse_idempotency_key(&probe.env.config)?;
         }
-        let rule = caps.cardinality;
         // Spark's own rule: Delta's settings below do not apply to such a table.
         let spark_rule = caps.cardinality == CardinalityRule::SparkMergeCardinality;
         if spark_rule && caps.merge_on_read {
@@ -538,41 +534,6 @@ impl Session {
         );
         let insert_only =
             !matched && !by_source && (spark_rule || flag(INSERT_ONLY_CONF) != Some(false));
-        // One unconditional `DELETE` is the only `MATCHED` clause.
-        let exempt = {
-            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
-            matches!(
-                (m_clauses.next(), m_clauses.next()),
-                (Some(c), None) if c.delete && c.condition.is_none()
-            )
-        };
-        if let CardinalityRule::TableCombines { deletes } = rule {
-            // Spark with Hudi 1.2.1 deletes by key, also a row the rest of `ON` excludes.
-            let by_key = || {
-                let on = on_of(&m.on, &probe.env.parser)?;
-                let keys = table.match_columns();
-                Ok::<_, KrishivError>(equates_only(&on, &m.target_alias, &m.source_alias, &keys))
-            };
-            let refused = if by_source {
-                Some("a NOT MATCHED BY SOURCE clause")
-            } else if resolved.iter().any(|c| c.delete) && !(exempt && deletes) {
-                // Spark with Hudi 1.2.1 keeps such rows or updates them.
-                Some(
-                    "a DELETE clause, unless it is the only MATCHED clause, has no condition and the \
-                     table is copy-on-write with an ordering column",
-                )
-            } else if resolved.iter().any(|c| c.delete) && !by_key()? {
-                Some("a DELETE clause and an ON condition other than equalities of its key columns")
-            } else {
-                None
-            };
-            if let Some(what) = refused {
-                return Err(KrishivUnsupportedFeature {
-                    feature: format!("MERGE INTO a table of this format with {what}"),
-                }
-                .into());
-            }
-        }
 
         // A retry of a committed MERGE stops here: its source would join the merged table, where a
         // row the first run inserted can match twice and fail the statement.
@@ -697,12 +658,6 @@ impl Session {
                 crate::functions::max(col("act")).alias("act"),
                 crate::functions::sum(expr(&ins)?).alias("ins"),
             ]);
-            // A row's address is not a file to list: what counts is whether there is a target row.
-            let per_row = if table.addresses_rows() {
-                per_row.with_column("f", expr("if(f IS NULL, f, CAST('' AS BINARY))")?)
-            } else {
-                per_row
-            };
             let per_file = per_row.group_by([col("f"), col("act")]).agg([
                 expr("count(*)")?.alias("rows"),
                 crate::functions::max(col("touch")).alias("touch"),
@@ -721,10 +676,16 @@ impl Session {
         let scan_ms = find_started.elapsed().as_millis();
 
         // 3. The multiple-match check (an insert-only `MERGE` skips it).
-        let combines = matches!(rule, CardinalityRule::TableCombines { .. });
+        let exempt = {
+            let mut m_clauses = resolved.iter().filter(|c| c.kind == ClauseKind::Matched);
+            matches!(
+                (m_clauses.next(), m_clauses.next()),
+                (Some(c), None) if c.delete && c.condition.is_none()
+            )
+        };
         // Spark checks the cardinality of `MATCHED` clauses only.
         let exempt = exempt || (spark_rule && !matched);
-        if found.multiple > 0 && !exempt && !combines {
+        if found.multiple > 0 && !exempt {
             if spark_rule {
                 return Err(krishiv_common::error::MergeCardinalityViolation {}.into());
             }
@@ -767,24 +728,13 @@ impl Session {
                 )?,
             )
         } else {
-            let files = (!table.addresses_rows()).then(|| found.touched.clone());
-            let (name, touched) = target_frame(files);
+            let (name, touched) = target_frame(Some(found.touched.clone()));
             let how = if inserts {
                 JoinType::FullOuter
             } else {
                 JoinType::LeftOuter
             };
-            // A table that combines the rows of one key itself keeps the last one it is given (with
-            // no ordering column), as Spark's write does: the join does not keep the source's order.
-            let rows = if combines && (found.multiple > 0 || inserts) {
-                let numbered = source_frame(&held.frame.with_column(
-                    SOURCE_ORDINAL,
-                    call_function("monotonically_increasing_id", Vec::<Column>::new()),
-                ));
-                touched.join(&numbered, on, how).sort([col(SOURCE_ORDINAL)])
-            } else {
-                touched.join(&s, on, how)
-            };
+            let rows = touched.join(&s, on, how);
             if merge_on_read {
                 let fires = first_of(
                     guards.iter().map(|g| (g.clone(), lit(true))).collect(),

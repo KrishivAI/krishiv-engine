@@ -38,7 +38,7 @@ use crate::decode_join::{distribution, join_filter, join_type, partitioning};
 use crate::decode_python::python_relation;
 use crate::decode_sketch::ThetaKind;
 use crate::decode_stream::stream_source;
-use crate::decode_window::{group_limit, keyed_merge, window_plan};
+use crate::decode_window::{group_limit, window_plan};
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
@@ -734,10 +734,6 @@ impl Decoder {
             Kind::WindowGroupLimit(g) => PhysNode::WindowGroupLimit {
                 input: self.boxed(g.input)?,
                 limit: group_limit(g)?,
-            },
-            Kind::KeyedMerge(m) => PhysNode::KeyedMerge {
-                input: self.boxed(m.input)?,
-                merge: keyed_merge(m)?,
             },
             Kind::Aggregate(a) => PhysNode::Aggregate {
                 input: self.boxed(a.input)?,

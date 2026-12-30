@@ -302,15 +302,10 @@ impl Checks<'_> {
             // a target column the source lacks keeps its value (`UPDATE`) or is `NULL`
             // (`INSERT`), and a source column the target lacks is one of `evolved`
             // (`ResolveDeltaMergeInto.scala:285-345`).
-            // The columns the table writes itself are not part of it.
-            let own = self.table.own_columns();
             let star = || -> Result<Vec<Option<MergeExpr>>, KrishivError> {
                 self.evolved
                     .iter()
                     .map(|c| {
-                        if own.iter().any(|o| o.eq_ignore_ascii_case(&c.name)) {
-                            return Ok(None);
-                        }
                         match self
                             .source_columns
                             .iter()
