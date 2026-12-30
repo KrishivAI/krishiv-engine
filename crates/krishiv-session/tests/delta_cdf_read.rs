@@ -691,6 +691,13 @@ fn delta_cdf_in_subqueries() {
         assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
         assert!(e.to_string().contains("as a change feed and again"), "{e}");
     }
+    // A SQL function's body is expanded at Bind, after the feed reads are recorded: its plain
+    // read of the fed table is the same conflict, and gets the same refusal.
+    block_on(s.sql("CREATE TEMPORARY FUNCTION rows_of_t() RETURN (SELECT count(*) FROM t)"))
+        .unwrap();
+    let e = sql_error(&s, "SELECT rows_of_t() FROM table_changes('t', 0)");
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert!(e.to_string().contains("as a change feed and again"), "{e}");
 }
 
 /// A name a `WITH` defines is no table read: a CTE named as the table it reads the feed of.

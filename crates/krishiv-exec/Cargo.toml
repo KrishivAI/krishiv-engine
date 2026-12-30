@@ -51,6 +51,7 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 
 [dev-dependencies]
 async-trait = { workspace = true }
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 insta.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

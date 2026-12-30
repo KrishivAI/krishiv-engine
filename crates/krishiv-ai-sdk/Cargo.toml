@@ -17,6 +17,7 @@ krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 proptest = { workspace = true, features = ["std"] }
 
 [lints]

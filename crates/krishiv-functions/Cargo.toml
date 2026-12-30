@@ -45,6 +45,7 @@ getrandom.workspace = true
 datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-buffer.workspace = true
 sha2.workspace = true
 
