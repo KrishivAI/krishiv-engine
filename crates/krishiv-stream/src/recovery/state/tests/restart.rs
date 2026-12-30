@@ -252,7 +252,7 @@ impl Cluster {
             writer,
             start_slot: started.start_slot,
             start_header: started.start_header.clone(),
-            sources: vec![SourceId(0)],
+            sources: started.sources.clone(),
             tasks: vec![TASK],
             aligned_tasks: Vec::new(),
             limit: ReadLimit::All,

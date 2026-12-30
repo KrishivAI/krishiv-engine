@@ -3138,6 +3138,36 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- a streaming query's source (stream_source) --------------------------
+
+/// A streaming source lists `stream_source` (semantic: a batch scan of the same source reads other rows), and a
+/// reader without it refuses the plan naming it.
+#[test]
+fn a_streaming_source_needs_stream_source() {
+    assert_eq!(Feature::StreamSource.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::StreamSource),
+    );
+    for name in ["stream_source_format", "stream_source_table"] {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "stream_source"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_source".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
 // ---- incremental stream nodes (ivm_v1) ------------------------------------
 
 const IVM_CASES: [&str; 6] = [
@@ -4546,6 +4576,35 @@ fn a_connector_read_is_refused_at_encode() {
             .krishiv_error()
             .is_none()
     );
+}
+
+/// A JDBC scan is refused at encode, so its password never travels in a plan (design 0.3.3 §2).
+#[test]
+fn a_jdbc_scan_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "password".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("password", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::files("JDBC", Vec::new(), options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "jdbc".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
 }
 
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists

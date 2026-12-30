@@ -215,6 +215,9 @@ pub(crate) struct SessionState {
     pub(crate) denials: std::sync::OnceLock<(Arc<crate::auth::DeniedCounts>, crate::auth::Surface)>,
     /// How the latest RPC authenticated and its user token, for delegated catalogs (P3-T067).
     pub(crate) inbound: Mutex<Option<crate::catalog_registry::Inbound>>,
+    /// The session's streaming queries (`stream/`).
+    #[cfg(feature = "streaming")]
+    pub(crate) streams: Arc<crate::stream::SessionStreams>,
 }
 
 /// Builds a [`Session`].
@@ -1172,6 +1175,8 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
+            #[cfg(feature = "jdbc")]
+            jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),
             // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
@@ -1292,7 +1297,7 @@ impl Session {
                 Arc::clone(&udtfs) as _,
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),

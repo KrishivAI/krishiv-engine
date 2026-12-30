@@ -9,6 +9,7 @@ use krishiv_exec::testing::standalone_task_context;
 use krishiv_kernels::datetime::resolve_zone;
 
 use super::*;
+use crate::connect::ConnectError;
 use crate::dialect::ColumnType;
 use crate::write::scripted::{Answer, Log, Script, session};
 
@@ -24,22 +25,18 @@ struct Scripts {
 }
 
 impl Dial for Scripts {
-    fn dial(
-        &self,
-        _memory: Reservation,
-    ) -> BoxFuture<'_, std::result::Result<Dialled, ConnectError>> {
+    fn dial(&self, _memory: Reservation) -> BoxFuture<'_, std::result::Result<Dialled, DialError>> {
         Box::pin(async move {
             let nth = self.dials.fetch_add(1, Ordering::AcqRel);
             if self.refuse {
-                return Err(ConnectError::NoTls);
+                return Err(ConnectError::NoTls.into());
             }
             let script = self.first.filter(|_| nth == 0).unwrap_or(self.script);
-            let (client, connection, log) = session(script).await;
+            let (session, log) = session(script).await;
             self.logs.lock().unwrap().push(log);
             let cancels = Arc::clone(&self.cancels);
             Ok(Dialled {
-                client,
-                link: Box::pin(connection),
+                session,
                 cancel: Arc::new(move || {
                     cancels.fetch_add(1, Ordering::AcqRel);
                     Box::pin(async {})
