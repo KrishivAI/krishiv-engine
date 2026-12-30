@@ -279,6 +279,7 @@ fn message() -> WriteMessage {
         size: u64::MAX,
         rows: 7,
         metrics: FileMetrics {
+            column_sizes: BTreeMap::from([(1, 40)]),
             value_counts: BTreeMap::from([(1, 7), (2, 7)]),
             null_counts: BTreeMap::from([(1, 0)]),
             nan_counts: BTreeMap::from([(2, 3)]),

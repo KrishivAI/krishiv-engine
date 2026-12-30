@@ -181,13 +181,14 @@ impl Out {
 
     fn metrics(&mut self, m: &FileMetrics) -> Result<(), KrishivError> {
         let FileMetrics {
+            column_sizes,
             value_counts,
             null_counts,
             nan_counts,
             lower_bounds,
             upper_bounds,
         } = m;
-        for counts in [value_counts, null_counts, nan_counts] {
+        for counts in [column_sizes, value_counts, null_counts, nan_counts] {
             self.count(counts.len())?;
             for (id, n) in counts {
                 self.i32(*id);
@@ -348,6 +349,7 @@ impl<'a> In<'a> {
             size: self.u64()?,
             rows: self.u64()?,
             metrics: FileMetrics {
+                column_sizes: self.map(Self::u64)?,
                 value_counts: self.map(Self::u64)?,
                 null_counts: self.map(Self::u64)?,
                 nan_counts: self.map(Self::u64)?,
