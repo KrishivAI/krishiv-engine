@@ -1004,6 +1004,7 @@ mod optimizer_sharing;
 mod ranged_int_keys;
 mod semi_through_join;
 mod time_type;
+mod topic_lists;
 mod topn_below_project;
 
 #[test]
