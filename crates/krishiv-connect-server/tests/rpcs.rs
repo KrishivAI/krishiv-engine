@@ -107,6 +107,14 @@ async fn stream(
     channel: &Channel,
     request: pb::ExecutePlanRequest,
 ) -> tonic::Streaming<pb::ExecutePlanResponse> {
+    try_stream(channel, request).await.expect("execute")
+}
+
+/// [`stream`], or the status of a request refused before its first response.
+async fn try_stream(
+    channel: &Channel,
+    request: pb::ExecutePlanRequest,
+) -> Result<tonic::Streaming<pb::ExecutePlanResponse>, tonic::Status> {
     let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
     grpc.server_streaming(
@@ -115,8 +123,7 @@ async fn stream(
         tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
     )
     .await
-    .expect("execute")
-    .into_inner()
+    .map(tonic::Response::into_inner)
 }
 
 fn relation(rel: RelType) -> pb::Relation {
@@ -1579,4 +1586,73 @@ async fn a_sql_commands_tags_reach_the_engine_queries() {
         1,
         "the request tag is on the sql_command's query row"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_statement_is_recorded_under_the_requests_operation_id() {
+    use arrow_array::cast::AsArray;
+    let run = start().await;
+    let cases = [
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0001",
+            "SELECT missing_column",
+            false,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0002",
+            "SELECT 1 AS a",
+            true,
+        ),
+        (
+            "0f9d5b0e-1111-4a5e-9a39-0c2f5d8e0003",
+            "CREATE TEMPORARY VIEW recorded_v AS SELECT 1 AS a",
+            true,
+        ),
+    ];
+    for (id, statement, succeeds) in cases {
+        let request = pb::ExecutePlanRequest {
+            session_id: SESSION.to_owned(),
+            operation_id: Some(id.to_owned()),
+            plan: Some(sql(statement)),
+            ..Default::default()
+        };
+        let outcome = match try_stream(&run.channel, request).await {
+            Ok(mut live) => loop {
+                match live.message().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break Ok(()),
+                    Err(status) => break Err(status),
+                }
+            },
+            Err(status) => Err(status),
+        };
+        assert_eq!(outcome.is_ok(), succeeds, "{statement}: {outcome:?}");
+    }
+    let count = |predicate: String| {
+        let session = run.entry().session().clone();
+        async move {
+            let batches = session
+                .sql(&format!(
+                    "select count(*) from system.queries where {predicate}"
+                ))
+                .await
+                .expect("sql")
+                .collect()
+                .await
+                .expect("collect");
+            batches[0]
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0)
+        }
+    };
+    for (id, statement, _) in cases {
+        for predicate in [
+            format!("query_id = '{id}'"),
+            format!("query_text = '{statement}'"),
+            format!("query_id = '{id}' and query_text = '{statement}'"),
+        ] {
+            assert_eq!(count(predicate.clone()).await, 1, "{predicate}");
+        }
+    }
 }

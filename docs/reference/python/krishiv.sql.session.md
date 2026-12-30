@@ -454,6 +454,15 @@ this session was built with, not from later `conf.set` changes, and
 shares this session's engine: its catalog, warehouse and global
 temporary views.
 
+### `pipelines`
+
+```python
+@property
+def pipelines(self) -> Pipelines
+```
+
+Declarative pipelines: loads, runs and shows them (see `krishiv.pipelines`).
+
 ### `profile`
 
 ```python
@@ -511,10 +520,10 @@ def read(self) -> DataFrameReader
 
 ```python
 @property
-def readStream(self) -> Any
+def readStream(self) -> DataStreamReader
 ```
 
-Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
+Reads a stream as a streaming `DataFrame`, as `pyspark.sql.SparkSession.readStream`.
 
 ### `removeTag`
 
@@ -528,10 +537,10 @@ Stops tagging with `tag` (no error when this thread has not added it).
 
 ```python
 @property
-def sparkContext(self) -> Any
+def sparkContext(self) -> SparkContext
 ```
 
-Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API.
+A view of the session for setup code (`appName`, `getConf`, `setLogLevel`, ...); no RDDs.
 
 ### `sql`
 
@@ -565,16 +574,16 @@ writes it.
 def stop(self) -> None
 ```
 
-Ends this session; the next `getOrCreate` makes a new one.
+Ends this session and its `SparkContext`; the next `getOrCreate` makes a new one.
 
 ### `streams`
 
 ```python
 @property
-def streams(self) -> Any
+def streams(self) -> StreamingQueryManager
 ```
 
-Not available: streaming queries are not part of 0.3 (`NOT_IMPLEMENTED`).
+The streaming queries of this session, as `pyspark.sql.SparkSession.streams`.
 
 ### `table`
 

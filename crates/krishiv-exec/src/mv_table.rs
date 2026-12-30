@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -25,6 +26,8 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod writer;
+pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).
 pub const ICEBERG_QUERY_ID: &str = "krishiv.query-id";
@@ -98,6 +101,13 @@ impl SinkMark {
         format!("{}/{}", self.query_id, self.sink_id)
     }
 
+    /// The `appId` of the second Delta `txn`, whose version is the
+    /// [`SinkWriter::delta_stamp`] of the commit's writer. It never reads as a mark.
+    #[must_use]
+    pub fn delta_writer_app_id(&self) -> String {
+        format!("{}/{}/writer", self.query_id, self.sink_id)
+    }
+
     /// The mark a Delta `txn` `appId` carries, if it is one (split at the first `/`).
     /// Other app ids, such as an idempotency key's, are not marks.
     #[must_use]
@@ -157,6 +167,8 @@ pub struct OwnCommit {
     /// The table id (Delta `metaData.id`, Iceberg table UUID) of the snapshot the commit was
     /// found in. `None` when the format could not say; a replay is then not tied to a table.
     pub table_id: Option<String>,
+    /// The run that wrote it; `None` for a commit of a build that did not record one.
+    pub writer: Option<StoredWriter>,
 }
 
 impl OwnCommit {
@@ -168,7 +180,15 @@ impl OwnCommit {
             epoch,
             tags,
             table_id: None,
+            writer: None,
         }
+    }
+
+    /// The commit with the writer it records.
+    #[must_use]
+    pub fn with_writer(mut self, writer: Option<StoredWriter>) -> Self {
+        self.writer = writer;
+        self
     }
 
     /// The commit with the table id of the snapshot it was found in.
@@ -375,6 +395,7 @@ pub struct MvCommit {
     epoch: u64,
     source_versions: BTreeMap<String, String>,
     max_attempts: usize,
+    writer: Option<SinkLineage>,
 }
 
 impl MvCommit {
@@ -386,7 +407,23 @@ impl MvCommit {
             epoch,
             source_versions,
             max_attempts: MAX_DELTA_ATTEMPTS,
+            writer: None,
         }
+    }
+
+    /// Records the committing run, and refuses the commit when the sink's newest commit is of
+    /// a run outside `lineage` (commit protocol §7.2). Without it no writer is recorded or
+    /// checked.
+    #[must_use]
+    pub fn with_writer(mut self, lineage: SinkLineage) -> Self {
+        self.writer = Some(lineage);
+        self
+    }
+
+    /// The committing run and those it took over from.
+    #[must_use]
+    pub fn writer(&self) -> Option<&SinkLineage> {
+        self.writer.as_ref()
     }
 
     /// Sets how many attempts [`commit_delta`] makes after lost races (at least 1): the commit
@@ -513,6 +550,23 @@ pub trait MvSink: MvTable {
     }
 }
 
+/// The table a refresh writes, as [`TableProvider::mv_sink`](crate::planner::TableProvider::mv_sink)
+/// gives it.
+pub struct MvTarget {
+    /// The table's id (Iceberg's table UUID): the `table_id` of every call on the sink.
+    pub table_id: String,
+    /// The writes.
+    pub sink: Arc<dyn MvSink>,
+}
+
+impl fmt::Debug for MvTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MvTarget")
+            .field("table_id", &self.table_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The mark check of §3.2 step 1 (commit protocol D-8): `NoOp` when the newest commit
 /// carrying the mark recorded an epoch at or above `epoch`, in the table `table_id` names.
 /// A mark found in another table (its id differs) is no replay: the caller goes on to
@@ -521,15 +575,33 @@ pub trait MvSink: MvTable {
 /// expires.
 #[must_use]
 pub fn mark_check(own: Option<&OwnCommit>, table_id: &str, epoch: u64) -> Option<SinkCommit> {
-    own.filter(|c| c.epoch >= epoch)
-        .filter(|c| {
-            c.table_id
-                .as_deref()
-                .is_none_or(|id| id.trim().eq_ignore_ascii_case(table_id.trim()))
-        })
+    own.filter(|c| c.epoch >= epoch && in_table(c, table_id))
         .map(|c| SinkCommit::NoOp {
             version: c.version.clone(),
         })
+}
+
+/// Whether `own` was found in the table `table_id` names, or the format could not say.
+fn in_table(own: &OwnCommit, table_id: &str) -> bool {
+    own.table_id
+        .as_deref()
+        .is_none_or(|id| id.trim().eq_ignore_ascii_case(table_id.trim()))
+}
+
+/// [`mark_check`] of the sink's newest commit, after the check of its writer: a commit of
+/// another run is no replay, whatever its epoch.
+async fn replayed<S: MvSink + ?Sized>(
+    sink: &S,
+    commit: &MvCommit,
+    table_id: &str,
+) -> Result<Option<SinkCommit>> {
+    let own = sink.newest_own_commit(commit.mark()).await?;
+    if let Some(own) = own.as_ref().filter(|c| in_table(c, table_id))
+        && let (Some(lineage), Some(stored)) = (commit.writer(), &own.writer)
+    {
+        lineage.admit(commit.mark(), table_id, stored)?;
+    }
+    Ok(mark_check(own.as_ref(), table_id, commit.epoch()))
 }
 
 /// An incremental append (design §3.2, linear MVs): the mark check, `SkippedEmpty` for
@@ -545,11 +617,7 @@ pub async fn commit_append<S: MvSink + ?Sized>(
     table_id: &str,
     rows: Vec<RecordBatch>,
 ) -> Result<SinkCommit> {
-    if let Some(done) = mark_check(
-        sink.newest_own_commit(commit.mark()).await?.as_ref(),
-        table_id,
-        commit.epoch(),
-    ) {
+    if let Some(done) = replayed(sink, commit, table_id).await? {
         return Ok(done);
     }
     if rows.iter().all(|b| b.num_rows() == 0) {
@@ -575,11 +643,7 @@ pub async fn commit_overwrite<S: MvSink + ?Sized>(
     schema: SchemaRef,
     rows: Vec<RecordBatch>,
 ) -> Result<SinkCommit> {
-    if let Some(done) = mark_check(
-        sink.newest_own_commit(commit.mark()).await?.as_ref(),
-        table_id,
-        commit.epoch(),
-    ) {
+    if let Some(done) = replayed(sink, commit, table_id).await? {
         return Ok(done);
     }
     sink.overwrite(commit, table_id, schema, rows).await

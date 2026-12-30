@@ -9,13 +9,13 @@ _cpu.warn_if_both_builds_installed()
 _cpu.ensure_supported()  # before the native module: an old CPU would die with SIGILL there
 
 from krishiv._console import Console, ui  # noqa: E402
+from krishiv._context import SparkConf, SparkContext  # noqa: E402
 from krishiv._local import LocalConnect, start_local  # noqa: E402
 from krishiv._native import __allocator__, __commit__, __version__  # noqa: E402
 from krishiv._udf_hooks import register as _register_udf_hooks  # noqa: E402
 from krishiv.sql.profile_view import ProfileView  # noqa: E402
 
 _register_udf_hooks()
-from krishiv._unsupported import SparkConf, SparkContext  # noqa: E402
 from krishiv.sql.session import SparkSession  # noqa: E402
 
 __all__ = [

@@ -47,6 +47,7 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_plan::analyzer::{SparkProfile, insufficient_permissions};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, Authenticator, BasicHeader, Credentials, DeniedCounts, Method,
@@ -303,7 +304,12 @@ impl ConnectAuth {
                 "refused a caller with no role"
             );
             if let Some(d) = &self.denials {
-                d.record(surface, Privilege::Browse);
+                d.refused(
+                    surface,
+                    &caller.principal,
+                    &Securable::System("cluster".to_owned()),
+                    Privilege::Browse,
+                );
             }
             return Err(Refusal::Error(error));
         }
@@ -341,6 +347,9 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
+        if let Some(d) = &self.denials {
+            d.impersonation_refused(&caller.principal.name);
+        }
         Refusal::Error(krishiv_session::auth::Denial::NoPrivilege.error())
     }
 
@@ -435,6 +444,7 @@ pub fn role_sessions(
 /// A provider that joins the role matrix in each caller's policy (ADR 0049 §1): `policy` builds
 /// one session's member, and `roles_decide_data` says whether the role matrix still decides data
 /// securables (`roles` is listed) or only the server's own objects ([`SystemOnlyPolicy`]).
+#[derive(Clone)]
 pub struct ExtraProvider {
     /// One session's member.
     pub policy: Arc<dyn Fn() -> Arc<dyn AccessPolicy> + Send + Sync>,
@@ -492,12 +502,49 @@ pub fn mcp_sessions(
     denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
 ) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_session_as_with_profile,
+    )
+}
+
+/// The session factory of the MCP write tool: a session of [`mcp_sessions`] that may also write,
+/// where the same policy allows it. It reads and writes no file path a statement names. A
+/// read-only `base` gives read-only sessions.
+///
+/// # Errors
+/// As [`role_sessions`].
+pub fn mcp_write_sessions(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
+    mcp_factory(
+        base,
+        config,
+        denials,
+        extra,
+        Session::new_built_ins_only_no_paths_session_as_with_profile,
+    )
+}
+
+/// The factory over `open`, the constructor that sets what the session may do.
+fn mcp_factory(
+    base: Session,
+    config: &Config,
+    denials: Arc<DeniedCounts>,
+    extra: Option<ExtraProvider>,
+    open: fn(&Session, Principal, Arc<dyn AccessPolicy>, SparkProfile) -> Session,
+) -> Result<Box<McpSessionFactory>, KrishivError> {
     let policy = caller_policy(config, extra);
     policy(None)?;
     Ok(Box::new(move |principal: Principal, role: Role| {
         let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
-        let profile = base.spark_profile();
-        let session = base.new_built_ins_only_session_as_with_profile(principal, policy, profile);
+        let session = open(&base, principal, policy, base.spark_profile());
         session.count_denials(Arc::clone(&denials), Surface::Admin);
         Ok(session)
     }))
@@ -520,17 +567,9 @@ pub fn provider_sessions(
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
             let policy: Arc<dyn AccessPolicy> = Arc::new(policy(caller.role)?);
-            let principal = caller.principal.clone();
             let profile = profile.unwrap_or_else(|| base.spark_profile());
-            // ON-E1: a caller that asked for less gets a session that only reads, for its life.
-            let session = if caller.read_only {
-                base.new_read_only_session_as_with_profile(principal, policy, profile)
-            } else if caller.no_paths {
-                // WR-1: reads and writes under its grants, no path, no client code.
-                base.new_no_paths_session_as_with_profile(principal, policy, profile)
-            } else {
-                base.new_session_as_with_profile(principal, policy, profile)
-            };
+            // Read-only (ON-E1), no-paths (WR-1) and data-only are the session's for its life.
+            let session = base.new_session_for(caller, policy, profile);
             // The manager builds sessions for its listener's services only (Connect, Flight SQL).
             let surface = Surface::of(transport).unwrap_or(Surface::Connect);
             session.count_denials(Arc::clone(&denials), surface);
@@ -563,6 +602,8 @@ pub struct SessionOwner {
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
+    /// Whether the session is a data-only one (`impersonationDataOnly`), for the same reason.
+    data_only: bool,
 }
 
 impl SessionOwner {
@@ -588,33 +629,72 @@ impl SessionOwner {
             actor: caller.principal.actor.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
+            data_only: caller.data_only,
         }
     }
 
-    /// A digest of [`Self::cap_key`] that names the same owner in another process: what a kept
-    /// result in object storage records (ADR 0067 §8).
+    /// The owner a statement of the statement API belongs to: every part but the token id, which
+    /// changes while a program polls one statement. Another front end's groups, another agent and
+    /// a caller with other modes (read-only, no paths) are other owners.
+    #[must_use]
+    pub(crate) fn statement_key(&self) -> Self {
+        Self {
+            token_id: None,
+            ..self.clone()
+        }
+    }
+
+    /// A digest of [`Self::statement_key`] that names the same owner in another process: what a
+    /// kept result in object storage records (ADR 0067 §8). It starts with a version tag, so a
+    /// record written under another digest matches no caller and is answered as unknown.
     #[must_use]
     pub(crate) fn fingerprint(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        let method = format!("{:?}", self.method);
-        let kind = format!("{:?}", self.kind);
+        // Every field is named, so a new one cannot be left out of the digest by accident.
+        let Self {
+            method,
+            kind,
+            tenant,
+            name,
+            delegated_by,
+            act_as_groups,
+            read_only,
+            no_paths,
+            data_only,
+            actor,
+            token_id: _,
+        } = self;
+        let method = format!("{method:?}");
+        let kind = format!("{kind:?}");
         let mut hash = Sha256::new();
-        for part in [
+        hash.update(b"krishiv.statement.owner.v2\0");
+        // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
+        let part = |hash: &mut Sha256, p: Option<&str>| match p {
+            Some(p) => {
+                hash.update([1]);
+                hash.update((p.len() as u64).to_le_bytes());
+                hash.update(p.as_bytes());
+            }
+            None => hash.update([0]),
+        };
+        for p in [
             Some(method.as_str()),
             Some(kind.as_str()),
-            self.tenant.as_deref(),
-            Some(self.name.as_str()),
-            self.delegated_by.as_deref(),
+            tenant.as_deref(),
+            Some(name.as_str()),
+            delegated_by.as_deref(),
+            actor.as_deref(),
         ] {
-            // Each part is tagged and length-prefixed, so no two owners hash the same bytes.
-            match part {
-                Some(p) => {
-                    hash.update([1]);
-                    hash.update((p.len() as u64).to_le_bytes());
-                    hash.update(p.as_bytes());
-                }
-                None => hash.update([0]),
-            }
+            part(&mut hash, p);
+        }
+        hash.update([
+            u8::from(*read_only),
+            u8::from(*no_paths),
+            u8::from(*data_only),
+        ]);
+        hash.update((act_as_groups.len() as u64).to_le_bytes());
+        for group in act_as_groups {
+            part(&mut hash, Some(group));
         }
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -632,6 +712,7 @@ impl SessionOwner {
             no_paths: false,
             actor: None,
             token_id: None,
+            data_only: false,
             ..self.clone()
         }
     }
@@ -683,6 +764,11 @@ pub enum Check {
     /// (a viewer is refused even for a plan that reads no table): [`enforce`] asks `Operate` on
     /// `System("cache")` before anything is registered or held.
     SideEffect,
+    /// `StartRun`: [`Check::SideEffect`], except in a no-paths session, which
+    /// runs it without the operator floor (its policy refuses `Operate` to
+    /// every role): the deploy and the run ask the caller's grants about each
+    /// dataset, and the pipeline's own statements keep the no-path rule.
+    PipelineRun,
     /// The `Write` class: `Modify` on the target, plus `Create` when the save mode makes one,
     /// plus the source plan's securables, through the session's write path (P3-T012 runs it).
     Write,
@@ -788,7 +874,19 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
+        CommandType::PipelineCommand(c) => match &c.command_type {
+            Some(
+                PipelineCommandType::CreateDataflowGraph(_)
+                | PipelineCommandType::DropDataflowGraph(_)
+                | PipelineCommandType::DefineOutput(_)
+                | PipelineCommandType::DefineFlow(_)
+                | PipelineCommandType::DefineSqlGraphElements(_),
+            ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
+            _ => Check::Unsupported("pipeline_command"),
+        },
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
         | CommandType::StreamingQueryManagerCommand(_)
@@ -831,7 +929,8 @@ pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivErro
         }
         // The operator floor of the non-durable side-effect row: `Operate` on the session's cache
         // (an operator and an admin hold it, a viewer does not, whatever the plan reads).
-        Check::SideEffect => {
+        Check::PipelineRun if session.is_no_paths() => Ok(()),
+        Check::SideEffect | Check::PipelineRun => {
             session
                 .authorize_privilege(
                     &Securable::System(SYSTEM_CACHE.to_owned()),

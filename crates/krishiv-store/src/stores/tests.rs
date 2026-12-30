@@ -1089,3 +1089,18 @@ fn hf_parquet_branch_and_directories_parse() {
     let err = parse_object_url("hf://datasets/acme/tiny@?token=hf_secret").unwrap_err();
     assert!(!err.to_string().contains("hf_secret"), "{err}");
 }
+
+#[cfg(feature = "cloud")]
+#[test]
+fn the_place_is_the_configured_region_and_endpoint() {
+    let url = parse_object_url("s3://b/k").unwrap();
+    let at =
+        |pairs: &[(&str, &str)]| place_of(config(pairs).as_ref(), &BTreeMap::new(), &url).unwrap();
+    let env = |names: [&str; 2]| names.iter().find_map(|n| std::env::var(n).ok());
+    let set = at(&[("fs.s3a.endpoint.region", "eu-west-1")]);
+    assert_eq!(set.region.as_deref(), Some("eu-west-1"));
+    // With nothing configured, only the SDK's environment variables can name a region.
+    assert_eq!(at(&[]).region, env(["AWS_REGION", "AWS_DEFAULT_REGION"]));
+    let own = at(&[("fs.s3a.endpoint", "http://a:9000")]);
+    assert!(own.custom_endpoint, "reported as `other`, not `aws`");
+}

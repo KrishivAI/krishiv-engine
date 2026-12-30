@@ -35,6 +35,8 @@ struct Faults {
     land_then_exists: bool,
     /// The GET fails with a transient error.
     get_fails: bool,
+    /// A create overwrites, as on a store that ignores `If-None-Match`.
+    ignore_create: bool,
 }
 
 #[derive(Default)]
@@ -68,8 +70,11 @@ impl ObjectStore for FaultStore {
         &self,
         location: &Path,
         payload: PutPayload,
-        opts: PutOptions,
+        mut opts: PutOptions,
     ) -> object_store::Result<PutResult> {
+        if self.faults.lock().is_ok_and(|f| f.ignore_create) {
+            opts.mode = PutMode::Overwrite;
+        }
         let land_then_exists = self
             .faults
             .lock()
@@ -135,6 +140,19 @@ fn root() -> (Arc<FaultStore>, CheckpointRoot) {
         Path::from("ckpt/q1"),
     );
     (store, root)
+}
+
+/// A root on a store that ignores `If-None-Match`.
+pub(crate) fn root_ignoring_create() -> CheckpointRoot {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            ignore_create: true,
+            ..Faults::default()
+        },
+    );
+    root
 }
 
 fn set(store: &FaultStore, f: Faults) {
@@ -206,6 +224,7 @@ async fn a_failed_read_back_is_the_stores_error() {
         Faults {
             land_then_exists: true,
             get_fails: true,
+            ..Faults::default()
         },
     );
     let e = root.create("epochs/3.json", file(1)).await.err();
@@ -215,4 +234,139 @@ async fn a_failed_read_back_is_the_stores_error() {
                 && e.to_string().contains("503")),
         "{e:?}"
     );
+}
+
+#[tokio::test]
+async fn a_store_that_refuses_a_second_create_passes_the_check() {
+    let (store, root) = root();
+    assert!(root.require_exclusive_create().await.is_ok());
+    // A first create that landed on a retry is a create too.
+    set(
+        &store,
+        Faults {
+            land_then_exists: true,
+            ..Faults::default()
+        },
+    );
+    assert!(root.require_exclusive_create().await.is_ok());
+    assert_eq!(
+        root.list("").await.unwrap_or_default(),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_ignores_the_condition_is_refused() {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            ignore_create: true,
+            ..Faults::default()
+        },
+    );
+    let e = root.require_exclusive_create().await.err();
+    assert!(
+        e.as_ref().is_some_and(|e| e.error_class()
+            == ErrorClass::KrishivObjectStoreCreateNotExclusive
+            && e.to_string().contains("ckpt/q1")),
+        "{e:?}"
+    );
+    assert_eq!(
+        root.list("").await.unwrap_or_default(),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn the_coordinators_store_puts_once_and_reads_back() {
+    let (_, root) = root();
+    let store: &dyn CheckpointStore = &root;
+    let first = store.put_if_absent("epochs/3.json", b"a").await;
+    assert_eq!(first.ok(), Some(PutOutcome::Written));
+    let second = store.put_if_absent("epochs/3.json", b"b").await;
+    assert_eq!(second.ok(), Some(PutOutcome::Exists));
+    let read = store.read("epochs/3.json").await;
+    assert_eq!(read.ok(), Some(Some(b"a".to_vec())));
+    let absent = store.read("epochs/4.json").await;
+    assert_eq!(absent.ok(), Some(None));
+}
+
+#[tokio::test]
+async fn the_coordinators_store_lists_by_text_prefix_and_deletes() {
+    let (_, root) = root();
+    let store: &dyn CheckpointStore = &root;
+    for path in [
+        "epochs/3.json",
+        "epochs/3.cut.json",
+        "epochs/12.json",
+        "manifests/3",
+    ] {
+        assert!(store.put_if_absent(path, b"x").await.is_ok());
+    }
+    let listed = |prefix| async move { store.list(prefix).await.unwrap_or_default() };
+    assert_eq!(
+        listed("epochs/").await,
+        ["epochs/12.json", "epochs/3.cut.json", "epochs/3.json"]
+    );
+    assert_eq!(
+        listed("epochs/3").await,
+        ["epochs/3.cut.json", "epochs/3.json"]
+    );
+    assert_eq!(listed("").await.len(), 4);
+    assert!(store.delete("epochs/3.json").await.is_ok());
+    assert!(
+        store.delete("epochs/3.json").await.is_ok(),
+        "absent is no error"
+    );
+    assert_eq!(listed("epochs/3").await, ["epochs/3.cut.json"]);
+}
+
+#[tokio::test]
+async fn a_taken_name_is_told_from_an_own_create_and_from_an_error() {
+    let (store, root) = root();
+    assert_eq!(
+        root.create_if_free("log/1.json", file(1)).await.ok(),
+        Some(true)
+    );
+    assert_eq!(
+        root.create_if_free("log/1.json", file(1)).await.ok(),
+        Some(true)
+    );
+    assert_eq!(
+        root.create_if_free("log/1.json", file(2)).await.ok(),
+        Some(false)
+    );
+    let read = root.get("log/1.json").await.ok().flatten();
+    assert_eq!(read.as_deref(), Some(&file(1)[..]));
+
+    // Whose file it is stays unknown when the read-back fails: an error, not "taken".
+    set(
+        &store,
+        Faults {
+            get_fails: true,
+            ..Faults::default()
+        },
+    );
+    assert!(root.create_if_free("log/1.json", file(2)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_delete_of_a_missing_file_is_no_error() {
+    let (_, root) = root();
+    assert!(root.create("log-hints/1", Vec::new()).await.is_ok());
+    assert!(root.delete("log-hints/1").await.is_ok());
+    assert_eq!(root.get("log-hints/1").await.ok(), Some(None));
+    assert!(root.delete("log-hints/1").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_list_after_a_name_leaves_out_that_name_and_other_directories() {
+    let (_, root) = root();
+    for name in ["log/1", "log/2", "log/3", "log-hints/9", "logs/9"] {
+        assert!(root.create(name, Vec::new()).await.is_ok());
+    }
+    let mut names = root.list_after("log", "1").await.unwrap_or_default();
+    names.sort();
+    assert_eq!(names, ["2", "3"]);
 }

@@ -2,6 +2,7 @@
 //! The REST side of `krishiv.admin.v1`: axum routes built from the route table, bodies mapped
 //! to and from the proto3 JSON of the descriptor, and the error envelope (design §6.2, §6.4).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -31,23 +32,51 @@ struct Rest {
 
 pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
     let state = Arc::new(Rest { core, guard });
-    let mut router = Router::new();
+    // axum takes one handler for a path and method, so the custom methods that differ only in
+    // their `:verb` (`/pipelines/{pipeline}:pause` and `:resume`) share a route.
+    let mut table: BTreeMap<(String, &str), Vec<Verb>> = BTreeMap::new();
     for route in routes() {
-        let rpc = route.rpc.clone();
-        let privilege = route.privilege;
         let (axum_path, suffix) = axum_path(&route.path);
+        table
+            .entry((axum_path, route.method.as_str()))
+            .or_default()
+            .push(Verb {
+                suffix,
+                rpc: route.rpc.clone(),
+                privilege: route.privilege,
+            });
+    }
+    let mut router = Router::new();
+    for ((axum_path, method), verbs) in table {
         let state = Arc::clone(&state);
+        let verbs: Arc<[Verb]> = verbs.into();
         let handler = move |params: RawPathParams, req: Request| {
             let state = Arc::clone(&state);
-            let rpc = rpc.clone();
-            let suffix = suffix.clone();
+            let verbs = Arc::clone(&verbs);
             let params: Vec<(String, String)> = params
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect();
-            async move { state.call(&rpc, privilege, &suffix, params, req).await }
+            async move {
+                // A value with none of the verbs is refused by `run`, after authentication.
+                let verb = verbs
+                    .iter()
+                    .find(|verb| {
+                        !verb.suffix.is_empty()
+                            && params.iter().any(|(_, v)| v.ends_with(&verb.suffix))
+                    })
+                    .or_else(|| verbs.first());
+                match verb {
+                    Some(verb) => {
+                        state
+                            .call(&verb.rpc, verb.privilege, &verb.suffix, params, req)
+                            .await
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
         };
-        let method: Option<MethodRouter> = match route.method.as_str() {
+        let method: Option<MethodRouter> = match method {
             "GET" => Some(get(handler)),
             "POST" => Some(post(handler)),
             "PUT" => Some(put(handler)),
@@ -60,6 +89,13 @@ pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
         }
     }
     router
+}
+
+/// One RPC served by a route: its `:verb` suffix is empty for a plain method.
+struct Verb {
+    suffix: String,
+    rpc: String,
+    privilege: Privilege,
 }
 
 /// The axum path of a documented path and the `:verb` suffix its last parameter carries: a custom
@@ -120,15 +156,22 @@ fn put_field(
         .or_else(|| message.get_field_by_json_name(name))
         .ok_or_else(|| AdminError::invalid_argument(format!("unknown parameter {name}")))?;
     let key = field.json_name().to_owned();
+    // A query string has only text, and the JSON form of a boolean is not text. Anything else stays
+    // as it is, so the decoder refuses it.
+    let value = match (field.kind(), value.as_str()) {
+        (prost_reflect::Kind::Bool, "true") => serde_json::Value::Bool(true),
+        (prost_reflect::Kind::Bool, "false") => serde_json::Value::Bool(false),
+        _ => serde_json::Value::String(value),
+    };
     if field.is_list() {
         let entry = into
             .entry(key)
             .or_insert_with(|| serde_json::Value::Array(Vec::new()));
         if let Some(list) = entry.as_array_mut() {
-            list.push(serde_json::Value::String(value));
+            list.push(value);
         }
     } else {
-        into.insert(key, serde_json::Value::String(value));
+        into.insert(key, value);
     }
     Ok(())
 }

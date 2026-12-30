@@ -114,6 +114,25 @@ LocalConnectServer.def stop(self) -> None
 Observation.@property def name(self) -> str
 Observation.def __new__(cls, name: str | None=...) -> Observation
 Observation.def get(self) -> ArrowStream
+PipelineGraph.@property def name(self) -> str
+PipelineGraph.@property def root(self) -> Path
+PipelineGraph.@property def storage(self) -> str
+PipelineGraph.@staticmethod def load(session: Session, path: PathLike[str]) -> PipelineGraph
+PipelineGraph.def __new__(cls, session: Session, storage: str, name: str, catalog: str | None, database: str | None, configuration: dict[str, str]) -> PipelineGraph
+PipelineGraph.def files(self) -> list[tuple[Path, str, bool]]
+PipelineGraph.def register_function_flow(self, name: str, target: str, sql_conf: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_sink(self, name: str, format: str, options: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_sql(self, name: str, text: str) -> None
+PipelineGraph.def register_table(self, name: str, streaming: bool, comment: str | None, schema: tuple[str, bool] | None, format: str | None, partition_cols: list[str], cluster_by: list[str], properties: dict[str, str], location: tuple[str | None, int | None]) -> None
+PipelineGraph.def register_temporary_view(self, name: str, comment: str | None, location: tuple[str | None, int | None]) -> None
+PipelineGraph.def start(self, refresh: list[str], full_refresh: list[str], full_refresh_all: bool, dry: bool, force: bool, on_event: Callable[[str | None, str], object] | None) -> tuple[dict[str, Any], tuple[str, str] | None]
+PipelineStore.def __new__(cls, session: Session) -> PipelineStore
+PipelineStore.def list(self) -> builtins.list[dict[str, Any]]
+PipelineStore.def pause(self, by: str, value: str) -> None
+PipelineStore.def resume(self, by: str, value: str) -> None
+PipelineStore.def runs(self, by: str, value: str, limit: int) -> builtins.list[dict[str, Any]]
+PipelineStore.def status(self, by: str, value: str) -> dict[str, Any]
+PipelineStore.def stop(self, by: str, value: str) -> None
 Session.@staticmethod def conf_is_registered(key: str) -> bool
 Session.@staticmethod def is_dataframe_table(name: str) -> bool
 Session.def __new__(cls, config: list[tuple[str, str]] | None=...) -> Session
@@ -161,13 +180,29 @@ Session.def table(self, name: str, options: list[tuple[str, str]]=...) -> DataFr
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
 Session.def uncache_table(self, name: str) -> None
+StreamingQuery.@property def id(self) -> str
+StreamingQuery.@property def is_active(self) -> bool
+StreamingQuery.@property def name(self) -> str | None
+StreamingQuery.@property def run_id(self) -> str
+StreamingQuery.def await_termination(self, timeout_ms: int | None=None) -> bool
+StreamingQuery.def exception(self) -> BaseException | None
+StreamingQuery.def explain(self) -> str
+StreamingQuery.def last_progress(self) -> _StreamProgress | None
+StreamingQuery.def process_all_available(self) -> None
+StreamingQuery.def recent_progress(self) -> list[_StreamProgress]
+StreamingQuery.def status(self) -> tuple[str, bool, bool]
+StreamingQuery.def stop(self) -> None
+StreamingQueryManager.def active(self) -> list[StreamingQuery]
+StreamingQueryManager.def await_any_termination(self, timeout_ms: int | None=None) -> bool
+StreamingQueryManager.def get(self, id: str) -> StreamingQuery | None
+StreamingQueryManager.def reset_terminated(self) -> None
 WindowSpec.def __new__(cls) -> WindowSpec
 WindowSpec.def order_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_distinct_function', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'PipelineGraph', 'PipelineStore', 'Session', 'StreamingQuery', 'StreamingQueryManager', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_stream_interval_ms', '_stream_is_streaming', '_stream_read', '_stream_read_table', '_stream_start', '_stream_stop_all', '_streams', '_udf_pool_shutdown', '_udf_runner_conf', 'call_distinct_function', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -176,7 +211,11 @@ class DataFrame()
 class GroupedData()
 class LocalConnectServer()
 class Observation()
+class PipelineGraph()
+class PipelineStore()
 class Session()
+class StreamingQuery()
+class StreamingQueryManager()
 class WindowSpec()
 def call_distinct_function(name: str, args: list[Column]) -> Column
 def call_function(name: str, args: list[Column]) -> Column
@@ -266,6 +305,7 @@ class SparkNoSuchElementException(PySparkException)
 class SparkRuntimeException(PySparkException)
 class SparkUpgradeException(PySparkException)
 class SqlQueryContext(QueryContext)
+class StreamingQueryException(PySparkException)
 class UnknownException(PySparkException)
 class UnsupportedFeatureAttributeError(UnsupportedOperationException, AttributeError)
 class UnsupportedFeatureImportError(UnsupportedOperationException, ImportError)
@@ -276,6 +316,100 @@ def not_implemented_attribute(feature: str) -> PySparkNotImplementedAttributeErr
 def unsupported_attribute(feature: str) -> UnsupportedFeatureAttributeError
 def unsupported_feature(feature: str) -> UnsupportedOperationException
 def unsupported_module(feature: str) -> UnsupportedFeatureImportError
+## pipelines.py
+@overload def materialized_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None]
+@overload def materialized_view(query_function: QueryFunction) -> None
+@overload def table(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None]
+@overload def table(query_function: QueryFunction) -> None
+@overload def temporary_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
+@overload def temporary_view(query_function: QueryFunction) -> None
+MemberPlan.change: str
+MemberPlan.decision: str | None
+MemberPlan.downstream: bool
+MemberPlan.effect: str
+MemberPlan.lints: list[str]
+MemberPlan.name: str
+MemberPlan.refresh_reasons: list[str]
+MemberPlan.schema: StructType | None
+MemberRun.downstream: bool
+MemberRun.error_class: str | None
+MemberRun.member: str
+MemberRun.refresh_id: str | None
+MemberRun.status: str
+Pipeline.@property def name(self) -> str
+Pipeline.@property def storage(self) -> str
+Pipeline.def __init__(self, session: SparkSession, graph: _native.PipelineGraph) -> None
+Pipeline.def __repr__(self) -> str
+Pipeline.def dry_run(self, *, refresh: Sequence[str]=(), full_refresh: Sequence[str]=(), full_refresh_all: bool=False) -> PipelinePlan
+Pipeline.def register(self, definitions: str | Path | ModuleType | Callable[[], object]) -> Pipeline
+Pipeline.def run(self, *, refresh: Sequence[str]=(), full_refresh: Sequence[str]=(), full_refresh_all: bool=False, force: bool=False, on_event: Callable[[PipelineEvent], object] | None=None) -> PipelineRun
+Pipeline.def sql(self, text: str, name: str='<sql>') -> Pipeline
+PipelineEvent.def __str__(self) -> str
+PipelineEvent.member: str | None
+PipelineEvent.message: str
+PipelinePlan.members: list[MemberPlan]
+PipelinePlan.pipeline_id: str | None
+PipelinePlan.version: int | None
+PipelineRun.plan: PipelinePlan
+PipelineRun.run_id: str
+PipelineRun.status: str
+PipelineStatus.awaiting_owner: bool
+PipelineStatus.graph_fingerprint: str
+PipelineStatus.last_epoch: int | None
+PipelineStatus.last_run: RunRecord | None
+PipelineStatus.members: int
+PipelineStatus.name: str
+PipelineStatus.owner: str
+PipelineStatus.pipeline_id: str
+PipelineStatus.stale_members: list[str]
+PipelineStatus.state: str
+PipelineStatus.storage: str | None
+PipelineStatus.updated_at: int
+PipelineStatus.version: int
+Pipelines.def __init__(self, session: SparkSession) -> None
+Pipelines.def define(self, *, storage: str, name: str, catalog: str | None=None, database: str | None=None, configuration: Mapping[str, str] | None=None) -> Pipeline
+Pipelines.def list(self) -> builtins.list[PipelineStatus]
+Pipelines.def load(self, path: str | Path='.') -> Pipeline
+Pipelines.def pause(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+Pipelines.def resume(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+Pipelines.def runs(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None, limit: int=20) -> builtins.list[RunRecord]
+Pipelines.def status(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> PipelineStatus
+Pipelines.def stop(self, *, storage: str | None=None, name: str | None=None, pipeline_id: str | None=None) -> None
+RunRecord.ended_at: int | None
+RunRecord.epoch: int | None
+RunRecord.error_class: str | None
+RunRecord.members: list[MemberRun]
+RunRecord.pipeline_id: str
+RunRecord.run_as: str
+RunRecord.run_id: str
+RunRecord.sqlstate: str | None
+RunRecord.started_at: int
+RunRecord.status: str
+RunRecord.trigger: str
+RunRecord.triggered_by: str
+RunRecord.version: int
+__all__
+__all__ = ['MemberPlan', 'MemberRun', 'Pipeline', 'PipelineEvent', 'PipelinePlan', 'PipelineRun', 'PipelineStatus', 'Pipelines', 'RunRecord', 'append_flow', 'create_auto_cdc_flow', 'create_sink', 'create_streaming_table', 'materialized_view', 'table', 'temporary_view']
+class MemberPlan()
+class MemberRun()
+class Pipeline()
+class PipelineEvent()
+class PipelinePlan()
+class PipelineRun()
+class PipelineStatus()
+class Pipelines()
+class RunRecord()
+def append_flow(*, target: str, name: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
+def create_auto_cdc_flow(target: str, source: str, keys: list[str] | list[Column], sequence_by: str | Column, apply_as_deletes: str | Column | None=None, column_list: list[str] | list[Column] | None=None, except_column_list: list[str] | list[Column] | None=None, stored_as_scd_type: Literal[1, '1'] | None=None, name: str | None=None) -> None
+def create_sink(name: str, format: str, options: dict[str, str] | None=None) -> None
+def create_streaming_table(name: str, *, comment: str | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> None
+def materialized_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
+def table(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None, table_properties: dict[str, str] | None=None, partition_cols: list[str] | None=None, cluster_by: list[str] | None=None, schema: StructType | str | None=None, format: str | None=None) -> Callable[[QueryFunction], None] | None
+def temporary_view(query_function: QueryFunction | None=None, *, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None] | None
+## spark_connect.py
+__all__
+__all__ = ['token_file_channel_builder']
+def token_file_channel_builder(url: str, token_file: str | os.PathLike[str] | None=None) -> Any
 ## sql/__init__.py
 __all__
 __all__ = ['Catalog', 'Column', 'DataFrame', 'DataFrameNaFunctions', 'DataFrameReader', 'DataFrameStatFunctions', 'DataFrameWriter', 'DataFrameWriterV2', 'GroupedData', 'Observation', 'Row', 'RuntimeConfig', 'SparkSession', 'UDFRegistration', 'Window', 'WindowSpec', 'functions', 'types']
@@ -417,10 +551,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
@@ -905,10 +1039,10 @@ def format_number(col: ColumnOrName, d: int) -> Column
 def format_string(format: str, *cols: ColumnOrName) -> Column
 def from_base32(col: ColumnOrName) -> Column
 def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 def from_unixtime(timestamp: ColumnOrName, format: str='yyyy-MM-dd HH:mm:ss') -> Column
 def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column
 def get_json_object(col: ColumnOrName, path: str) -> Column
 def getbit(col: ColumnOrName, pos: ColumnOrName) -> Column
@@ -1376,7 +1510,7 @@ DataFrame.@property def sparkSession(self) -> SparkSession
 DataFrame.@property def stat(self) -> DataFrameStatFunctions
 DataFrame.@property def storageLevel(self) -> StorageLevel
 DataFrame.@property def write(self) -> DataFrameWriter
-DataFrame.@property def writeStream(self) -> Any
+DataFrame.@property def writeStream(self) -> DataStreamWriter
 DataFrame.def __arrow_c_stream__(self, requested_schema: object=None) -> object
 DataFrame.def __getattr__(self, name: str) -> Column
 DataFrame.def __getitem__(self, item: Any) -> Any
@@ -1800,18 +1934,19 @@ SparkSession.@classmethod def getActiveSession(cls) -> SparkSession | None
 SparkSession.@property def catalog(self) -> Catalog
 SparkSession.@property def conf(self) -> RuntimeConfig
 SparkSession.@property def dataSource(self) -> DataSourceRegistration
+SparkSession.@property def pipelines(self) -> Pipelines
 SparkSession.@property def profile(self) -> Profile
 SparkSession.@property def read(self) -> DataFrameReader
-SparkSession.@property def readStream(self) -> Any
-SparkSession.@property def sparkContext(self) -> Any
-SparkSession.@property def streams(self) -> Any
+SparkSession.@property def readStream(self) -> DataStreamReader
+SparkSession.@property def sparkContext(self) -> SparkContext
+SparkSession.@property def streams(self) -> StreamingQueryManager
 SparkSession.@property def tvf(self) -> Any
 SparkSession.@property def udf(self) -> UDFRegistration
 SparkSession.@property def udtf(self) -> Any
 SparkSession.@property def version(self) -> str
 SparkSession.Builder.def __init__(self) -> None
 SparkSession.Builder.def appName(self, name: str) -> SparkSession.Builder
-SparkSession.Builder.def config(self, key: str | None=None, value: Any=None, *, conf: None=None, map: dict[str, Any] | None=None) -> SparkSession.Builder
+SparkSession.Builder.def config(self, key: str | None=None, value: Any=None, *, conf: SparkConf | None=None, map: dict[str, Any] | None=None) -> SparkSession.Builder
 SparkSession.Builder.def create(self) -> SparkSession
 SparkSession.Builder.def enableHiveSupport(self) -> SparkSession.Builder
 SparkSession.Builder.def getOrCreate(self) -> SparkSession
@@ -1850,6 +1985,79 @@ DataFrameStatFunctions.def sampleBy(self, col: Column | str, fractions: dict[Any
 PIVOT_MAX_VALUES_DEFAULT
 PIVOT_MAX_VALUES_KEY
 class DataFrameStatFunctions()
+## sql/streaming/__init__.py
+__all__
+__all__ = ['DataStreamReader', 'DataStreamWriter', 'StreamingQuery', 'StreamingQueryException', 'StreamingQueryListener', 'StreamingQueryManager']
+## sql/streaming/listener.py
+StreamingQueryListener.@abstractmethod def onQueryProgress(self, event: Any) -> None
+StreamingQueryListener.@abstractmethod def onQueryStarted(self, event: Any) -> None
+StreamingQueryListener.@abstractmethod def onQueryTerminated(self, event: Any) -> None
+StreamingQueryListener.def onQueryIdle(self, event: Any) -> None
+StreamingQueryProgress.@property def batchDuration(self) -> int
+StreamingQueryProgress.@property def batchId(self) -> int
+StreamingQueryProgress.@property def id(self) -> uuid.UUID
+StreamingQueryProgress.@property def json(self) -> str
+StreamingQueryProgress.@property def name(self) -> str | None
+StreamingQueryProgress.@property def prettyJson(self) -> str
+StreamingQueryProgress.@property def runId(self) -> uuid.UUID
+StreamingQueryProgress.@property def timestamp(self) -> str
+StreamingQueryProgress.def __str__(self) -> str
+class StreamingQueryListener(ABC)
+class StreamingQueryProgress(dict[str, Any])
+## sql/streaming/query.py
+StreamingQuery.@property def id(self) -> str
+StreamingQuery.@property def isActive(self) -> bool
+StreamingQuery.@property def lastProgress(self) -> StreamingQueryProgress | None
+StreamingQuery.@property def name(self) -> str | None
+StreamingQuery.@property def recentProgress(self) -> list[StreamingQueryProgress]
+StreamingQuery.@property def runId(self) -> str
+StreamingQuery.@property def status(self) -> dict[str, Any]
+StreamingQuery.def __init__(self, native: _native.StreamingQuery) -> None
+StreamingQuery.def awaitTermination(self, timeout: float | None=None) -> bool | None
+StreamingQuery.def exception(self) -> StreamingQueryException | None
+StreamingQuery.def explain(self, extended: bool=False) -> None
+StreamingQuery.def processAllAvailable(self) -> None
+StreamingQuery.def stop(self) -> None
+StreamingQueryManager.@property def active(self) -> list[StreamingQuery]
+StreamingQueryManager.def __init__(self, native: _native.StreamingQueryManager) -> None
+StreamingQueryManager.def addListener(self, listener: StreamingQueryListener) -> None
+StreamingQueryManager.def awaitAnyTermination(self, timeout: float | None=None) -> bool | None
+StreamingQueryManager.def get(self, id: str) -> StreamingQuery | None
+StreamingQueryManager.def removeListener(self, listener: StreamingQueryListener) -> None
+StreamingQueryManager.def resetTerminated(self) -> None
+class StreamingQuery()
+class StreamingQueryManager()
+## sql/streaming/readwriter.py
+DataStreamReader.def __init__(self, session: SparkSession) -> None
+DataStreamReader.def changes(self, tableName: str) -> DataFrame
+DataStreamReader.def csv(self, path: str, schema: StructType | str | None=None, sep: str | None=None, encoding: str | None=None, quote: str | None=None, escape: str | None=None, comment: str | None=None, header: bool | str | None=None, inferSchema: bool | str | None=None, ignoreLeadingWhiteSpace: bool | str | None=None, ignoreTrailingWhiteSpace: bool | str | None=None, nullValue: str | None=None, nanValue: str | None=None, positiveInf: str | None=None, negativeInf: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, maxColumns: int | str | None=None, maxCharsPerColumn: int | str | None=None, maxMalformedLogPerPartition: int | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, charToEscapeQuoteEscaping: bool | str | None=None, enforceSchema: bool | str | None=None, emptyValue: str | None=None, locale: str | None=None, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, unescapedQuoteHandling: str | None=None) -> DataFrame
+DataStreamReader.def format(self, source: str) -> DataStreamReader
+DataStreamReader.def json(self, path: str, schema: StructType | str | None=None, primitivesAsString: bool | str | None=None, prefersDecimal: bool | str | None=None, allowComments: bool | str | None=None, allowUnquotedFieldNames: bool | str | None=None, allowSingleQuotes: bool | str | None=None, allowNumericLeadingZero: bool | str | None=None, allowBackslashEscapingAnyCharacter: bool | str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, multiLine: bool | str | None=None, allowUnquotedControlChars: bool | str | None=None, lineSep: str | None=None, locale: str | None=None, dropFieldIfAllNull: bool | str | None=None, encoding: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, allowNonNumericNumbers: bool | str | None=None, useUnsafeRow: bool | str | None=None) -> DataFrame
+DataStreamReader.def load(self, path: str | None=None, format: str | None=None, schema: StructType | str | None=None, **options: object) -> DataFrame
+DataStreamReader.def name(self, source_name: str) -> DataStreamReader
+DataStreamReader.def option(self, key: str, value: object) -> DataStreamReader
+DataStreamReader.def options(self, **options: object) -> DataStreamReader
+DataStreamReader.def orc(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
+DataStreamReader.def parquet(self, path: str, mergeSchema: bool | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None, datetimeRebaseMode: bool | str | None=None, int96RebaseMode: bool | str | None=None) -> DataFrame
+DataStreamReader.def schema(self, schema: StructType | str) -> DataStreamReader
+DataStreamReader.def table(self, tableName: str) -> DataFrame
+DataStreamReader.def text(self, path: str, wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: bool | str | None=None, recursiveFileLookup: bool | str | None=None) -> DataFrame
+DataStreamReader.def xml(self, path: str, rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | str | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | str | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | str | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | str | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | str | None=None, samplingRatio: float | str | None=None, locale: str | None=None) -> DataFrame
+DataStreamWriter.def __init__(self, df: DataFrame) -> None
+DataStreamWriter.def clusterBy(self, *cols: str | list[str] | tuple[str, ...]) -> DataStreamWriter
+DataStreamWriter.def foreach(self, f: Callable[[Row], None] | Any) -> DataStreamWriter
+DataStreamWriter.def foreachBatch(self, func: Callable[[DataFrame, int], None]) -> DataStreamWriter
+DataStreamWriter.def format(self, source: str) -> DataStreamWriter
+DataStreamWriter.def option(self, key: str, value: object) -> DataStreamWriter
+DataStreamWriter.def options(self, **options: object) -> DataStreamWriter
+DataStreamWriter.def outputMode(self, outputMode: str) -> DataStreamWriter
+DataStreamWriter.def partitionBy(self, *cols: str | list[str] | tuple[str, ...]) -> DataStreamWriter
+DataStreamWriter.def queryName(self, queryName: str) -> DataStreamWriter
+DataStreamWriter.def start(self, path: str | None=None, format: str | None=None, outputMode: str | None=None, partitionBy: str | list[str] | None=None, queryName: str | None=None, **options: Any) -> StreamingQuery
+DataStreamWriter.def toTable(self, tableName: str, format: str | None=None, outputMode: str | None=None, partitionBy: str | list[str] | None=None, queryName: str | None=None, **options: Any) -> StreamingQuery
+DataStreamWriter.def trigger(self, *, processingTime: str | None=None, once: bool | None=None, continuous: str | None=None, availableNow: bool | None=None, realTime: str | None=None) -> DataStreamWriter
+class DataStreamReader()
+class DataStreamWriter()
 ## sql/types.py
 ArrayType.@classmethod def fromJson(cls, json: dict[str, Any]) -> ArrayType
 ArrayType.def __init__(self, elementType: DataType, containsNull: bool=True) -> None
@@ -1944,6 +2152,7 @@ VarcharType.def __init__(self, length: int) -> None
 VarcharType.def __repr__(self) -> str
 VarcharType.def jsonValue(self) -> str
 VarcharType.def simpleString(self) -> str
+VariantType.def toInternal(self, variant: VariantVal) -> dict[str, bytes]
 YearMonthIntervalType.MONTH
 YearMonthIntervalType.YEAR
 YearMonthIntervalType.def __init__(self, startField: int | None=None, endField: int | None=None) -> None
@@ -2029,6 +2238,7 @@ class PythonEvalType()
 class UDFRegistration()
 class UserDefinedFunction()
 ## sql/variant.py
+VariantVal.@classmethod def parseJson(cls, json_str: str) -> VariantVal
 VariantVal.def __eq__(self, other: object) -> bool
 VariantVal.def __hash__(self) -> int
 VariantVal.def __init__(self, value: bytes, metadata: bytes) -> None

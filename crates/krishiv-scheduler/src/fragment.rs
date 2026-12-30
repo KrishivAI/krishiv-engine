@@ -12,7 +12,10 @@
 //! and of recursive CTEs. A stage that holds one, a `range` source, a gather
 //! read by its rows (not by a subquery) or a join that emits build rows
 //! from a broadcast build runs as one task ([`Stage::single`]): several
-//! tasks would each emit those rows.
+//! tasks would each emit those rows. A nested-loop join split by
+//! [`split_nested_loops`](crate::split_nested_loops) is not single: its
+//! [`PhysNode::UnmatchedBuild`] half reads the join's broadcast exchange
+//! (cut once, for the join) in a one-task stage of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -105,6 +108,14 @@ pub fn fragment(
     plan: &PhysicalPlan,
     schemas: &BTreeMap<ExchangeId, SchemaRef>,
 ) -> Result<Vec<Stage>> {
+    // The transfer steps run in the process that plans; their filters reach no other.
+    let stripped;
+    let plan = if plan.transfers().is_empty() {
+        plan
+    } else {
+        stripped = plan.clone().without_transfers();
+        &stripped
+    };
     let run = || {
         let mut root = plan.root().clone();
         let crossing = cross_stage_filters(&mut root);
@@ -114,6 +125,7 @@ pub fn fragment(
             stages: Vec::new(),
             readers: BTreeMap::new(),
             crossing,
+            writers: BTreeMap::new(),
         };
         cx.stage(&root, None)?;
         for (id, readers) in &cx.readers {
@@ -146,6 +158,8 @@ struct Cutter<'a> {
     /// The filters an exchange collects for scans of other stages
     /// ([`cross_stage_filters`]): their scans keep them.
     crossing: BTreeSet<FilterId>,
+    /// The stage writing each exchange cut so far.
+    writers: BTreeMap<ExchangeId, usize>,
 }
 
 /// What a fragment holds, gathered while it is cut.
@@ -221,6 +235,9 @@ impl Cutter<'_> {
         )
         .with_shared(shared)?;
         let id = self.stages.len();
+        if let Some(e) = output {
+            self.writers.insert(e.id, id);
+        }
         for s in &wanted {
             self.readers.entry(*s).or_default().insert(id);
         }
@@ -311,7 +328,29 @@ impl Cutter<'_> {
             // Its one row comes once: every task of the stage would emit it.
             PhysNode::OneRow if !subquery => holds.single = true,
             PhysNode::Scan(_) | PhysNode::LateFetch { .. } => holds.scans = true,
-            PhysNode::NestedLoopJoin(j) if j.join_type.builds_preserved() => holds.single = true,
+            PhysNode::NestedLoopJoin(j) if j.join_type.builds_preserved() && j.marks.is_none() => {
+                holds.single = true;
+            }
+            PhysNode::UnmatchedBuild(u) => {
+                // Every task would emit the build rows: one task does.
+                holds.single = true;
+                let stage = self.writers.get(&u.exchange).copied().ok_or_else(|| {
+                    KrishivError::from(InternalError {
+                        message: format!(
+                            "the build rows of a split nested-loop join read exchange {}, \
+                             which no earlier stage writes",
+                            u.exchange.0
+                        ),
+                    })
+                })?;
+                holds.inputs.push(StageInput {
+                    exchange: u.exchange,
+                    stage,
+                    partitioning: Partitioning::Broadcast,
+                    subquery,
+                });
+                return Ok(n.clone());
+            }
             PhysNode::HashJoin(j)
                 if j.join_type.builds_preserved()
                     && j.distribution == JoinDistribution::Broadcast =>
@@ -430,9 +469,15 @@ fn cross_stage_filters(root: &mut PhysNode) -> BTreeSet<FilterId> {
 /// sized for the whole scan. Only a plan run on one worker, never cut,
 /// keeps it.
 ///
-/// No scan of a cut plan keeps a filter marked as Spark's dynamic partition
-/// pruning filter (`ScanRuntimeFilter::spark_dpp`, VS-1 note r7): its value
-/// may arrive after the scan starts, so the scan treats it as absent.
+/// A scan keeps a filter's Spark dynamic partition pruning mark
+/// (`ScanRuntimeFilter::spark_dpp`) only when its producer is in this
+/// fragment: the task runs as pipelines, which hold the scan until the filter
+/// is published or clear the mark themselves. A crossing filter loses it, as
+/// nothing proves its value arrives before the scan starts, so under a raising
+/// read prefix the scan treats it as absent. The optimizer does not know a
+/// plan will be cut, so whoever runs cut plans with pushed variant requests
+/// must not push a raising request into such a scan: Spark does not raise on
+/// the partitions its pruning skips.
 fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
     let mut scanned = BTreeSet::new();
     let mut produced = BTreeSet::new();
@@ -448,7 +493,8 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
             stack.extend(n.children());
         }
     }
-    let mut keep: BTreeSet<FilterId> = scanned.intersection(&produced).copied().collect();
+    let same_fragment: BTreeSet<FilterId> = scanned.intersection(&produced).copied().collect();
+    let mut keep = same_fragment.clone();
     keep.extend(scanned.intersection(crossing).copied());
     for root in roots.iter_mut() {
         let mut stack: Vec<&mut PhysNode> = vec![&mut **root];
@@ -457,7 +503,7 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
                 PhysNode::Scan(s) => {
                     s.runtime_filters.retain(|f| keep.contains(&f.id));
                     for f in &mut s.runtime_filters {
-                        f.spark_dpp = false;
+                        f.spark_dpp &= same_fragment.contains(&f.id);
                     }
                 }
                 PhysNode::HashJoin(j) => {
@@ -478,8 +524,8 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
 
 /// Refuses, before any task runs, a hash exchange no task could route: one
 /// without a routing function, or with a key column whose type the routing
-/// hash does not cover (a nested key: list, map, struct, the calendar
-/// interval; `input` is the exchange's input columns, `None` when it has
+/// hash does not cover (a variant, a geometry or geography, alone or
+/// nested; `input` is the exchange's input columns, `None` when it has
 /// none, which the caller reports after this check). On one worker the
 /// exchange is lowered and never routes, so only a cut plan is refused,
 /// whatever partition count its tasks later run with (the fragment is the

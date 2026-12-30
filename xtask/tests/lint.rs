@@ -2,8 +2,9 @@
 //! Tests for the workflow, SPDX and banned-identifier lints.
 
 use xtask::lint::{
-    banned_idents_in, confined_idents_in, has_spdx_header, plan_handles_in, unjustified_admin_arms,
-    unsafe_allowed_in, unsafe_lines, unsafe_sites_per_crate, workflow_violations,
+    banned_idents_in, banned_vortex_in, confined_idents_in, global_tz_lookups_in, has_spdx_header,
+    plan_handles_in, unjustified_admin_arms, unsafe_allowed_in, unsafe_lines,
+    unsafe_sites_per_crate, workflow_violations,
 };
 
 #[test]
@@ -250,6 +251,27 @@ fn spdx_header_must_be_near_the_top() {
 }
 
 #[test]
+fn global_zone_lookups_are_found() {
+    let src = "let z = TimeZone::get(name);\nuse jiff::tz::TimeZone as Zone;\nlet y = Zone::get(n);\nlet all = jiff::tz::db().available();\nlet ok = bundled_db().get(n);\n";
+    assert_eq!(
+        global_tz_lookups_in(src),
+        [(1, "Zone::get("), (3, "Zone::get("), (4, "tz::db()")]
+    );
+    let src = "let a = ts.in_tz(\"Asia/Kolkata\")?;\nlet b = s.parse::<ZonedDateTime>()?;\nlet c = p.parse_zoned_datetime(s)?;\nlet d = tm.to_zoned_datetime()?;\nlet e = ts.to_zoned_datetime(TimeZone::UTC);\nlet f = ZonedDateTime::now();\nlet g = TimeZone::system();\n";
+    assert_eq!(
+        global_tz_lookups_in(src),
+        [
+            (1, ".in_tz("),
+            (2, "parse::<ZonedDateTime>"),
+            (3, "parse_zoned_datetime("),
+            (4, "to_zoned_datetime()"),
+            (6, "ZonedDateTime::now("),
+            (7, "TimeZone::system("),
+        ]
+    );
+}
+
+#[test]
 fn parquet_object_adapters_are_found() {
     let src = "use parquet::arrow::async_reader::ParquetObjectReader;\nfn ok() {}\nlet w: ParquetObjectWriter;\n";
     assert_eq!(
@@ -481,4 +503,24 @@ fn classify(s: &S) -> StatementClass {
     assert_eq!(unjustified_admin_arms(text), [11, 13, 15]);
     // `=> Admin` counts only where the file names the class.
     assert!(unjustified_admin_arms("match a { X => Admin }").is_empty());
+}
+
+#[test]
+fn vortex_calls_with_a_runtime_or_store_of_their_own_are_banned() {
+    for (call, line) in [
+        ("with_tokio", "let s = vortex_io::session().with_tokio();"),
+        (
+            "vortex_io::object_store",
+            "use vortex_io::object_store::ObjectStoreReadAt;",
+        ),
+        (
+            "disable_editions",
+            "vortex_file::register(&s).disable_editions();",
+        ),
+        ("allow_unknown", "vortex_session().allow_unknown();"),
+    ] {
+        let text = format!("fn f() {{\n    {line}\n}}\n");
+        assert_eq!(banned_vortex_in(&text), vec![(2, call)]);
+    }
+    assert!(banned_vortex_in("runtime.with_tokio();\n").is_empty());
 }

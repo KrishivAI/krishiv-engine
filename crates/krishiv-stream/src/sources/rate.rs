@@ -43,6 +43,16 @@ pub struct RateMicroBatchSource {
 }
 
 impl RateMicroBatchSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!(
+            "RatePerMicroBatchStream[rowsPerBatch={}, numPartitions={}, startTimestamp={}, \
+             advanceMsPerBatch={}]",
+            self.rows_per_batch, self.partitions, self.start_millis, self.advance_millis
+        )
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///
@@ -217,6 +227,17 @@ impl StreamSource for RateMicroBatchSource {
         _limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
         ready(self.cut(start)).boxed()
+    }
+
+    fn head(
+        &self,
+        cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        Some(cut.clone())
+    }
+
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        matches!((Position::decode(at), Position::decode(head)), (Ok(at), Ok(head)) if at.value >= head.value)
     }
 
     fn read_units(

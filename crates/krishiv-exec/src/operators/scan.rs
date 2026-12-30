@@ -147,6 +147,8 @@ pub struct ScanPushdowns {
     /// is returned as the struct of its fields. Only for a scan that
     /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
     pub variant_requests: Vec<krishiv_io::VariantRequest>,
+    /// Predicates on fields of `variant_requests`, which may only skip row groups.
+    pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -238,6 +240,13 @@ pub trait ScanPushdown: Send + Sync {
     ) -> Result<Arc<dyn ScanPushdown>> {
         let _ = (files, partitions);
         Err(internal("this scan does not read files".to_owned()))
+    }
+    /// How a driver shares this scan's rows out over the tasks of a stage:
+    /// its listed files and the partitions a local run reads, which
+    /// [`Self::with_file_splits`] takes back. `None` (the default) for a scan
+    /// that cannot be dealt: its stage runs as one task.
+    fn deal(&self) -> Option<crate::physical::ScanDeal> {
+        None
     }
     /// The same scan reading exactly `batches`, as a distributed task does.
     /// The default refuses: only in-memory scans honour it.

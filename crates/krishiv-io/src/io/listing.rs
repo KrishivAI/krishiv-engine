@@ -10,6 +10,7 @@ use object_store::{ObjectMeta, ObjectStore};
 
 use super::directories::without_markers;
 use super::pace::Direction;
+use super::refusal::is_refusal;
 use super::{Held, IoContext, Result, StoreId, store_failed, store_reason, transient};
 use crate::error::request_error;
 
@@ -108,6 +109,9 @@ impl IoContext {
                                 }
                             }
                             out.push(m);
+                        }
+                        Ok(Some(Err(e))) if is_refusal(&e) => {
+                            return Err(self.refused(prefix, "SELECT", &e));
                         }
                         Ok(Some(Err(e))) => match transient(&e) {
                             Some(ra) => break (ra, store_reason(&e)),
