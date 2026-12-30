@@ -25,6 +25,10 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | JDBC (PostgreSQL) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
+| Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
+| Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
+| NATS JetStream | not yet | not yet | n/a | no | no | no | [NATS JetStream](nats.md) |
+| Redis Streams | not yet | not yet | n/a | no | no | no | [Redis Streams](redis-streams.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -33,6 +37,10 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** No artifact has them. The Kafka crate holds no code yet; the CDC crate has a PostgreSQL source that `readStream` does not reach
   yet. See [Kafka](kafka.md) and [CDC](cdc.md).
+- **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
+- **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
+- **NATS JetStream.** The connector's code exists, but no session can use it yet; see [NATS JetStream](nats.md).
+- **Redis Streams.** The connector's code exists, but no session can use it yet; see [Redis Streams](redis-streams.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 
