@@ -14,10 +14,10 @@ use tonic::Code;
 
 use crate::events::emit;
 use crate::flight::{MapPart, PeerStream, Peers, RowTicket, status_text};
-use crate::messages::{Envelope, Kind, Submit, Submitted, call};
+use crate::messages::{Envelope, Kind, Submit, Submitted, WRITES, call};
 use crate::session::{Host, HostArgs, text};
 use crate::task::encode_task;
-use crate::{Result, internal};
+use crate::{Result, internal, version};
 
 /// How long the client looks for a leader after it last heard one.
 const NO_LEADER: Duration = Duration::from_secs(30);
@@ -54,6 +54,9 @@ pub struct SubmitArgs {
     /// The execution seed.
     #[arg(long, env = "KRISHIV_PROTO_SEED", default_value_t = 42)]
     pub seed: u64,
+    /// Commit the rows to this directory, exactly once per `--key`; `--out` then gets the version and the rows in it.
+    #[arg(long, conflicts_with = "local")]
+    pub into: Option<PathBuf>,
     /// Where to write the rows, one line each with tabs between the columns.
     #[arg(long)]
     pub out: PathBuf,
@@ -109,7 +112,16 @@ async fn remote(
         .await
         .map_err(|e| internal(format!("writing {}: {e}", path.display())))?;
     let key = args.key.clone().unwrap_or(unique);
+    let into = match &args.into {
+        Some(into) => std::path::absolute(into)
+            .map_err(|e| internal(format!("the target {}: {e}", into.display())))?
+            .to_str()
+            .ok_or_else(|| internal("the target's path is not UTF-8"))?
+            .to_owned(),
+        None => String::new(),
+    };
     let submit = Submit {
+        into,
         key,
         location,
         digest: digest.to_vec(),
@@ -163,7 +175,26 @@ async fn attempt(
     submit: &Submit,
 ) -> std::result::Result<Vec<arrow_array::RecordBatch>, Missed> {
     let channel = peers.channel(leader).map_err(Missed::Failed)?;
-    let reply = call(channel.clone(), Envelope::new(Kind::Submit, 0, submit)).await;
+    let envelope = || {
+        let mut envelope = Envelope::new(Kind::Submit, 0, submit);
+        if !submit.into.is_empty() {
+            envelope.required_features.push(WRITES.to_owned());
+        }
+        envelope
+    };
+    let mut reply = call(channel.clone(), envelope()).await;
+    // A client that was upgraded before its cluster speaks the older version from here on.
+    if reply.as_ref().is_err_and(version::is_mismatch) && version::active() > 1 {
+        let from = version::active();
+        version::follow(from - 1);
+        if version::active() < from {
+            emit(
+                "downgraded",
+                json!({ "from": from, "to": version::active(), "leader": leader }),
+            );
+            reply = call(channel.clone(), envelope()).await;
+        }
+    }
     let reply = reply.map_err(|status| {
         let why = status_text(&status);
         match status.code() {
@@ -185,6 +216,7 @@ async fn attempt(
         query: submitted.query,
         maps: vec![MapPart { map: 0, attempt: 0 }],
         result_key: submit.key.clone(),
+        version: version::active(),
         ..RowTicket::default()
     };
     let stream = PeerStream::new(channel, ticket, leader);
@@ -194,7 +226,8 @@ async fn attempt(
             Ok(Some(batch)) => rows.push(batch),
             Ok(None) => return Ok(rows),
             Err(error) if stream.answered().await => return Err(Missed::Failed(error)),
-            Err(error) if rows.is_empty() => {
+            // The answer to a write is the same each time.
+            Err(error) if rows.is_empty() || !submit.into.is_empty() => {
                 return Err(Missed::Gone {
                     why: error.to_string(),
                     heard: true,

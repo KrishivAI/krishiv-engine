@@ -16,9 +16,15 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
   `--pause-at output:2` stops it for good at a saved record (tests). `--exchange pipelined` lets stages stream to each
   other where `src/edges.rs` allows it; the event `query_exchanges` lists every exchange with the reasons
 - `src/sched/gang.rs` groups of stages joined by pipelined exchanges: all tasks start together, or start again together
+- `src/version.rs` the wire version of a process (`--wire-version`, reads its own and the one before) and the active
+  version (`--active-version`, what a leader writes); `src/sched/pin.rs` ties a query to workers of one version
+- `src/sched/slow.rs` which worker is slow, from task times and read times, and what is done: `--slow-worker
+  exclude,duplicate,rerun` (off by default). `--slow FACTOR[:TASK_MS[:READ_MS]]` makes a worker slow (tests)
 - `src/pipe.rs` `PipeExchange`: the streams of one task (`DoExchange` with credits), other exchanges go to the kept one
 - `src/journal.rs` the records a leader saves and the state a standby rebuilds from them; `src/lease.rs` how long a
   leader may give orders
+- `src/commit.rs` puts the rows of a query (`submit --into DIR`) in files and one commit `_commits/<version>`, made by a
+  hard link that fails if the version is taken; `src/leader/write.rs` the leader's part of it
 - `src/worker.rs` a worker: runs map tasks, keeps outputs on disk until the query is released, resends reports;
   `--die-holding-outputs` ends the process at a point where its outputs are needed, `--damage-output` damages one
   committed output, `--fault fail|die|slow:stage.partition[:ms]` acts in the first attempt of one task (tests)
@@ -32,8 +38,8 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
   `tests/edges.rs` lists the edges of the 22 queries (`KRISHIV_PROTO_DATA`,
   `KRISHIV_PROTO_TEST_SLOTS`, `KRISHIV_PROTO_MAX_PARTITION_BYTES`)
 - `tests/processes.rs` starts real processes: 22 TPC-H queries at SF 0.01 on two workers equal one process,
-  also when a worker or the leader dies. Its ignored `scale_*` tests run Q1, Q3 and Q18 on four workers over the data
-  in `KRISHIV_PROTO_DATA` (PRE-5 step 4)
+  also when a worker or the leader dies. The runs on larger data are in
+  `tests/experiments`: `experiment.sh NAME`, with their pass lines in `EXPERIMENTS.md`
 
 ## Invariants
 - Rows of a pipelined exchange are never kept: a failure in a group starts all of its stages again with a higher
@@ -63,6 +69,19 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
 - A worker refuses a call of an older term; the protocol and the required features are checked on every call.
 - A query without an execution seed is refused: a task that runs again must repeat its rows.
 - Every wait on another process has a time-out.
+- An attempt that lost to its second attempt counts against its worker if it ran too long already; else second attempts
+  would hide a slow worker for ever.
+- A slow worker is never lost for being slow: it gets no new tasks for a while and keeps its outputs. A second attempt
+  runs on another worker, the first to commit wins, the other is cancelled. Tasks of a group get no second attempt.
+- A query runs on workers of one version, saved as `Pinned`; when none is left it goes on with the other version.
+  Versions too far apart are refused by name (`KRISHIV_VERSION_MISMATCH`), and such a worker or leader ends.
+- A leader that cannot read the log's version does not lead. The switch of the active version is a restart of the
+  leaders after every process reads it.
+- A write goes: files, `Intent` record, commit, `Committed` record, `Ended` record, answer. Once its intent is saved the
+  query is out of the scheduler and nothing may fail it; a later leader looks for the write in the history first and
+  commits only if it is not there. If the history since the intent's base has a gap, the outcome is
+  `KRISHIV_COMMIT_STATE_UNKNOWN` and the files stay.
+- The id of a write comes from the client's key, not from the query id: a restored store may give out an id again.
 - `#![forbid(unsafe_code)]`.
 
 ## ADRs (in `../krishiv-internal/adr/`)

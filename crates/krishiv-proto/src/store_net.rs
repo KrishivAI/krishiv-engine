@@ -253,7 +253,7 @@ impl Node for Service {
         if envelope.kind() != Kind::Store {
             return Err(Status::unimplemented("this process is the metadata store"));
         }
-        let term = envelope.term;
+        let (term, version) = (envelope.term, envelope.protocol);
         let ask = envelope
             .open::<StoreCall>()?
             .ask
@@ -270,7 +270,9 @@ impl Node for Service {
         let reply = StoreReply {
             answer: Some(answer),
         };
-        Ok(Response::new(Envelope::new(Kind::Store, term, &reply)))
+        Ok(Response::new(
+            Envelope::new(Kind::Store, term, &reply).answering(version),
+        ))
     }
 }
 

@@ -169,7 +169,11 @@ impl Sched {
         let tasks = gang.members.iter().filter_map(|&i| q.stages.get(i));
         let needed: usize = tasks.map(|s| s.tasks.len()).sum();
         let (mut slots, mut free) = (0usize, 0usize);
-        for (_, w) in self.workers.iter().filter(|&(&id, _)| self.eligible(id)) {
+        for (_, w) in self
+            .workers
+            .iter()
+            .filter(|&(&id, _)| self.eligible(query, id))
+        {
             slots = slots.saturating_add(w.slots);
             free = free.saturating_add(w.slots.saturating_sub(w.running.len()));
         }
@@ -201,7 +205,7 @@ impl Sched {
     /// Hands out every task of a group; there is a slot for each.
     fn place_gang(&mut self, query: u64, sink: usize, out: &mut Vec<Action>) {
         let eligible: BTreeSet<u64> = (self.workers.keys().copied())
-            .filter(|&w| self.eligible(w))
+            .filter(|&w| self.eligible(query, w))
             .collect();
         let Some(q) = self.queries.get_mut(&query) else {
             return;

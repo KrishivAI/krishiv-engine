@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A leader, two workers and a client as real processes: TPC-H answers equal those of one process.
 //!
-//! `scale_*` are the runs of PRE-5 step 4 (four workers, larger data) and are ignored by default. The processes take
+//! The runs on larger data are in `experiments`, ignored by default (`EXPERIMENTS.md`). The processes take
 //! their settings from `KRISHIV_PROTO_*` (`DATA`, `MAX_PARTITION_BYTES`, `SLOTS`, `MEMORY`, `PARTITIONS`); the test
-//! itself reads `KRISHIV_PROTO_TEST_WAIT` (seconds to wait for an event) and `KRISHIV_PROTO_TEST_PAUSE_AT` (the saved
-//! record at which the leader is killed). Each query prints one JSON line.
+//! itself reads `KRISHIV_PROTO_TEST_WAIT` (seconds to wait for an event).
 
 #![expect(
     clippy::unwrap_used,
@@ -19,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+mod experiments;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_krishiv-proto");
 
@@ -137,6 +138,8 @@ struct Client {
     root: PathBuf,
     /// The addresses of all leaders, with commas.
     leaders: String,
+    /// Options of the client process.
+    options: Vec<String>,
 }
 
 /// A leader that serves on a free port, and its address.
@@ -199,6 +202,7 @@ impl Cluster {
         let client = Client {
             root: root.path().to_owned(),
             leaders,
+            options: Vec::new(),
         };
         Self {
             root,
@@ -216,6 +220,27 @@ impl Cluster {
 impl Client {
     /// The sorted result lines of a client process, or its error.
     fn submit(&self, name: &str, sql: &Path, local: bool) -> Result<Vec<String>, String> {
+        self.send(name, sql, local, &[])
+    }
+
+    /// Commits the rows of a query to `target`: the version and the number of rows, or the error.
+    fn write(&self, name: &str, target: &Path) -> Result<(u64, usize), String> {
+        let into = ["--into", target.to_str().unwrap()];
+        let lines = self.send(name, &tpch(name), false, &into)?;
+        let [line] = &lines[..] else {
+            panic!("a write has one line: {lines:?}");
+        };
+        let (version, rows) = line.split_once('\t').unwrap();
+        Ok((version.parse().unwrap(), rows.parse().unwrap()))
+    }
+
+    fn send(
+        &self,
+        name: &str,
+        sql: &Path,
+        local: bool,
+        options: &[&str],
+    ) -> Result<Vec<String>, String> {
         let out = self.root.join(format!("{name}-{local}.tsv"));
         let mut client = command("submit", &self.root.join(format!("client-{name}-{local}")));
         client.arg("--sql").arg(sql).arg("--out").arg(&out);
@@ -226,7 +251,7 @@ impl Client {
                 .args(["--leader", &self.leaders, "--shared"])
                 .arg(self.root.join("shared"));
         }
-        let output = client.output().unwrap();
+        let output = client.args(&self.options).args(options).output().unwrap();
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stdout).into_owned());
         }
@@ -298,6 +323,54 @@ fn equal_one_process(cluster: &mut Cluster, queries: impl Iterator<Item = u32>) 
     assert!(
         ran.iter().all(|n| *n > 0),
         "both workers ran tasks: {ran:?}"
+    );
+}
+
+/// The events of the leader of four workers after three queries with right rows; the first worker is slow.
+fn with_a_slow_worker(answers: &str, slowness: &str) -> Vec<serde_json::Value> {
+    let root = tempfile::tempdir().unwrap();
+    let (leader, address) = leader(root.path(), "leader", &["--slow-worker", answers]);
+    let slow = ["--slow", slowness];
+    let mut cluster = Cluster::with_leader(root, leader, address, 4, &slow, &[]);
+    for name in ["q03", "q05", "q18"] {
+        let one = cluster.submit(name, &tpch(name), true).unwrap();
+        assert_eq!(cluster.submit(name, &tpch(name), false), Ok(one), "{name}");
+        cluster.leader.event("query_done");
+    }
+    std::mem::take(&mut cluster.leader.seen)
+}
+
+fn named<'a>(events: &'a [serde_json::Value], name: &str) -> Vec<&'a serde_json::Value> {
+    events.iter().filter(|e| e["event"] == name).collect()
+}
+
+/// X4: worker 1 takes 400 ms more per task. Its tasks get second attempts, and then it gets no more tasks.
+#[test]
+fn a_slow_worker_costs_time_but_no_rows() {
+    let events = with_a_slow_worker("exclude,duplicate", "1:400");
+    let [slow] = named(&events, "worker_slow")[..] else {
+        panic!("one worker is slow: {events:?}");
+    };
+    let worker = &slow["worker"];
+    let twins = named(&events, "task_duplicate");
+    assert!(twins.iter().any(|t| t["from"] == *worker), "{events:?}");
+    assert!(twins.iter().all(|t| t["worker"] != *worker), "{events:?}");
+    let lost = named(&events, "task_cancelled");
+    assert!(lost.iter().any(|t| t["worker"] == *worker), "{events:?}");
+}
+
+/// X4: worker 1 serves each message 700 ms late. The outputs it holds are made again on others.
+#[test]
+fn outputs_of_a_worker_that_serves_slowly_are_made_elsewhere() {
+    let events = with_a_slow_worker("exclude,rerun", "1:0:700");
+    let [slow] = named(&events, "worker_slow")[..] else {
+        panic!("one worker is slow: {events:?}");
+    };
+    assert_eq!(slow["reason"], "reads", "{events:?}");
+    let moved = named(&events, "outputs_moved");
+    assert!(
+        moved.iter().any(|m| m["worker"] == slow["worker"]),
+        "{events:?}"
     );
 }
 
@@ -555,39 +628,497 @@ fn rows_that_may_have_left_are_not_sent_twice() {
     assert_eq!(pair.cluster.submit("q03", &q03, false).unwrap(), one);
 }
 
-/// The workers of the scale runs.
-const SCALE_WORKERS: usize = 4;
+fn version(own: &str) -> [&str; 2] {
+    ["--wire-version", own]
+}
 
-/// Prints what a run of the scale test did, from the events of the leader that finished the query.
-#[expect(clippy::print_stdout, reason = "the report is the output")]
-fn report(run: &str, rows: usize, one_process: Duration, leader: &mut Process) {
-    let done = leader.event("query_done");
-    assert!(done["error"].is_null(), "{run}: {done}");
-    let count = |name| leader.seen.iter().filter(|e| e["event"] == name).count();
-    let line = serde_json::json!({
-        "run": run,
-        "rows": rows,
-        // The whole client process, with its start.
-        "one_process_seconds": one_process.as_secs_f64(),
-        "cluster_seconds": done["seconds"],
-        "tasks": done["tasks"],
-        "bytes_read": done["bytes_read"],
-        "stage_reruns": count("stage_rerun"),
-        "workers_lost": count("worker_lost"),
+/// A worker, without waiting for it to register.
+fn worker(root: &Path, name: &str, leaders: &str, options: &[&str]) -> Process {
+    let mut worker = command("worker", &root.join(name));
+    worker.args(["--leader", leaders]).args(options);
+    Process::start(worker)
+}
+
+/// The exit of a process that has to give up on its own.
+fn ends(process: &mut Process) -> std::process::ExitStatus {
+    let end = Instant::now() + wait();
+    while Instant::now() < end {
+        if let Some(status) = process.child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the process goes on; seen: {:#?}", process.seen);
+}
+
+/// X14: a cluster in the middle of an upgrade, with the old version still active.
+#[test]
+fn a_query_runs_on_the_workers_of_one_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (leader, address) = leader(root.path(), "leader", &["--active-version", "1"]);
+    let mut cluster = Cluster::with_leader(root, leader, address, 3, &version("1"), &[]);
+    for name in ["q03", "q18"] {
+        let one = cluster.submit(name, &tpch(name), true).unwrap();
+        assert_eq!(cluster.submit(name, &tpch(name), false), Ok(one), "{name}");
+        let pinned = cluster.leader.event("query_pinned")["version"].clone();
+        // Two of the three workers are of version 2.
+        assert_eq!(pinned, 2, "{name}");
+        cluster.leader.event("query_done");
+        let ran = cluster.workers.iter_mut().map(|worker| {
+            // The old worker gets nothing, not even an order to release.
+            while let Ok(event) = worker.lines.recv_timeout(Duration::from_millis(300)) {
+                worker.seen.push(event);
+            }
+            let ran = worker.seen.iter().filter(|e| e["event"] == "task").count();
+            worker.seen.clear();
+            ran
+        });
+        let ran: Vec<usize> = ran.collect();
+        assert_eq!(ran[0], 0, "{name}: {ran:?}");
+        assert!(ran[1..].iter().all(|n| *n > 0), "{name}: {ran:?}");
+    }
+}
+
+/// X14: planner and leader on different versions, both ways.
+#[test]
+fn a_client_and_a_leader_of_neighbouring_versions_understand_each_other() {
+    for (own, client) in [("1", "2"), ("2", "1")] {
+        let root = tempfile::tempdir().unwrap();
+        let (leader, address) = leader(root.path(), "leader", &version(own));
+        // Workers of the leader's version: only the client differs.
+        let mut cluster = Cluster::with_leader(root, leader, address, 2, &[], &version(own));
+        let one = cluster.submit("q03", &tpch("q03"), true).unwrap();
+        cluster.client.options = version(client).map(str::to_owned).to_vec();
+        assert_eq!(
+            cluster.submit("q03", &tpch("q03"), false),
+            Ok(one),
+            "a leader of version {own}, a client of version {client}"
+        );
+        assert!(cluster.leader.event("query_done")["error"].is_null());
+    }
+}
+
+/// X14: versions that are too far apart refuse each other with a named error, and nobody waits.
+#[test]
+fn versions_too_far_apart_are_refused_by_name() {
+    let mut cluster = Cluster::start_with(1, &[]);
+    let one = cluster.submit("q06", &tpch("q06"), true).unwrap();
+    let (root, leaders) = (cluster.root.path(), cluster.client.leaders.clone());
+    // The cluster writes version 2.
+    let mut old = worker(root, "old", &leaders, &version("1"));
+    assert!(!ends(&mut old).success());
+    let refused = cluster.leader.event("refused");
+    let text = refused.to_string();
+    assert!(text.contains("KRISHIV_VERSION_MISMATCH"), "{text}");
+    let mut client = cluster.client.clone();
+    client.options = version("4").map(str::to_owned).to_vec();
+    let error = client.submit("far", &tpch("q06"), false).unwrap_err();
+    assert!(error.contains("KRISHIV_VERSION_MISMATCH"), "{error}");
+    // The cluster itself took no harm.
+    assert_eq!(cluster.submit("q06", &tpch("q06"), false), Ok(one));
+}
+
+/// X14: once version 2 is active, a leader of version 1 cannot read the log and gives the lead away.
+#[test]
+fn an_old_leader_does_not_lead_over_a_newer_log() {
+    let mut fleet = Fleet::start("2", &[]);
+    let one = fleet.client.submit("q06", &tpch("q06"), true).unwrap();
+    let mut old = fleet.coordinator("old", "127.0.0.1:0", &version("1"));
+    fleet.leaders[0].child.kill().unwrap();
+    assert!(!ends(&mut old).success());
+    let address = fleet.addresses[1].clone();
+    fleet.leaders[1] = fleet.coordinator("leader-1", &address, &version("2"));
+    fleet.leaders[1].event("leading");
+    assert_eq!(fleet.client.submit("q06", &tpch("q06"), false), Ok(one));
+}
+
+/// X14: a store, two coordinators on fixed addresses and three workers, each of which can be replaced.
+struct Fleet {
+    leaders: Vec<Process>,
+    workers: Vec<Process>,
+    addresses: Vec<String>,
+    client: Client,
+    store: (Process, String),
+    root: tempfile::TempDir,
+}
+
+impl Fleet {
+    /// The second coordinator is only an address if `own` is 2.
+    fn start(own: &str, options: &[&str]) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Command::new(BINARY);
+        store
+            .args(["store", "--listen", "127.0.0.1:0", "--file"])
+            .arg(root.path().join("store.log"));
+        let mut store = Process::start(store);
+        let at = store.event("listening")["addr"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let options = [&["--store", &at][..], &version(own), options].concat();
+        let (mut first, one) = leader(root.path(), "leader-0", &options);
+        first.event("leading");
+        let (second, two) = leader(root.path(), "leader-1", &options);
+        let mut leaders = vec![first, second];
+        if own == "2" {
+            leaders[1].child.kill().unwrap();
+        }
+        let addresses = vec![one, two];
+        let client = Client {
+            root: root.path().to_owned(),
+            leaders: addresses.join(","),
+            options: version("1").map(str::to_owned).to_vec(),
+        };
+        let mut fleet = Self {
+            leaders,
+            workers: Vec::new(),
+            addresses,
+            client,
+            store: (store, at),
+            root,
+        };
+        for i in 0..3 {
+            let mut worker = fleet.worker(i, own);
+            worker.event("registered");
+            fleet.workers.push(worker);
+        }
+        fleet
+    }
+
+    fn coordinator(&self, name: &str, listen: &str, options: &[&str]) -> Process {
+        let options = [&["--store", &self.store.1, "--listen", listen], options].concat();
+        leader(self.root.path(), name, &options).0
+    }
+
+    fn worker(&self, i: usize, own: &str) -> Process {
+        let name = format!("worker-{i}-{own}");
+        worker(self.root.path(), &name, &self.client.leaders, &version(own))
+    }
+
+    /// Stops the leader, waits until the other coordinator leads, then starts another in its place. Started at once, it
+    /// would take back its own lease and the lead would not move.
+    fn hand_over(&mut self, i: usize, options: &[&str]) {
+        self.leaders[i].child.kill().unwrap();
+        self.leaders[i].child.wait().unwrap();
+        self.leaders[1 - i].event("leading");
+        let address = self.addresses[i].clone();
+        self.leaders[i] = self.coordinator(&format!("leader-{i}"), &address, options);
+    }
+
+    /// Stops a standby and starts another in its place.
+    fn replace_standby(&mut self, i: usize, options: &[&str]) {
+        self.leaders[i].child.kill().unwrap();
+        self.leaders[i].child.wait().unwrap();
+        let address = self.addresses[i].clone();
+        self.leaders[i] = self.coordinator(&format!("leader-{i}"), &address, options);
+    }
+}
+
+/// X14: standby, leader, workers one by one, then the switch to version 2, while queries run. Every answer is right or
+/// says by name that its rows were lost with their leader.
+#[test]
+fn a_cluster_is_upgraded_while_queries_run() {
+    let (lost, _) = upgrade(&["q03", "q06", "q18"]);
+    // One leader change can lose the rows of one query at most, and there were two.
+    assert!(lost <= 2, "{lost} answers were lost");
+}
+
+/// The upgrade; how many answers were lost with their leader, and how many queries ended.
+fn upgrade(queries: &[&'static str]) -> (usize, usize) {
+    let mut fleet = Fleet::start("1", &[]);
+    let answers: Vec<(&str, Vec<String>)> = queries
+        .iter()
+        .copied()
+        .map(|q| (q, fleet.client.submit(q, &tpch(q), true).unwrap()))
+        .collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let (client, both) = (
+        fleet.client.clone(),
+        &["--wire-version", "2", "--active-version", "1"],
+    );
+    // At least two queries end between two steps, so each step meets running queries.
+    let settle = || {
+        let from = done.load(std::sync::atomic::Ordering::Relaxed);
+        let end = Instant::now() + wait();
+        while done.load(std::sync::atomic::Ordering::Relaxed) < from + 2 {
+            assert!(Instant::now() < end, "no query ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let lost = std::thread::scope(|scope| {
+        let queries = scope.spawn(|| {
+            let mut lost = 0;
+            for (q, answer) in answers.iter().cycle() {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                match client.submit(q, &tpch(q), false) {
+                    Ok(rows) => assert_eq!(rows, *answer, "{q}"),
+                    Err(e) => {
+                        assert!(e.contains("KRISHIV_RESULT_STREAM_LOST"), "{q}: {e}");
+                        lost += 1;
+                    }
+                }
+                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            lost
+        });
+        // The thread stops also when a step fails, else the scope would wait for ever.
+        let steps = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            settle();
+            fleet.replace_standby(1, both);
+            settle();
+            fleet.hand_over(0, both);
+            settle();
+            for i in 0..3 {
+                fleet.workers[i].child.kill().unwrap();
+                fleet.workers[i] = fleet.worker(i, "2");
+                fleet.workers[i].event("registered");
+                settle();
+            }
+            // The switch: a standby that writes version 2, then it leads.
+            fleet.replace_standby(0, &version("2"));
+            fleet.hand_over(1, &version("2"));
+            settle();
+        }));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let lost = queries.join().unwrap();
+        steps.unwrap();
+        lost
     });
-    println!("{line}");
-    leader.seen.clear();
+    (lost, done.into_inner())
 }
 
-/// The answer of one process, which must have rows: two empty answers would prove nothing.
-fn scale_answer(client: &Client, name: &str) -> (Vec<String>, Duration) {
-    let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
-    let start = Instant::now();
-    let rows = client.submit(name, &sql, true).unwrap();
-    assert!(!rows.is_empty(), "{name} has no rows on this data");
-    (rows, start.elapsed())
+/// X12b: a target directory for writes.
+struct Target(tempfile::TempDir);
+
+impl Target {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// The commits by version.
+    fn history(&self) -> Vec<(u64, serde_json::Value)> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(self.path().join("_commits")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            // A name that is no number is a commit that never landed; the checks want none.
+            let version = name
+                .parse()
+                .unwrap_or_else(|_| panic!("left behind: {name}"));
+            let commit = std::fs::read(entry.path()).unwrap();
+            all.push((version, serde_json::from_slice(&commit).unwrap()));
+        }
+        all.sort_unstable_by_key(|(version, _)| *version);
+        all
+    }
+
+    /// Commits something else as the next version, as a second writer would.
+    fn other_writer(&self, version: u64) {
+        let dir = self.path().join("_commits");
+        std::fs::create_dir_all(&dir).unwrap();
+        let commit = serde_json::json!({ "version": version, "write": format!("other-{version}"), "files": [] });
+        std::fs::write(dir.join(format!("{version:020}")), commit.to_string()).unwrap();
+    }
+
+    /// The write is in the history once, with these rows, and no file is left that no commit names.
+    fn holds(&self, run: &str, version: u64, answer: &[String]) {
+        let history = self.history();
+        let ours: Vec<_> = history
+            .iter()
+            .filter(|(_, c)| !c["write"].as_str().unwrap().starts_with("other-"))
+            .collect();
+        let [(at, commit)] = &ours[..] else {
+            panic!("{run}: not one commit: {history:?}");
+        };
+        assert_eq!(*at, version, "{run}");
+        let mut names = Vec::new();
+        let mut rows = Vec::new();
+        for file in commit["files"].as_array().unwrap() {
+            let name = file["name"].as_str().unwrap();
+            let text = std::fs::read_to_string(self.path().join("data").join(name)).unwrap();
+            assert_eq!(file["bytes"], text.len(), "{run}");
+            rows.extend(text.lines().map(str::to_owned));
+            names.push(name.to_owned());
+        }
+        rows.sort_unstable();
+        assert_same_rows(run, &rows, answer);
+        let files = std::fs::read_dir(self.path().join("data")).unwrap();
+        let mut found: Vec<String> = files
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        found.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(found, names, "{run}: files of no commit");
+    }
 }
 
+/// The query of the write tests.
+const WRITTEN: &str = "q03";
+
+#[test]
+fn a_write_commits_the_rows_of_its_query() {
+    let mut cluster = Cluster::start(2);
+    let target = Target::new();
+    let one = cluster.submit(WRITTEN, &tpch(WRITTEN), true).unwrap();
+    assert!(!one.is_empty());
+    let written = cluster.client.write(WRITTEN, target.path());
+    assert_eq!(written, Ok((1, one.len())));
+    let done = cluster.leader.event("query_done");
+    assert!(done["error"].is_null(), "{done}");
+    cluster.leader.event("write_cleaned");
+    target.holds("no fault", 1, &one);
+    // The workers dropped its outputs like those of any query.
+    for worker in &mut cluster.workers {
+        worker.event("released");
+    }
+}
+
+/// Kills the leader of a write at `pause_at`; the standby finishes it, and the client hears of the one commit.
+fn write_and_kill(pause_at: &str) {
+    let mut pair = Pair::start(pause_at, 2);
+    let target = Target::new();
+    let one = pair.one_process(WRITTEN);
+    let (client, into) = (pair.cluster.client.clone(), target.path().to_owned());
+    let written = std::thread::spawn(move || client.write(WRITTEN, &into));
+    let paused = pair.cluster.leader.event("paused");
+    assert_eq!(paused["at"], pause_at, "the fault did not happen");
+    pair.cluster.leader.child.kill().unwrap();
+    pair.standby.event("leading");
+    assert_eq!(written.join().unwrap(), Ok((1, one.len())), "{pause_at}");
+    // Its end is in the log already when the leader died after it.
+    if !pause_at.starts_with("ended") {
+        let done = pair.standby.event("query_done");
+        assert!(done["error"].is_null(), "{pause_at}: {done}");
+        pair.standby.event("write_cleaned");
+        target.holds(pause_at, 1, &one);
+    }
+    assert_eq!(target.history().len(), 1, "{pause_at}");
+}
+
+#[test]
+fn a_leader_that_dies_before_the_intent_leaves_one_commit() {
+    write_and_kill("output:2");
+}
+
+#[test]
+fn a_leader_that_dies_after_the_intent_leaves_one_commit() {
+    write_and_kill("intent:1");
+}
+
+#[test]
+fn a_leader_that_dies_after_the_commit_leaves_one_commit() {
+    write_and_kill("after-commit:1");
+}
+
+#[test]
+fn a_leader_that_dies_after_the_commit_record_leaves_one_commit() {
+    write_and_kill("committed:1");
+}
+
+#[test]
+fn a_leader_that_dies_after_the_end_of_a_write_leaves_its_answer() {
+    write_and_kill("ended:1");
+}
+
+fn signal(process: &Process, signal: &str) {
+    let pid = process.child.id().to_string();
+    let sent = Command::new("kill").args([signal, &pid]).status().unwrap();
+    assert!(sent.success());
+}
+
+#[test]
+fn a_leader_that_wakes_before_its_commit_does_not_commit_again() {
+    let options = ["--pause-at", "before-commit", "--pause-ms", "1000"];
+    let mut pair = Pair::start_with(&options, 2, &[]);
+    let target = Target::new();
+    let one = pair.one_process(WRITTEN);
+    let (client, into) = (pair.cluster.client.clone(), target.path().to_owned());
+    let written = std::thread::spawn(move || client.write(WRITTEN, &into));
+    pair.cluster.leader.event("paused");
+    signal(&pair.cluster.leader, "-STOP");
+    pair.standby.event("write_in");
+    pair.standby.event("write_cleaned");
+    signal(&pair.cluster.leader, "-CONT");
+    // It tries, finds the write in, and nobody listens to it any more.
+    let found = pair.cluster.leader.event("write_in");
+    assert_eq!(found["version"], 1);
+    // The client is still tied to the old leader's connection until it wakes.
+    assert_eq!(written.join().unwrap(), Ok((1, one.len())));
+    target.holds("a leader that woke", 1, &one);
+}
+
+#[test]
+fn a_write_goes_in_after_that_of_another_writer() {
+    let options = ["--pause-at", "before-commit", "--pause-ms", "1000"];
+    let mut pair = Pair::start_with(&options, 2, &[]);
+    let target = Target::new();
+    let one = pair.one_process(WRITTEN);
+    let (client, into) = (pair.cluster.client.clone(), target.path().to_owned());
+    let written = std::thread::spawn(move || client.write(WRITTEN, &into));
+    pair.cluster.leader.event("paused");
+    target.other_writer(1);
+    pair.cluster.leader.event("commit_conflict");
+    assert_eq!(written.join().unwrap(), Ok((2, one.len())));
+    pair.cluster.leader.event("write_cleaned");
+    target.holds("a second writer", 2, &one);
+}
+
+#[test]
+fn a_write_whose_history_is_gone_ends_with_an_error_and_keeps_its_files() {
+    let mut pair = Pair::start("intent:1", 2);
+    let target = Target::new();
+    let (client, into) = (pair.cluster.client.clone(), target.path().to_owned());
+    let written = std::thread::spawn(move || client.write(WRITTEN, &into));
+    pair.cluster.leader.event("paused");
+    // Version 1 may have been this write, for all the next leader knows.
+    target.other_writer(2);
+    pair.cluster.leader.child.kill().unwrap();
+    pair.standby.event("leading");
+    let error = written.join().unwrap().unwrap_err();
+    assert!(error.contains("KRISHIV_COMMIT_STATE_UNKNOWN"), "{error}");
+    let history = target.history();
+    assert_eq!(history.len(), 1, "nothing was committed: {history:?}");
+    let files = std::fs::read_dir(target.path().join("data")).unwrap();
+    assert_eq!(files.count(), 1);
+}
+
+#[test]
+fn a_store_that_went_back_to_an_older_state_does_not_commit_again() {
+    let options = ["--pause-at", "before-commit", "--pause-ms", "1500"];
+    let mut pair = Pair::start_with(&options, 2, &[]);
+    let target = Target::new();
+    let one = pair.one_process(WRITTEN);
+    let (client, into) = (pair.cluster.client.clone(), target.path().to_owned());
+    let written = std::thread::spawn(move || client.write(WRITTEN, &into));
+    pair.cluster.leader.event("paused");
+    // The log with the intent and without the commit.
+    let root = pair.cluster.root.path().to_owned();
+    std::fs::copy(root.join("store.log"), root.join("older.log")).unwrap();
+    assert_eq!(written.join().unwrap(), Ok((1, one.len())));
+    pair.cluster.leader.event("write_cleaned");
+
+    let mut store = Command::new(BINARY);
+    store
+        .args(["store", "--listen", "127.0.0.1:0", "--file"])
+        .arg(root.join("older.log"));
+    let mut store = Process::start(store);
+    let at = store.event("listening")["addr"].clone();
+    let options = ["--store", at.as_str().unwrap()];
+    let (mut restored, _) = leader(&root, "leader-3", &options);
+    let found = restored.event("write_in");
+    assert_eq!(found["version"], 1);
+    restored.event("write_cleaned");
+    target.holds("an older store", 1, &one);
+}
+
+/// The workers of the scale runs.
 /// Not `assert_eq!`: a failure would print every row.
 fn assert_same_rows(run: &str, cluster: &[String], one: &[String]) {
     let differs = cluster.iter().zip(one).position(|(a, b)| a != b);
@@ -599,46 +1130,4 @@ fn assert_same_rows(run: &str, cluster: &[String], one: &[String]) {
         differs.map(|i| &cluster[i]),
         differs.map(|i| &one[i]),
     );
-}
-
-#[test]
-#[ignore = "PRE-5 step 4: run by hand on larger data"]
-fn scale_four_workers_equal_one_process() {
-    let mut cluster = Cluster::start(SCALE_WORKERS);
-    for name in ["q01", "q03", "q18"] {
-        let (one, seconds) = scale_answer(&cluster.client, name);
-        let sql = repo().join(format!("bench/queries/tpch/{name}.sql"));
-        let rows = cluster.submit(name, &sql, false).unwrap();
-        assert_same_rows(name, &rows, &one);
-        report(name, rows.len(), seconds, &mut cluster.leader);
-    }
-}
-
-#[test]
-#[ignore = "PRE-5 step 4: run by hand on larger data"]
-fn scale_a_worker_dies_during_q18() {
-    let mut cluster = Cluster::start_with(SCALE_WORKERS, &["--die-holding-outputs"]);
-    let (one, seconds) = scale_answer(&cluster.client, "q18");
-    let sql = repo().join("bench/queries/tpch/q18.sql");
-    let rows = cluster.submit("q18", &sql, false).unwrap();
-    assert_same_rows("q18, worker killed", &rows, &one);
-    cluster.workers[0].event("dying");
-    report(
-        "q18, worker killed",
-        rows.len(),
-        seconds,
-        &mut cluster.leader,
-    );
-}
-
-#[test]
-#[ignore = "PRE-5 step 4: run by hand on larger data"]
-fn scale_the_leader_dies_during_q18() {
-    let pause_at = std::env::var("KRISHIV_PROTO_TEST_PAUSE_AT");
-    let mut pair = Pair::start(pause_at.as_deref().unwrap_or("output:2"), SCALE_WORKERS);
-    let (one, seconds) = scale_answer(&pair.cluster.client, "q18");
-    let rows = pair.submit_and_kill("q18").unwrap();
-    assert_same_rows("q18, leader killed", &rows, &one);
-    pair.standby.event("query_resumed");
-    report("q18, leader killed", rows.len(), seconds, &mut pair.standby);
 }

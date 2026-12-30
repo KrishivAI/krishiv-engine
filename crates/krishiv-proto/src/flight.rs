@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
@@ -39,7 +39,7 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Code, Request, Response, Status, Streaming};
 
 use crate::messages::{self, LostOutput, MAX_MESSAGE, Node, NodeServer};
-use crate::{Result, internal};
+use crate::{Result, internal, version};
 
 /// How many messages one `DoGet` holds before the reader takes them.
 const STREAM_DEPTH: usize = 2;
@@ -81,6 +81,9 @@ pub struct RowTicket {
     /// The key a query was submitted under; empty for map outputs.
     #[prost(string, tag = "6")]
     pub result_key: String,
+    /// The version of the reader; the messages of the stream are of none above it.
+    #[prost(uint32, tag = "7")]
+    pub version: u32,
 }
 
 /// One map partition and the task attempt whose output the leader recorded.
@@ -101,6 +104,32 @@ struct FrameHead {
     map: u32,
     #[prost(bool, tag = "2")]
     end: bool,
+    /// Set by [`stamped`].
+    #[prost(uint32, tag = "3")]
+    version: u32,
+}
+
+impl FrameHead {
+    fn new(map: u32, end: bool) -> Self {
+        Self {
+            map,
+            end,
+            version: 0,
+        }
+    }
+}
+
+/// `message` with the version it is written in. Whoever makes the rows need not know who reads them.
+fn stamped(mut message: FlightData, version: u32) -> FlightData {
+    let stamp = FrameHead {
+        version,
+        ..FrameHead::new(0, false)
+    };
+    // Encoded messages that follow each other read as one, and `stamp` holds nothing but the version.
+    let mut head = message.app_metadata.to_vec();
+    head.extend(stamp.encode_to_vec());
+    message.app_metadata = head.into();
+    message
 }
 
 /// Where a `DoGet` stream's messages go.
@@ -113,7 +142,7 @@ pub fn rows_message(
 ) -> std::result::Result<FlightData, Status> {
     let body = batch_body(batch).map_err(|e| Status::internal(format!("a batch: {e}")))?;
     Ok(FlightData {
-        app_metadata: FrameHead { map, end: false }.encode_to_vec().into(),
+        app_metadata: FrameHead::new(map, false).encode_to_vec().into(),
         data_body: body.into(),
         ..FlightData::default()
     })
@@ -123,7 +152,7 @@ pub fn rows_message(
 #[must_use]
 pub fn end_message(map: u32) -> FlightData {
     FlightData {
-        app_metadata: FrameHead { map, end: true }.encode_to_vec().into(),
+        app_metadata: FrameHead::new(map, true).encode_to_vec().into(),
         ..FlightData::default()
     }
 }
@@ -139,11 +168,12 @@ fn map_status(code: Code, text: String, map: u32) -> Status {
     Status::with_details(code, text, Bytes::copy_from_slice(&map.to_le_bytes()))
 }
 
-/// Sends the map outputs `ticket` names from `shuffle`.
+/// Sends the map outputs `ticket` names from `shuffle`; waits for `delay` before each message, for tests.
 pub async fn send_outputs(
     shuffle: &LocalShuffle,
     ticket: &RowTicket,
     tx: &RowSender,
+    delay: Duration,
 ) -> std::result::Result<(), Status> {
     let exchange = ExchangeId(ticket.exchange);
     let committed = shuffle.committed(exchange, ticket.stage_attempt);
@@ -169,6 +199,9 @@ pub async fn send_outputs(
                 ExchangeFrame::Data(batch) => rows_message(part.map, &batch)?,
                 ExchangeFrame::End => break,
             };
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if tx.send(Ok(message)).await.is_err() {
                 return Ok(());
             }
@@ -278,10 +311,14 @@ impl FlightService for RowService {
     ) -> std::result::Result<Response<Self::DoGetStream>, Status> {
         let ticket = RowTicket::decode(request.into_inner().ticket)
             .map_err(|e| Status::invalid_argument(format!("the ticket: {e}")))?;
+        let version = version::readable("a ticket", ticket.version)
+            .map(version::answer)
+            .map_err(Status::failed_precondition)?;
         let (tx, rx) = mpsc::channel(STREAM_DEPTH);
         tokio::spawn(self.rows.get(ticket, tx));
-        let rows = futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
+        let rows = futures::stream::unfold(rx, move |mut rx| async move {
+            let item = rx.recv().await?;
+            Some((item.map(|message| stamped(message, version)), rx))
         });
         Ok(Response::new(Box::pin(rows)))
     }
@@ -313,6 +350,8 @@ impl FlightService for RowService {
 pub struct Peers {
     runtime: Handle,
     channels: Mutex<HashMap<String, Channel>>,
+    /// What was read from each worker, and how long the readers waited for it, since the last look.
+    reads: Mutex<BTreeMap<u64, (u64, Duration)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -326,7 +365,13 @@ impl Peers {
         Self {
             runtime,
             channels: Mutex::new(HashMap::new()),
+            reads: Mutex::default(),
         }
+    }
+
+    /// The bytes read from each worker since the last call, and how long the readers waited for them.
+    pub(crate) fn take_reads(&self) -> BTreeMap<u64, (u64, Duration)> {
+        std::mem::take(&mut *lock(&self.reads))
     }
 
     /// The shared connection to `address` (`host:port`), opened on its first use.
@@ -500,11 +545,13 @@ impl TaskExchange {
             reduce,
             maps,
             result_key: String::new(),
+            version: version::active(),
         };
         let channel = self.peers.channel(&output.address)?;
         let mut stream = PeerStream::new(channel, ticket, &output.address);
         stream.ahead = Arc::clone(&self.ahead);
         stream.held_by = Some((output.worker, self.lost.clone()));
+        stream.peers = Some(Arc::clone(&self.peers));
         Ok(Arc::new(stream))
     }
 
@@ -716,6 +763,8 @@ pub struct PeerStream {
     /// The worker that holds the map outputs, and where to note that they cannot be read. None for the rows of a
     /// result: the other side hands them out once, so that stream is never opened again.
     held_by: Option<(u64, LostSlot)>,
+    /// Where to count what was read.
+    peers: Option<Arc<Peers>>,
 }
 
 /// What a reader finds in its queue.
@@ -747,6 +796,7 @@ impl PeerStream {
             wire: tokio::sync::Mutex::new(Wire::Unopened),
             ahead: Arc::default(),
             held_by: None,
+            peers: None,
         }
     }
 
@@ -897,6 +947,7 @@ impl PeerStream {
     }
 
     async fn message(&self, wire: &mut Wire) -> std::result::Result<(FrameHead, Bytes), Broken> {
+        let start = Instant::now();
         let next = async {
             if matches!(wire, Wire::Unopened) {
                 *wire = Wire::Open(Box::new(self.connect().await?));
@@ -922,6 +973,13 @@ impl PeerStream {
             .ok_or_else(|| Broken::new("the stream stopped before the end of a map partition"))?;
         let head = FrameHead::decode(data.app_metadata.as_ref())
             .map_err(|e| Broken::new(format!("a message without its head: {e}")))?;
+        version::readable("a row message", head.version).map_err(Broken::new)?;
+        if let (Some((worker, _)), Some(peers)) = (&self.held_by, &self.peers) {
+            let mut reads = lock(&peers.reads);
+            let (bytes, time) = reads.entry(*worker).or_default();
+            *bytes += data.data_body.len() as u64;
+            *time += start.elapsed();
+        }
         Ok((head, data.data_body))
     }
 }

@@ -6,6 +6,8 @@
 //! [`Sched`]; this module turns its actions into calls and its records into events. Each worker has its own ordered
 //! queue of outgoing calls, so a slow worker delays only itself.
 
+mod write;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
@@ -25,6 +27,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
+use crate::commit::{Committed, Intent};
 use crate::edges::{Edge, Limits, edges};
 use crate::events::emit;
 use crate::flight::{
@@ -39,13 +42,14 @@ use crate::messages::{
     StagePipes, Submit, Submitted, Task, TaskReport, TaskReports, call,
 };
 use crate::sched::{
-    Action, Event, Failure, Lost, MAX_BATCH, Made, Pipes, Record, Sched, StageSpec, TaskKey,
+    Action, Event, Failure, Lost, MAX_BATCH, Made, Pipes, Read, Record, Sched, SlowPolicy,
+    StageSpec, TaskKey,
 };
 use crate::session::{Host, HostArgs};
 use crate::store::{Leadership, MetaStore, StoreError};
 use crate::store_net::StoreClient;
 use crate::task::{decode_partials, decode_task, encode_task};
-use crate::{Result, internal};
+use crate::{Result, internal, version};
 
 /// How often the leader looks for workers and clients that went away.
 const TICK: Duration = Duration::from_millis(250);
@@ -122,8 +126,58 @@ pub struct LeaderArgs {
     pub node: Option<String>,
     /// For tests: stops all work once the n-th record of a kind is saved and before anything follows from it.
     /// `query`, `output`, `released`, `ended` or `takeover`, then `:n` if not the first.
+    ///
+    /// Also `intent` and `committed`, the records of a write, and `before-commit` and `after-commit`, where only the
+    /// write stops and the leader goes on.
     #[arg(long, env = "KRISHIV_PROTO_PAUSE_AT")]
     pub pause_at: Option<PauseAt>,
+    /// How long a write stops at `before-commit` or `after-commit`; 0 is for good.
+    #[arg(long, env = "KRISHIV_PROTO_PAUSE_MS", default_value_t = 0)]
+    pub pause_ms: u64,
+    /// What to do about slow workers.
+    #[command(flatten)]
+    pub slow: SlowArgs,
+}
+
+/// How the leader treats slow workers. Nothing is done about them unless `--slow-worker` says so.
+#[derive(Debug, Clone, clap::Args)]
+pub struct SlowArgs {
+    /// Any of `exclude` (no new tasks for a while), `duplicate` (second attempts of late tasks) and `rerun` (make
+    /// outputs again that are slow to read from an excluded worker), with commas between them.
+    #[arg(long, env = "KRISHIV_PROTO_SLOW_WORKER", default_value = "")]
+    pub slow_worker: String,
+    /// How many times slower than the others is slow.
+    #[arg(long, env = "KRISHIV_PROTO_SLOW_RATIO", default_value_t = 3.0)]
+    pub slow_ratio: f64,
+    /// Milliseconds that must be lost before anything is done.
+    #[arg(long, env = "KRISHIV_PROTO_SLOW_LEAST_MS", default_value_t = 100)]
+    pub slow_least_ms: u64,
+    /// Seconds a slow worker gets no tasks.
+    #[arg(long, env = "KRISHIV_PROTO_SLOW_EXCLUDE_S", default_value_t = 30)]
+    pub slow_exclude_s: u64,
+    /// The share of a query's task time that second attempts may take.
+    #[arg(long, env = "KRISHIV_PROTO_SLOW_SHARE", default_value_t = 0.3)]
+    pub slow_share: f64,
+}
+
+impl SlowArgs {
+    fn policy(&self) -> Result<SlowPolicy> {
+        let positive = |x: f64| x.is_finite() && x >= 0.0;
+        if !positive(self.slow_share) || !positive(self.slow_ratio) || self.slow_ratio < 1.0 {
+            return Err(internal(
+                "--slow-ratio is at least 1, --slow-share at least 0",
+            ));
+        }
+        let mut policy = SlowPolicy {
+            ratio: self.slow_ratio,
+            least: Duration::from_millis(self.slow_least_ms),
+            exclude_for: Duration::from_secs(self.slow_exclude_s),
+            share: self.slow_share,
+            ..SlowPolicy::default()
+        };
+        policy.switch_on(&self.slow_worker).map_err(internal)?;
+        Ok(policy)
+    }
 }
 
 /// A record at which a leader stops.
@@ -138,8 +192,19 @@ impl std::str::FromStr for PauseAt {
 
     fn from_str(text: &str) -> std::result::Result<Self, String> {
         let (kind, nth) = text.split_once(':').unwrap_or((text, "1"));
-        if !["query", "output", "released", "ended", "takeover"].contains(&kind) {
-            return Err(format!("no record is called {kind:?}"));
+        const POINTS: [&str; 9] = [
+            "query",
+            "output",
+            "released",
+            "ended",
+            "takeover",
+            "intent",
+            "committed",
+            write::BEFORE_COMMIT,
+            write::AFTER_COMMIT,
+        ];
+        if !POINTS.contains(&kind) {
+            return Err(format!("no point is called {kind:?}"));
         }
         Ok(Self {
             kind: kind.to_owned(),
@@ -156,6 +221,8 @@ impl PauseAt {
             Some(journal::Record::Released(_)) => "released",
             Some(journal::Record::Ended(_)) => "ended",
             Some(journal::Record::Takeover(_)) => "takeover",
+            Some(journal::Record::Intent(_)) => "intent",
+            Some(journal::Record::Committed(_)) => "committed",
             Some(journal::Record::Leader(_)) | None => return false,
         };
         kind == self.kind
@@ -167,6 +234,7 @@ impl PauseAt {
 /// # Errors
 /// The tables, the directory or the address cannot be used.
 pub async fn run(args: LeaderArgs, stop: impl Future<Output = ()>) -> Result<()> {
+    let slow = args.slow.policy()?;
     let host = Arc::new(Host::open(&args.host).await?);
     let listener = TcpListener::bind(args.listen)
         .await
@@ -175,6 +243,7 @@ pub async fn run(args: LeaderArgs, stop: impl Future<Output = ()>) -> Result<()>
         .local_addr()
         .map_err(|e| internal(format!("the listening address: {e}")))?;
     let office = Office {
+        slow,
         node: args.node.clone().unwrap_or_else(|| address.to_string()),
         host,
         args: Arc::new(args),
@@ -208,6 +277,7 @@ struct Office {
     results: Arc<Results>,
     peers: Arc<Peers>,
     seat: Arc<Seat>,
+    slow: SlowPolicy,
 }
 
 impl Office {
@@ -236,6 +306,10 @@ impl Office {
                         emit("leading", json!({ "node": self.node, "term": term }));
                         let reason = self.reign(&store, leadership, Lease::won(sent)).await;
                         emit("stepped_down", json!({ "term": term, "reason": reason }));
+                        // It would win again and again and keep a coordinator away that can read the log.
+                        if reason.contains(version::MISMATCH) {
+                            return Err(internal(reason));
+                        }
                     }
                     Err(StoreError::Held) => {}
                     Err(e) => emit("campaign_failed", json!({ "error": e.to_string() })),
@@ -325,7 +399,17 @@ enum Message {
         worker: u64,
         error: String,
     },
-    /// The last stage ended, well or not.
+    /// A write is ready to be committed, and may be once this is answered.
+    Intent {
+        intent: Intent,
+        reply: oneshot::Sender<()>,
+    },
+    /// How a commit ended.
+    Settled {
+        query: u64,
+        outcome: std::result::Result<Committed, String>,
+    },
+    /// The last stage ended, well or not; not for a write with an intent.
     RootDone {
         query: u64,
         error: Option<String>,
@@ -450,6 +534,7 @@ async fn read(
     submit: Submit,
     traceparent: String,
 ) -> Result<Prepared> {
+    write::check_target(&submit.into)?;
     let location = Path::new(&submit.location);
     if !location
         .components()
@@ -482,14 +567,24 @@ impl Node for Control {
         request: Request<Envelope>,
     ) -> std::result::Result<Response<Envelope>, Status> {
         let envelope = request.into_inner();
-        // A worker that starts knows no term yet, so only the protocol and the features count here.
-        envelope.check(0)?;
+        // First of all: a coordinator that does not lead refuses nobody, the leader may be of another version.
         let (term, inbox) = self.seat.get()?;
+        // A worker that starts knows no term yet, so only the version and the features count here.
+        envelope.check(0)?;
         // Not `unavailable`: the worker is to register here, not to look for another leader.
         let unknown = || Status::not_found("the worker is not registered");
         let reply = match envelope.kind() {
             Kind::Register => {
                 let message: Register = envelope.open()?;
+                let (its, active) = (message.version.max(1), version::active());
+                if its < active {
+                    let why = format!(
+                        "worker {} has version {its}, the cluster writes {active}",
+                        message.address
+                    );
+                    let why = version::refused(version::MISMATCH, &why);
+                    return Err(Status::failed_precondition(why));
+                }
                 let (worker, keep) = ask(&inbox, |tx| Message::Register(message, tx)).await?;
                 Envelope::new(Kind::Register, term, &Registered { worker, keep })
             }
@@ -531,7 +626,7 @@ impl Node for Control {
                 )));
             }
         };
-        Ok(Response::new(reply))
+        Ok(Response::new(reply.answering(envelope.protocol)))
     }
 }
 
@@ -724,6 +819,7 @@ struct Arriving {
     incarnation: u64,
     slots: u32,
     address: String,
+    version: u32,
 }
 
 /// Something others can see. It happens once all records before it are in the log.
@@ -759,6 +855,10 @@ struct Leader {
     /// The incarnation of each live worker. A worker makes a new one each time it registers.
     incarnations: HashMap<u64, u64>,
     queries: HashMap<u64, Query>,
+    /// The writes with a saved intent; they are no longer in `queries`.
+    writes: HashMap<u64, write::Write>,
+    /// The commits of ended writes, by the client's key.
+    commits: HashMap<String, Committed>,
     /// Every key that was submitted, with its query.
     keys: HashMap<String, u64>,
     results: Arc<Results>,
@@ -792,11 +892,13 @@ impl Leader {
             host: Arc::clone(&office.host),
             term,
             start: Instant::now(),
-            sched: Sched::default(),
+            sched: Sched::default().with_slow(office.slow.clone()),
             workers: HashMap::new(),
             addresses: HashMap::new(),
             incarnations: HashMap::new(),
             queries: HashMap::new(),
+            writes: HashMap::new(),
+            commits: HashMap::new(),
             keys: HashMap::new(),
             results: Arc::clone(&office.results),
             ended: VecDeque::new(),
@@ -889,6 +991,7 @@ impl Leader {
                 Heartbeat {
                     worker,
                     incarnation,
+                    reads,
                 },
                 reply,
             ) => {
@@ -896,6 +999,15 @@ impl Leader {
                     && self.sched.knows(worker);
                 if known {
                     self.step(Event::Heartbeat { worker });
+                    if !reads.is_empty() {
+                        let reads = reads.iter().map(|r| Read {
+                            from: r.worker,
+                            bytes: r.bytes,
+                            time: Duration::from_nanos(r.nanos),
+                        });
+                        let reads = reads.collect();
+                        self.step(Event::Reads { worker, reads });
+                    }
                 }
                 let _ = reply.send(known);
             }
@@ -940,6 +1052,8 @@ impl Leader {
                     self.step(Event::WorkerLost { worker });
                 }
             }
+            Message::Intent { intent, reply } => self.intent(intent, reply),
+            Message::Settled { query, outcome } => self.settled(query, outcome),
             Message::RootDone { query, error, lost } => {
                 let lost = lost.and_then(|lost| self.lost(query, lost));
                 if let Some(q) = self.queries.get_mut(&query) {
@@ -1013,13 +1127,16 @@ impl Leader {
             slots,
             incarnation,
             worker,
+            version,
         } = register;
+        let version = version.max(1);
         if worker != 0 && worker >> 32 < self.term {
             // It has outputs of an earlier leader's queries and says next which.
             let arriving = Arriving {
                 incarnation,
                 slots,
                 address,
+                version,
             };
             self.arriving.insert(worker, arriving);
             return (worker, live);
@@ -1039,6 +1156,7 @@ impl Leader {
         self.arriving.retain(|_, a| a.address != address);
         let worker = self.id();
         self.welcome(worker, address, incarnation);
+        self.step(Event::Speaks { worker, version });
         self.step(Event::WorkerUp { worker, slots });
         (worker, live)
     }
@@ -1096,6 +1214,8 @@ impl Leader {
                 "worker": worker, "held": held.len(), "running": running.len(), "term": self.term,
             }),
         );
+        let version = arriving.version;
+        self.step(Event::Speaks { worker, version });
         self.step(Event::Adopt {
             worker,
             slots: arriving.slots,
@@ -1113,6 +1233,7 @@ impl Leader {
             if let Some(q) = self.queries.get_mut(query) {
                 q.heard = Instant::now();
             }
+            self.answer_again(*query, &prepared);
             return *query;
         }
         let query = self.id();
@@ -1144,6 +1265,7 @@ impl Leader {
     /// Goes on with the queries of the leaders before this one.
     async fn resume(&mut self, state: journal::State) {
         self.keys = state.keys;
+        self.commits = state.commits;
         for (query, live) in state.live {
             let k = live.k.saturating_add(1);
             self.write(journal::Record::Takeover(journal::Takeover { query, k }));
@@ -1155,7 +1277,11 @@ impl Leader {
                 self.bury(query, String::new(), "its record has no plan");
                 continue;
             };
-            let key = submit.key.clone();
+            let (key, into) = (submit.key.clone(), submit.into.clone());
+            if let Some(intent) = live.intent {
+                self.resume_write(key, &into, intent, live.committed);
+                continue;
+            }
             if live.released {
                 let error =
                     "KRISHIV_RESULT_STREAM_LOST: the coordinator that sent the rows is gone";
@@ -1166,6 +1292,7 @@ impl Leader {
             let prepared = match read {
                 Ok(prepared) => prepared,
                 Err(e) => {
+                    self.drop_files(&key, &into);
                     self.bury(query, key, &e.to_string());
                     continue;
                 }
@@ -1316,7 +1443,34 @@ impl Leader {
                 }
             }
             Action::Cancel { worker, query } => {
-                self.order(worker, query, Kind::CancelTasks, &CancelTasks { query });
+                self.order(
+                    worker,
+                    query,
+                    Kind::CancelTasks,
+                    &CancelTasks { query, task: None },
+                );
+            }
+            Action::CancelTask { worker, key } => {
+                emit(
+                    "task_cancelled",
+                    json!({
+                        "query": key.query, "stage": key.stage, "stage_attempt": key.stage_attempt,
+                        "partition": key.partition, "attempt": key.attempt, "worker": worker, "term": self.term,
+                    }),
+                );
+                let task = Some(HeldTask {
+                    stage: key.stage,
+                    stage_attempt: key.stage_attempt,
+                    partition: key.partition,
+                    attempt: key.attempt,
+                });
+                let query = key.query;
+                self.order(
+                    worker,
+                    query,
+                    Kind::CancelTasks,
+                    &CancelTasks { query, task },
+                );
             }
             Action::Release { worker, query } => {
                 self.order(worker, query, Kind::ReleaseQuery, &ReleaseQuery { query });
@@ -1465,6 +1619,9 @@ impl Leader {
             .with_exchange(Arc::clone(&exchange) as Arc<dyn Exchange>);
         let mut task = q.prepared.root.task.clone();
         task.filters.clone_from(&q.filters.filters);
+        let submit = &q.prepared.submit;
+        let write = (!submit.into.is_empty())
+            .then(|| write::Committer::new(self, query, &submit.key, &submit.into));
         let node = instantiate_task(&q.prepared.root.plan, &worker, &task)?;
         let context = self
             .host
@@ -1477,11 +1634,17 @@ impl Leader {
         );
         tokio::spawn(async move {
             let mut sent = false;
-            let result = async {
+            let mut intent = None;
+            let result: Result<()> = async {
+                let mut file = write.as_ref().map(write::Committer::file).transpose()?;
                 let mut stream = host.runner.execute(node, Arc::clone(&running)).await?;
                 while let Some(batch) = stream.next().await {
-                    let message = rows_message(0, &batch?.into_parts().0)
-                        .map_err(|s| internal(status_text(&s)))?;
+                    let batch = batch?.into_parts().0;
+                    if let (Some(write), Some(file)) = (&write, &mut file) {
+                        write.add(file, &batch)?;
+                        continue;
+                    }
+                    let message = rows_message(0, &batch).map_err(|s| internal(status_text(&s)))?;
                     if !sent {
                         sent = true;
                         // From here on another leader must not run the last stage again.
@@ -1493,13 +1656,21 @@ impl Leader {
                         .await
                         .map_err(|e| internal(format!("sending the result: {e}")))?;
                 }
-                running.error().map_or(Ok(()), Err)
+                running.error().map_or(Ok(()), Err)?;
+                if let (Some(write), Some(file)) = (&write, file) {
+                    intent = Some(write.intent(file)?);
+                }
+                Ok(())
             }
             .await;
             if result.is_err() {
                 running.cancel();
             }
             running.finished().await;
+            if let (Some(write), Some(intent), Ok(())) = (write, intent, &result) {
+                write.settle(intent, false).await;
+                return;
+            }
             // The rows of a second run may come in another order, so it cannot go on after the rows of the first.
             let lost = exchange.lost().filter(|_| result.is_err() && !sent);
             let error = result.err().map(|e| e.to_string());
@@ -1578,6 +1749,46 @@ impl Leader {
                     "query": query, "stages": stages, "generation": generation, "error": error, "term": term,
                 }),
             ),
+            Record::WorkerSlow {
+                worker,
+                percent,
+                reason,
+                until,
+            } => emit(
+                "worker_slow",
+                json!({
+                    "worker": worker, "percent": percent, "reason": reason, "term": term,
+                    "for_seconds": until.saturating_sub(self.start.elapsed()).as_secs_f64(),
+                }),
+            ),
+            Record::Pinned { query, version } => emit(
+                "query_pinned",
+                json!({ "query": query, "version": version, "term": term }),
+            ),
+            Record::WorkerBack { worker } => {
+                emit("worker_back", json!({ "worker": worker, "term": term }));
+            }
+            Record::Duplicate {
+                key,
+                worker,
+                from,
+                reason,
+            } => emit(
+                "task_duplicate",
+                json!({
+                    "query": key.query, "stage": key.stage, "stage_attempt": key.stage_attempt,
+                    "partition": key.partition, "attempt": key.attempt, "worker": worker, "from": from,
+                    "reason": reason, "term": term,
+                }),
+            ),
+            Record::OutputsMoved {
+                query,
+                worker,
+                stages,
+            } => emit(
+                "outputs_moved",
+                json!({ "query": query, "worker": worker, "stages": stages, "term": term }),
+            ),
             Record::TaskDone { key, worker } => self.task_done(key, worker),
             Record::QueryDone { query } => self.query_done(query),
         }
@@ -1619,6 +1830,11 @@ impl Leader {
         let Some(q) = self.queries.remove(&query) else {
             return;
         };
+        // After an intent the write goes on, and ends in `end_write`.
+        if self.writes.contains_key(&query) {
+            return;
+        }
+        self.drop_files(&q.prepared.key, &q.prepared.submit.into);
         self.write(journal::Record::Ended(query));
         let seconds = q.started.elapsed().as_secs_f64();
         #[expect(clippy::cast_precision_loss, reason = "a rate for people to read")]

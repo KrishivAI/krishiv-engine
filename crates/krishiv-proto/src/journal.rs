@@ -13,12 +13,11 @@ use bytes::Bytes;
 use prost::Message;
 use tokio::sync::mpsc;
 
+use crate::commit::{Committed, Intent};
 use crate::messages::Submit;
 use crate::store::{Batch, Index, Leadership, MetaStore, StoreError, StoreResult};
-use crate::{Result, internal};
+use crate::{Result, internal, version};
 
-/// The version of [`Entry`]; a reader refuses a higher one.
-pub const VERSION: u32 = 1;
 /// The wait before an append or a read with an unknown outcome is sent again.
 const RETRY: Duration = Duration::from_millis(100);
 /// How many steps one append carries at most.
@@ -27,11 +26,11 @@ const MAX_STEPS: usize = 1024;
 /// One record of the log.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Entry {
-    /// [`VERSION`] when it was written.
+    /// The version it is written in (see [`version`]).
     #[prost(uint32, tag = "1")]
     pub version: u32,
     /// The record.
-    #[prost(oneof = "Record", tags = "2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "Record", tags = "2, 3, 4, 5, 6, 7, 8, 9")]
     pub record: Option<Record>,
 }
 
@@ -57,12 +56,18 @@ pub enum Record {
     /// The query with this id is over; saved before its outputs are dropped.
     #[prost(uint64, tag = "7")]
     Ended(u64),
+    /// A write is about to be committed; saved before every attempt on another version of its target.
+    #[prost(message, tag = "8")]
+    Intent(Intent),
+    /// A write is in its target; saved before its client hears so.
+    #[prost(message, tag = "9")]
+    Committed(Committed),
 }
 
 impl From<Record> for Entry {
     fn from(record: Record) -> Self {
         Self {
-            version: VERSION,
+            version: version::active(),
             record: Some(record),
         }
     }
@@ -148,6 +153,10 @@ pub struct LiveQuery {
     pub outputs: BTreeMap<(u32, u32), OutputRecord>,
     /// Whether a row may have reached the client.
     pub released: bool,
+    /// Its latest intent to commit, if it is a write.
+    pub intent: Option<Intent>,
+    /// Its commit.
+    pub committed: Option<Committed>,
 }
 
 /// What the log says to a new leader.
@@ -158,6 +167,8 @@ pub struct State {
     /// Every query's id by its client's key, ended ones too: a key that is
     /// sent again must not start a second run.
     pub keys: HashMap<String, u64>,
+    /// The commits of all writes by their client's key, for a client that asks again.
+    pub commits: HashMap<String, Committed>,
 }
 
 impl State {
@@ -172,12 +183,7 @@ impl State {
     /// # Errors
     /// It was written by a newer version, or names an unknown query.
     pub fn apply(&mut self, entry: Entry) -> Result<()> {
-        if entry.version > VERSION {
-            return Err(internal(format!(
-                "the log has a record of version {}, this leader reads up to {VERSION}",
-                entry.version
-            )));
-        }
+        version::readable("a record of the log", entry.version).map_err(internal)?;
         match entry.record {
             None => return Err(internal("the log has a record of an unknown kind")),
             Some(Record::Leader(_)) => {}
@@ -189,6 +195,8 @@ impl State {
                     k: 0,
                     outputs: BTreeMap::new(),
                     released: false,
+                    intent: None,
+                    committed: None,
                 };
                 self.live.insert(query.record.query, query);
             }
@@ -197,6 +205,16 @@ impl State {
                 self.find(o.query)?.outputs.insert((o.stage, o.map), o);
             }
             Some(Record::Released(query)) => self.find(query)?.released = true,
+            Some(Record::Intent(intent)) => {
+                let live = self.find(intent.query)?;
+                live.intent = Some(intent);
+            }
+            Some(Record::Committed(done)) => {
+                let live = self.find(done.query)?;
+                live.committed = Some(done);
+                let key = live.record.submit.as_ref().map(|s| s.key.clone());
+                self.commits.insert(key.unwrap_or_default(), done);
+            }
             Some(Record::Ended(query)) => {
                 self.find(query)?;
                 self.live.remove(&query);
@@ -440,6 +458,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_commit_is_known_after_its_query_ended() {
+        let store = Fake::default();
+        let intent = |base| {
+            Entry::from(Record::Intent(Intent {
+                query: 1,
+                base,
+                ..Intent::default()
+            }))
+        };
+        let done = Committed {
+            query: 1,
+            version: 4,
+            rows: 9,
+        };
+        save(
+            &store,
+            vec![vec![query(1)], vec![intent(2)], vec![intent(3)]],
+        )
+        .await
+        .0
+        .unwrap();
+        let live = replay(&store).await.unwrap().live.remove(&1).unwrap();
+        assert_eq!(live.intent.unwrap().base, 3, "the latest counts");
+        assert_eq!(live.committed, None);
+        let steps = vec![vec![
+            Record::Committed(done).into(),
+            Record::Ended(1).into(),
+        ]];
+        save(&store, steps).await.0.unwrap();
+        let state = replay(&store).await.unwrap();
+        assert!(state.live.is_empty());
+        assert_eq!(state.commits["key 1"], done);
+    }
+
+    #[tokio::test]
     async fn a_lost_answer_is_settled_before_the_step_counts() {
         // Taken from the end: the start is fine, then one append lands without an answer and
         // is refused when it is sent again; another never lands and is sent again.
@@ -472,8 +525,8 @@ mod tests {
     #[test]
     fn a_record_of_a_newer_version_is_refused() {
         let mut entry = query(1);
-        entry.version = VERSION + 1;
+        entry.version = version::own() + 1;
         let error = State::default().apply(entry).unwrap_err().to_string();
-        assert!(error.contains("version 2"), "{error}");
+        assert!(error.contains(version::MISMATCH), "{error}");
     }
 }

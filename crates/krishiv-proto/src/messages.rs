@@ -11,6 +11,8 @@ use prost::Message;
 use tonic::transport::Channel;
 use tonic::{Request, Status};
 
+use crate::version;
+
 #[expect(
     unreachable_pub,
     clippy::allow_attributes,
@@ -29,21 +31,18 @@ pub(crate) const MAX_MESSAGE: usize = 64 << 20;
 /// How long a control call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The wire protocol of this build (`KRISHIV_PROTO_PROTOCOL` at build time).
-#[must_use]
-pub fn protocol() -> u32 {
-    option_env!("KRISHIV_PROTO_PROTOCOL")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1)
-}
+/// The feature that a [`Submit`] with a target needs: an older leader would run it as a plain query.
+pub const WRITES: &str = "writes";
 
-/// The features this build knows, comma-separated in `KRISHIV_PROTO_FEATURES`
+/// The features this process knows: those of version 2 and those of its build, comma-separated in `KRISHIV_PROTO_FEATURES`
 /// at build time.
 pub fn features() -> impl Iterator<Item = &'static str> {
+    let own = (version::own() >= 2).then_some(WRITES);
     option_env!("KRISHIV_PROTO_FEATURES")
         .unwrap_or("")
         .split(',')
         .filter(|f| !f.is_empty())
+        .chain(own)
 }
 
 /// What a body holds.
@@ -77,7 +76,7 @@ pub enum Kind {
 /// The outer message of every call and reply.
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct Envelope {
-    /// The sender's protocol number; both sides must agree.
+    /// The version it is written in (see [`version`]).
     #[prost(uint32, tag = "1")]
     pub protocol: u32,
     /// What the body holds.
@@ -102,7 +101,7 @@ impl Envelope {
     #[must_use]
     pub fn new(kind: Kind, term: u64, body: &impl Message) -> Self {
         Self {
-            protocol: protocol(),
+            protocol: version::active(),
             kind: kind.into(),
             required_features: Vec::new(),
             term,
@@ -117,30 +116,36 @@ impl Envelope {
         Self::new(Kind::Ack, term, &())
     }
 
-    /// Refuses a message of another protocol, one that needs a feature this
-    /// build does not know, and one of a term older than `known`.
+    /// This message as the answer to one of `version`.
+    #[must_use]
+    pub fn answering(mut self, version: u32) -> Self {
+        self.protocol = version::answer(version);
+        self
+    }
+
+    /// Refuses a message of a version this process does not read, one that
+    /// needs a feature this build does not know, and one of a term older than
+    /// `known`.
     ///
     /// # Errors
-    /// `FAILED_PRECONDITION`, saying which of the three it was.
+    /// `FAILED_PRECONDITION`, beginning with the class of the refusal.
     pub fn check(&self, known: u64) -> Result<(), Status> {
-        if self.protocol != protocol() {
-            return Err(Status::failed_precondition(format!(
-                "protocol {} is not this build's {}",
-                self.protocol,
-                protocol()
-            )));
-        }
+        version::readable("a control message", self.protocol)
+            .map_err(Status::failed_precondition)?;
         for f in &self.required_features {
             if !features().any(|known| known == f) {
-                return Err(Status::failed_precondition(format!(
-                    "required feature {f} is not known"
+                let why = format!("required feature {f} is not known");
+                return Err(Status::failed_precondition(version::refused(
+                    version::FEATURE,
+                    &why,
                 )));
             }
         }
         if self.term < known {
-            return Err(Status::failed_precondition(format!(
-                "term {} is older than {known}",
-                self.term
+            let why = format!("term {} is older than {known}", self.term);
+            return Err(Status::failed_precondition(version::refused(
+                version::STALE_TERM,
+                &why,
             )));
         }
         Ok(())
@@ -209,6 +214,9 @@ pub struct Register {
     /// The id a leader of an earlier term gave it, or 0.
     #[prost(uint64, tag = "4")]
     pub worker: u64,
+    /// The worker's own version; 0 is a worker from before the field.
+    #[prost(uint32, tag = "5")]
+    pub version: u32,
 }
 
 /// The leader's answer to [`Register`].
@@ -276,6 +284,24 @@ pub struct Heartbeat {
     /// The incarnation it registered with.
     #[prost(uint64, tag = "2")]
     pub incarnation: u64,
+    /// What its tasks read from each worker since the last heartbeat. For the search for slow workers only: what a
+    /// lost heartbeat carried is not sent again.
+    #[prost(message, repeated, tag = "3")]
+    pub reads: Vec<PeerRead>,
+}
+
+/// Rows that came from one worker.
+#[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
+pub struct PeerRead {
+    /// The worker that served them.
+    #[prost(uint64, tag = "1")]
+    pub worker: u64,
+    /// The bytes.
+    #[prost(uint64, tag = "2")]
+    pub bytes: u64,
+    /// The nanoseconds the readers waited for them, all streams together.
+    #[prost(uint64, tag = "3")]
+    pub nanos: u64,
 }
 
 /// The leader's answer to [`Heartbeat`].
@@ -482,12 +508,15 @@ pub struct ReleaseQuery {
     pub query: u64,
 }
 
-/// Stop the running tasks of a query.
+/// Stop the running tasks of a query, or one of them.
 #[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
 pub struct CancelTasks {
     /// The query.
     #[prost(uint64, tag = "1")]
     pub query: u64,
+    /// The only attempt to stop; it does not start either if its order is still on the way.
+    #[prost(message, optional, tag = "2")]
+    pub task: Option<HeldTask>,
 }
 
 /// A client's query. Its rows are read with a Flight `DoGet` of `key`.
@@ -505,6 +534,9 @@ pub struct Submit {
     /// A task descriptor holding the query's settings.
     #[prost(bytes = "vec", tag = "4")]
     pub settings: Vec<u8>,
+    /// The directory to commit the rows to, as an absolute path; empty for a query that sends its rows to the client.
+    #[prost(string, tag = "5")]
+    pub into: String,
 }
 
 /// The leader's answer to [`Submit`].
@@ -528,6 +560,7 @@ mod tests {
             &Heartbeat {
                 worker: 7,
                 incarnation: 1,
+                reads: Vec::new(),
             },
         );
         term.admit(&ok).unwrap();
@@ -537,12 +570,12 @@ mod tests {
         let old = Envelope::ack(2);
         assert!(term.admit(&old).unwrap_err().message().contains("term 2"));
         let mut other = ok.clone();
-        other.protocol += 1;
+        other.protocol = version::own() + 1;
         assert!(
             term.admit(&other)
                 .unwrap_err()
                 .message()
-                .contains("protocol")
+                .contains(version::MISMATCH)
         );
         let mut feature = ok;
         feature.required_features.push("x14.unknown".into());

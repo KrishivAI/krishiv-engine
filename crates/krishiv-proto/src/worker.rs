@@ -4,13 +4,13 @@
 //! The leader decides everything: a worker runs what it is told, reports how it ended and holds a query's outputs
 //! until the leader releases the query.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_schema::SchemaRef;
 use futures::StreamExt as _;
@@ -38,13 +38,13 @@ use crate::flight::{
 };
 use crate::messages::{
     CancelTasks, Envelope, Heartbeat, HeartbeatReply, HeldOutputs, HeldQuery, HeldTask, Kind,
-    LostOutput, Node, Register, Registered, ReleaseQuery, RunStage, RunTasks, StagePipes, Task,
-    TaskReport, TaskReports, Term, call,
+    LostOutput, Node, PeerRead, Register, Registered, ReleaseQuery, RunStage, RunTasks, StagePipes,
+    Task, TaskReport, TaskReports, Term, call,
 };
 use crate::pipe::{PipeExchange, PipeInput, PipeLimits, PipeOutput, PipeScope};
 use crate::session::{Host, HostArgs};
 use crate::task::{decode_task, encode_partials};
-use crate::{Result, internal};
+use crate::{Result, internal, version};
 
 /// How often a worker tells the leader that it is alive.
 const HEARTBEAT: Duration = Duration::from_secs(1);
@@ -85,6 +85,39 @@ pub struct WorkerArgs {
     /// then `:stage.partition` and `:milliseconds` to wait before it. For all workers: only the one with the task acts.
     #[arg(long)]
     pub fault: Option<Fault>,
+    /// For tests: this worker is slow, `FACTOR[:TASK_MS[:READ_MS]]`. A task takes TASK_MS and FACTOR times as long, and
+    /// each message of map outputs is served READ_MS late.
+    #[arg(long)]
+    pub slow: Option<Slowness>,
+}
+
+/// How slow a worker is, see [`WorkerArgs::slow`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slowness {
+    factor: f64,
+    task: Duration,
+    read: Duration,
+}
+
+impl std::str::FromStr for Slowness {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        let wrong = || format!("{text:?} is not like 8 or 8:200:20");
+        let mut parts = text.split(':');
+        let factor: f64 = (parts.next().and_then(|p| p.parse().ok()))
+            .filter(|f| (1.0..=1e6).contains(f))
+            .ok_or_else(wrong)?;
+        let mut ms = || match parts.next() {
+            Some(p) => p.parse().map(Duration::from_millis).map_err(|_| wrong()),
+            None => Ok(Duration::ZERO),
+        };
+        let (task, read) = (ms()?, ms()?);
+        if parts.next().is_some() {
+            return Err(wrong());
+        }
+        Ok(Self { factor, task, read })
+    }
 }
 
 /// A fault in one task, see [`WorkerArgs::fault`].
@@ -155,6 +188,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         die_holding_outputs: args.die_holding_outputs,
         damage: Mutex::new(args.damage_output.then(|| args.host.dir.clone())),
         fault: args.fault,
+        slow: args.slow,
     });
     emit("listening", json!({ "addr": address, "mode": "worker" }));
     // Heartbeats have a thread and connections of their own, so that busy tasks cannot delay them.
@@ -171,13 +205,16 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         slots: args.host.slots.max(1),
     });
     let (_running, stopped) = oneshot::channel::<()>();
+    let (refusal, refused) = oneshot::channel::<Status>();
     let beating = Arc::clone(&link);
     std::thread::Builder::new()
         .name("heartbeat".to_owned())
         .spawn(move || {
             pulse.block_on(async {
                 tokio::select! {
-                    () = beating.heartbeats() => {}
+                    status = beating.heartbeats() => {
+                        let _ = refusal.send(status);
+                    }
                     // Resolves when `run` returns and drops the sender.
                     _ = stopped => {}
                 }
@@ -189,6 +226,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
     let result = tokio::select! {
         served = serve(listener, Control(Arc::clone(&worker)), rows, streams, stop) => served,
         () = link.send_reports(inbox) => Ok(()),
+        Ok(status) = refused => Err(internal(status.message())),
     };
     worker.forget_jobs();
     result
@@ -253,6 +291,7 @@ struct Worker {
     /// See [`WorkerArgs::damage_output`]: this process's directory until an output was damaged.
     damage: Mutex<Option<PathBuf>>,
     fault: Option<Fault>,
+    slow: Option<Slowness>,
 }
 
 /// Changes the last byte of the first file under `dir` whose name starts with `name`; false if there is none with data.
@@ -318,6 +357,8 @@ struct Running {
     cancelled: bool,
     /// Raised by each order to stop what runs: a task taken before it must not start after it.
     epoch: u64,
+    /// Attempts that were stopped one by one: such an order may be here before the attempt.
+    stopped: HashSet<TaskId>,
     tasks: HashMap<TaskId, RunningTask>,
 }
 
@@ -428,6 +469,15 @@ impl Job {
     /// Stops the tasks that were given before now; later ones may run.
     fn stop_tasks(&self) {
         self.stop(|_| true);
+    }
+
+    /// Stops one attempt.
+    fn stop_task(&self, id: TaskId) {
+        let mut running = lock(&self.running);
+        running.stopped.insert(id);
+        if let Some(task) = running.tasks.get(&id) {
+            task.context.cancel();
+        }
     }
 
     fn stop(&self, which: impl Fn(&RunningTask) -> bool) {
@@ -665,7 +715,7 @@ impl Worker {
         let context = self.host.query(&name, config);
         {
             let mut running = lock(&job.running);
-            if running.cancelled || running.epoch != epoch {
+            if running.cancelled || running.epoch != epoch || running.stopped.contains(&id) {
                 return Err(internal("the task was cancelled"));
             }
             if running.tasks.contains_key(&id) {
@@ -695,7 +745,16 @@ impl Worker {
                 streams = Some(piped);
             }
             self.fault(&spec, query, &context).await?;
-            self.drive(stage, &spec, &context, exchange, tables).await
+            let start = Instant::now();
+            if let Some(slow) = self.slow {
+                pause(slow.task, &context).await?;
+            }
+            let done = self.drive(stage, &spec, &context, exchange, tables).await?;
+            if let Some(slow) = self.slow {
+                let ran = start.elapsed().saturating_sub(slow.task);
+                pause(ran.mul_f64(slow.factor - 1.0), &context).await?;
+            }
+            Ok(done)
         }
         .await;
         let over = {
@@ -807,10 +866,7 @@ impl Worker {
                 "kind": format!("{:?}", fault.kind),
             }),
         );
-        tokio::select! {
-            () = tokio::time::sleep(fault.wait) => {}
-            () = context.cancelled() => return Err(internal("the task was cancelled")),
-        }
+        pause(fault.wait, context).await?;
         match fault.kind {
             FaultKind::Fail => Err(internal("the fault that was asked for")),
             FaultKind::Die => std::process::exit(9),
@@ -883,6 +939,14 @@ impl Worker {
     }
 }
 
+/// Waits, unless the task is cancelled.
+async fn pause(time: Duration, context: &QueryContext) -> Result<()> {
+    tokio::select! {
+        () = tokio::time::sleep(time) => Ok(()),
+        () = context.cancelled() => Err(internal("the task was cancelled")),
+    }
+}
+
 /// What of other tasks a failed one met.
 #[derive(Default)]
 struct Cause {
@@ -923,6 +987,7 @@ impl Node for Control {
         let envelope = request.into_inner();
         let worker = &self.0;
         worker.term.admit(&envelope)?;
+        version::follow(envelope.protocol);
         match envelope.kind() {
             Kind::RunStage => worker
                 .run_stage(&envelope.open()?)
@@ -931,7 +996,12 @@ impl Node for Control {
             Kind::CancelTasks => {
                 let message: CancelTasks = envelope.open()?;
                 if let Some(job) = worker.job(message.query) {
-                    job.stop_tasks();
+                    match message.task {
+                        Some(t) => {
+                            job.stop_task((t.stage, t.stage_attempt, t.partition, t.attempt));
+                        }
+                        None => job.stop_tasks(),
+                    }
                 }
             }
             Kind::ReleaseQuery => {
@@ -952,7 +1022,9 @@ impl Node for Control {
                 )));
             }
         }
-        Ok(Response::new(Envelope::ack(worker.term.known())))
+        Ok(Response::new(
+            Envelope::ack(worker.term.known()).answering(envelope.protocol),
+        ))
     }
 }
 
@@ -962,9 +1034,10 @@ struct Held(Arc<Worker>);
 impl RowSource for Held {
     fn get(&self, ticket: RowTicket, tx: RowSender) -> BoxFuture<'static, ()> {
         let job = self.0.job(ticket.query);
+        let delay = self.0.slow.map_or(Duration::ZERO, |s| s.read);
         Box::pin(async move {
             let sent = match job {
-                Some(job) => send_outputs(&job.shuffle, &ticket, &tx).await,
+                Some(job) => send_outputs(&job.shuffle, &ticket, &tx, delay).await,
                 None => Err(Status::not_found(format!(
                     "query {} is not known here",
                     ticket.query
@@ -1033,8 +1106,9 @@ impl Link {
         Ok(reply)
     }
 
-    /// Registers, then beats; registers again when the leader does not know this worker any more.
-    async fn heartbeats(&self) {
+    /// Registers, then beats; registers again when the leader does not know this worker any more. Ends when the leader
+    /// refuses this process's version, which no later try can change.
+    async fn heartbeats(&self) -> Status {
         let mut last_error = String::new();
         loop {
             match self.beat().await {
@@ -1042,6 +1116,7 @@ impl Link {
                     last_error.clear();
                     tokio::time::sleep(HEARTBEAT).await;
                 }
+                Err(status) if version::is_mismatch(&status) => return status,
                 Err(status) => {
                     let text = status_text(&status);
                     // Once per kind of trouble: a leader may be away for long.
@@ -1058,9 +1133,17 @@ impl Link {
     async fn beat(&self) -> std::result::Result<(), Status> {
         let me = *lock(&self.worker.id);
         if me.worker != 0 {
+            let reads = self.worker.peers.take_reads().into_iter();
             let beat = Heartbeat {
                 worker: me.worker,
                 incarnation: me.incarnation,
+                reads: reads
+                    .map(|(worker, (bytes, time))| PeerRead {
+                        worker,
+                        bytes,
+                        nanos: u64::try_from(time.as_nanos()).unwrap_or(u64::MAX),
+                    })
+                    .collect(),
             };
             let reply = self.call(&self.beats, Kind::Heartbeat, &beat).await?;
             if reply.open::<HeartbeatReply>()?.known {
@@ -1079,6 +1162,7 @@ impl Link {
             slots: self.slots,
             incarnation: lock(&self.worker.id).incarnation,
             worker: 0,
+            version: version::own(),
         };
         let reply = self.call(&self.beats, Kind::Register, &register).await?;
         let id = reply.open::<Registered>()?.worker;
@@ -1099,6 +1183,7 @@ impl Link {
             slots: self.slots,
             incarnation: me.incarnation,
             worker: me.worker,
+            version: version::own(),
         };
         let reply = self.call(&self.beats, Kind::Register, &register).await?;
         let Registered { worker, keep } = reply.open()?;

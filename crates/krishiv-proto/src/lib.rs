@@ -6,6 +6,7 @@
 //! `krishiv-sim`, not shared with it.
 #![forbid(unsafe_code)]
 
+pub mod commit;
 pub mod edges;
 pub mod events;
 pub mod flight;
@@ -20,6 +21,7 @@ pub mod store;
 pub mod store_net;
 pub mod submit;
 pub mod task;
+pub mod version;
 pub mod worker;
 
 use krishiv_common::error::{InternalError, KrishivError};

@@ -7,9 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 mod gang;
+mod pin;
+mod slow;
 
 use gang::{Assigned, Gang};
 pub use gang::{PIPE_GRACE, Pipes};
+use slow::Slow;
+pub use slow::{Read, SlowPolicy};
 
 /// A worker is lost when nothing was heard from it for this long.
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -146,6 +150,13 @@ pub enum Event {
         /// The attempts it runs.
         running: Vec<TaskKey>,
     },
+    /// The version of a worker that is about to come up; it never changes.
+    Speaks {
+        /// The worker.
+        worker: u64,
+        /// Its version.
+        version: u32,
+    },
     /// A worker registered.
     WorkerUp {
         /// Its id, never used before.
@@ -162,6 +173,13 @@ pub enum Event {
     Heartbeat {
         /// Its id.
         worker: u64,
+    },
+    /// What a worker's tasks read from other workers since it last said so.
+    Reads {
+        /// The worker that read.
+        worker: u64,
+        /// One entry per worker it read from.
+        reads: Vec<Read>,
     },
     /// Task attempts ended. All of them count before free slots get new
     /// tasks, so that a worker gets these in one batch too.
@@ -238,6 +256,13 @@ pub enum Action {
         /// The query.
         query: u64,
     },
+    /// Stop one attempt: another one of the same task was first.
+    CancelTask {
+        /// The worker.
+        worker: u64,
+        /// The attempt.
+        key: TaskKey,
+    },
     /// Drop a query's map outputs on a worker.
     Release {
         /// The worker.
@@ -311,6 +336,50 @@ pub enum Record {
         generation: u32,
         /// Why it stopped.
         error: String,
+    },
+    /// A worker is slow and gets no new tasks for a while.
+    WorkerSlow {
+        /// The worker.
+        worker: u64,
+        /// Its time in percent of what the others need.
+        percent: u64,
+        /// What is slow: its `tasks`, or `reads` from it.
+        reason: &'static str,
+        /// The end of the exclusion.
+        until: Duration,
+    },
+    /// The tasks of a query go to workers of one version only.
+    Pinned {
+        /// The query.
+        query: u64,
+        /// The version.
+        version: u32,
+    },
+    /// An excluded worker gets tasks again.
+    WorkerBack {
+        /// The worker.
+        worker: u64,
+    },
+    /// A late task got a second attempt.
+    Duplicate {
+        /// The second attempt.
+        key: TaskKey,
+        /// Its worker.
+        worker: u64,
+        /// The worker of the first attempt.
+        from: u64,
+        /// Why: the first is `late`, its worker is `excluded`, or its inputs
+        /// `moved`.
+        reason: &'static str,
+    },
+    /// Outputs at an excluded worker are made again elsewhere.
+    OutputsMoved {
+        /// The query.
+        query: u64,
+        /// The worker.
+        worker: u64,
+        /// Their stages.
+        stages: Vec<u32>,
     },
     /// A task's output is committed: `key.attempt` is the committed attempt.
     TaskDone {
@@ -439,6 +508,8 @@ struct Query {
     root_runs: bool,
     /// The workers that ran a task of the query: they hold its outputs.
     used: BTreeSet<u64>,
+    /// The version of the workers it runs on.
+    version: Option<u32>,
     /// Since when tasks wait with no worker at all.
     starved: Option<Duration>,
 }
@@ -513,6 +584,9 @@ pub struct Sched {
     /// Workers that hold outputs of resumed queries and did not register
     /// yet, and until when they may.
     absent: BTreeMap<u64, Duration>,
+    slow: Slow,
+    /// The version of each worker that said so.
+    versions: BTreeMap<u64, u32>,
 }
 
 impl Sched {
@@ -534,6 +608,7 @@ impl Sched {
                         current: None,
                         root_runs: false,
                         used: BTreeSet::new(),
+                        version: None,
                         starved: None,
                         gangs: gang::groups(&stages, &root_inputs),
                     },
@@ -576,6 +651,9 @@ impl Sched {
                     self.adopt(worker, &held, &running, &mut out);
                 }
             }
+            Event::Speaks { worker, version } => {
+                self.versions.insert(worker, version);
+            }
             Event::WorkerUp { worker, slots } => self.arrive(now, worker, slots, &mut out),
             Event::WorkerLost { worker } => self.lose(worker, &mut out),
             Event::Heartbeat { worker } => {
@@ -583,6 +661,7 @@ impl Sched {
                     w.seen = now;
                 }
             }
+            Event::Reads { worker, reads } => self.slow.read(worker, &reads),
             Event::Reports { worker, reports } => {
                 if let Some(w) = self.workers.get_mut(&worker) {
                     w.seen = now;
@@ -599,10 +678,14 @@ impl Sched {
                 }
             }
             Event::Finished { query } => self.end(query, &mut out),
-            Event::Tick => {}
+            Event::Tick => {
+                self.judge(now, &mut out);
+            }
         }
         self.expire(now, &mut out);
         self.assign(now, &mut out);
+        self.duplicate(now, &mut out);
+        self.watch(now);
         out
     }
 
@@ -634,6 +717,7 @@ impl Sched {
             current: None,
             root_runs: false,
             used: BTreeSet::new(),
+            version: None,
             starved: None,
         };
         for task in q.stages.iter_mut().flat_map(|s| &mut s.tasks) {
@@ -745,24 +829,11 @@ impl Sched {
         self.workers.contains_key(&worker)
     }
 
-    /// The task slots of all workers that may get tasks.
-    #[must_use]
-    pub fn slots(&self) -> u64 {
-        let workers = self.workers.iter().filter(|&(&id, _)| self.eligible(id));
-        workers.map(|(_, w)| w.slots as u64).sum()
-    }
-
     /// Whether `worker` holds outputs of a resumed query and may still
     /// register.
     #[must_use]
     pub fn awaits(&self, worker: u64) -> bool {
         self.absent.contains_key(&worker)
-    }
-
-    /// Whether `worker` may get new tasks. X4 makes this a policy.
-    #[expect(clippy::unused_self, reason = "the hook a bad-node policy needs")]
-    fn eligible(&self, _worker: u64) -> bool {
-        true
     }
 
     /// Picks what `query` runs next: a stage, or the root once all it reads
@@ -883,6 +954,7 @@ impl Sched {
         if !known.is_some_and(|w| w.running.remove(&key)) {
             return;
         }
+        let twin = self.twin_runs(key);
         let Some(q) = self.queries.get_mut(&key.query) else {
             return;
         };
@@ -890,6 +962,12 @@ impl Sched {
         if let Some(sink) = sink {
             return self.gang_report(now, (worker, sink), key, outcome, out);
         }
+        let how = if outcome.is_ok() {
+            slow::Left::Done
+        } else {
+            slow::Left::Failed
+        };
+        self.slow.left(now, worker, key, how);
         let Some(stage) = q.stage(key.stage) else {
             return;
         };
@@ -907,11 +985,12 @@ impl Sched {
                 // this output meanwhile: the first one stays.
                 if !over {
                     self.done(worker, TaskKey { attempt, ..key }, out);
+                    self.cancel_twins(now, key, out);
                 }
                 return;
             }
             Err(Failure::Lost(lost)) if reads => {
-                if !over {
+                if !over && !twin {
                     stage.waiting.insert(key.partition);
                 }
                 q.give_up(lost);
@@ -931,7 +1010,9 @@ impl Sched {
             let wait = RETRY_WAIT.saturating_mul(1 << (task.failures - 1));
             task.not_before = now.saturating_add(wait);
             task.avoid = Some(worker);
-            stage.waiting.insert(key.partition);
+            if !twin {
+                stage.waiting.insert(key.partition);
+            }
             return;
         }
         let error = format!(
@@ -945,6 +1026,8 @@ impl Sched {
     /// made again if something still reads them.
     fn lose(&mut self, worker: u64, out: &mut Vec<Action>) {
         let gone = self.workers.remove(&worker);
+        self.slow.forget_worker(worker);
+        self.versions.remove(&worker);
         let awaited = self.absent.remove(&worker).is_some();
         if gone.is_none() && !awaited {
             return;
@@ -953,6 +1036,7 @@ impl Sched {
         let mut failed = BTreeMap::new();
         let mut ran: BTreeMap<u64, BTreeSet<u32>> = BTreeMap::new();
         for key in gone.map(|w| w.running).unwrap_or_default() {
+            let twin = self.twin_runs(key);
             let stage = self
                 .queries
                 .get_mut(&key.query)
@@ -972,7 +1056,9 @@ impl Sched {
                     failed.insert(key.query, error);
                 }
             }
-            stage.waiting.insert(key.partition);
+            if !twin {
+                stage.waiting.insert(key.partition);
+            }
         }
         let mut hit = Vec::new();
         for (&id, q) in &mut self.queries {
@@ -1013,6 +1099,7 @@ impl Sched {
         let Some(q) = self.queries.remove(&query) else {
             return;
         };
+        self.slow.forget_query(query);
         for worker in q.used {
             let Some(w) = self.workers.get_mut(&worker) else {
                 continue;
@@ -1044,11 +1131,12 @@ impl Sched {
             self.lose(worker, out);
         }
         self.expire_gangs(now, out);
-        let none = !self.workers.keys().any(|&w| self.eligible(w));
+        let ids = self.queries.keys().copied();
+        let without: BTreeSet<u64> = ids.filter(|&q| !self.has_worker(q)).collect();
         let mut starved = Vec::new();
         for (&id, q) in &mut self.queries {
             let waits = q.current.and_then(|i| q.stages.get(i));
-            if none && waits.is_some_and(|s| !s.waiting.is_empty()) {
+            if without.contains(&id) && waits.is_some_and(|s| !s.waiting.is_empty()) {
                 let since = *q.starved.get_or_insert(now);
                 if now.saturating_sub(since) >= NO_WORKER_TIMEOUT {
                     starved.push(id);
@@ -1076,6 +1164,7 @@ impl Sched {
             if (self.queries.get(&query)).is_none_or(|q| q.held_up(&self.absent)) {
                 continue;
             }
+            self.pin(query, out);
             match self.assign_gang(now, query, out) {
                 Assigned::Single => {}
                 Assigned::Over => continue,
@@ -1089,61 +1178,70 @@ impl Sched {
                 let free = self
                     .workers
                     .iter()
-                    .filter(|&(&id, w)| w.running.len() < w.slots && self.eligible(id))
+                    .filter(|&(&id, w)| w.running.len() < w.slots && self.eligible(query, id))
                     .min_by_key(|&(&id, w)| (Some(id) == avoid, w.running.len(), id))
                     .map(|(&id, _)| id);
                 let Some(worker) = free else { break };
-                let Some(q) = self.queries.get_mut(&query) else {
-                    break;
-                };
-                let Some((i, stage)) = q.current.and_then(|i| Some((i, q.stages.get_mut(i)?)))
-                else {
-                    break;
-                };
-                stage.waiting.remove(&partition);
-                let stage_attempt = stage.attempt;
-                let Some(task) = stage.task(partition) else {
-                    continue;
-                };
-                let key = TaskKey {
-                    query,
-                    stage: u32::try_from(i).unwrap_or(u32::MAX),
-                    stage_attempt,
-                    partition,
-                    attempt: task.started,
-                };
-                task.started += 1;
-                q.used.insert(worker);
-                if let Some(w) = self.workers.get_mut(&worker) {
-                    w.running.insert(key);
-                }
+                let current = self.queries.get(&query).and_then(|q| q.current);
+                let stage = current.and_then(|i| u32::try_from(i).ok());
+                let key = stage.and_then(|stage| self.start(query, stage, partition, worker));
+                let Some(key) = key else { break };
                 given.entry(worker).or_default().push(key);
             }
             for (worker, tasks) in given {
-                let Some(&TaskKey {
-                    stage,
-                    stage_attempt,
-                    ..
-                }) = tasks.first()
-                else {
-                    continue;
-                };
-                let run = self.queries.get_mut(&query).and_then(|q| q.stage(stage));
-                if run.is_some_and(|s| s.told.insert(worker)) {
-                    out.push(Action::RunStage {
-                        worker,
-                        query,
-                        stage,
-                        stage_attempt,
-                        pipes: None,
-                    });
-                }
-                out.extend(tasks.chunks(MAX_BATCH).map(|c| Action::RunTasks {
-                    worker,
-                    tasks: c.to_vec(),
-                }));
+                self.send(worker, &tasks, out);
             }
         }
+    }
+
+    /// Makes the next attempt of a task, which `worker` runs from now on.
+    fn start(&mut self, query: u64, stage: u32, partition: u32, worker: u64) -> Option<TaskKey> {
+        let q = self.queries.get_mut(&query)?;
+        let of = q.stage(stage)?;
+        of.waiting.remove(&partition);
+        let stage_attempt = of.attempt;
+        let task = of.task(partition)?;
+        let key = TaskKey {
+            query,
+            stage,
+            stage_attempt,
+            partition,
+            attempt: task.started,
+        };
+        task.started += 1;
+        q.used.insert(worker);
+        if let Some(w) = self.workers.get_mut(&worker) {
+            w.running.insert(key);
+        }
+        Some(key)
+    }
+
+    /// Sends started tasks of one stage to `worker`, after the stage if it
+    /// does not know that yet.
+    fn send(&mut self, worker: u64, tasks: &[TaskKey], out: &mut Vec<Action>) {
+        let Some(&TaskKey {
+            query,
+            stage,
+            stage_attempt,
+            ..
+        }) = tasks.first()
+        else {
+            return;
+        };
+        let run = self.queries.get_mut(&query).and_then(|q| q.stage(stage));
+        if run.is_some_and(|s| s.told.insert(worker)) {
+            out.push(Action::RunStage {
+                worker,
+                query,
+                stage,
+                stage_attempt,
+                pipes: None,
+            });
+        }
+        out.extend(tasks.chunks(MAX_BATCH).map(|c| Action::RunTasks {
+            worker,
+            tasks: c.to_vec(),
+        }));
     }
 }
 
@@ -1345,7 +1443,8 @@ mod tests {
         let out = resume(&mut s, &[1], vec![made(0, 0, 7)]);
         assert!(!out.contains(&READY));
         let out = adopt(&mut s, 7, &[key(0, 0, 0, 0)], &[]);
-        assert_eq!(out.last(), Some(&READY));
+        // The root starts, and the record of its version is saved in the same step.
+        assert!(out.contains(&READY), "{out:?}");
     }
 
     #[test]
