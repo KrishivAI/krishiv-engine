@@ -261,6 +261,27 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `fast_forward` | `branch`, `to` | none |
 | `ancestors_of` | `snapshot_id` | none |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
+| `cherrypick_snapshot` | `snapshot_id` (required) | none |
+| `publish_changes` | `wap_id` (required) | none |
+| `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
+
+`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
+snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
+changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
+snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
+
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
+refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
+leaves nothing behind.
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
@@ -311,40 +332,7 @@ one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COM
 commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
 `true` to pass it.
 
-`compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
-distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
-counts every top-level column that is not a struct, array or map. It returns the path of the file, and no row for a
-table without a snapshot.
-
-`rewrite_data_files` replaces every file it compacts in one commit, so a call that fails changes nothing. For a large
-table, set `partial-progress.enabled` to `true` in `options`: the call then commits as it goes, in at most
-`partial-progress.max-commits` commits (default 10), and keeps what it committed when a later group fails. It fails at
-the end when more than `partial-progress.max-failed-commits` commits are missing. `remove-dangling-deletes` set to
-`true` also drops delete files that no longer apply to any data file.
-
-To cluster a table on several columns at once, pass `zorder(...)` or `hilbert(...)` (lower case) as `sort_order`, for
-example `sort_order => 'zorder(customer_id, day)'`. The rows are sorted along that curve, so a filter on any of the
-columns can skip files. A curve cannot be mixed with plain sort columns or with the other curve. Decimal, struct, array
-and map columns cannot be used. For `zorder`, the options `var-length-contribution` (bytes taken from a string or
-binary column) and `max-output-size` (bytes of the whole key) set the size of the sort key.
-
-`rewrite_position_delete_files` rewrites the position delete files of a table and leaves its data files alone. On a
-format version 2 table it packs small delete files together, partition by partition, and drops the positions of data
-files that are gone. On a format version 3 table it turns position delete files into deletion vectors, one for each
-data file; a table that already has only deletion vectors is left as it is. Without `rewrite-all` it takes only the
-files that are far from the target size (`write.delete.target-file-size-bytes`, 64 MiB by default), and only where
-there are at least five of them (`min-input-files`) or more than one target file's worth of data. `where` picks delete files by partition. The
-`partial-progress` options work as for `rewrite_data_files`, but there is no `partial-progress.max-failed-commits`: a
-commit that fails is logged, and the counts in the answer cover only the commits that landed.
-
-On a format version 3 table the call differs from Iceberg's Java library in two ways:
-
-- A data file never ends up with two deletion vectors. Position delete files that apply to one data file are rewritten
-  together, even when `max-file-group-size-bytes` would split them.
-- If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
-  `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
-
-Spark's other procedures (`add_files`, `register_table` and the rest) are not offered: a `CALL`
+Spark's other procedures (`register_table` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).

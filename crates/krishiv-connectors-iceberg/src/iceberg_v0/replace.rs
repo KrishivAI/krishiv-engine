@@ -17,7 +17,7 @@ use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::KrishivError;
 use serde_json::Value;
 
-use super::new_table::{NewTable, Parts, unsupported};
+use super::new_table::{Parts, TableDefinition, unsupported};
 use super::storage::from_iceberg;
 use super::table::IcebergMetadata;
 
@@ -53,7 +53,7 @@ impl Replacement {
     pub fn new(
         name: &str,
         base: &IcebergMetadata,
-        table: NewTable<'_>,
+        table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
         Self::of(name, base.inner(), table)
     }
@@ -61,7 +61,7 @@ impl Replacement {
     pub(super) fn of(
         name: &str,
         base: &TableMetadata,
-        table: NewTable<'_>,
+        table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
         let refused = |e: iceberg::Error| match e.kind() {
             iceberg::ErrorKind::DataInvalid => {

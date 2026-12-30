@@ -1727,6 +1727,7 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             skip_duplicate_check: false,
+            refuse_empty_schema: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,

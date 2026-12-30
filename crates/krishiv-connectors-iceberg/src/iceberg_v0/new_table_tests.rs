@@ -11,7 +11,7 @@ use iceberg::spec::{FormatVersion, PrimitiveType, TableMetadata, Transform, Type
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::{ArrayType, DataType, MapType, Metadata, StructField, StructType};
 
-use super::new_table::{CreateOutcome, NewTable, create_table, new_metadata};
+use super::new_table::{CreateOutcome, TableDefinition, create_table, new_metadata};
 use super::provider_tests::{Env, env};
 use super::sink_tests::local_path;
 use crate::pointer_store::{SwapOutcome, TableCreator};
@@ -95,7 +95,11 @@ fn properties(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn run(env: &Env, creator: &Creator, table: NewTable<'_>) -> Result<CreateOutcome, KrishivError> {
+fn run(
+    env: &Env,
+    creator: &Creator,
+    table: TableDefinition<'_>,
+) -> Result<CreateOutcome, KrishivError> {
     let r = env.reg.registered()?;
     env.rt.block_on(create_table(creator, r.io, r.paths, table))
 }
@@ -109,7 +113,7 @@ pub(super) fn location(env: &Env) -> String {
     krishiv_exec::files::file_url(&env.dir.path().join("t"))
 }
 
-fn refusal(table: NewTable<'_>) -> String {
+fn refusal(table: TableDefinition<'_>) -> String {
     new_metadata(NAME, table).unwrap_err().to_string()
 }
 
@@ -119,7 +123,7 @@ fn a_new_table_is_written_then_registered() {
     let at = location(&env);
     let creator = Creator::new(Answer::Take);
     let columns = columns();
-    let done = run(&env, &creator, NewTable::new(&at, &columns)).unwrap();
+    let done = run(&env, &creator, TableDefinition::new(&at, &columns)).unwrap();
     assert_eq!(done, CreateOutcome::Created);
     let asked = creator.asked.lock().unwrap();
     let [file] = asked.as_slice() else {
@@ -134,7 +138,13 @@ fn a_file_the_catalog_did_not_take_is_deleted_and_an_unclear_one_kept() {
     let env = env();
     let at = location(&env);
     let columns = columns();
-    let go = |answer| run(&env, &Creator::new(answer), NewTable::new(&at, &columns));
+    let go = |answer| {
+        run(
+            &env,
+            &Creator::new(answer),
+            TableDefinition::new(&at, &columns),
+        )
+    };
     assert_eq!(go(Answer::Exists).unwrap(), CreateOutcome::Exists);
     assert_eq!(files(&at), 0);
     let e = go(Answer::Failed).unwrap_err().to_string();
@@ -162,7 +172,7 @@ fn a_refused_location_writes_nothing() {
     ] {
         let mut creator = Creator::new(Answer::Take);
         creator.refused = Some(refused);
-        let table = NewTable::new(&at, &columns).with_properties(props);
+        let table = TableDefinition::new(&at, &columns).with_properties(props);
         let e = run(&env, &creator, table).unwrap_err().to_string();
         assert!(e.contains("refused"), "{e}");
         assert!(creator.asked.lock().unwrap().is_empty());
@@ -173,7 +183,7 @@ fn a_refused_location_writes_nothing() {
 #[test]
 fn metadata_defaults_match_java() {
     let columns = columns();
-    let m = new_metadata(NAME, NewTable::new("file:///w/t", &columns)).unwrap();
+    let m = new_metadata(NAME, TableDefinition::new("file:///w/t", &columns)).unwrap();
     assert_eq!(m.format_version(), FormatVersion::V2);
     assert_eq!(m.location(), "file:///w/t");
     assert_eq!(m.current_schema_id(), 0);
@@ -205,7 +215,7 @@ fn properties_pick_the_version_and_reserved_names_are_not_stored() {
         ("write.metadata.metrics.column.id", "full"),
         ("owner", "me"),
     ]);
-    let table = NewTable::new("file:///w/t", &columns).with_properties(props);
+    let table = TableDefinition::new("file:///w/t", &columns).with_properties(props);
     let m = new_metadata(NAME, table).unwrap();
     assert_eq!(m.format_version(), FormatVersion::V3);
     assert_ne!(m.uuid().to_string(), "mine");
@@ -225,8 +235,8 @@ fn properties_pick_the_version_and_reserved_names_are_not_stored() {
         ("format-version", "4", "format version 4"),
         ("write.metadata.metrics.column.nope", "full", "column.nope"),
     ] {
-        let table =
-            NewTable::new("file:///w/t", &columns).with_properties(properties(&[(key, value)]));
+        let table = TableDefinition::new("file:///w/t", &columns)
+            .with_properties(properties(&[(key, value)]));
         let e = refusal(table);
         assert!(e.contains(needle), "{e}");
     }
@@ -236,7 +246,7 @@ fn properties_pick_the_version_and_reserved_names_are_not_stored() {
 fn partition_columns_are_identity_fields() {
     let columns = columns();
     let by = ["day".to_owned()];
-    let table = NewTable::new("file:///w/t", &columns).partitioned_by(&by);
+    let table = TableDefinition::new("file:///w/t", &columns).partitioned_by(&by);
     let m = new_metadata(NAME, table).unwrap();
     let [field] = m.default_partition_spec().fields() else {
         panic!("one partition field")
@@ -247,7 +257,7 @@ fn partition_columns_are_identity_fields() {
     assert_eq!((field.source_id, field.field_id), (2, 1000));
 
     let by = ["nope".to_owned()];
-    let table = NewTable::new("file:///w/t", &columns).partitioned_by(&by);
+    let table = TableDefinition::new("file:///w/t", &columns).partitioned_by(&by);
     assert!(refusal(table).contains("nope"));
 
     // Two columns that differ in case alone: only the exact name is clear.
@@ -258,12 +268,12 @@ fn partition_columns_are_identity_fields() {
     let by = ["AB".to_owned()];
     let m = new_metadata(
         NAME,
-        NewTable::new("file:///w/t", &twins).partitioned_by(&by),
+        TableDefinition::new("file:///w/t", &twins).partitioned_by(&by),
     )
     .unwrap();
     assert_eq!(m.default_partition_spec().fields()[0].source_id, 2);
     let by = ["Ab".to_owned()];
-    refusal(NewTable::new("file:///w/t", &twins).partitioned_by(&by));
+    refusal(TableDefinition::new("file:///w/t", &twins).partitioned_by(&by));
 
     let nested = StructType::new([StructField::new(
         "s",
@@ -271,7 +281,7 @@ fn partition_columns_are_identity_fields() {
         true,
     )]);
     let by = ["s".to_owned()];
-    let e = refusal(NewTable::new("file:///w/t", &nested).partitioned_by(&by));
+    let e = refusal(TableDefinition::new("file:///w/t", &nested).partitioned_by(&by));
     assert!(e.contains("nested column s"), "{e}");
 }
 
@@ -279,7 +289,7 @@ fn partition_columns_are_identity_fields() {
 fn types_map_as_spark_type_to_type() {
     let ty = |t: DataType| {
         let columns = StructType::new([StructField::new("c", t, true)]);
-        new_metadata(NAME, NewTable::new("file:///w/t", &columns)).map(|m| {
+        new_metadata(NAME, TableDefinition::new("file:///w/t", &columns)).map(|m| {
             let field = m.current_schema().field_by_name("c").unwrap();
             (*field.field_type).clone()
         })

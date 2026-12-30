@@ -83,6 +83,8 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0
+      # `--all-features` turns on krishiv-format-vortex's `vortex` (C++ compiler and libclang; option B, 2026-12-17).
+      - uses: $/.github/actions/setup-vortex-build
       - name: clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: sccache stats
@@ -122,6 +124,8 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0,cargo-nextest@0.9.148
+      # The `--all-features` steps below build `vortex` too.
+      - uses: $/.github/actions/setup-vortex-build
       - name: nextest (all features)
         # The row-layout aggregate's tight-memory property at full size (64
         # cases per PR).
@@ -1209,7 +1213,9 @@ jobs:
   # P2-T090: the public API of the Rust facade, the session crate and the
   # UDF SDK (P2-T060a; default features; the `unstable-ir` feature is
   # outside semver, ADR 0027) must match the checked-in snapshots; a change
-  # updates them in the same PR.
+  # updates them in the same PR. krishiv-format-vortex's snapshot also may
+  # not name a Vortex item (design note D13): Vortex's API breaks at every
+  # bump, so none of it may reach our public signatures.
   public-api:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1226,6 +1232,8 @@ jobs:
       # rustdoc JSON ships only on nightly; pinning keeps runs reproducible.
       - name: Nightly toolchain
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
+      # krishiv-format-vortex's snapshot is taken with its `vortex` feature (C++ compiler and libclang).
+      - uses: $/.github/actions/setup-vortex-build
       - name: Pinned tools (sccache, cargo-public-api)
         uses: $/.github/actions/install-tool
         with:

@@ -123,7 +123,10 @@ impl MetastoreCommit {
         let refused = |e: &iceberg::Error| {
             let text = e.to_string();
             if STALE.iter().any(|s| text.contains(s)) {
-                CommitOutcome::Conflict { stale: true }
+                CommitOutcome::Conflict {
+                    stale: true,
+                    class: None,
+                }
             } else {
                 self.failed(updates, format!("an update was refused ({text})"))
             }
@@ -189,7 +192,10 @@ impl MetastoreCommit {
             }
             SwapOutcome::Conflict => {
                 self.delete(&new).await;
-                CommitOutcome::Conflict { stale: false }
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
             }
             SwapOutcome::Failed(e) => {
                 self.delete(&new).await;
@@ -325,7 +331,10 @@ impl CommitTable for MetastoreCommit {
             .iter()
             .any(|r| r.check(Some(&metadata)).is_err())
         {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.swap_from(&base, metadata, &updates).await
     }

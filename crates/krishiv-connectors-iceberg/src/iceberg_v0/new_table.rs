@@ -35,14 +35,14 @@ const METADATA_PATH: &str = "write.metadata.path";
 
 /// The definition of a table to create.
 #[derive(Debug, Clone)]
-pub struct NewTable<'a> {
+pub struct TableDefinition<'a> {
     pub(super) location: &'a str,
     columns: &'a StructType,
     partition_columns: &'a [String],
     properties: BTreeMap<String, String>,
 }
 
-impl<'a> NewTable<'a> {
+impl<'a> TableDefinition<'a> {
     /// An unpartitioned table of `columns` (nullability and comments are kept, at every level)
     /// at `location`.
     #[must_use]
@@ -93,7 +93,7 @@ pub async fn create_table(
     creator: &dyn TableCreator,
     io: IoContext,
     paths: Arc<dyn PathLocator>,
-    table: NewTable<'_>,
+    table: TableDefinition<'_>,
 ) -> Result<CreateOutcome, KrishivError> {
     let name = creator.name();
     let metadata = new_metadata(&name, table)?;
@@ -166,8 +166,8 @@ pub(super) struct Parts {
 
 impl Parts {
     /// Checks `table` and converts it.
-    pub(super) fn new(name: &str, table: NewTable<'_>) -> Result<Self, KrishivError> {
-        let NewTable {
+    pub(super) fn new(name: &str, table: TableDefinition<'_>) -> Result<Self, KrishivError> {
+        let TableDefinition {
             location: _,
             columns,
             partition_columns,
@@ -238,7 +238,10 @@ impl Parts {
 }
 
 /// The metadata of the new table `name`: fresh field ids from 1, no snapshot.
-pub(super) fn new_metadata(name: &str, table: NewTable<'_>) -> Result<TableMetadata, KrishivError> {
+pub(super) fn new_metadata(
+    name: &str,
+    table: TableDefinition<'_>,
+) -> Result<TableMetadata, KrishivError> {
     let location = table.location.to_owned();
     let Parts {
         schema,

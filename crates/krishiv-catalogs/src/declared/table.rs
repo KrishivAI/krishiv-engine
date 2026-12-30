@@ -247,8 +247,13 @@ impl RestCatalog {
         let client = Arc::clone(&self.client);
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
+                // A statement that is cancelled is not ended while this call runs.
+                let kept = krishiv_exec::kept();
                 handle
-                    .spawn_blocking(move || call(&client))
+                    .spawn_blocking(move || {
+                        let _kept = kept;
+                        call(&client)
+                    })
                     .await
                     .map_err(|_| {
                         RestError::Transport("the catalog call did not finish".to_owned())
@@ -740,6 +745,30 @@ impl ProcedureTables for RestProcedureTables {
         })
     }
 
+    /// Every table a REST catalog holds is an Iceberg table, which `add_files` refuses as a source
+    /// by its provider.
+    fn source_table<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<krishiv_connectors_iceberg::SourceTable>, KrishivError>> {
+        Box::pin(async move {
+            let Some((namespace, table)) = split_name(&self.catalog.name, name)? else {
+                return Ok(None);
+            };
+            let loaded = self
+                .catalog
+                .loaded(&self.caller, &namespace, &table)
+                .await?;
+            Ok(loaded.map(|l| krishiv_connectors_iceberg::SourceTable {
+                location: l.metadata.location().to_owned(),
+                serde: None,
+                provider: Some("iceberg".to_owned()),
+                partition_columns: Vec::new(),
+                partitions: None,
+            }))
+        })
+    }
+
     fn open<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         Box::pin(async move {
             let catalog = &self.catalog;
@@ -1110,7 +1139,16 @@ pub(super) async fn off_workers<T: Send + 'static>(
     call: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle.spawn_blocking(call).await,
+        Ok(handle) => {
+            // A statement that is cancelled is not ended while this call runs.
+            let kept = krishiv_exec::kept();
+            handle
+                .spawn_blocking(move || {
+                    let _kept = kept;
+                    call()
+                })
+                .await
+        }
         Err(_) => Ok(call()),
     }
 }
