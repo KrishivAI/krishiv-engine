@@ -7,6 +7,7 @@
 )]
 #![expect(clippy::unwrap_used, reason = "test helpers fail the test on an error")]
 
+use krishiv_common::error::ErrorClass;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -300,6 +301,11 @@ async fn only_the_first_base_row_of_a_key_is_merged() {
 async fn a_null_ordering_value_of_a_data_row_is_an_error_once_it_is_compared() {
     let rows = |other| [(0, 1, 0, Data, None), (0, 1, 1, other, Some(1))];
     let e = run(&rows(Data), 8, 8, 1, true).await.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
     assert!(e.to_string().contains("ordering value is NULL"), "{e}");
     // By commit time nothing is compared, and alone the row has nothing to be compared with.
     assert_eq!(run(&rows(Data), 8, 8, 1, false).await.unwrap(), [1]);
@@ -322,7 +328,12 @@ fn a_plan_that_does_not_fit_its_input_is_refused() {
         plan(vec![0], 1),
         plan(vec![0], 99),
         plan(vec![99], 3),
+        KeyedMergePlan {
+            sequence: 99,
+            ..plan(vec![0], 3)
+        },
     ] {
-        assert!(KeyedMerge::new(schema(), &bad).is_err(), "{bad:?}");
+        let e = KeyedMerge::new(schema(), &bad).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::InternalError, "{bad:?}");
     }
 }

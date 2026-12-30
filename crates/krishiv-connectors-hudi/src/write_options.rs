@@ -17,6 +17,8 @@ const OPERATION: &str = "hoodie.datasource.write.operation";
 const URL_ENCODE: &str = "hoodie.datasource.write.partitionpath.urlencode";
 const HIVE_STYLE: &str = "hoodie.datasource.write.hive_style_partitioning";
 const KEY_GENERATOR: &str = "hoodie.datasource.write.keygenerator.class";
+/// The package of Hudi's key generators.
+const KEY_GENERATORS: &str = "org.apache.hudi.keygen.";
 
 /// Settings the library reads from the options of an open table.
 const PASSED_ON: [&str; 17] = [
@@ -62,6 +64,7 @@ pub(crate) enum Operation {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HudiWriteOptions {
     pub(crate) table_name: Option<String>,
+    pub(crate) key_generator: Option<String>,
     pub(crate) table_type: Option<TableTypeValue>,
     pub(crate) record_key: Option<Vec<String>>,
     pub(crate) partitions: Option<Vec<String>>,
@@ -92,12 +95,6 @@ impl HudiWriteOptions {
                 continue;
             }
             out.set(&key, value.trim())?;
-        }
-        if let Some(class) = options
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(KEY_GENERATOR))
-        {
-            out.check_key_generator(class.1.trim())?;
         }
         Ok(out)
     }
@@ -149,8 +146,18 @@ impl HudiWriteOptions {
                 self.column_stats = Some(flag(key, value)?);
             }
             OPERATION => self.operation = Some(operation(value)?),
-            // Checked against the other options once they are all known.
-            KEY_GENERATOR => {}
+            // Its fields are checked against the table's, or the new table's.
+            KEY_GENERATOR => {
+                if !matches!(
+                    value.strip_prefix(KEY_GENERATORS),
+                    Some(
+                        "SimpleKeyGenerator" | "ComplexKeyGenerator" | "NonpartitionedKeyGenerator"
+                    )
+                ) {
+                    return Err(unsupported(format!("the Hudi key generator {value}")));
+                }
+                self.key_generator = Some(value.to_owned());
+            }
             _ if PASSED_ON.contains(&key) => {
                 self.passed.insert(key.to_owned(), value.to_owned());
             }
@@ -162,14 +169,20 @@ impl HudiWriteOptions {
         Ok(())
     }
 
-    /// The library picks the generator by the number of fields, as Hudi does when none is named.
-    fn check_key_generator(&self, class: &str) -> Result<(), KrishivError> {
-        let count = |names: &Option<Vec<String>>| names.as_ref().map_or(0, Vec::len);
-        let (keys, partitions) = (count(&self.record_key), count(&self.partitions));
-        let same = match class.rsplit('.').next().unwrap_or(class) {
-            "SimpleKeyGenerator" => keys <= 1 && partitions == 1,
-            "ComplexKeyGenerator" => keys > 1 || partitions > 1,
-            "NonpartitionedKeyGenerator" => partitions == 0,
+    /// The library picks the generator by the number of fields, as Hudi does when none is named. Refuses a
+    /// named one that differs from that for a table of `keys` record key and `partitions` partition fields.
+    pub(crate) fn check_key_generator(
+        &self,
+        keys: usize,
+        partitions: usize,
+    ) -> Result<(), KrishivError> {
+        let Some(class) = self.key_generator.as_deref() else {
+            return Ok(());
+        };
+        let same = match class.strip_prefix(KEY_GENERATORS) {
+            Some("SimpleKeyGenerator") => keys <= 1 && partitions == 1,
+            Some("ComplexKeyGenerator") => keys > 1 || partitions > 1,
+            Some("NonpartitionedKeyGenerator") => partitions == 0,
             _ => false,
         };
         if same {

@@ -120,8 +120,15 @@ fn no_filter_reaches_a_column_of_an_older_type() {
     let tenth = ScalarValue::Float64(0.1);
     assert!(pushed(DataType::Float64, DataType::Float32, tenth).is_none());
     // A column that kept its type, or widened without a loss, is still filtered.
-    assert!(pushed(DataType::Int64, DataType::Int64, ScalarValue::Int64(1)).is_some());
-    assert!(pushed(DataType::Int64, DataType::Int32, ScalarValue::Int64(1)).is_some());
+    let one = ScalarValue::Int64(1);
+    assert_eq!(
+        pushed(DataType::Int64, DataType::Int64, one.clone()),
+        Some(filter(one.clone()))
+    );
+    assert_eq!(
+        pushed(DataType::Int64, DataType::Int32, one),
+        Some(filter(ScalarValue::Int32(1)))
+    );
 }
 
 /// Only this mapping reads them, and only at the top level, as Spark with Hudi does.

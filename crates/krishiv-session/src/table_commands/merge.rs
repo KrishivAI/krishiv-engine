@@ -485,6 +485,7 @@ impl Session {
             .collect();
         let target_present = fresh(TARGET_PRESENT, &taken);
         let source_present = fresh(SOURCE_PRESENT, &taken);
+        let ordinal = fresh(SOURCE_ORDINAL, &taken);
         let target_frame = |files: Option<Vec<Vec<u8>>>| {
             let (name, entry) = self.state.catalog.put_hidden_provider(
                 with_row_id.clone(),
@@ -778,10 +779,10 @@ impl Session {
             // no ordering column), as Spark's write does: the join does not keep the source's order.
             let rows = if combines && (found.multiple > 0 || inserts) {
                 let numbered = source_frame(&held.frame.with_column(
-                    SOURCE_ORDINAL,
+                    &ordinal,
                     call_function("monotonically_increasing_id", Vec::<Column>::new()),
                 ));
-                touched.join(&numbered, on, how).sort([col(SOURCE_ORDINAL)])
+                touched.join(&numbered, on, how).sort([col(&ordinal)])
             } else {
                 touched.join(&s, on, how)
             };

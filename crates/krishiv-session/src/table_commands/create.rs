@@ -814,6 +814,7 @@ impl Session {
                 owned.keep();
             }
             self.add_table(table, mode, true).await?;
+            self.record_lineage(row.id(), lineage);
             return Ok(());
         }
         if replace.is_some() {

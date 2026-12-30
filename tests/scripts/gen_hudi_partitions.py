@@ -59,7 +59,9 @@ def write(spark, path: str, rows: list[str], val: str, ts: int, style: tuple[boo
         "hoodie.datasource.write.recordkey.field": "id",
         "hoodie.datasource.write.partitionpath.field": "s,n",
         "hoodie.datasource.write.precombine.field": "ts",
-        "hoodie.datasource.write.table.type": "COPY_ON_WRITE" if "/cow_" in path else "MERGE_ON_READ",
+        "hoodie.datasource.write.table.type": "COPY_ON_WRITE"
+        if Path(path).name.startswith("cow_")
+        else "MERGE_ON_READ",
         "hoodie.datasource.write.hive_style_partitioning": str(style[0]).lower(),
         "hoodie.datasource.write.partitionpath.urlencode": str(style[1]).lower(),
         "hoodie.datasource.write.operation": operation,

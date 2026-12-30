@@ -107,7 +107,7 @@ fn merge_on_read_tables_give_the_rows_spark_gives() {
                     wrong.push(format!("{name}: Spark {want:?}, here {got:?}"));
                 }
             }
-            (None, Err(e)) if e.error_class() != ErrorClass::InternalError => {}
+            (None, Err(e)) if e.error_class() == ErrorClass::KrishivUnsupportedFeature => {}
             (Some(_), Err(e)) => wrong.push(format!("{name}: {e}")),
             (None, got) => wrong.push(format!("{name}: Spark fails, here {got:?}")),
         }
@@ -125,11 +125,40 @@ fn refused(table: &str) -> bool {
 /// Whether `got` is the answer we give, knowingly, where Spark's differs (`docs/connectors/hudi.md`).
 fn differs(table: &str, q: &Value, got: &Result<Vec<String>, KrishivError>) -> bool {
     // Spark fails with a ClassCastException for the HFile log block.
-    table == "table_hfile_log_block"
-        && q["error"]
+    if table != "table_hfile_log_block"
+        || !q["error"]
             .as_str()
             .is_some_and(|e| e.contains("ClassCastException"))
-        && got.as_ref().is_ok_and(|rows| !rows.is_empty())
+    {
+        return false;
+    }
+    // The rows written: two inserts, then an update of k1 and k2. An incremental read that begins after
+    // the inserts returns only the update.
+    let updated = [("k1", "v1_upd", 11), ("k2", "v1_upd", 11)];
+    let inserted = [("k3", "v3", 3), ("k4", "v4", 4)];
+    // Sorted as `read` sorts the rows: by commit time, the inserts first.
+    let mut want = Vec::new();
+    if q["options"]["hoodie.datasource.read.begin.instanttime"] != "20260607061247605" {
+        want.extend(inserted);
+    }
+    want.extend(updated);
+    got.as_ref().is_ok_and(|rows| {
+        let rows: Vec<Value> = rows
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect();
+        rows.iter()
+            .map(|r| {
+                (
+                    r["key"].as_str().unwrap(),
+                    r["value"].as_str().unwrap(),
+                    r["num"].as_i64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+            == want
+            && rows.iter().all(|r| r["ts"] == 100)
+    })
 }
 
 /// The other reads: every recorded query of every table.
@@ -181,7 +210,11 @@ fn queries_of_every_table_give_the_rows_spark_gives() {
                                 | ErrorClass::UnsupportedFeatureTableOperation
                         ) => {}
                 (Some(_), Err(e)) => wrong.push(format!("{name} {options:?}: {e}")),
-                (None, Err(e)) if e.error_class() != ErrorClass::InternalError => same += 1,
+                (None, Err(e))
+                    if e.error_class() == ErrorClass::UnsupportedFeatureTableOperation =>
+                {
+                    same += 1;
+                }
                 (None, got) => {
                     wrong.push(format!(
                         "{name} {options:?}: Spark {}, here {got:?}",

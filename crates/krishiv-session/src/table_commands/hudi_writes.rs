@@ -611,14 +611,13 @@ impl Session {
         }))
     }
 
-    /// Writes the rows of `df`, which are of the columns of the catalog table `table`, into it.
-    pub(super) async fn insert_hudi(
+    /// The mode and options of an `INSERT` into `table`, refusing what the write would refuse of them.
+    pub(super) fn hudi_insert(
         &self,
         table: &CatalogTable,
-        df: &DataFrame,
         target: &super::InsertTarget<'_>,
         dynamic: bool,
-    ) -> Result<(), KrishivError> {
+    ) -> Result<(WriteMode, BTreeMap<String, String>), KrishivError> {
         refuse_key_option(
             (target.options.into_iter().flatten().map(|(k, _)| k))
                 .chain(target.sql_options.iter().map(|(k, _)| k)),
@@ -651,8 +650,20 @@ impl Session {
                 "INSERT OVERWRITE of a Hudi table with some of its partition columns given",
             ));
         };
-        let env = self.query_env();
-        super::row_level::refuse_idempotency_key(&env.config)?;
+        super::row_level::refuse_idempotency_key(&self.query_env().config)?;
+        HudiWriteOptions::parse(&options)?;
+        Ok((mode, options))
+    }
+
+    /// Writes the rows of `df`, which are of the columns of the catalog table `table`, into it.
+    pub(super) async fn insert_hudi(
+        &self,
+        table: &CatalogTable,
+        df: &DataFrame,
+        target: &super::InsertTarget<'_>,
+        dynamic: bool,
+    ) -> Result<(), KrishivError> {
+        let (mode, options) = self.hudi_insert(table, target, dynamic)?;
         let a = df.action_analysis().await?;
         let source = crate::catalog::table_source(table);
         let columns = a.env.catalog.hudi().columns(&source).await?;

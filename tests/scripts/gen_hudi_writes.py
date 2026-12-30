@@ -21,6 +21,7 @@ import json
 import re
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -229,7 +230,11 @@ def run(spark: Any, path: Path, name: str, case: dict[str, Any]) -> list[Step]:
 
 
 def record(folder: Path, answers: Path, shard: int, shards: int) -> None:
-    lines = answers.read_text().splitlines() if answers.exists() else []
+    text = answers.read_text() if answers.exists() else ""
+    # A run that died can leave half of its last line: that case runs again.
+    lines = [line for line in text.splitlines(keepends=True) if line.endswith("\n")]
+    if len("".join(lines)) != len(text):
+        answers.write_text("".join(lines))
     known = {json.loads(line)["case"] for line in lines}
     from pyspark.sql import SparkSession
 
@@ -285,8 +290,10 @@ def read_back(folder: Path, target: Path) -> None:
             one = spark.sql(rows("(99, 'spark', 1.0D, 99L, 'x')"))
             given = {k: v for k, v in options.items() if v}
             one.write.format("hudi").options(**given).mode("append").save(str(path))
-            if len(rows_of(spark, path, keyed)) != len(want) + 1:
-                wrong.append(f"{name}: not one row more after a write by Spark")
+            after = Counter(map(json.dumps, rows_of(spark, path, keyed)))
+            before = Counter(map(json.dumps, want))
+            if before - after or sum((after - before).values()) != 1:
+                wrong.append(f"{name}: not the same rows and one more after a write by Spark")
         except Exception as error:
             wrong.append(f"{name}: {message(error)}")
         print(name, flush=True)

@@ -13,6 +13,7 @@ Then, without Spark, make the fixture:
 import json
 import sys
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 COMMITS = 9
@@ -46,7 +47,8 @@ def record(table: str, answers: str) -> None:
     archived = sorted(tuple(r) for r in history.select("instantTime", "completionTime").collect())
     begins = ["000", *(time for commit in archived for time in commit)]
     # One millisecond before the last archived commit completed.
-    begins.append(str(int(archived[-1][1]) - 1))
+    last = datetime.strptime(archived[-1][1], "%Y%m%d%H%M%S%f") - timedelta(milliseconds=1)
+    begins.append(last.strftime("%Y%m%d%H%M%S%f")[:17])
     reads = []
     for begin in begins:
         for end in (None, archived[-1][1], archived[0][1]):

@@ -842,14 +842,15 @@ impl Session {
         #[cfg(feature = "hudi")]
         if target.view.is_none() && crate::hudi::handles(&table.provider) {
             if dry {
-                return Ok(());
+                return self.hudi_insert(table, target, dynamic).map(drop);
             }
             let written = self.insert_hudi(table, &df, target, dynamic).await;
             self.state.catalog.store.bump();
             self.forget_column_stats(name);
             self.forget_cached(name);
-            return written
-                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+            written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
+            self.record_lineage(row.id(), lineage);
+            return Ok(());
         }
         let key = target
             .options

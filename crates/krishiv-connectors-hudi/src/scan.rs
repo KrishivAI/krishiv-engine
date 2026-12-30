@@ -332,6 +332,8 @@ enum State {
     Logs {
         logs: Box<LogRows>,
         sequence: i64,
+        /// Bytes reserved for the log blocks in memory: the largest window of them, fetched and decoded.
+        window: usize,
     },
     Base {
         stream: Box<ScanStream>,
@@ -438,12 +440,14 @@ impl SliceSource {
             local.claimed += 1;
             local.rows.start_partition();
             let memory = local.memory.split(0);
-            local.current = Some(or_cancelled(&query, self.open(reader, slice, memory)).await?);
+            local.current =
+                Some(or_cancelled(&query, self.open(&query, reader, slice, memory)).await?);
         }
     }
 
     async fn open(
         &self,
+        query: &QueryContext,
         reader: &FileGroupReader,
         slice: usize,
         mut memory: Reservation,
@@ -460,15 +464,17 @@ impl SliceSource {
                 .await
                 .map_err(|e| self.hudi(&e))?;
             if logs.refusal().is_some() {
-                self.library(reader, slice, &mut memory).await?
+                self.library(query, slice, &mut memory).await?
             } else {
+                let largest = usize::try_from(logs.window_bytes()).unwrap_or(usize::MAX);
                 State::Logs {
+                    window: largest.saturating_mul(LIBRARY_EXPANSION),
                     logs: Box::new(logs),
                     sequence: 0,
                 }
             }
         } else {
-            self.library(reader, slice, &mut memory).await?
+            self.library(query, slice, &mut memory).await?
         };
         Ok(Open {
             slice,
@@ -481,7 +487,7 @@ impl SliceSource {
     /// `slice` merged by the library.
     async fn library(
         &self,
-        reader: &FileGroupReader,
+        query: &QueryContext,
         slice: usize,
         memory: &mut Reservation,
     ) -> Result<State, KrishivError> {
@@ -494,6 +500,11 @@ impl SliceSource {
         hold(memory, held).await?;
         let names = self.columns.fields().iter().map(|f| f.name().clone());
         let options = self.table.read.clone().with_projection(names);
+        // Its own reader, so that the library's map fails where the reservation ends.
+        let reader = self
+            .table
+            .bounded_reader(self.table.ctx.charging(query.read_budget()), held)
+            .await?;
         let rows = reader
             .read_file_slice_stream(slice, &options)
             .await
@@ -513,8 +524,14 @@ impl SliceSource {
         gate: &Arc<ScanGate>,
     ) -> Result<Option<RecordBatch>, KrishivError> {
         match &mut open.state {
-            State::Logs { logs, sequence } => {
-                let window = usize::try_from(logs.window_bytes()).unwrap_or(usize::MAX);
+            State::Logs {
+                logs,
+                sequence,
+                window,
+            } => {
+                // `window_bytes` counts the windows not yet fetched, and `next` decodes a whole block: the
+                // largest window stays reserved while the logs are read.
+                let window = *window;
                 hold(&mut open.memory, window).await?;
                 if let Some(block) = logs.next().await.map_err(|e| self.hudi(&e))? {
                     let rows = i64::try_from(block.keys.len()).unwrap_or(i64::MAX);
@@ -856,7 +873,7 @@ impl Source for SliceSource {
             let local = local
                 .downcast_mut::<Local>()
                 .ok_or_else(|| state_error("local"))?;
-            self.next(local, global).await
+            Box::pin(self.next(local, global)).await
         })
     }
 

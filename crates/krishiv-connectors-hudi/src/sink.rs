@@ -28,6 +28,7 @@ use crate::address::decode;
 use crate::error::{from_hudi, internal, unsupported};
 use crate::lock::{TableLock, Times};
 use crate::target::{Place, fit};
+use crate::write_options::Operation;
 
 /// What a row takes: itself, the library's one batch of all rows, and the batch with Hudi's columns.
 const COPIES: usize = 3;
@@ -256,7 +257,18 @@ impl Job {
             _ => fit(&rows, &self.columns)?,
         };
         let empty = rows.iter().all(|b| b.num_rows() == 0);
-        let written = match &self.change {
+        // Planned as an append for a table without record keys; another write may have made a keyed one.
+        let change = match &self.change {
+            Change::Append
+                if self.place.create.is_some()
+                    && crate::target::keyed(&table)
+                    && self.place.options.operation_on(true) == Operation::Upsert =>
+            {
+                &Change::Upsert
+            }
+            planned => planned,
+        };
+        let written = match change {
             // Spark makes no commit for an insert without rows.
             Change::Append | Change::Upsert | Change::Delete | Change::OverwritePartitions
                 if empty =>

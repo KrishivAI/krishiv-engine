@@ -76,15 +76,15 @@ impl HudiReadOptions {
             match key.as_str() {
                 QUERY_TYPE => kind = Some(text),
                 AS_OF => as_of = Some(instant(&key, text)?),
-                BEGIN => begin = Some(text),
-                END => end = Some(instant(&key, text)?),
+                BEGIN => begin = Some(window_bound(&key, text)?),
+                END => end = Some(window_bound(&key, text)?),
                 INCREMENTAL_FORMAT if text.eq_ignore_ascii_case("latest_state") => {}
                 INCREMENTAL_FORMAT => {
                     return Err(unsupported(format!(
                         "a Hudi incremental read in the {text} format"
                     )));
                 }
-                _ if NO_EFFECT.iter().any(|p| key.starts_with(p)) => {}
+                _ if no_effect(&key) => {}
                 _ => return Err(unsupported(format!("the Hudi read option {key}"))),
             }
         }
@@ -129,6 +129,29 @@ fn instant(key: &str, text: String) -> Result<String, KrishivError> {
             "expected an instant (yyyyMMddHHmmssSSS), a timestamp or a date",
         ))
     }
+}
+
+/// A bound of an incremental window. It is compared as text with instant times (those of archived commits
+/// among them), which holds for a time written as Hudi writes it and for zero, before every commit.
+fn window_bound(key: &str, text: String) -> Result<String, KrishivError> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if digits && (matches!(text.len(), 14 | 17) || text.bytes().all(|b| b == b'0')) {
+        Ok(text)
+    } else {
+        Err(invalid(
+            key,
+            &text,
+            "expected an instant time (yyyyMMddHHmmss or yyyyMMddHHmmssSSS) or 0",
+        ))
+    }
+}
+
+/// Whether `key` changes nothing here: a name of [`NO_EFFECT`], or one under a namespace of it (ending in a
+/// dot).
+fn no_effect(key: &str) -> bool {
+    NO_EFFECT
+        .iter()
+        .any(|p| key == *p || (p.ends_with('.') && key.starts_with(p)))
 }
 
 pub(crate) fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {

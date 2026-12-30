@@ -6,6 +6,7 @@
 //! With `KRISHIV_HUDI_KEEP=<folder>` the tables stay there, for `gen_hudi_writes.py` to read with Spark.
 #![cfg(test)]
 
+use arrow_array::types::Int32Type;
 use std::path::{Path, PathBuf};
 
 use arrow_array::cast::AsArray;
@@ -310,6 +311,13 @@ fn a_first_save_keeps_its_mode_against_another() {
         });
         let ok = done.iter().filter(|r| r.is_ok()).count();
         assert_eq!(ok, succeed, "{mode}: {done:?}");
+        for e in done.iter().filter_map(|r| r.as_ref().err()) {
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::PathAlreadyExists,
+                "{mode}: {e}"
+            );
+        }
         assert_eq!(count(&session(), &path), 1, "{mode}");
     }
 }
@@ -588,7 +596,21 @@ fn a_call_compacts_the_log_files() {
             .map(arrow_array::RecordBatch::num_rows)
             .sum::<usize>()
     };
-    assert_eq!(call("table => 't'"), 1);
+    let compacted = run(&s, "CALL run_compaction(op => 'run', table => 't')").unwrap();
+    let [row] = compacted.as_slice() else {
+        panic!("one batch: {compacted:?}");
+    };
+    assert_eq!(row.num_rows(), 1);
+    let column = |name| row.column_by_name(name).unwrap();
+    let text = |name| arrow_cast::cast(column(name), &arrow_schema::DataType::Utf8).unwrap();
+    assert!(!text("timestamp").as_string::<i32>().value(0).is_empty());
+    assert_eq!(
+        column("operation_size")
+            .as_primitive::<Int32Type>()
+            .value(0),
+        1
+    );
+    assert_eq!(text("state").as_string::<i32>().value(0), "COMPLETED");
     assert_eq!(base_only(), 1);
     assert_eq!(rows(&s, &path, true).unwrap(), before);
     assert_eq!(call(&format!("path => '{at}'")), 0);

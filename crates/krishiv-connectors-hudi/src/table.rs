@@ -459,6 +459,23 @@ impl Inner {
             .await
             .map_err(|e| from_hudi(&e, &self.name))
     }
+
+    /// [`Self::reader`] whose merge map holds at most `merge` bytes.
+    pub(crate) async fn bounded_reader(
+        &self,
+        ctx: IoContext,
+        merge: usize,
+    ) -> Result<FileGroupReader, KrishivError> {
+        let io = IoStore::new(ctx, self.store.clone(), self.root.clone());
+        let read = self
+            .read
+            .clone()
+            .with_hudi_option("hoodie.memory.merge.max.size", merge.to_string());
+        self.table
+            .create_file_group_reader_on(Arc::new(io), &read)
+            .await
+            .map_err(|e| from_hudi(&e, &self.name))
+    }
 }
 
 /// The columns a version needs next to the table's for `logs`.

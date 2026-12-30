@@ -39,11 +39,12 @@ pub(crate) fn check(req: &ScanRequest, file: &Schema) -> Result<()> {
             WithoutFieldIds::Refuse => return Ok(()),
         }
     }
+    // As the mapper matches: these two ignore case.
     let exact = !matches!(
         req.mapping,
         FieldMapping::ByName {
             case_sensitive: false
-        }
+        } | FieldMapping::ByNameChangedTypes
     );
     let rule = Rule {
         mapping: &req.mapping,

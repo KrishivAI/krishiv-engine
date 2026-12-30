@@ -275,12 +275,19 @@ impl SchemaMapper {
         &self.file_output
     }
 
-    /// Whether [`Self::map_batch`] casts a column by the changed-types
-    /// rules, which builds a second copy of it.
-    pub(crate) fn converts_types(&self) -> bool {
-        self.columns
-            .iter()
-            .any(|p| matches!(p, Plan::Take(_, Conv::Changed)))
+    /// How many times the decoded size [`Self::map_batch`] can hold while it casts columns by the
+    /// changed-types rules: 1 without such a cast, 2 for a second copy of the values, 8 for numbers
+    /// printed as text (a one byte number becomes an offset and up to 20 characters).
+    pub(crate) fn cast_factor(&self) -> usize {
+        let changed = self.columns.iter().zip(self.output.fields());
+        changed
+            .filter(|(plan, _)| matches!(plan, Plan::Take(_, Conv::Changed)))
+            .map(|(_, field)| match field.data_type() {
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => 8,
+                _ => 2,
+            })
+            .max()
+            .unwrap_or(1)
     }
 
     /// The file-level request: file names, nested pruning, the predicate

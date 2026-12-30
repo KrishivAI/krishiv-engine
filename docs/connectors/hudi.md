@@ -48,8 +48,8 @@ its file times while a compaction was unfinished, time travel in Spark can leave
 
 Krishiv merges log records with the base files itself, in an operator that spills to disk like a sort. It follows Hudi's rules for commit
 time and event time ordering, deletes and record positions. Tables with a custom record merger or payload class, partial updates and
-log blocks it has no rule for are merged by the Hudi library instead, one file slice at a time in memory, at most 1 GiB per slice; a slice
-that needs more fails the query.
+log blocks it has no rule for are merged by the Hudi library instead, one file slice at a time in memory. The query reserves eight times the
+size of the slice's log files for it, at least 64 MiB and at most 1 GiB; a slice that needs more fails the query.
 
 As in Spark, a `NULL` ordering value counts as 0 in an `INT` column and fails the query in a `BIGINT`, `DOUBLE` or `STRING` column.
 
@@ -109,8 +109,12 @@ Limits of writes:
 
 - `overwrite` replaces the rows in one commit. It keeps the table's keys, partitioning and columns, where Spark deletes the folder.
 - An append does not add columns to the table.
-- The rows of one write must fit in the query's memory.
+- The rows of one write must fit in the query's memory. The base files an upsert or delete rewrites are read by the Hudi library and are not
+  counted in it.
 - Writers of Krishiv take turns through a lock of Krishiv's own. Other engines do not honour it: do not let them write the table at the same time.
+  It is a lease of 60 seconds: a writer whose commit stalls for longer than that can be taken over while it still writes.
+- A cancelled save can still commit. A cached relation of the table read before it did keeps the old rows until it is refreshed or
+  unpersisted.
 - An `UPDATE` that gives a row a lower ordering value keeps the stored row, as Hudi's event time ordering does.
 - Old file versions are not cleaned, so storage grows until another engine cleans the table.
 - `krishiv.write.idempotencyKey` is refused.

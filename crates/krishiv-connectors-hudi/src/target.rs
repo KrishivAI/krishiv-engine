@@ -109,7 +109,16 @@ impl Place {
             open = open.with_hudi_option("hoodie.compact.inline", "true");
         }
         let table = open.build().await.map_err(failed)?;
-        self.options.agree_with(&table.hudi_options())?;
+        let properties = table.hudi_options();
+        self.options.agree_with(&properties)?;
+        let fields = |key: &str| {
+            let names = properties.get(key).map_or("", String::as_str);
+            names.split(',').filter(|n| !n.trim().is_empty()).count()
+        };
+        self.options.check_key_generator(
+            fields("hoodie.table.recordkey.fields"),
+            fields("hoodie.table.partition.fields"),
+        )?;
         Ok(table)
     }
 
@@ -118,6 +127,8 @@ impl Place {
         let Some(name) = o.table_name.as_deref().filter(|n| !n.is_empty()) else {
             return Err(invalid("hoodie.table.name", "", "it must be set"));
         };
+        let count = |names: &Option<Vec<String>>| names.as_ref().map_or(0, Vec::len);
+        o.check_key_generator(count(&o.record_key), count(&o.partitions))?;
         let encode = o.url_encode.unwrap_or(false);
         let metadata = o.metadata.unwrap_or(true);
         let mut new = Table::create(self.url.as_str())

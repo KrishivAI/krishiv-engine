@@ -131,6 +131,11 @@ impl KeyedMerge {
         if schema.fields().get(kind).map(|f| f.data_type()) != Some(&DataType::Int8) {
             return Err(internal("a keyed merge without its kind column".to_owned()));
         }
+        if schema.fields().get(plan.sequence).is_none() {
+            return Err(internal(
+                "a keyed merge without its sequence column".to_owned(),
+            ));
+        }
         let encoder = |columns: &[usize]| {
             let keys: Vec<SortKey> = columns.iter().map(|&c| SortKey::asc(c)).collect();
             KeyEncoder::new(&schema, &keys)
@@ -348,7 +353,10 @@ fn scratch_bytes(data: &RecordBatch) -> usize {
         sum.saturating_add(size.unwrap_or_else(|_| column.get_array_memory_size()))
     });
     let row = size_of::<(usize, usize)>() + 2 * size_of::<usize>();
-    columns.saturating_add(data.num_rows().saturating_mul(row))
+    // The columns twice: once for the encodings, once for the copy of the winner carried on.
+    columns
+        .saturating_mul(2)
+        .saturating_add(data.num_rows().saturating_mul(row))
 }
 
 fn local_of(local: &mut LocalState) -> Result<&mut Local> {
