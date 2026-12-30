@@ -73,6 +73,7 @@
 pub mod aggregate;
 mod cancel;
 pub mod carrier;
+pub mod change_source;
 mod channel;
 mod cohort;
 pub mod connector;
