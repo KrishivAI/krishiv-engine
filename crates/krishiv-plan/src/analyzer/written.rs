@@ -118,12 +118,13 @@ pub(super) fn wrote_column(
             e.for_each_child(&mut |c| exprs.push(c));
         }
         match &p.node {
-            PlanNode::Scan(s) => {
-                if let ReadSource::Table { name, .. } = &s.source
+            PlanNode::Scan(crate::Scan { source, output, .. })
+            | PlanNode::StreamScan(crate::StreamScan { source, output }) => {
+                if let ReadSource::Table { name, .. } = source
                     && names.contains(name)
                 {
                     column_ids.extend(
-                        s.output
+                        output
                             .iter()
                             .filter(|c| c.name.eq_ignore_ascii_case(column))
                             .filter_map(|c| c.id.0.checked_add(off)),

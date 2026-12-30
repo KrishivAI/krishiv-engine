@@ -15,13 +15,13 @@ use krishiv_plan::analyzer::{Privilege, Securable};
 use super::analysis::hex;
 use super::deploy::holds;
 use super::diff::quoted;
-use super::record::{OwnerIdentity, PipelineDeployment};
+use super::record::{OwnerIdentity, OwnerKind, PipelineDeployment};
 use super::run_record::RunRecord as StoredRun;
 use super::storage::canonical_storage;
 use super::store::runs::{LifecycleRefused, StateChange};
 use super::store::{PipelineCatalog, PipelineState};
-use super::{DatasetName, PipelineKey, RunStatus, RunTrigger};
-use crate::Session;
+use super::{DatasetName, PipelineKey, RefreshKind, RunStatus, RunTrigger};
+use crate::{PrincipalKind, Session};
 
 /// A member is stale when its last refresh is more than this many versions old.
 const STALE_AFTER: u64 = 100;
@@ -133,6 +133,12 @@ pub struct MemberRun {
     pub status: RunStatus,
     /// The id of the refresh, when one committed.
     pub refresh_id: Option<String>,
+    /// How the member was brought up to its definition. `None` when the run
+    /// record does not say.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
+    /// `decision_full_refresh` or `definition_changed`.
+    pub refresh_reasons: Vec<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
     /// Whether the run was asked for other datasets only, and refreshed this one because it reads
@@ -164,6 +170,8 @@ impl From<&StoredRun> for RunRecord {
                     refresh_id: member.refresh_id.clone(),
                     error_class: member.error.as_ref().map(|e| e.class.clone()),
                     downstream: run.selections.adds(&member.member),
+                    refresh_kind: member.kind,
+                    refresh_reasons: member.reasons.clone(),
                 })
                 .collect(),
         }
@@ -302,6 +310,46 @@ pub(super) async fn change(
         .map_err(|refused| refusal(refused, &target.shown))
 }
 
+/// Gives the pipeline of `key` to another owner, for a holder of `MANAGE` on the cluster.
+pub(super) async fn transfer(
+    session: &Session,
+    key: &PipelineKey,
+    kind: PrincipalKind,
+    name: &str,
+) -> Result<PipelineStatus, KrishivError> {
+    writable(session)?;
+    let target = resolve(session, key).await?;
+    if !manages(session).await {
+        return Err(krishiv_plan::analyzer::insufficient_permissions(
+            &session.state.principal,
+            &Securable::System("cluster".to_owned()),
+            Privilege::Manage,
+        ));
+    }
+    let now = crate::table_commands::now_ms();
+    session
+        .state
+        .runtime
+        .catalog_store
+        .change_pipelines(|catalog| {
+            let owner = catalog
+                .row(&target.id)
+                .map(|row| row.owner.clone())
+                .ok_or(LifecycleRefused::NotFound)?;
+            let to = OwnerIdentity {
+                kind: match kind {
+                    PrincipalKind::Service => OwnerKind::Service,
+                    _ => OwnerKind::User,
+                },
+                tenant: owner.tenant,
+                name: name.to_owned(),
+            };
+            catalog.transfer(&target.id, to, &target.caller, now)?;
+            status_of(catalog, &target.id).ok_or(LifecycleRefused::NotFound)
+        })
+        .map_err(|refused| refusal(refused, &target.shown))
+}
+
 pub(super) async fn status(
     session: &Session,
     key: &PipelineKey,
@@ -344,6 +392,33 @@ pub(super) async fn runs(
             .map(RunRecord::from)
             .collect()
     }))
+}
+
+/// A pipeline as the `system` tables list it.
+pub(crate) struct VisiblePipeline {
+    pub(crate) status: PipelineStatus,
+    pub(crate) created_at: i64,
+    /// Oldest first.
+    pub(crate) runs: Vec<super::run_record::RunRecord>,
+}
+
+/// The pipelines `caller` owns, or every one when `all`, by id.
+pub(crate) fn visible_pipelines(
+    catalog: &PipelineCatalog,
+    caller: &OwnerIdentity,
+    all: bool,
+) -> Vec<VisiblePipeline> {
+    catalog
+        .rows()
+        .filter(|(_, row)| all || row.owner == *caller)
+        .filter_map(|(id, row)| {
+            Some(VisiblePipeline {
+                status: status_of(catalog, id)?,
+                created_at: row.created_at,
+                runs: catalog.runs_of(id).to_vec(),
+            })
+        })
+        .collect()
 }
 
 fn status_of(catalog: &PipelineCatalog, id: &str) -> Option<PipelineStatus> {

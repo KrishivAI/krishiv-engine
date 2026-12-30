@@ -9,6 +9,7 @@ krishiv-udf-sandbox
 krishiv-memory
 krishiv-store
 krishiv-io
+krishiv-format-vortex
 krishiv-functions
 krishiv-plan
 krishiv-optimizer
@@ -22,6 +23,7 @@ krishiv-connectors-jdbc
 krishiv-udf-pool
 krishiv-sql
 krishiv-session
+krishiv-connectors-kafka
 krishiv-catalogs
 krishiv-connect
 krishiv-connect-server

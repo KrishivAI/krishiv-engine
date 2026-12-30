@@ -11,9 +11,8 @@
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
 //!
-//! The refresh itself is behind [`Refresher`]. The engine's refresher is not in this build, so a
-//! run is recorded as failed with `KRISHIV_UNSUPPORTED_FEATURE` at its first member. Removing the
-//! pipeline's tag from tables that left it (`untag_pending`) belongs to the refresher's commit.
+//! The refresh itself is behind [`Refresher`]; the engine's is [`refresh::FullRefresher`]. The
+//! pipeline's tag is not removed yet from tables that left it (`untag_pending`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
@@ -30,18 +29,19 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::PathLocator as _;
 use krishiv_io::PutIfAbsent;
 use krishiv_plan::analyzer::{Privilege, Securable};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::analysis::{self, Graph, folded};
 use super::diff::{OnChange, quoted};
 use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKind, StoredSurface};
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
-use super::storage::located;
+use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
-    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberKind, MemberSpec, PipelineGraph,
-    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
+    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
 };
 use crate::Session;
 
@@ -75,8 +75,10 @@ impl RunLocks {
 }
 
 /// How a member's data is brought up to its definition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RefreshKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RefreshKind {
     /// The member has no data yet.
     Initial,
     /// Its data is kept and brought forward.
@@ -85,11 +87,27 @@ pub(super) enum RefreshKind {
     Full,
 }
 
+impl RefreshKind {
+    /// `initial`, `incremental` or `full`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Incremental => "incremental",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// One member the run refreshes, how and why.
+struct Step {
+    index: usize,
+    kind: RefreshKind,
+    reasons: Vec<String>,
+    def: DefFp,
+}
+
 /// One member's refresh.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the materialized view refresher")
-)]
 pub(super) struct RefreshJob<'a> {
     /// A session of the pipeline's owner.
     pub(super) session: &'a Session,
@@ -97,6 +115,9 @@ pub(super) struct RefreshJob<'a> {
     pub(super) run: &'a RunRecord,
     /// The member, as deployed in the run's version.
     pub(super) member: &'a Member,
+    /// The version the run fixed, which holds the member.
+    pub(super) deployment: &'a PipelineDeployment,
+    /// What the member needs. [`refresh::FullRefresher`] computes it all again for every kind.
     pub(super) kind: RefreshKind,
 }
 
@@ -105,21 +126,12 @@ pub(super) trait Refresher: Send + Sync {
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
 }
 
-/// The refresher of a build without one.
-struct NoRefresher;
-
-impl Refresher for NoRefresher {
-    fn refresh<'a>(&'a self, _job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
-        Box::pin(async { Err(super::unsupported("refreshing a pipeline's datasets")) })
-    }
-}
-
 pub(super) async fn run(
     session: &Session,
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<PipelineRun, KrishivError> {
-    run_with(session, request, events, Arc::new(NoRefresher)).await
+    run_with(session, request, events, Arc::new(refresh::FullRefresher)).await
 }
 
 /// A run that reached its end, and what failed it when something did.
@@ -139,7 +151,7 @@ pub(super) async fn start_to_end(
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<Ran, KrishivError> {
-    run_to_end(session, request, events, Arc::new(NoRefresher)).await
+    run_to_end(session, request, events, Arc::new(refresh::FullRefresher)).await
 }
 
 /// Runs on the session's executor and hands the events to the caller as they come.
@@ -206,6 +218,26 @@ impl Slot<'_> {
             permit.send(RunEvent {
                 member: member.cloned(),
                 message,
+                refresh_kind: None,
+                refresh_reasons: Vec::new(),
+            });
+        }
+    }
+
+    /// An event of one member's refresh.
+    fn send_refresh(
+        self,
+        member: &DatasetName,
+        kind: RefreshKind,
+        reasons: &[String],
+        message: String,
+    ) {
+        if let Some(permit) = self.0 {
+            permit.send(RunEvent {
+                member: Some(member.clone()),
+                message,
+                refresh_kind: Some(kind),
+                refresh_reasons: reasons.to_vec(),
             });
         }
     }
@@ -261,19 +293,14 @@ pub(super) async fn repeated(
     lifecycle::writable(session)?;
     let target = lifecycle::resolve(session, &request.key).await?;
     writer.check_scope(&target.id, &target.shown)?;
-    session
-        .state
-        .runtime
-        .catalog_store
+    let store = &session.state.runtime.catalog_store;
+    let version = store
         .pipelines(|catalog| {
             let run = catalog.run_of_request(&target.id, writer)?;
-            Ok(run.map(|run| DeployPlan {
-                pipeline_id: Some(target.id.clone()),
-                version: Some(run.version),
-                members: Vec::new(),
-            }))
+            Ok(run.map(|run| run.version))
         })
-        .map_err(|why| lifecycle::refusal(why, &target.shown))
+        .map_err(|why| lifecycle::refusal(why, &target.shown))?;
+    Ok(version.map(|version| deploy::repeated(store, target.id, version)))
 }
 
 async fn execute(
@@ -433,7 +460,7 @@ fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usiz
         .unwrap_or(1_000)
 }
 
-fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
+pub(super) fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
     match analysis::case_sensitivity(&deployment.analysis.conf) {
         Some(value) => value,
         None => {
@@ -600,7 +627,13 @@ async fn drive(
     );
     claim_storage(&owner, snapshot).await?;
     let steps = plan(&owner, snapshot, events).await?;
-    for (index, kind, def) in steps {
+    for Step {
+        index,
+        kind,
+        reasons,
+        def,
+    } in steps
+    {
         let Some(member) = snapshot.deployment.members.get(index) else {
             continue;
         };
@@ -616,12 +649,23 @@ async fn drive(
         if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
             return Ok(Driven::Stopped);
         }
-        slot.send(Some(&member.ident), format!("{how} of {name} started"));
+        let why = if reasons.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", reasons.join(", "))
+        };
+        slot.send_refresh(
+            &member.ident,
+            kind,
+            &reasons,
+            format!("{how} of {name} started{why}"),
+        );
         let refreshed = refresher
             .refresh(RefreshJob {
                 session: &owner,
                 run,
                 member,
+                deployment: &snapshot.deployment,
                 kind,
             })
             .await;
@@ -634,6 +678,8 @@ async fn drive(
             },
             refresh_id: refreshed.as_ref().ok().cloned(),
             error: refreshed.as_ref().err().map(run_error),
+            kind: Some(kind),
+            reasons: reasons.clone(),
         };
         store.change_pipelines(|catalog| {
             catalog.record_member(&run.pipeline_id, &run.run_id, done);
@@ -646,9 +692,12 @@ async fn drive(
         } else {
             "failed"
         };
-        events
-            .send(Some(&member.ident), format!("{how} of {name} {ending}"))
-            .await;
+        events.reserve().await.send_refresh(
+            &member.ident,
+            kind,
+            &reasons,
+            format!("{how} of {name} {ending}"),
+        );
         refreshed?;
     }
     Ok(Driven::Finished)
@@ -660,9 +709,10 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
     };
+    let managed = is_managed(&owner.query_env().config, uri);
     let uri = &*located(uri);
     let path = Securable::Path(OptionValue::from_user("path", uri));
-    if !deploy::holds(owner, &path, Privilege::Modify).await {
+    if !managed && !deploy::holds(owner, &path, Privilege::Modify).await {
         return Err(KrishivPipelineStorageAccessDenied {}.into());
     }
     let env = owner.query_env();
@@ -674,8 +724,18 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
     let marker = at.path.clone().join(deploy::MARKER);
     let id = snapshot.run.pipeline_id.as_bytes();
     let write = || id.to_vec().into();
-    match env.io.get_object(&at.store, &marker).await? {
-        Some(found) if found.as_ref() == id => return Ok(()),
+    let found = env.io.get_object(&at.store, &marker).await?;
+    if found.as_deref() == Some(id) {
+        return Ok(());
+    }
+    // Or one below, whose pipeline ran first: this run's tables would lie around its own.
+    let listed = env.io.list_directory(&at.store, &at.path).await?;
+    if listed.into_iter().flatten().any(|object| {
+        object.location.filename() == Some(deploy::MARKER) && object.location != marker
+    }) {
+        return Err(KrishivPipelineStorageNotEmpty {}.into());
+    }
+    match found {
         Some(found) => {
             let adopted = snapshot.adopted_marker.as_deref();
             if adopted.is_none_or(|adopted| found.as_ref() != adopted.as_bytes()) {
@@ -701,7 +761,7 @@ async fn plan(
     owner: &Session,
     snapshot: &Snapshot,
     events: &Events,
-) -> Result<Vec<(usize, RefreshKind, DefFp)>, KrishivError> {
+) -> Result<Vec<Step>, KrishivError> {
     let deployment = &snapshot.deployment;
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
@@ -738,10 +798,15 @@ async fn plan(
             continue;
         }
         let (now, _) = deploy::fingerprints(spec, index, &graph, &found);
-        let kind = decide(snapshot, member, now, on_change);
+        let decided = decide(snapshot, member, now, on_change);
         if chosen.contains(&index) {
-            match kind {
-                Some(kind) => steps.push((index, kind, now)),
+            match decided {
+                Some((kind, reason)) => steps.push(Step {
+                    index,
+                    kind,
+                    reasons: reason.map(str::to_owned).into_iter().collect(),
+                    def: now,
+                }),
                 None => undecided.push(undecided_name(snapshot, &member.ident)),
             }
         } else if snapshot.before.get(&member.ident) != Some(&now) {
@@ -823,38 +888,45 @@ pub(super) fn with_readers(
     chosen
 }
 
-/// How a member is refreshed. `None`: its definition changed and nobody decided about its data.
+/// How a member is refreshed and, unless it is its first or an ordinary one, why. `None`: its
+/// definition changed and nobody decided about its data.
 fn decide(
     snapshot: &Snapshot,
     member: &Member,
     now: DefFp,
     on_change: OnChange,
-) -> Option<RefreshKind> {
+) -> Option<(RefreshKind, Option<&'static str>)> {
     let selections = &snapshot.run.selections;
     if !snapshot.refreshed.contains_key(&member.ident) {
-        return Some(RefreshKind::Initial);
+        return Some((RefreshKind::Initial, None));
     }
     if selections.full_refresh_all || selections.full_refresh.contains(&member.ident) {
-        return Some(RefreshKind::Full);
+        return Some((RefreshKind::Full, Some("full_refresh_requested")));
     }
     let decided = snapshot.decided.get(&member.ident);
     if decided == Some(&StoredDecision::FullRefresh) {
-        return Some(RefreshKind::Full);
+        return Some((RefreshKind::Full, Some("decision_full_refresh")));
     }
-    if snapshot.before.get(&member.ident) == Some(&now) || decided.is_some() {
-        return Some(RefreshKind::Incremental);
+    if snapshot.before.get(&member.ident) == Some(&now) {
+        return Some((RefreshKind::Incremental, None));
+    }
+    let changed = Some("definition_changed");
+    if decided.is_some() {
+        return Some((RefreshKind::Incremental, changed));
     }
     match on_change {
         OnChange::Error => None,
         OnChange::Spark if matches!(member.kind, StoredKind::StreamingTable | StoredKind::Sink) => {
-            Some(RefreshKind::Incremental)
+            Some((RefreshKind::Incremental, changed))
         }
-        OnChange::Spark | OnChange::Replace => Some(RefreshKind::Full),
+        OnChange::Spark | OnChange::Replace => Some((RefreshKind::Full, changed)),
     }
 }
 
 /// The deployment as the request it came from, for the same analysis deploy made.
-fn stored_request(deployment: &PipelineDeployment) -> Result<DeployRequest, KrishivError> {
+pub(super) fn stored_request(
+    deployment: &PipelineDeployment,
+) -> Result<DeployRequest, KrishivError> {
     let members = deployment
         .members
         .iter()
@@ -876,13 +948,7 @@ fn stored_request(deployment: &PipelineDeployment) -> Result<DeployRequest, Kris
 
 /// The parts of a member its analysis and fingerprint read.
 fn member_spec(member: &Member) -> Result<MemberSpec, KrishivError> {
-    let kind = match member.kind {
-        StoredKind::MaterializedView => MemberKind::MaterializedView,
-        StoredKind::StreamingTable => MemberKind::StreamingTable,
-        StoredKind::TemporaryView => MemberKind::TemporaryView,
-        StoredKind::Sink => MemberKind::Sink,
-    };
-    let mut spec = MemberSpec::new(member.ident.clone(), kind);
+    let mut spec = MemberSpec::new(member.ident.clone(), member.kind.into());
     spec.source = member.source.clone().map(Into::into);
     spec.analysis = member.analysis.clone().map(Into::into);
     spec.flows = member

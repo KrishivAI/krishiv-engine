@@ -70,8 +70,29 @@ fn capsule_name(capsule: &Bound<'_, PyCapsule>) -> String {
 /// free-threaded build, an attached thread state) would otherwise block the
 /// Python UDF pool threads the query waits on. A thread without a Python
 /// thread state is left alone (it is never attached, which could block on
-/// the GIL).
-pub(crate) struct Detaching<R>(pub(crate) R);
+/// the GIL). The reader is dropped the same way.
+pub(crate) struct Detaching<R: Send> {
+    /// `None` only while [`Drop`] runs.
+    inner: Option<R>,
+    schema: SchemaRef,
+}
+
+impl<R: RecordBatchReader + Send> Detaching<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        Self {
+            schema: inner.schema(),
+            inner: Some(inner),
+        }
+    }
+}
+
+impl<R: Send> Drop for Detaching<R> {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            detached(move || drop(inner));
+        }
+    }
+}
 
 #[cfg(not(windows))]
 unsafe extern "C" {
@@ -146,16 +167,48 @@ fn attached() -> bool {
     true
 }
 
-/// Runs `f` with this thread detached from Python if it is attached
-/// ([`attached`]). The detach is pyo3's, which also keeps pyo3's own attach
-/// count right while detached (review 2c M1), whoever attached the thread.
+/// Gives back a `PyGILState_Ensure` when dropped, also when the work between panics.
+struct Ensured(pyo3::ffi::PyGILState_STATE);
+
+impl Drop for Ensured {
+    fn drop(&mut self) {
+        // SAFETY: pairs with the `PyGILState_Ensure` that made `self.0`, on the same thread (the value
+        // never leaves `detached`); the thread is attached again here, since `py.detach` has returned.
+        unsafe { pyo3::ffi::PyGILState_Release(self.0) };
+    }
+}
+
+/// Runs `f` with this thread detached from Python, and with pyo3 knowing that it is.
+///
+/// pyo3 counts its own attaches per thread, and `Python::attach` trusts a count above zero without
+/// asking the interpreter. The detach is therefore pyo3's, which sets the count to zero while `f` runs
+/// (review 2c M1), whoever attached the thread. That also holds for a thread that somebody else
+/// detached: pyarrow releases the GIL itself before it reads a stream, and when that happens inside a
+/// callback pyo3 attached (`foreachBatch`), the count still says "attached". An attach in `f`, such as
+/// the reader's signal check, would then run Python code without a thread state and crash. Such a thread
+/// is attached for a moment, so that pyo3 can detach it.
+///
+/// A thread without a Python thread state has no pyo3 attach either: `f` runs as it is.
 fn detached<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    if !attached() {
+    // SAFETY: a plain query of the interpreter's state, callable at any time from any thread.
+    if unsafe { pyo3::ffi::Py_IsInitialized() } == 0 {
         return f();
     }
-    // SAFETY: `attached` just said this thread is attached, so a token is
-    // valid here; it is used only to detach (and re-attach after `f`, on
-    // this thread), never to touch an object, and does not escape.
+    let _ensured = if attached() {
+        None
+    } else {
+        // SAFETY: reads this thread's own entry of the interpreter's thread-local table; callable
+        // with or without the GIL while the interpreter is initialized (checked above).
+        if unsafe { pyo3::ffi::PyGILState_GetThisThreadState() }.is_null() {
+            return f();
+        }
+        // SAFETY: the interpreter is initialized and this thread has a thread state that is not
+        // attached, so this attaches it; `Ensured` releases it on this thread.
+        Some(Ensured(unsafe { pyo3::ffi::PyGILState_Ensure() }))
+    };
+    // SAFETY: this thread is attached (it was, or `PyGILState_Ensure` has just done it), so a token is
+    // valid here; it is used only to detach (and re-attach after `f`, on this thread), never to touch
+    // an object, and does not escape.
     let py = unsafe { Python::assume_attached() };
     py.detach(f)
 }
@@ -167,14 +220,14 @@ where
     type Item = R::Item;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let inner = &mut self.0;
+        let inner = self.inner.as_mut()?;
         detached(|| inner.next())
     }
 }
 
 impl<R: RecordBatchReader + Send> RecordBatchReader for Detaching<R> {
     fn schema(&self) -> SchemaRef {
-        self.0.schema()
+        Arc::clone(&self.schema)
     }
 }
 

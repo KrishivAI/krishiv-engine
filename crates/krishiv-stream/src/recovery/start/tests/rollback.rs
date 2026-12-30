@@ -17,7 +17,7 @@ const LOWER: &str = "KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN";
 /// The record of `epoch`, written by the run whose `start` entry is at `start_slot`.
 async fn put_record_of(store: &InMemory, start_slot: u64, epoch: u64, prev: u64) {
     let header = RecordHeader::new(start_slot, Some(EpochId(prev)));
-    let bytes = encode_record(&record(epoch), &header, W).unwrap();
+    let bytes = encode_record(&one_source_record(epoch), &header, W).unwrap();
     put_raw(store, &record_path(EpochId(epoch)), bytes).await;
 }
 
@@ -161,7 +161,7 @@ async fn a_rollback_takes_its_confs_from_the_checkpoints_record() {
     let s = named(&log, 5, 2).await;
     assert_eq!(s.replay.conf, ConfSource::Checkpoint(EpochId(2)));
     let conf = s.conf_record.unwrap();
-    assert_eq!(conf.record, record(2));
+    assert_eq!(conf.record, one_source_record(2));
     // Without that record the start is refused, although the skipped record 3 has confs too.
     let path = Path::from(format!("q/{}", record_path(EpochId(2))));
     store.delete(&path).await.unwrap();

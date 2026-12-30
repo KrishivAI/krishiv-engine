@@ -2,6 +2,8 @@
 //! A pipeline's runs and lifecycle in the catalog (M4 design §7): each method is one write under the catalog's lock,
 //! so a run that starts and a pause, stop or transfer never both win.
 
+use std::sync::Arc;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
@@ -234,20 +236,7 @@ impl PipelineCatalog {
             StateChange::Pause => row.state = PipelineState::Paused,
             StateChange::Stop => {
                 row.state = PipelineState::Stopped;
-                // The running one ends itself at its next member; a queued one has nothing to finish.
-                for run in self.runs.get_mut(pipeline_id).into_iter().flatten() {
-                    match run.status {
-                        RunStatus::Queued => {
-                            run.status = RunStatus::Cancelled;
-                            run.ended_at = Some(now);
-                            run.ended_by = Some(EndedBy::Run);
-                        }
-                        RunStatus::Running => {
-                            self.stopping.insert(run.run_id.clone());
-                        }
-                        _ => {}
-                    }
-                }
+                self.halt_runs(pipeline_id, now);
             }
             StateChange::Resume => {
                 if let Some(awaited) = &row.awaiting_owner {
@@ -269,6 +258,66 @@ impl PipelineCatalog {
                 row.state = PipelineState::Active;
             }
         }
+        Ok(())
+    }
+
+    /// Ends the runs of a pipeline that stops: a queued one has nothing to finish, a running one
+    /// ends itself at its next member.
+    fn halt_runs(&mut self, pipeline_id: &str, now: i64) {
+        for run in self.runs.get_mut(pipeline_id).into_iter().flatten() {
+            match run.status {
+                RunStatus::Queued => {
+                    run.status = RunStatus::Cancelled;
+                    run.ended_at = Some(now);
+                    run.ended_by = Some(EndedBy::Run);
+                }
+                RunStatus::Running => {
+                    self.stopping.insert(run.run_id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Gives a pipeline to `to` in one write: a new version that records the owner, the pipeline
+    /// stopped, and `to` awaited. The owner it already has changes nothing.
+    pub(crate) fn transfer(
+        &mut self,
+        pipeline_id: &str,
+        to: OwnerIdentity,
+        by: &OwnerIdentity,
+        now: i64,
+    ) -> Result<(), LifecycleRefused> {
+        let row = self
+            .rows
+            .get_mut(pipeline_id)
+            .ok_or(LifecycleRefused::NotFound)?;
+        if row.owner == to {
+            return Ok(());
+        }
+        let versions = self
+            .deployments
+            .get_mut(pipeline_id)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let current = versions
+            .get(&row.current_version)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let mut next = super::PipelineDeployment::clone(current);
+        next.parent_version = Some(next.version);
+        next.version += 1;
+        next.owner = to.clone();
+        next.deployed_by = by.clone();
+        next.deployed_at = now.saturating_mul(1_000);
+        // A full refresh that was asked for stays with the version that asked for it.
+        for member in &mut next.members {
+            member.decision = None;
+        }
+        row.current_version = next.version;
+        row.owner = to.clone();
+        row.awaiting_owner = Some(to);
+        row.state = PipelineState::Stopped;
+        versions.insert(next.version, Arc::new(next));
+        self.halt_runs(pipeline_id, now);
         Ok(())
     }
 

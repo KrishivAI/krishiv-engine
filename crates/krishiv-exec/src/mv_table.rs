@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -25,7 +26,9 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod lost_mark;
 mod writer;
+pub use self::lost_mark::{GroupAction, GroupCommit, OnLostMark, mark_lost};
 pub use self::writer::{SINK_WRITER, SinkLineage, SinkWriter, StoredWriter};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).
@@ -546,6 +549,23 @@ pub trait MvSink: MvTable {
     ) -> BoxFuture<'a, Result<DeltaAttempt>> {
         let _ = (commit, table_id, head, delta);
         self::delta::unsupported("this format's")
+    }
+}
+
+/// The table a refresh writes, as [`TableProvider::mv_sink`](crate::planner::TableProvider::mv_sink)
+/// gives it.
+pub struct MvTarget {
+    /// The table's id (Iceberg's table UUID): the `table_id` of every call on the sink.
+    pub table_id: String,
+    /// The writes.
+    pub sink: Arc<dyn MvSink>,
+}
+
+impl fmt::Debug for MvTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MvTarget")
+            .field("table_id", &self.table_id)
+            .finish_non_exhaustive()
     }
 }
 
