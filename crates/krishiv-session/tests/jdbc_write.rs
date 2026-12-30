@@ -70,12 +70,21 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     let error = server.refuses(&s, |w| w.partition_by(["a"]));
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("partitionBy"), "{error}");
-    let error = server.refuses(&s, |w| w.option("sslrootcert", "/etc/hosts"));
+    let error = server.refuses(&s, |w| {
+        w.option("sslmode", "verify-full")
+            .option("sslrootcert", "/etc/hosts")
+    });
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("sslrootcert"), "{error}");
     let other = format!("jdbc:mysql://h/d?password={PASSWORD}");
     let error = server.refuses(&s, |w| w.option("url", &other));
-    assert_eq!(class(&error), unsupported, "{error}");
+    // As in Spark, where no registered driver takes the URL.
+    assert_eq!(
+        class(&error),
+        "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+        "{error}"
+    );
+    assert!(error.to_string().contains("No suitable driver"), "{error}");
 }
 
 /// A key promises that a second run writes nothing, which one transaction per partition cannot keep.

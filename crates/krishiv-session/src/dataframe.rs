@@ -35,6 +35,7 @@ mod generators;
 mod geo_gate;
 mod observe;
 mod python_relations;
+mod refreshing;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
@@ -265,10 +266,10 @@ pub struct DataFrame {
     /// row-level command's find query, a script's intermediate result): its rows never reach a
     /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
     internal: bool,
-    /// Whether the frame leaves the relation cache alone ([`Self::uncached`]).
-    uncached: bool,
     /// Where the runs of a table write's frame leave their `system.queries` row id ([`count::WriteRow`]).
     write_row: Option<count::RowSlot>,
+    /// Whether the frame recomputes a materialized view ([`Self::refreshing`]).
+    refreshing: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -300,8 +301,8 @@ impl DataFrame {
             statement_spans: false,
             keep: Vec::new(),
             internal: false,
-            uncached: false,
             write_row: None,
+            refreshing: false,
         }
     }
 
@@ -312,15 +313,6 @@ impl DataFrame {
     /// holds. Frames derived from this one stay internal.
     pub(crate) fn internal(mut self) -> Self {
         self.internal = true;
-        self
-    }
-
-    /// This frame reading its sources and never the relation cache or the result cache: it neither
-    /// takes cached rows nor fills a registration or a result entry. For rows that are stored with the source
-    /// versions they came from: a cached relation may be older than the version a table has now.
-    #[cfg(feature = "delta")]
-    pub(crate) fn uncached(mut self) -> Self {
-        self.uncached = true;
         self
     }
 
@@ -369,8 +361,8 @@ impl DataFrame {
             statement_spans: false,
             keep: self.keep.clone(),
             internal: self.internal,
-            uncached: self.uncached,
             write_row: None,
+            refreshing: self.refreshing,
         }
     }
 
@@ -1272,6 +1264,10 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        // A cached subplan may hold other versions of its tables than the pinned ones.
+        if crate::cache::reads_pinned() {
+            return self.pin_substituted(a, &a.analyzed, None);
+        }
         let sub = self.session.state.cache.substitute(&a.analyzed);
         self.pin_substituted(a, &a.analyzed, sub)
     }
@@ -1336,20 +1332,17 @@ impl DataFrame {
         a: &Arc<Analysis>,
         reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
-        if !self.uncached {
+        if !self.refreshing {
             self.session.register_pending_caches().await;
             self.session.fill_registered_subtrees(&a.analyzed).await;
         }
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
         let hit = self.session.state.cache.lookup(&key).is_some();
         let mut lease = SnapshotLease::default();
-        let substituted = if self.uncached {
-            Ok((None, SnapshotLease::default()))
-        } else {
-            self.cache_substituted(a)
-        };
+        let substituted = (!self.refreshing).then(|| self.cache_substituted(a));
         let planned = match substituted {
-            Ok((owned, held)) => {
+            None => self.session.physical_refresh(&a.analyzed, &a.env).await,
+            Some(Ok((owned, held))) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
                 let planned = if reads {
@@ -1366,7 +1359,7 @@ impl DataFrame {
                 }
                 planned
             }
-            Err(error) => Err(error),
+            Some(Err(error)) => Err(error),
         };
         let physical = match planned {
             Ok((_, physical)) => physical,
@@ -1384,7 +1377,7 @@ impl DataFrame {
         };
         // A second run of the analysis plans into the same warnings: the first ones stay.
         let _ = a.ran.set(physical.warnings().to_vec());
-        let claim = if hit || self.uncached {
+        let claim = if hit || self.refreshing || crate::cache::reads_pinned() {
             None
         } else {
             self.session.state.cache.claim_fill(&key)
@@ -1733,6 +1726,7 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             skip_duplicate_check: false,
+            refuse_empty_schema: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
@@ -1992,5 +1986,6 @@ fn exprs(cols: impl IntoIterator<Item = impl Into<Column>>) -> Vec<Arc<Expr>> {
 
 mod reader;
 pub use reader::DataFrameReader;
+pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};

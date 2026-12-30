@@ -9,8 +9,9 @@ use krishiv_plan::{ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr, Re
 
 use super::*;
 use crate::aggregate::AggregateOutput;
+use crate::join::JoinType;
 use crate::operators::SortKey;
-use crate::physical::{HashScheme, WindowPlan};
+use crate::physical::{HashScheme, MarksId, NestedLoopPlan, WindowPlan};
 
 fn input() -> Box<PhysNode> {
     Box::new(PhysNode::OneRow)
@@ -247,4 +248,20 @@ fn an_aggregate_has_the_rule_of_its_registry_function() {
         let def = defs.iter().find(|d| d.name == name);
         assert_eq!(def.map(|d| d.order), Some(function.order_rule()), "{name}");
     }
+}
+
+#[test]
+fn a_split_nested_loop_join_needs_its_build_rows_in_order() {
+    let join = |marks| {
+        PhysNode::NestedLoopJoin(NestedLoopPlan {
+            probe: input(),
+            build: input(),
+            join_type: JoinType::LeftOuter,
+            residual: None,
+            marks,
+            probe_schema: None,
+        })
+    };
+    assert!(join(None).order_insensitive(true, None));
+    assert!(!join(Some(MarksId(0))).order_insensitive(true, None));
 }

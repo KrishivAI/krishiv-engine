@@ -64,7 +64,10 @@ impl PhysNode {
             Self::SortMergeJoin(j) => {
                 j.as_of.is_none() && residual_holds(j.residual.as_ref(), ansi)
             }
-            Self::NestedLoopJoin(j) => residual_holds(j.residual.as_ref(), ansi),
+            // A split join marks matched build rows by their position.
+            Self::NestedLoopJoin(j) => {
+                j.marks.is_none() && residual_holds(j.residual.as_ref(), ansi)
+            }
 
             Self::Aggregate { aggregate, .. } => aggregate_holds(aggregate, ansi, input),
             Self::Window { window, .. } => {
@@ -100,7 +103,11 @@ impl PhysNode {
             | Self::StreamIncAggregate(_)
             | Self::StreamDistinct(_)
             | Self::StreamRecomputeGroups(_)
-            | Self::StreamSymmetricJoin(_) => false,
+            | Self::StreamSymmetricJoin(_)
+            | Self::StreamDedup(_)
+            | Self::StreamLimit(_)
+            | Self::StreamTopN(_)
+            | Self::StreamWindow(_) => false,
         }
     }
 }
