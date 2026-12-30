@@ -35,6 +35,7 @@ use crate::aggregate::{
 };
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::definition::Definition;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind};
@@ -111,6 +112,8 @@ pub struct LoweredQuery {
     /// Source side first; never empty.
     stages: Vec<StagePlan>,
     schema: SchemaRef,
+    /// What the rows after the last stage are; `None` after a stage added by [`Self::then`].
+    definition: Option<Definition>,
 }
 
 impl fmt::Debug for LoweredQuery {
@@ -169,8 +172,12 @@ pub fn lower(
         let lowered = match node {
             PhysNode::StreamIncAggregate(aggregate) => {
                 let input = lower_chain(plan, &aggregate.input, worker, bind)?;
-                let (stage, schema) = aggregate_stage(plan, aggregate, worker, mode, &input)?;
-                input.then(stage, schema)
+                let (stage, schema, definition) =
+                    aggregate_stage(plan, aggregate, worker, mode, &input)?;
+                LoweredQuery {
+                    definition: Some(definition),
+                    ..input.then(stage, schema)
+                }
             }
             node => lower_source(node, bind)?,
         };
@@ -178,7 +185,7 @@ pub fn lower(
         below = Some(lowered);
         Ok(schema)
     })?;
-    above(below, chain.operators)
+    above(below, plan.root(), chain.operators)
 }
 
 /// The filters and projections from `node` down to the source.
@@ -195,12 +202,14 @@ fn lower_chain(
         below = Some(lowered);
         Ok(schema)
     })?;
-    above(below, chain.operators)
+    above(below, node, chain.operators)
 }
 
-/// `below` with `operators` between it and the sink.
+/// `below` with `operators`, lowered from the filters and projections at `top`, between it and
+/// the sink.
 fn above(
     below: Option<LoweredQuery>,
+    top: &PhysNode,
     operators: Vec<Arc<dyn Operator>>,
 ) -> Result<LoweredQuery, KrishivError> {
     let mut lowered = below.ok_or_else(|| {
@@ -210,6 +219,9 @@ fn above(
     })?;
     if let Some(last) = operators.last() {
         lowered.schema = last.schema();
+    }
+    if let Some(definition) = &lowered.definition {
+        lowered.definition = Some(definition.above(top)?);
     }
     lowered
         .stages
@@ -231,10 +243,12 @@ fn lower_source(
     let SourceBinding { source, columns } = bind(leaf)?;
     let select = Select::new(&source.schema(), columns)?;
     let schema = Arc::clone(&select.schema);
+    let definition = Definition::source(source.id(), &schema)?;
     Ok(LoweredQuery {
         source,
         stages: vec![StagePlan::Stateless(Arc::new(select))],
         schema,
+        definition: Some(definition),
     })
 }
 
@@ -245,7 +259,14 @@ fn aggregate_stage(
     worker: &WorkerContext,
     mode: OutputMode,
     input: &LoweredQuery,
-) -> Result<(StatefulStage, SchemaRef), KrishivError> {
+) -> Result<(StatefulStage, SchemaRef, Definition), KrishivError> {
+    let (hashes, definition) = (input.definition.as_ref())
+        .ok_or_else(|| {
+            KrishivError::from(InternalError {
+                message: "a streaming aggregate over rows without a definition".to_owned(),
+            })
+        })?
+        .aggregate(&node.aggregate)?;
     let output = match mode {
         OutputMode::Update => StreamAggregateOutput::Update,
         OutputMode::Complete => StreamAggregateOutput::Complete,
@@ -279,7 +300,9 @@ fn aggregate_stage(
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
-            .with_state_name(state_name),
+            .with_state_name(state_name)
+            .with_lineage(hashes.lineage)
+            .with_detail(hashes.detail),
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -292,7 +315,7 @@ fn aggregate_stage(
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
         }),
     };
-    Ok((stage, schema))
+    Ok((stage, schema, definition))
 }
 
 fn unsupported(feature: String) -> KrishivError {
@@ -317,6 +340,7 @@ impl LoweredQuery {
     pub fn then(mut self, stage: StatefulStage, schema: SchemaRef) -> Self {
         self.stages.push(StagePlan::Stateful(stage));
         self.schema = schema;
+        self.definition = None;
         self
     }
 

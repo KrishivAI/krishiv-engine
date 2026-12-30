@@ -6,7 +6,10 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
-use krishiv_exec::physical::{ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan};
+use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
+use krishiv_exec::physical::{
+    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan,
+};
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal, ReadSource,
@@ -287,4 +290,36 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     assert_eq!(out, [(2, 10), (3, 10), (4, 20), (5, 20)]);
     io.end_tasks();
     assert!(epochs.wait_for_close().await);
+}
+
+/// The descriptor a checkpoint stores holds the hashes of the operator's definition.
+#[test]
+fn an_aggregate_stage_says_what_it_computes() {
+    let sum_over = |input: PhysNode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        let query = lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: abc(),
+                columns: vec![0],
+            })
+        });
+        query.unwrap().stateful().remove(0)
+    };
+    let (all, some) = (sum_over(leaf()), sum_over(filter_and_project()));
+    assert!(all.lineage != 0 && all.detail != 0);
+    assert_ne!(all.lineage, some.lineage, "the filter is part of the input");
+    assert_eq!(all.detail, some.detail);
 }
