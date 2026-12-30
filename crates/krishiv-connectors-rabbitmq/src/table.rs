@@ -9,7 +9,6 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow_schema::SchemaRef;
 use futures::FutureExt;
@@ -80,14 +79,11 @@ impl RabbitmqTable {
 async fn bounds(shared: &Shared, split: &str, ending: &Starting) -> Result<Option<ReadUnit>> {
     let start = shared.named("startingOffsets", &shared.options.start, split)?;
     let end = shared.named("endingOffsets", ending, split)?;
-    if let Start::Time(from) = start {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let now = i64::try_from(now.as_millis()).unwrap_or(i64::MAX);
-        if from > now || matches!(end, Start::Time(to) if to <= from) {
-            return Ok(None);
-        }
+    // The times are the broker's, so this machine's clock says nothing about them.
+    if let (Start::Time(from), Start::Time(to)) = (start, end)
+        && to <= from
+    {
+        return Ok(None);
     }
     let from = shared.resolve("startingOffsets", split, start).await?;
     let to = match end {

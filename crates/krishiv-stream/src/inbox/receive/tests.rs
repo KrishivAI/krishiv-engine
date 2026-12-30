@@ -185,6 +185,10 @@ async fn no_crash_loses_a_confirmed_message() {
                 let durable = read(&source, &start, &end).await.unwrap();
                 let confirmed = broker.lock().unwrap().confirmed.clone();
                 assert!(confirmed.iter().all(|id| durable.contains(id)), "{case}");
+                // The broker sends again what it has no confirmation for.
+                let mut lost = durable.clone();
+                lost.retain(|id| !confirmed.contains(id));
+                lost.sort_unstable();
 
                 broker.lock().unwrap().reconnect();
                 run(lanes.remove(0), &broker).await.unwrap();
@@ -195,6 +199,8 @@ async fn no_crash_loses_a_confirmed_message() {
                 let mut ids = read(&source, &start, &end).await.unwrap();
                 let twice = ids.len() - 4;
                 ids.sort_unstable();
+                let pairs = ids.windows(2).filter(|w| w[0] == w[1]);
+                assert_eq!(pairs.map(|w| w[0]).collect::<Vec<_>>(), lost, "{case}");
                 ids.dedup();
                 assert_eq!(ids, [1, 2, 3, 4], "{case}");
                 // Only the message whose confirmation was lost comes twice.

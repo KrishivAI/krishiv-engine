@@ -8,7 +8,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -165,10 +165,22 @@ impl InboxLane {
             .saw(last.lane, last.seq, size, Some(last.rows));
     }
 
+    /// The time `wait` from now; the limits are the caller's, so it may be past the clock's last one.
+    fn after(&self, wait: Duration) -> Result<Instant> {
+        let message = "an inbox limit is longer than the clock can count";
+        let at = self.clock.now().checked_add(wait);
+        at.ok_or_else(|| {
+            InternalError {
+                message: message.to_owned(),
+            }
+            .into()
+        })
+    }
+
     /// Waits while the backlog is full. Nothing is held then, so the messages stay at the broker.
     async fn wait_for_room(&self) -> Result<()> {
         while self.stop.state.backlog() >= self.limits.max_backlog_bytes {
-            let until = self.clock.now() + self.limits.max_delay;
+            let until = self.after(self.limits.max_delay)?;
             self.clock.sleep_until(until)?.await;
         }
         Ok(())
@@ -182,7 +194,7 @@ impl InboxLane {
     ) -> Result<Vec<RecordBatch>> {
         let mut held = Vec::new();
         let mut bytes = 0;
-        let mut deadline = self.clock.now() + self.limits.idle_roll;
+        let mut deadline = self.after(self.limits.idle_roll)?;
         loop {
             let sleep = self.clock.sleep_until(deadline)?;
             let batch = match select(receiver.receive(), sleep).await {
@@ -193,7 +205,7 @@ impl InboxLane {
                 continue;
             }
             if held.is_empty() {
-                deadline = self.clock.now() + self.limits.max_delay;
+                deadline = self.after(self.limits.max_delay)?;
             }
             let size = batch.get_array_memory_size();
             held.push(batch);

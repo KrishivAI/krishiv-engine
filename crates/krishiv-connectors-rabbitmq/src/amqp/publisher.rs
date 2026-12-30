@@ -133,17 +133,28 @@ impl Open {
             left: 0,
         };
         let mut refused = false;
+        // The part of the last message's body that is not in the output yet.
+        let mut rest = Bytes::new();
         let mut deadline = Instant::now() + timeout;
         loop {
-            while flying.left < IN_FLIGHT && self.link.writer.waiting() < AHEAD && !refused {
+            while self.link.writer.waiting() < AHEAD {
+                // A body that has begun is finished, also after a refusal.
+                if !rest.is_empty() {
+                    let part = rest.split_to(rest.len().min(self.link.body));
+                    self.link.writer.put(&Frame::Body(CHANNEL, part))?;
+                    continue;
+                }
+                if flying.left >= IN_FLIGHT || refused {
+                    break;
+                }
                 let Some((i, message)) = waiting.next() else {
                     break;
                 };
-                self.put(message)?;
+                rest = self.put(message)?;
                 flying.messages.push(Some(i));
                 flying.left += 1;
             }
-            if flying.left == 0 && (refused || waiting.peek().is_none()) {
+            if rest.is_empty() && flying.left == 0 && (refused || waiting.peek().is_none()) {
                 return if refused {
                     Err(RabbitError::Unconfirmed)
                 } else {
@@ -187,7 +198,8 @@ impl Open {
         }
     }
 
-    fn put(&mut self, message: &Outgoing) -> Result<(), RabbitError> {
+    /// Puts the frames before the body into the output; returns the body.
+    fn put(&mut self, message: &Outgoing) -> Result<Bytes, RabbitError> {
         let publish = Method::Publish {
             exchange: message.exchange.clone(),
             routing_key: message.routing_key.clone(),
@@ -200,13 +212,8 @@ impl Open {
         };
         self.link.writer.put(&Frame::Method(CHANNEL, publish))?;
         self.link.writer.put(&Frame::Header(CHANNEL, header))?;
-        let mut body = message.body.clone();
-        while !body.is_empty() {
-            let part = body.split_to(body.len().min(self.link.body));
-            self.link.writer.put(&Frame::Body(CHANNEL, part))?;
-        }
         self.next += 1;
-        Ok(())
+        Ok(message.body.clone())
     }
 }
 

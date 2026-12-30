@@ -144,6 +144,8 @@ pub(crate) enum Packet {
     },
     UnsubAck {
         id: u16,
+        /// One reason code per filter; none with MQTT 3.1.1.
+        codes: Vec<u8>,
     },
     PingReq,
     PingResp,
@@ -237,11 +239,11 @@ impl Packet {
                 }
                 0xa2
             }
-            Self::UnsubAck { id } => {
+            Self::UnsubAck { id, codes } => {
                 body.put_u16(*id);
                 if v5 {
                     body.put_u8(0);
-                    body.put_u8(reason::SUCCESS);
+                    body.put_slice(codes);
                 }
                 0xb0
             }
@@ -277,7 +279,8 @@ impl Packet {
         };
         let header = 1 + before - rest.len();
         if rest.len() < length {
-            input.reserve(length - rest.len());
+            // The header is not proof that the body comes, so little is reserved ahead.
+            input.reserve((length - rest.len()).min(64 * 1024));
             return Ok(None);
         }
         input.advance(header);
@@ -380,8 +383,9 @@ impl Packet {
             }
             11 => {
                 let id = id_of(&mut b)?;
-                b.clear();
-                Self::UnsubAck { id }
+                properties(&mut b)?;
+                let codes = b.split_off(0).to_vec();
+                Self::UnsubAck { id, codes }
             }
             12 => Self::PingReq,
             13 => Self::PingResp,
@@ -638,6 +642,7 @@ fn bytes_of(b: &mut Bytes) -> Result<Bytes, MqttError> {
 fn text(b: &mut Bytes) -> Result<String, MqttError> {
     let bytes = bytes_of(b)?;
     match std::str::from_utf8(&bytes) {
+        Ok(text) if text.contains('\0') => Err(MqttError::Protocol("a text with a NUL")),
         Ok(text) => Ok(text.to_owned()),
         Err(_) => Err(MqttError::Protocol("a text that is not UTF-8")),
     }

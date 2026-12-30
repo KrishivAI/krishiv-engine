@@ -7,6 +7,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::ops::Range;
 use std::process::{Command, Stdio};
@@ -220,11 +221,13 @@ async fn starts<S: StreamSource>(source: &S) -> Offsets {
 impl Run {
     /// Waits until the inbox has each of `wanted`.
     async fn holds(&self, wanted: &[String]) {
+        let wanted: BTreeSet<&String> = wanted.iter().collect();
         let mut count = 0;
         for _ in 0..600 {
             let (mut found, _) = read(&self.source, &starts(&self.source).await).await;
             found.sort();
-            if wanted.iter().all(|v| found.binary_search(v).is_ok()) {
+            // A message may come twice; one that was not published may not come at all.
+            if found.iter().collect::<BTreeSet<_>>() == wanted {
                 return;
             }
             count = found.len();

@@ -81,7 +81,8 @@ fn every_cut_and_every_flipped_byte_is_damage() {
     for at in 0..bytes.len() {
         let mut flipped = bytes.clone();
         flipped[at] ^= 1;
-        assert!(decode_segment(&flipped).is_err(), "flipped at {at}");
+        let e = decode_segment(&flipped).err();
+        assert!(e.is_some_and(|e| e.is_corrupt()), "flipped at {at}");
     }
 }
 

@@ -183,7 +183,9 @@ impl Receiver for LaneReceiver {
 /// The memory of a message, about.
 fn weight(message: &Incoming) -> usize {
     let headers = message.properties.headers.iter();
-    let headers: usize = headers.map(|(name, _)| name.len() + 32).sum();
+    let headers: usize = headers
+        .map(|(name, value)| name.len() + value.held() + 32)
+        .sum();
     message.body.len() + message.routing_key.len() + headers + 64
 }
 

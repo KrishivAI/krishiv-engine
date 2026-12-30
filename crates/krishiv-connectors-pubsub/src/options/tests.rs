@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{Kind, SinkOptions, SourceOptions, full_name};
+use crate::auth::Login;
 use crate::auth::tests::key_file;
 
 const LOGIN: (&str, &str) = ("applicationDefaultCredentials", "true");
@@ -92,10 +93,18 @@ fn an_unknown_option_is_refused_without_its_value() {
 fn tls_needs_exactly_one_login_and_plain_text_none() {
     let key = key_file();
     let key = ("serviceAccountKey", key.as_str());
-    source(&[SUBSCRIPTION, key]);
+    let login = |options: &[(&str, &str)]| source(options).connection.login;
+    assert!(matches!(
+        login(&[SUBSCRIPTION, key]),
+        Login::ServiceAccount(_)
+    ));
+    assert!(matches!(
+        login(&[SUBSCRIPTION, LOGIN]),
+        Login::ApplicationDefault
+    ));
     assert!(refused(&[SUBSCRIPTION, LOGIN, key]).contains(LOGIN.0));
     let plain = ("endpoint", "http://localhost:8085");
-    source(&[SUBSCRIPTION, plain]);
+    assert!(matches!(login(&[SUBSCRIPTION, plain]), Login::None));
     assert!(refused(&[SUBSCRIPTION, plain, LOGIN]).contains(LOGIN.0));
     let text = refused(&[SUBSCRIPTION, plain, key]);
     assert!(text.contains(key.0) && !text.contains("PRIVATE KEY"));

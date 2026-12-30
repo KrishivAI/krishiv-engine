@@ -153,6 +153,18 @@ fn every_kind_of_value_is_read() {
 }
 
 #[test]
+fn a_section_can_be_named_by_its_symbol() {
+    let data = [
+        &[0x00, 0xa3, 16][..],
+        b"amqp:data:binary",
+        &short(0xa0, "x"),
+    ]
+    .concat();
+    let message = Message::decode(data.into()).unwrap();
+    assert_eq!(message.body.as_deref(), Some(&b"x"[..]));
+}
+
+#[test]
 fn damaged_messages_are_errors() {
     let fields = [short(0xa1, "id"), short(0xa0, "user")].concat();
     let good = [

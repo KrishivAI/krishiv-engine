@@ -63,7 +63,9 @@ fn values_out_of_range_name_their_option() {
         );
         assert!(error.to_string().contains(name), "{error}");
     }
-    assert!(limits(&[(MAX_BYTES, "1g"), (MAX_DELAY, "1h")]).is_ok());
+    let largest = limits(&[(MAX_BYTES, "1g"), (MAX_DELAY, "1h")]).unwrap();
+    assert_eq!(largest.max_bytes, 1 << 30);
+    assert_eq!(largest.max_delay, Duration::from_secs(3600));
 }
 
 #[test]

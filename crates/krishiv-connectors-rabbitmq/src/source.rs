@@ -17,6 +17,7 @@ use krishiv_store::egress::EgressScope;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
+use tokio::time::Instant;
 
 use crate::broker::Broker;
 use crate::offset::{Position, unit};
@@ -62,6 +63,8 @@ pub(crate) struct Shared {
     lost: AtomicBool,
     /// The streams the broker named last.
     listed: Mutex<Vec<String>>,
+    /// Since when a stream has ended before the offset the query has read up to.
+    behind: Mutex<BTreeMap<String, Instant>>,
 }
 
 impl Shared {
@@ -71,6 +74,7 @@ impl Shared {
             options,
             lost: AtomicBool::new(false),
             listed: Mutex::new(Vec::new()),
+            behind: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -162,6 +166,18 @@ impl Shared {
     /// The end of the stream `split`, of which the query has read up to `from`.
     async fn end(&self, split: &str, from: Position) -> Result<u64> {
         let end = self.bounds(split).await?.1;
+        // Without the advertised addresses a replica that is behind can answer, so it gets time.
+        if !self.options.advertised {
+            let mut behind = lock(&self.behind);
+            if end >= from.0 {
+                behind.remove(split);
+            } else {
+                let since = behind.entry(split.to_owned()).or_insert_with(Instant::now);
+                if since.elapsed() < self.broker.settings.reconnect {
+                    return Ok(from.0);
+                }
+            }
+        }
         if end < from.0 {
             // Offsets only grow, also when the broker removes messages. So this is a new stream with the old name.
             let available = format!("the stream was created again and ends at {end}");

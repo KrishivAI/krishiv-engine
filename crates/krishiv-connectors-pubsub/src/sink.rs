@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BinaryViewArray, ListArray, RecordBatch, StringViewArray};
+use arrow_array::{
+    Array, ArrayRef, BinaryViewArray, ListArray, RecordBatch, StringViewArray, StructArray,
+};
 use arrow_schema::DataType;
 use bytes::Bytes;
 use futures::future::{BoxFuture, ready};
@@ -284,6 +286,7 @@ struct Columns {
 
 struct Headers {
     lists: ListArray,
+    pairs: StructArray,
     keys: StringViewArray,
     values: BinaryViewArray,
 }
@@ -371,11 +374,9 @@ impl Headers {
         let [keys, values] = pairs.columns() else {
             return Err(wrong());
         };
-        if pairs.null_count() > 0 {
-            return Err(bad_rows("a header in the column `headers` is NULL"));
-        }
         Ok(Self {
             lists: lists.clone(),
+            pairs: pairs.clone(),
             keys: text(keys, "headers").map_err(|_| wrong())?,
             values: binary(values, "headers").map_err(|_| wrong())?,
         })
@@ -393,6 +394,10 @@ impl Headers {
         }
         let mut attributes = BTreeMap::new();
         for i in range {
+            // Checked for the rows read only: a slice keeps the values of the rows outside it.
+            if self.pairs.is_null(i) {
+                return Err(bad_rows("a header in the column `headers` is NULL"));
+            }
             if self.keys.is_null(i) || self.values.is_null(i) {
                 return Err(bad_rows("a key or a value in the column `headers` is NULL"));
             }
@@ -420,9 +425,6 @@ impl Headers {
 }
 
 fn column<'a>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a ArrayRef>> {
-    if let Some(column) = batch.column_by_name(name) {
-        return Ok(Some(column));
-    }
     let schema = batch.schema_ref();
     let mut found = schema
         .fields()

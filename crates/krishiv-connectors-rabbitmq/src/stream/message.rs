@@ -35,8 +35,10 @@ impl Message {
             if input.u8()? != 0 {
                 return Err(DAMAGED);
             }
-            let Value::Unsigned(section) = value(&mut input, 0, &mut empty)? else {
-                return Err(DAMAGED);
+            let section = match value(&mut input, 0, &mut empty)? {
+                Value::Unsigned(section) => section,
+                Value::Bytes(name) => named(&name).ok_or(DAMAGED)?,
+                _ => return Err(DAMAGED),
             };
             let content = value(&mut input, 0, &mut empty)?;
             match (section, content) {
@@ -71,6 +73,22 @@ impl Message {
         }
         Ok(message)
     }
+}
+
+/// The number of the section that `name` names: a descriptor may be either.
+fn named(name: &[u8]) -> Option<u64> {
+    Some(match name {
+        b"amqp:header:list" => 0x70,
+        b"amqp:delivery-annotations:map" => 0x71,
+        b"amqp:message-annotations:map" => 0x72,
+        b"amqp:properties:list" => 0x73,
+        b"amqp:application-properties:map" => 0x74,
+        b"amqp:data:binary" => 0x75,
+        b"amqp:amqp-sequence:list" => 0x76,
+        b"amqp:amqp-value:*" => 0x77,
+        b"amqp:footer:map" => 0x78,
+        _ => return None,
+    })
 }
 
 /// The text of a field; None for null.

@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BinaryViewArray, ListArray, RecordBatch, StringViewArray};
+use arrow_array::{
+    Array, ArrayRef, BinaryViewArray, ListArray, RecordBatch, StringViewArray, StructArray,
+};
 use arrow_schema::DataType;
 use bytes::Bytes;
 use futures::FutureExt;
@@ -155,7 +157,9 @@ impl QueueWriter {
             let columns = Columns::of(batch.data(), &options)?;
             for row in 0..batch.num_rows() {
                 let message = columns.message(row, &options)?;
-                self.bytes += message.routing_key.len() + message.body.len();
+                let headers = message.properties.headers.iter();
+                let headers: usize = headers.map(|(name, v)| name.len() + v.held()).sum();
+                self.bytes += message.routing_key.len() + message.body.len() + headers;
                 self.waiting.push(message);
                 if self.waiting.len() >= FLUSH_MESSAGES || self.bytes >= FLUSH_BYTES {
                     self.flush().await?;
@@ -212,6 +216,7 @@ struct Columns {
 
 struct Headers {
     lists: ListArray,
+    pairs: StructArray,
     keys: StringViewArray,
     values: BinaryViewArray,
 }
@@ -297,11 +302,9 @@ impl Headers {
         let [keys, values] = pairs.columns() else {
             return Err(wrong());
         };
-        if pairs.null_count() > 0 {
-            return Err(bad_rows("a header in the column `headers` is NULL"));
-        }
         Ok(Self {
             lists: lists.clone(),
+            pairs: pairs.clone(),
             keys: text(keys, "headers").map_err(|_| wrong())?,
             values: binary(values, "headers").map_err(|_| wrong())?,
         })
@@ -314,10 +317,15 @@ impl Headers {
         let offsets = self.lists.value_offsets();
         let at = |index: usize| offsets.get(index).and_then(|o| usize::try_from(*o).ok());
         let range = at(row).unwrap_or(0)..at(row + 1).unwrap_or(0);
-        let mut headers = Table::with_capacity(range.len());
-        let mut names = HashSet::with_capacity(range.len());
+        // Grown as entries pass the checks: the list may be far longer than what is allowed.
+        let mut headers = Table::new();
+        let mut names = HashSet::new();
         let mut bytes = 0;
         for i in range {
+            // Checked for the rows read only: a slice keeps the values of the rows outside it.
+            if self.pairs.is_null(i) {
+                return Err(bad_rows("a header in the column `headers` is NULL"));
+            }
             if self.keys.is_null(i) || self.values.is_null(i) {
                 return Err(bad_rows("a key or a value in the column `headers` is NULL"));
             }

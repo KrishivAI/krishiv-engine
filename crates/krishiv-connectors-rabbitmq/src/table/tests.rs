@@ -10,6 +10,7 @@ use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
 use crate::fake::{Fake, record, scope};
+use krishiv_common::error::ErrorClass;
 
 struct Leaf(Arc<dyn Source>);
 
@@ -116,6 +117,13 @@ async fn a_read_can_have_a_start_and_an_end() {
     );
     let backwards = [offsets[1], ("startingOffsets", r#"{"orders": 4}"#)];
     assert!(read(&fake, &backwards).await.is_empty());
+    // The broker's clock may be ahead of this machine's: its times are not compared with the clock here.
+    add(&fake, "orders", i64::MAX - 1, &["e"]);
+    let ahead = (i64::MAX - 1).to_string();
+    assert_eq!(
+        read(&fake, &[("startingTimestamp", ahead.as_str())]).await,
+        ["e"]
+    );
 }
 
 #[tokio::test]
@@ -127,7 +135,8 @@ async fn messages_removed_after_the_table_was_opened_are_lost_data() {
     let strict = open(&fake, &[]).await.unwrap();
     let tolerant = open(&fake, &[("failOnDataLoss", "false")]).await.unwrap();
     fake.trim("orders", 1);
-    assert!(rows(&strict).await.is_err());
+    let error = rows(&strict).await.err().unwrap();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
     assert_eq!(rows(&tolerant).await.unwrap(), ["b"]);
     assert!(tolerant.data_lost());
 }

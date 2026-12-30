@@ -121,6 +121,20 @@ fn a_chunk_of_the_broker_has_no_messages_and_uses_its_offsets() {
 }
 
 #[test]
+fn the_compressed_entries_of_a_chunk_share_one_limit() {
+    let first = packed(1, &["abc"], None);
+    let second = packed(1, &["abc"], Some(LARGEST_ENTRY));
+    let data = [first, second].concat();
+    let error = read(fake::raw_chunk(0, 0, 0, (2, 2), &data), 0)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        RabbitError::Protocol("the compressed entries of a chunk are too large").to_string()
+    );
+}
+
+#[test]
 fn damaged_chunks_are_errors() {
     let good = fake::chunk(
         5,

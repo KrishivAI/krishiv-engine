@@ -235,5 +235,5 @@ fn headers_and_properties_count_toward_the_byte_window() {
     let header = |value: Value| vec![("h".to_owned(), value)];
     let small = header(Value::Bytes(vec![0; 1].into()));
     let large = header(Value::Bytes(vec![0; 1 << 20].into()));
-    assert!(large[0].1.held() - small[0].1.held() >= (1 << 20) - 1);
+    assert_eq!(large[0].1.held() - small[0].1.held(), (1 << 20) - 1);
 }

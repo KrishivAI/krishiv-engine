@@ -193,7 +193,9 @@ async fn messages_survive_a_crash_and_a_restart() {
 
         write(topic, None, &numbered(1500..2000)).await;
         let second = run(&root, &reading).await;
-        second.holds(&numbered(0..2000)).await;
+        let rows = second.holds(&numbered(0..2000)).await;
+        let found = BTreeSet::from_iter(payloads(&rows));
+        assert_eq!(found, BTreeSet::from_iter(numbered(0..2000)));
     }
 }
 

@@ -8,11 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_schema::SchemaRef;
 use futures::FutureExt;
-use futures::future::{BoxFuture, ready, try_join_all};
+use futures::future::{BoxFuture, ready};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::Result;
 use krishiv_memory::Clock;
@@ -83,6 +84,7 @@ impl Inbox {
             paths: InboxPaths::new(self.id),
             inbox: self,
             state,
+            seen: Mutex::default(),
         };
         let found = source.lanes().await?;
         // A lane of the manifest whose directory is gone would otherwise never be looked at.
@@ -90,7 +92,7 @@ impl Inbox {
             return Err(source.paths.data_loss(lane, offset - 1, "is missing"));
         }
         // The backlog of an earlier run counts against the limit from the start.
-        try_join_all(found.iter().map(|l| source.segments(*l))).await?;
+        bounded(found.iter().map(|l| source.segments(*l))).await?;
         // Nobody writes to a lane without a receiver, so it gets its empty last segment now.
         for lane in found.range(source.inbox.receivers..) {
             let offset = starts.get(lane).copied();
@@ -100,7 +102,7 @@ impl Inbox {
             let offset = starts.get(&lane).copied();
             source.receiver(lane, offset)
         });
-        let lanes = try_join_all(lanes).await?;
+        let lanes = bounded(lanes).await?;
         Ok((source, lanes))
     }
 }
@@ -111,6 +113,8 @@ pub struct InboxSource {
     inbox: Inbox,
     paths: InboxPaths,
     state: Arc<InboxState>,
+    /// Every lane found so far: one whose directory is gone later must still be looked at.
+    seen: Mutex<BTreeSet<u32>>,
 }
 
 /// A segment of a cut.
@@ -158,7 +162,9 @@ impl InboxSource {
         let found = self.inbox.root.list_dirs(&self.paths.lanes()).await?;
         let mut lanes: BTreeSet<u32> = found.iter().filter_map(|n| parse_lane_name(n)).collect();
         lanes.extend(0..self.inbox.receivers);
-        Ok(lanes)
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.extend(lanes);
+        Ok(seen.clone())
     }
 
     /// The lane's segments in order.
@@ -203,6 +209,18 @@ impl InboxSource {
             // The highest segment is never deleted, so the one before the offset or a later one
             // must be here.
             return Err(self.paths.data_loss(lane, read, "is missing"));
+        }
+        // Every lane begins with segment zero, and its highest segment stays.
+        if from == 0
+            && segments.is_empty()
+            && self
+                .inbox
+                .root
+                .get(&self.paths.segment(lane, 0))
+                .await?
+                .is_none()
+        {
+            return Err(self.paths.data_loss(lane, 0, "is missing"));
         }
         let before = from
             .checked_sub(1)
@@ -323,7 +341,7 @@ impl InboxSource {
             return Ok(());
         };
         let read = rest.iter().filter(|s| s.seq < offset);
-        try_join_all(read.map(|s| async move {
+        bounded(read.map(|s| async move {
             let path = self.paths.segment(lane, s.seq);
             self.inbox.root.delete(&path).await
         }))
@@ -509,6 +527,21 @@ impl SplitReader for SegmentReader {
     fn position(&self) -> SourceOffset {
         encode(self.seq + u64::from(self.batches.len() == 0))
     }
+}
+
+/// The most store requests one call has in flight.
+const CONCURRENT: usize = 16;
+
+/// The results in order, with at most [`CONCURRENT`] futures begun at a time.
+async fn bounded<T, F: Future<Output = Result<T>>>(
+    futures: impl Iterator<Item = F>,
+) -> Result<Vec<T>> {
+    // Collected first: a `map` adapter inside the stream makes the caller's future not `Send` for all
+    // lifetimes. Nothing runs before it is polled.
+    stream::iter(futures.collect::<Vec<_>>())
+        .buffered(CONCURRENT)
+        .try_collect()
+        .await
 }
 
 fn internal(message: &str) -> KrishivError {

@@ -222,6 +222,12 @@ async fn requests_stay_within_the_limits_of_the_service() {
     let state = fake.state();
     assert_eq!(state.published.len(), 2);
     assert!(state.published.iter().all(|r| r.encoded_len() < 10_000_000));
+    let messages: Vec<&[u8]> = state
+        .published
+        .iter()
+        .flat_map(|r| r.messages.iter().map(|m| &m.data[..]))
+        .collect();
+    assert_eq!(messages, [large.as_bytes(); 3]);
 }
 
 #[tokio::test]
@@ -259,7 +265,9 @@ async fn each_ordering_key_has_its_own_requests() {
         .iter()
         .map(|r| {
             let data: Vec<&[u8]> = r.messages.iter().map(|m| &m.data[..]).collect();
-            (r.messages[0].ordering_key.clone(), data.join(&b' '))
+            let key = r.messages[0].ordering_key.clone();
+            assert!(r.messages.iter().all(|m| m.ordering_key == key));
+            (key, data.join(&b' '))
         })
         .collect();
     requests.sort();

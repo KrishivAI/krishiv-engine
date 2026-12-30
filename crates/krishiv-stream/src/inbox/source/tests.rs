@@ -234,31 +234,31 @@ async fn a_lane_without_a_receiver_is_read_to_its_end() {
 
 #[tokio::test]
 async fn wrong_input_is_an_error() {
+    /// The call failed for the reason `wanted`.
+    #[track_caller]
+    fn refused<T>(result: Result<T>, wanted: &str) {
+        let text = result.err().expect("a refusal").to_string();
+        assert!(text.contains(wanted), "`{wanted}` is not in: {text}");
+    }
     let mut rig = Rig::new();
     rig.receivers = 0;
-    assert!(rig.open(&Offsets::new()).await.is_err());
+    refused(
+        rig.open(&Offsets::new()).await,
+        "an inbox source needs at least one receiver",
+    );
     rig.receivers = 1;
     let (source, _alive) = open(&mut rig, &[&[]]).await;
     assert_eq!(source.schema(), schema());
     let (split, zero) = (split_of(0), encode(0));
-    assert!(
-        source
-            .initial_offset(SplitId::new("x"), true)
-            .await
-            .is_err()
-    );
-    assert!(
-        source
-            .read_units(split.clone(), zero.clone(), None)
-            .await
-            .is_err()
-    );
+    let unknown = source.initial_offset(SplitId::new("x"), true).await;
+    refused(unknown, "`x` is not an inbox lane");
+    let unbounded = source.read_units(split.clone(), zero.clone(), None).await;
+    refused(unbounded, "an inbox source has no unbounded read");
     let newer = SourceOffset::new(OFFSET_VERSION + 1, &0_u64.to_le_bytes());
-    assert!(
-        source
-            .read_units(split.clone(), newer, Some(zero))
-            .await
-            .is_err()
+    let newer = source.read_units(split.clone(), newer, Some(zero)).await;
+    refused(newer, "not an inbox offset");
+    refused(
+        source.combine_positions(split, &[]),
+        "an inbox source does not run in the continuous profile",
     );
-    assert!(source.combine_positions(split, &[]).is_err());
 }

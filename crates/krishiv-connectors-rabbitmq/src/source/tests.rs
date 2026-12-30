@@ -293,6 +293,20 @@ async fn a_stream_that_was_created_again_is_lost_data() {
     let tolerant = source(&fake, &[ORDERS, GO_ON]);
     assert_eq!(of(&cut(&tolerant, &at(7)).await, "orders"), 1);
     assert!(tolerant.data_lost());
+    // Without the advertised addresses it may be a replica that is behind, until the time to connect again is over.
+    let replica = [
+        ORDERS,
+        ("advertisedAddresses", "false"),
+        ("reconnectTimeoutMs", "200"),
+    ];
+    let waiting = source(&fake, &replica);
+    assert_eq!(of(&cut(&waiting, &at(7)).await, "orders"), 7);
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let error = waiting.latest_offset(&at(7), &ReadLimit::All).await;
+    assert_eq!(
+        error.unwrap_err().error_class(),
+        ErrorClass::KrishivStreamSourceDataLoss
+    );
 }
 
 #[tokio::test]
@@ -358,7 +372,10 @@ async fn an_error_names_a_code_and_no_secret() {
     let mut options = fake.stream_options(&[ORDERS]);
     options.insert("password".to_owned(), "hunter2".to_owned());
     let wrong = RabbitmqStreamSource::try_new(SourceId(1), &options, scope()).unwrap();
-    for (source, code) in [(missing, "2"), (wrong, "8")] {
+    for (source, code) in [
+        (missing, "2 (stream does not exist)"),
+        (wrong, "8 (authentication failure)"),
+    ] {
         let error = starts(&source).await.unwrap_err();
         assert_eq!(error.error_class(), ErrorClass::KrishivRabbitmqClientError);
         let text = format!("{error} {error:?}");

@@ -262,7 +262,6 @@ impl Task {
     fn subscribed(&mut self) {
         self.connected = true;
         self.fresh = false;
-        self.expected = true;
     }
 
     async fn pump(&mut self, link: &mut Link) -> Result<(), Ended> {
@@ -280,6 +279,9 @@ impl Task {
                 biased;
                 tickets = self.from_lane.recv() => {
                     let Some(tickets) = tickets else { return Ok(()) };
+                    // From here on the lane has stored messages of this session, and its marker
+                    // says that the next run expects the session too.
+                    self.expected |= !tickets.is_empty();
                     for ticket in tickets {
                         self.stored(ticket, link)?;
                     }
@@ -295,11 +297,11 @@ impl Task {
                     // Nothing was read meanwhile, so the silence says nothing about the broker.
                     heard = Instant::now();
                 }
+                () = sleep_until(subscribed_by), if !self.connected => {
+                    return Err(MqttError::Timeout.into());
+                }
                 () = sleep_until(check) => {
                     let now = Instant::now();
-                    if !self.connected && now >= subscribed_by {
-                        return Err(MqttError::Timeout.into());
-                    }
                     if self.waiting.is_none() && now >= heard + every * 3 {
                         return Err(MqttError::Timeout.into());
                     }
@@ -363,10 +365,10 @@ impl Task {
                         Some(_) => {}
                     }
                 }
-                let first = self.fresh;
                 self.subscribed();
-                // After the new form, so that no message falls between the two.
-                if first && self.subscription.qos != Qos::AtMostOnce {
+                // After the new form, so that no message falls between the two. Asked again on each
+                // connection until the broker answers.
+                if self.subscription.qos != Qos::AtMostOnce {
                     let stale = &self.subscription.stale;
                     if !stale.is_empty() && link.server.shared_available != Some(false) {
                         link.writer.put(&Packet::Unsubscribe {
@@ -377,7 +379,14 @@ impl Task {
                 }
                 Ok(())
             }
-            Packet::UnsubAck { .. } | Packet::PingResp => Ok(()),
+            Packet::UnsubAck { id, codes } if id == UNSUBSCRIBE => {
+                if let Some(code) = codes.iter().find(|code| **code >= 0x80) {
+                    return Err(MqttError::service(*code, ""));
+                }
+                self.subscription.stale.clear();
+                Ok(())
+            }
+            Packet::PingResp => Ok(()),
             Packet::Disconnect { code, properties } => Err(disconnected(code, properties)),
             _ => Err(MqttError::Protocol("a packet that no subscriber gets")),
         }
@@ -427,7 +436,9 @@ impl Task {
 pub(crate) fn cost(message: &Publish) -> usize {
     let user = &message.properties.user;
     let headers: usize = user.iter().map(|(k, v)| k.len() + v.len() + 48).sum();
-    message.payload.len() + message.topic.len() + headers + 128
+    let content_type = message.properties.content_type.as_ref();
+    let content_type = content_type.map_or(0, String::len);
+    message.payload.len() + message.topic.len() + content_type + headers + 128
 }
 
 fn now() -> i64 {

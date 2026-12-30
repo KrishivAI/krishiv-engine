@@ -13,10 +13,11 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::fake::{Fake, Fault, Kind, message, scope};
 use crate::packet::Publish;
+use crate::subscriber::cost;
 
 type Offsets = BTreeMap<SplitId, SourceOffset>;
 
-const LANE: &str = "krishiv-q_1-3-0";
+const LANE: &str = "krishiv-q_2e_1-3-0";
 
 /// A checkpoint that outlives the runs of its query.
 struct Rig {
@@ -98,7 +99,7 @@ impl Rig {
         let count = run.lanes.len();
         self.fake
             .until("the subscriptions", |fake| {
-                let ready = |lane| !fake.filters(&format!("krishiv-q_1-3-{lane}")).is_empty();
+                let ready = |lane| !fake.filters(&format!("krishiv-q_2e_1-3-{lane}")).is_empty();
                 (0..count).all(ready)
             })
             .await;
@@ -171,6 +172,11 @@ impl Run {
 async fn messages_are_rows_and_are_then_acknowledged() {
     let rig = Rig::start().await;
     let run = rig.ready(&[("includeHeaders", "true")]).await;
+    let micros = || {
+        let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+        i64::try_from(since.as_micros()).unwrap()
+    };
+    let before = micros();
     rig.fake.publish(Publish {
         retain: false,
         properties: crate::packet::Properties {
@@ -193,7 +199,7 @@ async fn messages_are_rows_and_are_then_acknowledged() {
     assert_eq!(batch["qos"].as_primitive::<Int32Type>().value(0), 1);
     assert!(!batch["retain"].as_boolean().value(0));
     let time = batch["timestamp"].as_primitive::<TimestampMicrosecondType>();
-    assert!(time.value(0) > 1_700_000_000_000_000);
+    assert!((before..=micros()).contains(&time.value(0)));
     assert_eq!(batch["contentType"].as_string_view().value(0), "text/plain");
     let headers = batch["headers"].as_list::<i32>().value(0);
     let headers = headers.as_struct();
@@ -371,8 +377,8 @@ async fn several_receivers_share_the_messages() {
     rig.publish(&all, Qos::AtLeastOnce);
     assert_eq!(run.payloads(60).await, texts);
     for lane in 0..3 {
-        let filters = rig.fake.filters(&format!("krishiv-q_1-3-{lane}"));
-        assert_eq!(filters, ["$share/krishiv-q_1-3/t/+"]);
+        let filters = rig.fake.filters(&format!("krishiv-q_2e_1-3-{lane}"));
+        assert_eq!(filters, ["$share/krishiv-q_2e_1-3/t/+"]);
     }
 }
 
@@ -382,9 +388,9 @@ async fn more_receivers_replace_the_plain_subscription() {
     drop(rig.ready(&[]).await);
     assert_eq!(rig.fake.filters(LANE), ["t/+"]);
     let run = rig.run(&[("receivers", "2")]).await;
-    let shared = |fake: &Fake| fake.filters(LANE) == ["$share/krishiv-q_1-3/t/+"];
+    let shared = |fake: &Fake| fake.filters(LANE) == ["$share/krishiv-q_2e_1-3/t/+"];
     rig.fake.until("the shared subscription", shared).await;
-    let second = |fake: &Fake| !fake.filters("krishiv-q_1-3-1").is_empty();
+    let second = |fake: &Fake| !fake.filters("krishiv-q_2e_1-3-1").is_empty();
     rig.fake.until("the second receiver", second).await;
     rig.publish(&["a", "b"], Qos::AtLeastOnce);
     assert_eq!(run.payloads(2).await, ["a", "b"]);
@@ -474,4 +480,18 @@ async fn a_refused_login_does_not_show_the_password() {
     let error = run.failure().await;
     assert_eq!(error.error_class(), ErrorClass::KrishivMqttClientError);
     assert!(!format!("{error:?} {error}").contains("hunter2"));
+}
+
+#[test]
+fn queries_that_differ_get_different_client_ids() {
+    assert_eq!(name("q.1", SourceId(3)), "krishiv-q_2e_1-3");
+    assert_eq!(name("q_1", SourceId(3)), "krishiv-q_5f_1-3");
+}
+
+#[test]
+fn the_content_type_counts_against_the_receive_buffer() {
+    let plain = message("t/1", "", Qos::AtMostOnce);
+    let mut typed = plain.clone();
+    typed.properties.content_type = Some("x".repeat(1000));
+    assert_eq!(cost(&typed), cost(&plain) + 1000);
 }

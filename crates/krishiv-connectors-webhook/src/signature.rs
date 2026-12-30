@@ -7,6 +7,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::digest::SHA256_OUTPUT_LEN;
 use aws_lc_rs::hmac;
 use krishiv_common::error::{KrishivError, KrishivWebhookSignatureInvalid};
 
@@ -39,7 +41,7 @@ impl Secret {
     /// The header value for `body` sent at `at` (seconds since the Unix epoch).
     #[must_use]
     pub fn sign(&self, at: u64, body: &[u8]) -> String {
-        let tag = hmac::sign(&self.0, &signed(&at.to_string(), body));
+        let tag = self.tag(&at.to_string(), body);
         let mut header = format!("t={at},v1=");
         for byte in tag.as_ref() {
             header.extend([hex_char(byte >> 4), hex_char(byte & 0xf)]);
@@ -71,10 +73,10 @@ impl Secret {
             .then(|| time.parse::<u64>().ok())
             .flatten()
             .ok_or_else(|| invalid("the time is not a number"))?;
-        let message = signed(time, body);
+        let wanted = self.tag(time, body);
         if !tags
             .iter()
-            .any(|tag| hmac::verify(&self.0, &message, tag).is_ok())
+            .any(|tag| verify_slices_are_equal(wanted.as_ref(), tag).is_ok())
         {
             return Err(invalid("no tag matches"));
         }
@@ -83,6 +85,15 @@ impl Secret {
         }
         Ok(())
     }
+
+    /// The tag over `<time>.<body>`, without a copy of the body.
+    fn tag(&self, time: &str, body: &[u8]) -> hmac::Tag {
+        let mut context = hmac::Context::with_key(&self.0);
+        for part in [time.as_bytes(), b".", body] {
+            context.update(part);
+        }
+        context.sign()
+    }
 }
 
 fn invalid(reason: &str) -> KrishivError {
@@ -90,10 +101,6 @@ fn invalid(reason: &str) -> KrishivError {
         reason: reason.to_owned(),
     }
     .into()
-}
-
-fn signed(time: &str, body: &[u8]) -> Vec<u8> {
-    [time.as_bytes(), b".", body].concat()
 }
 
 fn hex_char(nibble: u8) -> char {
@@ -111,7 +118,8 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
             .and_then(|d| u8::try_from(d).ok())
     };
     let (pairs, rest) = text.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() || pairs.is_empty() {
+    // The length of a tag, so that a long value takes no memory.
+    if !rest.is_empty() || pairs.len() != SHA256_OUTPUT_LEN {
         return None;
     }
     pairs
@@ -185,6 +193,8 @@ mod tests {
             "t=1000,v1=",
             "t=1000,v1=abc",
             "t=1000,v1=zz",
+            &format!("{good}00"),
+            &good[..good.len() - 2],
             &format!("t=+1000,{tag}"),
             &format!("t=1000,t=1000,{tag}"),
             &format!("{good},v2=00"),

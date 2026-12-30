@@ -29,11 +29,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-free_port() {
-  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
-}
-port="$(free_port)"
-stream_port="$(free_port)"
+# Both at once: the first socket stays bound, so the second port is another one.
+ports="$(python3 -c 'import socket
+a, b = socket.socket(), socket.socket()
+a.bind(("127.0.0.1", 0))
+b.bind(("127.0.0.1", 0))
+print(a.getsockname()[1], b.getsockname()[1])')"
+read -r port stream_port <<<"$ports"
 docker run -d --rm --name "$name" -p "127.0.0.1:${port}:5672" -p "127.0.0.1:${stream_port}:5552" \
   "$RABBITMQ_IMAGE" >/dev/null
 

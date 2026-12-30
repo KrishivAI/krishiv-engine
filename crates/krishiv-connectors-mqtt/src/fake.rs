@@ -481,10 +481,11 @@ impl State {
                 None
             }
             Packet::Unsubscribe { id, filters } => {
+                let codes = vec![0; filters.len()];
                 for filter in filters {
                     session.subscriptions.remove(&filter);
                 }
-                Some(Packet::UnsubAck { id })
+                Some(Packet::UnsubAck { id, codes })
             }
             Packet::PingReq => Some(Packet::PingResp),
             Packet::Disconnect { .. } => return false,

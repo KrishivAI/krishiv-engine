@@ -66,6 +66,8 @@ impl Chunk {
             return Ok(messages);
         }
         let mut offset = self.first;
+        // What the compressed entries of this chunk may still take together.
+        let mut room = LARGEST_ENTRY;
         for _ in 0..self.entries {
             let head = self.data.u8()?;
             if head & 0x80 == 0 {
@@ -74,14 +76,19 @@ impl Chunk {
                 if offset >= from {
                     messages.push((offset, body));
                 }
-                offset += 1;
+                offset = offset.checked_add(1).ok_or(DAMAGED)?;
                 continue;
             }
             let records = self.data.u16()?;
             let (plain, packed) = (size(self.data.u32()?)?, size(self.data.u32()?)?);
             let packed = self.data.take(packed)?;
-            let end = offset + u64::from(records);
+            let end = offset.checked_add(u64::from(records)).ok_or(DAMAGED)?;
             if end > from {
+                if head >> 4 & 7 != 0 {
+                    room = room.checked_sub(plain).ok_or(RabbitError::Protocol(
+                        "the compressed entries of a chunk are too large",
+                    ))?;
+                }
                 let mut inner = Input::new(unpack(head >> 4 & 7, packed, plain)?);
                 for offset in offset..end {
                     let length = size(inner.u32()?)?;

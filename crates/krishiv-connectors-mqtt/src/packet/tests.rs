@@ -55,7 +55,10 @@ fn all() -> Vec<Packet> {
             id: 7,
             filters: vec!["a".to_owned(), "b".to_owned()],
         },
-        Packet::UnsubAck { id: 8 },
+        Packet::UnsubAck {
+            id: 8,
+            codes: Vec::new(),
+        },
         Packet::PingReq,
         Packet::PingResp,
         Packet::Disconnect {
@@ -132,7 +135,10 @@ fn properties_read_back_and_an_unknown_one_is_refused() {
     let mut out = BytesMut::new();
     properties.encode(&mut out).unwrap();
     assert_eq!(Properties::decode(&mut out.freeze()).unwrap(), properties);
-    assert!(Properties::decode(&mut Bytes::from_static(&[2, 0x7f, 0])).is_err());
+    assert_eq!(
+        Properties::decode(&mut Bytes::from_static(&[2, 0x7f, 0])),
+        Err(MqttError::Protocol("an unknown property"))
+    );
     // A subscription identifier of two bytes is skipped, and so is a format indicator.
     let mut skipped = Bytes::from_static(&[5, 0x0b, 0x80, 0x01, 0x01, 0x01]);
     assert_eq!(
@@ -165,24 +171,38 @@ fn a_packet_waits_for_its_last_byte_and_no_cut_panics() {
 
 #[test]
 fn bad_bytes_are_errors() {
-    for bad in [
-        &[0x40, 2, 0, 0][..],               // packet identifier 0
-        &[0x41, 2, 0, 1],                   // flags
-        &[0x00, 0],                         // type 0
-        &[0x36, 3, 0, 1, b'a'],             // QoS 3
-        &[0x30, 3, 0, 1, 0xff],             // not UTF-8
-        &[0xc0, 0x80, 0x80, 0x80, 0x80, 1], // a length of five bytes
-        &[0xc0, 1, 0],                      // a ping with a body
+    for (bad, why) in [
+        (&[0x40, 2, 0, 0][..], "packet identifier 0"),
+        (&[0x41, 2, 0, 1], "wrong flags in a packet header"),
+        (&[0x00, 0], "an unknown packet type"),
+        (&[0x36, 3, 0, 1, b'a'], "a message with an unknown QoS"),
+        (&[0x30, 3, 0, 1, 0xff], "a text that is not UTF-8"),
+        (&[0x30, 3, 0, 1, 0], "a text with a NUL"),
+        (
+            &[0xc0, 0x80, 0x80, 0x80, 0x80, 1],
+            "a length of more than four bytes",
+        ),
+        (&[0xc0, 1, 0], "bytes after the end of a packet"),
     ] {
         let mut input = BytesMut::from(bad);
-        assert!(
-            matches!(
-                Packet::decode(Version::V311, &mut input),
-                Err(MqttError::Protocol(_))
-            ),
+        assert_eq!(
+            Packet::decode(Version::V311, &mut input),
+            Err(MqttError::Protocol(why)),
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn an_unsubscribe_answer_keeps_its_reason_codes() {
+    let mut input = BytesMut::from(&[0xb0, 4, 0, 1, 0, 0x87][..]);
+    assert_eq!(
+        Packet::decode(Version::V5, &mut input).unwrap(),
+        Some(Packet::UnsubAck {
+            id: 1,
+            codes: vec![0x87],
+        })
+    );
 }
 
 #[test]

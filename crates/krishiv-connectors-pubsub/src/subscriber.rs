@@ -42,6 +42,9 @@ const CHUNK_BYTES: usize = 400 << 10;
 /// Counted for each message beyond its own bytes.
 const MESSAGE_OVERHEAD: usize = 256;
 
+/// Requests in flight above which nothing more is pulled.
+const CALLS: usize = 64;
+
 /// What acknowledges a message.
 pub(crate) type Ticket = String;
 
@@ -77,6 +80,7 @@ impl Subscriber {
             held: HashMap::new(),
             held_bytes: 0,
             calls: FuturesUnordered::new(),
+            extending: Arc::new(()),
             opened: Instant::now(),
             failing_since: None,
             attempt: 0,
@@ -115,6 +119,8 @@ struct Task {
     held: HashMap<Ticket, usize>,
     held_bytes: usize,
     calls: FuturesUnordered<BoxFuture<'static, ()>>,
+    /// Each deadline request in flight holds a clone, so that slow ones are not piled on.
+    extending: Arc<()>,
     /// When the current stream was asked for, after its pause.
     opened: Instant,
     /// Since when no stream has worked.
@@ -134,12 +140,15 @@ impl Task {
                     Some(tickets) => self.acknowledge(tickets),
                     None => break,
                 },
-                _ = extend.tick() => {
+                _ = extend.tick(), if Arc::strong_count(&self.extending) == 1 => {
                     let held = self.held.keys().cloned().collect();
                     self.set_deadline(held, DEADLINE_SECONDS);
                 }
                 Some(()) = self.calls.next() => {}
-                response = pulled.next(), if self.held_bytes < self.window => {
+                // With many requests unanswered nothing more is pulled, so they stay bounded.
+                response = pulled.next(),
+                    if self.held_bytes < self.window && self.calls.len() < CALLS =>
+                {
                     let ended = match response {
                         Some(Ok(response)) => self.take(response).err(),
                         Some(Err(e)) => Some(e),
@@ -265,8 +274,10 @@ impl Task {
                 ack_ids,
             };
             let (service, name) = (Arc::clone(&self.service), Arc::clone(&self.subscription));
+            let extending = Arc::clone(&self.extending);
             self.calls.push(
                 async move {
+                    let _extending = extending;
                     // Not sent again: the next extension comes soon, and is about what is held then.
                     let route = ("subscription", &*name);
                     let done: Result<Empty, _> = service

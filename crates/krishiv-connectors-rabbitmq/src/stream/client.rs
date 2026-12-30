@@ -315,10 +315,12 @@ pub(crate) async fn at_time(
     stream: &str,
     time: i64,
 ) -> Result<u64, RabbitError> {
+    // Read first: without a message at `time` then, one written later is not at or before it.
+    let end = bounds(broker, advertised, stream).await?.1;
     match peek(broker, advertised, stream, Begin::Time(time)).await?.0 {
         Some(chunk) if chunk.time >= time => Ok(chunk.first),
         Some(chunk) => Ok(chunk.next),
-        None => Ok(bounds(broker, advertised, stream).await?.1),
+        None => Ok(end),
     }
 }
 
@@ -355,6 +357,8 @@ pub(crate) enum Step {
 pub(crate) struct Subscription {
     broker: Arc<Broker>,
     advertised: bool,
+    /// Set when the broker connected to can be a replica: without the advertised addresses.
+    grace: Option<Grace>,
     stream: String,
     /// The next offset to return.
     next: u64,
@@ -375,15 +379,28 @@ struct Link {
     stats: Option<Stats>,
     /// Whether the first chunk was compared with the offset asked for.
     checked: bool,
+    /// The first offset of the chunk whose gap the statistics are asked about.
+    gap: Option<u64>,
     /// When to ask again, after the stream was quiet.
     again: Instant,
 }
 
+/// How long a replica that is behind the offset wanted may take to catch up.
+struct Grace {
+    since: Option<Instant>,
+    limit: Duration,
+}
+
 impl Subscription {
     pub(crate) fn new(broker: Arc<Broker>, advertised: bool, stream: String, from: u64) -> Self {
+        let grace = (!advertised).then(|| Grace {
+            since: None,
+            limit: broker.settings.reconnect,
+        });
         Self {
             broker,
             advertised,
+            grace,
             stream,
             next: from,
             link: None,
@@ -436,13 +453,19 @@ impl Subscription {
                     fresh: false,
                     stats: None,
                     checked: false,
+                    gap: None,
                     again,
                 })
             }
         };
-        let step = link.next(&self.stream, self.next).await?;
+        let step = link.next(&self.stream, self.next, &mut self.grace).await?;
         match &step {
-            Step::Chunk(chunk) => self.next = chunk.next,
+            Step::Chunk(chunk) => {
+                self.next = chunk.next;
+                if let Some(grace) = &mut self.grace {
+                    grace.since = None;
+                }
+            }
             Step::Lost { wanted, available } => {
                 self.next = *available;
                 if available < wanted {
@@ -457,9 +480,18 @@ impl Subscription {
 }
 
 impl Link {
-    async fn next(&mut self, stream: &str, wanted: u64) -> Result<Step, RabbitError> {
+    async fn next(
+        &mut self,
+        stream: &str,
+        wanted: u64,
+        grace: &mut Option<Grace>,
+    ) -> Result<Step, RabbitError> {
+        // A caller that dropped the last call may come back long after the question.
+        if let Some((_, deadline)) = &mut self.asked {
+            *deadline = Instant::now() + self.client.timeout;
+        }
         loop {
-            if let Some(step) = self.ready(wanted)? {
+            if let Some(step) = self.ready(wanted, grace)? {
                 return Ok(step);
             }
             if self.asked.is_none() {
@@ -508,12 +540,22 @@ impl Link {
     }
 
     /// A step for which the broker need not be asked.
-    fn ready(&mut self, wanted: u64) -> Result<Option<Step>, RabbitError> {
+    fn ready(
+        &mut self,
+        wanted: u64,
+        grace: &mut Option<Grace>,
+    ) -> Result<Option<Step>, RabbitError> {
         while let Some(bytes) = self.client.chunks.front() {
             let chunk = Chunk::decode(bytes.clone())?;
             if chunk.next <= wanted && !self.checked {
                 // A broker that has the offset begins with the chunk that holds it. This one attached to the end of a
-                // stream that is shorter, so it is a new stream with the old name.
+                // stream that is shorter, so it is a new stream with the old name. Without the advertised addresses it
+                // can also be a replica that is behind, so the broker is connected to again until it has the offset.
+                if let Some(grace) = grace
+                    && grace.since.get_or_insert_with(Instant::now).elapsed() < grace.limit
+                {
+                    return Err(RabbitError::response(response::NOT_AVAILABLE));
+                }
                 let Some(stats) = self.stats else {
                     return Ok(None);
                 };
@@ -522,8 +564,13 @@ impl Link {
                     available: stats.first,
                 }));
             }
-            if chunk.first > wanted && !self.checked {
-                // Either messages are gone, or the broker's own chunks fill the gap.
+            if chunk.first > wanted {
+                // Either messages are gone, or the broker's own chunks fill the gap. Retention can remove messages
+                // at any time, so only statistics asked for after the chunk came can tell.
+                if self.gap != Some(chunk.first) {
+                    self.gap = Some(chunk.first);
+                    (self.asked, self.stats) = (None, None);
+                }
                 let Some(stats) = self.stats else {
                     return Ok(None);
                 };

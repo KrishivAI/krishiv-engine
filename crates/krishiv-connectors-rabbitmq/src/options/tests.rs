@@ -238,20 +238,23 @@ fn values_out_of_range_are_refused() {
         ("requestTimeoutMs", "whole number above 0"),
     ] {
         for wrong in ["0", "-1", "", "many"] {
-            refused(queue(&[(name, wrong)]), &[name, rule]);
+            refused(
+                queue(&[(name, wrong)]),
+                &[name, rule, &format!("'{wrong}'")],
+            );
         }
     }
     refused(
         queue(&[("receivers", "257")]),
-        &["receivers", "at most 256"],
+        &["receivers", "at most 256", "'257'"],
     );
     refused(
         queue(&[("reconnectTimeoutMs", "86400001")]),
-        &["reconnectTimeoutMs", "one day"],
+        &["reconnectTimeoutMs", "one day", "'86400001'"],
     );
     refused(
         queue(&[("includeHeaders", "yes")]),
-        &["includeHeaders", "`true` or `false`"],
+        &["includeHeaders", "`true` or `false`", "'yes'"],
     );
 }
 

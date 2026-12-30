@@ -190,5 +190,5 @@ fn a_plain_connection_is_asked_for_twice() {
     let text = refused(&[("tls", "false")]);
     assert!(text.contains("use `mqtt://`"), "{text}");
     let plain = [("topics", "a"), ("url", "mqtt://broker"), ("tls", "false")];
-    source(&plain);
+    assert!(source(&plain).connection.tls.is_none());
 }

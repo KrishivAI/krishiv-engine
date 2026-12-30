@@ -23,6 +23,10 @@ Option names ignore case. An unknown option is an error that names it.
 
 An `https://` endpoint needs exactly one of `serviceAccountKey` and `applicationDefaultCredentials`. An `http://` endpoint takes neither.
 
+The application default credentials can be a service account's key file, the file `gcloud auth application-default login`
+writes, or the metadata server of the machine. Workload identity federation files (`external_account`) are not supported,
+and the `quota_project_id` of a user's file is not sent: requests are counted against the project of the credential.
+
 ## Reading
 
 Each row is one message.

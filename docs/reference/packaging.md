@@ -20,10 +20,6 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
 | NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
 | Redis Streams sources and sinks | no | no | no | no | no | no | no | no |
-| Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
-| Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
-| NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
-| Redis Streams sources and sinks | no | no | no | no | no | no | no | no |
 | Google Pub/Sub sources and sinks | no | no | no | no | no | no | no | no |
 | RabbitMQ sources and sinks | no | no | no | no | no | no | no | no |
 | MQTT sources and sinks | no | no | no | no | no | no | no | no |
@@ -86,22 +82,6 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 - `cargo install krishiv-cli`: the CLI cannot start a streaming query yet.
 - `krishiv` crate (default features): opt-in feature `kafka`.
 - npm addon (`npm install krishiv`): the addon cannot start a streaming query yet.
-
-### Amazon Kinesis sources and sinks
-
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066).
-
-### Apache Pulsar sources and sinks
-
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066).
-
-### NATS JetStream sources and sinks
-
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066).
-
-### Redis Streams sources and sinks
-
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066).
 
 ### Amazon Kinesis sources and sinks
 

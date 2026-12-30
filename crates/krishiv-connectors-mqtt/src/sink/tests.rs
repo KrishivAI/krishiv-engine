@@ -117,7 +117,10 @@ async fn columns_give_topic_content_type_and_headers() {
     assert_eq!(first.properties.content_type.as_deref(), Some("text/plain"));
     let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
     assert_eq!(first.properties.user, [pair("k", "1"), pair("k", "2")]);
-    assert_eq!(second.topic, "x/2");
+    assert_eq!(
+        (second.topic.as_str(), &second.payload[..]),
+        ("x/2", &b"b"[..])
+    );
     assert_eq!(second.properties, Properties::default());
 }
 
@@ -258,12 +261,14 @@ async fn limits_of_the_broker_are_errors() {
         retain_available: Some(false),
         ..Properties::default()
     };
-    failure(&fake, &[TOPIC, ("retain", "true")], &values(&["a"])).await;
+    let error = failure(&fake, &[TOPIC, ("retain", "true")], &values(&["a"])).await;
+    assert_eq!(error.error_class(), ErrorClass::KrishivMqttClientError);
     fake.state().server = Properties {
         maximum_packet_size: Some(20),
         ..Properties::default()
     };
-    failure(&fake, &[TOPIC], &values(&["more than twenty bytes"])).await;
+    let error = failure(&fake, &[TOPIC], &values(&["more than twenty bytes"])).await;
+    assert_eq!(error.error_class(), ErrorClass::KrishivMqttClientError);
     assert!(fake.state().published.is_empty());
 }
 
@@ -360,4 +365,16 @@ fn a_message_holds_its_headers_too() {
         held(&message),
         2 + 4 + 3 + 6 + size_of::<(String, String)>()
     );
+}
+
+#[tokio::test]
+async fn two_columns_of_one_name_are_refused_even_when_one_matches_exactly() {
+    let fake = Fake::start().await;
+    let rows = batch(vec![
+        ("value", strings(&[Some("a")])),
+        ("VALUE", strings(&[Some("b")])),
+    ]);
+    let error = failure(&fake, &[TOPIC], &rows).await;
+    assert_eq!(error.error_class(), ErrorClass::KrishivMqttClientError);
+    assert_eq!(payloads(&fake), Vec::<String>::new());
 }

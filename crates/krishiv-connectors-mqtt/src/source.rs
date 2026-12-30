@@ -227,11 +227,12 @@ fn directory(id: SourceId) -> String {
 
 /// The start of the source's client ids, and its shared subscription's group.
 fn name(query: &str, id: SourceId) -> String {
+    // Reversible, so that two queries never share client ids: `_` only starts and ends a code point.
     let plain = |c: char| {
         if c.is_ascii_alphanumeric() || c == '-' {
-            c
+            c.to_string()
         } else {
-            '_'
+            format!("_{:x}_", u32::from(c))
         }
     };
     let query: String = query.chars().map(plain).collect();
