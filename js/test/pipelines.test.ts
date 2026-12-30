@@ -205,9 +205,10 @@ describe.skipIf(real === undefined || real === "")("pipelines (real addon)", () 
       expect([p.name, p.storage]).toEqual(["shared", storage]);
       const plan = await p.dryRun({ refresh: ["shared_counts"] });
       expect([plan.pipelineId, plan.version]).toEqual([null, null]);
-      // The temporary view `shared_keyed` holds no data, so nothing is refreshed for it.
+      // The temporary view `shared_keyed` holds no data, so nothing is refreshed for it, and
+      // `shared_events` is upstream of the selection, so the run would leave it as it is.
       expect(plan.members.map((m) => [lastPart(m.name), m.change, m.effect]).sort()).toEqual([
-        ["shared_counts", "added", "initial"], ["shared_events", "added", "initial"],
+        ["shared_counts", "added", "initial"], ["shared_events", "added", "none"],
         ["shared_keyed", "added", "none"], ["shared_total", "added", "initial"],
       ]);
       // Only what the selection added is downstream.
@@ -227,8 +228,9 @@ describe.skipIf(real === undefined || real === "")("pipelines (real addon)", () 
         storage: pathToFileURL(join(dir, "storage")).href,
         sql: "CREATE MATERIALIZED VIEW ones AS SELECT 1 AS one",
       });
-      // The run deploys, then fails at its first dataset: this build has no refresher.
-      expect((await failure(p.run())).errorClass).toBe("KRISHIV_UNSUPPORTED_FEATURE");
+      // The run deploys, then fails at its first dataset, which is not an Iceberg table of a declared
+      // catalog. A failed run resolves with its status, and its record holds the error class.
+      expect((await p.run()).status).toBe("failed");
       const status = await s.pipelines.status({ name: "ones" });
       expect(status).toMatchObject({ name: "ones", storage: p.storage, version: 1, members: 1, awaitingOwner: false });
       expect(status.lastRun).toMatchObject({

@@ -102,7 +102,7 @@ await session.pipelines.runs({ name: "shop" }, { limit: 5 });
 await session.pipelines.stop({ name: "shop" }); // no runs until resume
 ```
 
-- `run` resolves when the run has ended. An aborted `signal`, or an `onEvent` that throws, cancels it.
+- `run` resolves when the run has ended, also when it failed: check `status`. An aborted `signal`, or an `onEvent` that throws, cancels it.
 - `refresh` and `fullRefresh` also refresh the datasets that read the ones you name.
 - A loaded pipeline reads its files again at every run. Python members are not supported; use the Python package.
 - A run that has to refresh a dataset still fails with `KRISHIV_UNSUPPORTED_FEATURE`: the engine's refresh step is not

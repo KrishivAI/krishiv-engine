@@ -134,7 +134,7 @@ await session.pipelines.status({ name: "sales" }); // or { storage } or { id }
 await session.pipelines.pause({ name: "sales" });
 ```
 
-`session.pipelines.define` takes the SQL as text instead of files. `run` resolves when the run has ended; an aborted
+`session.pipelines.define` takes the SQL as text instead of files. `run` resolves when the run has ended, also when it failed (check `status`); an aborted
 `signal` cancels it.
 
 ## From the command line

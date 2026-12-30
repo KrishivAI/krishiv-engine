@@ -248,7 +248,7 @@ run(options?: PipelineRunOptions): Promise<PipelineRunResult>
 ```
 
 - `dryRun`: What `run` with the same options would do. Nothing is written.
-- `run`: Deploys the definition and refreshes its datasets, resolving when the run has ended. The files of a loaded pipeline are read again by every run.
+- `run`: Deploys the definition and refreshes its datasets, resolving when the run has ended. A run that failed resolves too: its `status` says so, and `status()` and `runs()` hold its error class. The files of a loaded pipeline are read again by every run.
 
 ### `Pipelines`
 
