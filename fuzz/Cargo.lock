@@ -2280,6 +2280,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "serde_json",
  "thiserror",
  "tracing",
  "twox-hash",

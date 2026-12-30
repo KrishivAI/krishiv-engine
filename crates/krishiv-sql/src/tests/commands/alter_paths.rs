@@ -175,30 +175,26 @@ fn alter_table_takes_hive_changes_lists_and_constraints() {
         other => panic!("{sql}: {other:?}"),
     };
     let ast::AlterTableAction::ChangeColumn {
-        change: true,
-        action: ast::ChangeColumnAction::Hive(hive),
+        action: ast::ChangeColumnAction::Hive {
+            comment, position, ..
+        },
         ..
-    } = action("ALTER TABLE t CHANGE COLUMN a b INT NOT NULL COMMENT 'x' AFTER c")
+    } = action("ALTER TABLE t CHANGE COLUMN a a INT COMMENT 'x' AFTER c")
     else {
         panic!("Hive form");
     };
-    assert_eq!(hive.new_name.value, "b");
-    assert!(hive.not_null);
-    assert_eq!(hive.comment.as_deref(), Some("x"));
+    assert_eq!(comment.as_deref(), Some("x"));
     assert!(matches!(
-        hive.position,
+        position.as_deref(),
         Some(ast::ChangeColumnAction::After(_))
     ));
-    for (verb, is_change) in [("CHANGE", true), ("ALTER", false)] {
-        let ast::AlterTableAction::AlterColumns {
-            change, changes, ..
-        } = action(&format!(
+    for verb in ["CHANGE", "ALTER"] {
+        let ast::AlterTableAction::AlterColumns(changes) = action(&format!(
             "ALTER TABLE t {verb} COLUMN a TYPE BIGINT, b COMMENT 'x'"
-        ))
-        else {
+        )) else {
             panic!("{verb} list");
         };
-        assert_eq!((change, changes.len()), (is_change, 2));
+        assert_eq!(changes.len(), 2, "{verb}");
     }
     let ast::AlterTableAction::AddConstraint(c) =
         action("ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) ENFORCED")

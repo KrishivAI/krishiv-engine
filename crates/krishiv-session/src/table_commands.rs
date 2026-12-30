@@ -1364,7 +1364,10 @@ impl Session {
         ) {
             return self.exec_alter_refs(a).await;
         }
-        let (name, table) = self.altered_table(a, &env)?;
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
+        let (name, table) = self.altered_table(a, &env, original)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return self
@@ -1475,7 +1478,7 @@ impl Session {
                 };
                 self.change_column(&mut changed, column, change, &env)?;
             }
-            AlterTableAction::AlterColumns { changes, .. } => {
+            AlterTableAction::AlterColumns(changes) => {
                 let columns = changes.iter().filter_map(|c| match c {
                     AlterTableAction::ChangeColumn { name, .. }
                     | AlterTableAction::AlterColumn { name, .. } => Some(name),
@@ -1603,6 +1606,7 @@ impl Session {
         &self,
         a: &AlterTable,
         env: &QueryEnv,
+        original: &str,
     ) -> Result<(TableName, Arc<CatalogTable>), KrishivError> {
         let name = self.table_name(&a.table, env)?;
         if self
@@ -1648,7 +1652,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
-                _ => view_operation(&a.action),
+                _ => view_operation(&a.action, original),
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
             if let Some(operation) = partition_operation {
@@ -1706,7 +1710,7 @@ impl Session {
         } else {
             let stored = self.state.catalog.store.table(&name.namespace, &name.name);
             // A temporary view and a missing table are refused by the action; a stored table is not.
-            view_operation(&a.action)
+            view_operation(&a.action, original)
                 .filter(|_| stored.is_none())
                 .unwrap_or("ALTER TABLE")
         };
@@ -1911,6 +1915,7 @@ mod owned_directory_tests;
 mod bucket;
 pub(crate) mod column_mapping;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and DML nodes, and the `impl Expr` helpers.
+//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and
+//! DML nodes, and the `impl Expr` helpers.
 
 use super::*;
 
@@ -830,8 +831,6 @@ pub enum AlterTableAction {
     /// `CHANGE [COLUMN] name ...` (the legacy column change), and the `TYPE`, `FIRST` and `AFTER` of
     /// `ALTER [COLUMN]`.
     ChangeColumn {
-        /// Whether the verb is `CHANGE` (else `ALTER`): errors name it.
-        change: bool,
         /// The column to change.
         name: ColumnName,
         /// How to change it.
@@ -841,8 +840,6 @@ pub enum AlterTableAction {
     },
     /// `ALTER [COLUMN] name ...`, and the `SET DEFAULT` and `DROP DEFAULT` of `CHANGE [COLUMN]`.
     AlterColumn {
-        /// Whether the verb is `CHANGE` (else `ALTER`): errors name it.
-        change: bool,
         /// The column to change.
         name: ColumnName,
         /// How to change it.
@@ -937,7 +934,18 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ..` (Spark 4.1).
+    /// `REPLACE COLUMNS (columns)`.
+    ReplaceColumns(Vec<ColumnDef>),
+    /// `ALTER COLUMN` of several columns: each one a [`Self::ChangeColumn`] or
+    /// [`Self::AlterColumn`].
+    AlterColumns(Vec<AlterTableAction>),
+    /// `ADD|DROP|REPLACE PARTITION FIELD ..` (Iceberg's extension grammar).
+    PartitionField(PartitionFieldChange),
+    /// `WRITE ..` (Iceberg's extension grammar).
+    WriteOrder(WriteSpec),
+    /// `SET|DROP IDENTIFIER FIELDS ..` (Iceberg's extension grammar).
+    IdentifierFields(IdentifierFields),
+    /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
     AddConstraint(TableConstraint),
     /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
     DropConstraint {
@@ -945,15 +953,6 @@ pub enum AlterTableAction {
         name: Ident,
         /// `IF EXISTS`.
         if_exists: bool,
-        /// Source text.
-        span: Span,
-    },
-    /// `ALTER | CHANGE COLUMN a .., b ..`: two or more column changes in one statement (Spark 4.0).
-    AlterColumns {
-        /// Whether the verb is `CHANGE` (else `ALTER`): errors name it.
-        change: bool,
-        /// Each change, a [`ChangeColumn`](Self::ChangeColumn) or an [`AlterColumn`](Self::AlterColumn).
-        changes: Vec<AlterTableAction>,
         /// Source text.
         span: Span,
     },
@@ -1009,23 +1008,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
-    /// Hive's `new_name type ..`.
-    Hive(Box<HiveColumnChange>),
-}
-
-/// Hive's `CHANGE [COLUMN] name new_name type [NOT NULL] [COMMENT '..'] [FIRST | AFTER column]`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HiveColumnChange {
-    /// The name written before the type: the column's own, as Spark does not rename here.
-    pub new_name: Ident,
-    /// The type.
-    pub data_type: DataTypeSpec,
-    /// `NOT NULL`, which Spark refuses.
-    pub not_null: bool,
-    /// `COMMENT '...'`.
-    pub comment: Option<String>,
-    /// `FIRST` or `AFTER column` (those two only).
-    pub position: Option<ChangeColumnAction>,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.

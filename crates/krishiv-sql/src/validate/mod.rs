@@ -39,7 +39,7 @@
 //! evaluates them while parsing (`INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION`),
 //! which needs expression evaluation.
 
-mod alter_table;
+mod alter;
 mod analyze;
 mod auto_cdc;
 mod constraints;
@@ -63,7 +63,10 @@ mod types;
 use std::collections::HashSet;
 
 use self::analyze::analyze_option;
-use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
+use self::keys::{
+    duplicate_key, key_text, misvalued_keys, reserved_namespace_properties,
+    reserved_table_properties,
+};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
     ColumnAliasesNotAllowed, CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended,
@@ -89,17 +92,17 @@ use krishiv_common::error::{
 pub(crate) use self::types::data_type;
 use crate::ParserOptions;
 use crate::ast::{
-    AlterNamespaceAction, AlterView, AlterViewAction, CacheKind, ColumnConstraintKind, ColumnDef,
-    ColumnName, CreateFunction, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike,
-    DdlName, Delete, Describe, DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind,
-    FrameBoundKind, FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind,
-    GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join,
-    JoinConstraint, Literal, Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind,
-    ObjectName, PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat,
-    RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
-    Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
-    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update,
-    UpdateAssignment, WindowRef, WindowSpec, With,
+    AlterNamespaceAction, CacheKind, ColumnConstraintKind, ColumnDef, ColumnName, CreateFunction,
+    CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName, Delete, Describe,
+    DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind, FromClause, Function,
+    FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem, GroupItemKind,
+    GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal, Merge,
+    MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName, PartitionFieldKind,
+    PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind, SchemaBindingClause,
+    Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind, SortItem, Span,
+    Statement, StructField, TableAlias, TableConstraintKind, TableElement, TableFactor,
+    TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment, WindowRef,
+    WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -433,6 +436,7 @@ impl Checker<'_> {
         // `visitCreateTableClauses`: the properties, the options, the ROW FORMAT against the file
         // format, then the SerDe's properties.
         self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)?;
         self.expression_options(&t.options, t.span)?;
         self.option_values(&t.tblproperties)?;
         self.row_format_file_format(t.row_format.as_ref(), t.file_format.as_ref(), t.span)?;
@@ -490,7 +494,8 @@ impl Checker<'_> {
             (t.row_format.as_ref(), t.file_format.as_ref()),
             t.span,
         )?;
-        self.property_list(&t.tblproperties, true, t.span)
+        self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)
     }
 
     /// `CREATE DATABASE|SCHEMA|NAMESPACE`, in `visitCreateNamespace`'s order: a clause written
@@ -742,24 +747,6 @@ impl Checker<'_> {
             init.iter().map(|w| quote(w)).collect::<Vec<_>>().join("."),
             v.span,
         ))
-    }
-
-    /// An `ALTER VIEW`: its name, then its action's query, if any.
-    fn alter_view(&self, a: &AlterView) -> R {
-        self.ddl_name(&a.name)?;
-        match &a.action {
-            AlterViewAction::SetQuery { query, .. } => self.query(query),
-            AlterViewAction::SetTblProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)
-            }
-            AlterViewAction::UnsetTblProperties { keys, .. } => {
-                self.property_list(keys, false, a.span)?;
-                self.option_values(keys)
-            }
-            AlterViewAction::SetSchemaBinding(b) => self.schema_binding(b),
-            AlterViewAction::RenameTo { .. } => Ok(()),
-        }
     }
 
     /// A `WITH SCHEMA ...` clause: `FEATURE_NOT_ENABLED` unless

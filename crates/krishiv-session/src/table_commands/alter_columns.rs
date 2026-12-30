@@ -3,7 +3,7 @@
 //! the session catalog takes, and Spark's refusals of the rest.
 
 use krishiv_plan::analyzer::SparkProfile;
-use krishiv_sql::ast::{Expr, ExprKind, HiveColumnChange, TableConstraint, TableConstraintKind};
+use krishiv_sql::ast::{Expr, ExprKind, TableConstraint, TableConstraintKind};
 
 use super::*;
 
@@ -34,19 +34,20 @@ impl ColumnChange {
                 Self::Type(ty, declared)
             }
             ChangeColumnAction::Comment(c) => Self::Comment(Some(c.clone())),
-            ChangeColumnAction::First | ChangeColumnAction::After(_) => Self::Position,
+            ChangeColumnAction::First
+            | ChangeColumnAction::After(_)
+            | ChangeColumnAction::Hive {
+                position: Some(_), ..
+            } => Self::Position,
             ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => Self::Nullability,
-            ChangeColumnAction::Hive(hive) => Self::of_hive(hive)?,
+            ChangeColumnAction::Hive {
+                data_type, comment, ..
+            } => {
+                let (ty, declared) = data_type.to_column_type()?;
+                Self::Full(ty, declared, comment.clone())
+            }
             _ => return Err(unsupported("this CHANGE COLUMN")),
         })
-    }
-
-    fn of_hive(hive: &HiveColumnChange) -> Result<Self, KrishivError> {
-        if hive.position.is_some() {
-            return Ok(Self::Position);
-        }
-        let (ty, declared) = hive.data_type.to_column_type()?;
-        Ok(Self::Full(ty, declared, hive.comment.clone()))
     }
 }
 
@@ -94,16 +95,25 @@ pub(super) fn bulk_refusal<'a>(
 }
 
 /// The operation a view refuses an `ALTER | CHANGE COLUMN` or a constraint action with; a column
-/// change names the verb as written.
-pub(super) fn view_operation(action: &AlterTableAction) -> Option<&'static str> {
+/// change names the verb as `original`, the statement, writes it.
+pub(super) fn view_operation(action: &AlterTableAction, original: &str) -> Option<&'static str> {
     match action {
-        AlterTableAction::ChangeColumn { change, .. }
-        | AlterTableAction::AlterColumn { change, .. }
-        | AlterTableAction::AlterColumns { change, .. } => Some(if *change {
-            "ALTER TABLE ... CHANGE COLUMN"
-        } else {
-            "ALTER TABLE ... ALTER COLUMN"
-        }),
+        // A change's span, and that of a list's first change, starts at the verb.
+        AlterTableAction::ChangeColumn { span, .. }
+        | AlterTableAction::AlterColumn { span, .. } => {
+            let change = original
+                .get(span.start..)
+                .and_then(|t| t.get(..6))
+                .is_some_and(|verb| verb.eq_ignore_ascii_case("CHANGE"));
+            Some(if change {
+                "ALTER TABLE ... CHANGE COLUMN"
+            } else {
+                "ALTER TABLE ... ALTER COLUMN"
+            })
+        }
+        AlterTableAction::AlterColumns(changes) => {
+            changes.first().and_then(|c| view_operation(c, original))
+        }
         AlterTableAction::DropConstraint { .. } => Some("ALTER TABLE ... DROP CONSTRAINT"),
         AlterTableAction::AddConstraint(_) => Some(ADD_CONSTRAINT),
         _ => None,
