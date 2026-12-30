@@ -428,6 +428,7 @@ fn the_stored_owner_digest_covers_the_whole_statement_key() {
         changed(&|o| o.actor = Some("someone".to_owned())),
         changed(&|o| o.read_only = !o.read_only),
         changed(&|o| o.no_paths = !o.no_paths),
+        changed(&|o| o.data_only = !o.data_only),
         changed(&|o| o.act_as_groups = vec!["ab".to_owned()]),
         changed(&|o| o.act_as_groups = vec!["a".to_owned(), "b".to_owned()]),
     ];
