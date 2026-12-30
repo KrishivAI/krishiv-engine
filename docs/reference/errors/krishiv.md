@@ -177,6 +177,14 @@ SQLSTATE `57014`.
 The connector <connector> stopped because the query was cancelled.
 ~~~
 
+## KRISHIV_CONNECTOR_DUPLICATE
+
+SQLSTATE `42710`.
+
+~~~text
+The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once.
+~~~
+
 ## KRISHIV_CONNECTOR_INVALID_OPTION
 
 SQLSTATE `42000`.
@@ -215,6 +223,14 @@ SQLSTATE `22003`.
 
 ~~~text
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
+~~~
+
+## KRISHIV_DELTA_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
 ~~~
 
 ## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
@@ -345,6 +361,46 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store.
 ~~~
 
+## KRISHIV_ICEBERG_ALTER_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg table <table>: <message>
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES
+
+SQLSTATE `0A000`.
+
+~~~text
+Delete files are currently not supported in changelog scans. Set the read option "krishiv.read-delete-files" to "true" to apply them.
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_OPTION
+
+SQLSTATE `22023`.
+
+~~~text
+<message>
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
 
 SQLSTATE `40001`.
@@ -359,6 +415,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_COMMIT_REFUSED
+
+SQLSTATE `40000`.
+
+~~~text
+The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again.
 ~~~
 
 ## KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN
@@ -474,6 +538,14 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The request id <requestId> was already used for another request. Send a new request id for a different request.
+~~~
+
+## KRISHIV_IMPERSONATION_DATA_ONLY
+
+SQLSTATE `42501`.
+
+~~~text
+This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
 ## KRISHIV_INGEST_HISTORY_GAP
@@ -660,6 +732,30 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+
+SQLSTATE `22000`.
+
+~~~text
+<message>
+~~~
+
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LISTENER_IO_ERROR
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -804,6 +900,14 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again.
+~~~
+
 ## KRISHIV_MV_TABLE_STATE_MISMATCH
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -852,6 +956,14 @@ SQLSTATE `58030`.
 The embedded engine could not be loaded: <reason>.
 ~~~
 
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.
@@ -866,6 +978,14 @@ SQLSTATE `42501`.
 
 ~~~text
 The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
+~~~
+
+## KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Krishiv cannot commit safely to <location>: a second "create if absent" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
@@ -890,6 +1010,190 @@ SQLSTATE `53400`.
 
 ~~~text
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
+~~~
+
+## KRISHIV_PIPELINE_AWAITING_OWNER
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
+~~~
+
+## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
+
+SQLSTATE `40001`.
+
+~~~text
+The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again.
+~~~
+
+## KRISHIV_PIPELINE_CONF_NOT_SETTABLE
+
+SQLSTATE `42501`.
+
+~~~text
+A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session.
+~~~
+
+## KRISHIV_PIPELINE_DATASET_OWNED
+
+SQLSTATE `42710`.
+
+~~~text
+The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_DEFINITION_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>.
+~~~
+
+## KRISHIV_PIPELINE_FORMAT_CHANGED
+
+SQLSTATE `0A000`.
+
+~~~text
+The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again.
+~~~
+
+## KRISHIV_PIPELINE_GRAPH_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The pipeline cannot be deployed: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_IDENTITY_CONFLICT
+
+SQLSTATE `42710`.
+
+~~~text
+The pipeline cannot use this storage location or name: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE
+
+SQLSTATE `55000`.
+
+~~~text
+The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>.
+~~~
+
+## KRISHIV_PIPELINE_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name.
+~~~
+
+## KRISHIV_PIPELINE_PAUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> is <state>, so no run starts. Resume it first.
+~~~
+
+## KRISHIV_PIPELINE_RECORD_UNREADABLE
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A stored pipeline deployment cannot be read: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_RUN_ABANDONED
+
+SQLSTATE `57000`.
+
+~~~text
+The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept.
+~~~
+
+## KRISHIV_PIPELINE_SECRET_LITERAL
+
+SQLSTATE `22023`.
+
+~~~text
+The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature.
+~~~
+
+## KRISHIV_PIPELINE_SELECTION_INVALID
+
+SQLSTATE `42K03`.
+
+~~~text
+The datasets selected for this pipeline run are not valid: <message>
+~~~
+
+## KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE
+
+SQLSTATE `42K0F`.
+
+~~~text
+The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
+~~~
+
+## KRISHIV_PIPELINE_STALE_PARENT
+
+SQLSTATE `40001`.
+
+~~~text
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The storage location of the pipeline is not valid: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set "krishiv.pipeline.adoptStorage" to true to start a new pipeline there; every dataset is then refreshed from the start.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_REQUIRED
+
+SQLSTATE `22023`.
+
+~~~text
+A pipeline that stores datasets needs a storage location. Set "storage" in the pipeline specification to a directory that the server can write.
+~~~
+
+## KRISHIV_PIPELINE_TARGET_EXISTS
+
+SQLSTATE `42P07`.
+
+~~~text
+The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
+
+SQLSTATE `42501`.
+
+~~~text
+The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
 ~~~
 
 ## KRISHIV_POSTGRES_CDC_FAILED
@@ -930,6 +1234,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
+## KRISHIV_PULSAR_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -1034,6 +1346,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1436,6 +1756,22 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
+~~~
+
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1460,6 +1796,22 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
 ~~~
 
+## KRISHIV_STREAM_QUERY_ID_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set("spark.sql.streaming.stopActiveRunOnRestart", true) and retry.
+~~~
+
+## KRISHIV_STREAM_QUERY_NAME_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with name <name> as a query with that name is already active in this SparkSession
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
@@ -1474,6 +1826,30 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_UNPROVEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway.
+~~~
+
+## KRISHIV_STREAM_SINK_MARK_TABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED
@@ -1508,6 +1884,38 @@ SQLSTATE `54000`.
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
 ~~~
 
+## KRISHIV_STREAM_STOP_TIMEOUT
+
+SQLSTATE `57014`.
+
+~~~text
+Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread.
+~~~
+
+## KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Timeout has to be positive
+~~~
+
+## KRISHIV_STREAM_TOO_MANY_QUERIES
+
+SQLSTATE `54000`.
+
+~~~text
+Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
+~~~
+
+## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot wait for a query state from the same thread that is running the query
+~~~
+
 ## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
 
 SQLSTATE `40001`.
@@ -1538,6 +1946,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
+~~~
+
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

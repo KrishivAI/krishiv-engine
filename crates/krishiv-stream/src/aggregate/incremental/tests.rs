@@ -5,8 +5,10 @@
 use arrow_array::{Decimal128Array, Float64Array, StringArray};
 use arrow_cast::display::array_value_to_string;
 use arrow_schema::{DataType as ArrowType, Field, Schema};
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, MomentRules};
 use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode, StreamAggregatePlan};
+use krishiv_exec::rows::norm_key::MAX_STATE_KEY_BYTES;
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
@@ -504,6 +506,80 @@ async fn the_memory_of_an_epoch_is_given_back_at_the_checkpoint() {
     assert!(run.held() > 0, "the writes wait for the checkpoint");
     run.checkpoint(&[]).await;
     assert_eq!(run.held(), 0);
+}
+
+/// What a barrier builds is charged before it is built: a Δ that fits the pool, but whose evaluation does not, is
+/// refused as often as it is tried and keeps its rows, so a retry with enough memory can still run it.
+#[tokio::test]
+async fn a_barrier_that_does_not_fit_the_pool_asks_for_memory() {
+    let changes = vec![(A, Some(1), 1); 4096];
+    for (limit, fits) in [(None, true), (Some(512 * 1024), false)] {
+        let backend = Arc::new(MemoryBackend::default());
+        let op = StreamIncAggregate::new(spec(&backend, true, vec![sum()])).expect("an operator");
+        let mut local = op.local_state(&context(limit)).await.expect("a task");
+        op.emit(&epoch_start(1), &mut local)
+            .await
+            .expect("an epoch");
+        let step = op.process(0, &batch(&changes), &mut local).expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{step:?}"
+        );
+        let held = task_of(&mut local).expect("the task").memory.size();
+        let barrier = barrier(1, BarrierKind::EpochOnly);
+        for _ in 0..2 {
+            let step = op.emit(&barrier, &mut local).await.expect("a step");
+            if fits {
+                assert!(!matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+                break;
+            }
+            assert!(matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+            let task = task_of(&mut local).expect("the task");
+            assert_eq!(task.memory.size(), held, "only the Δ is still held");
+        }
+    }
+}
+
+/// Weights that leave 64 bits on the way to a net change that fits are no overflow.
+#[tokio::test]
+async fn large_weights_that_cancel_in_one_epoch_are_no_overflow() {
+    const MAX: i64 = i64::MAX;
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![count()])).await;
+    let up = [(A, Some(1), MAX), (A, Some(1), MAX), (A, Some(1), 1)];
+    let down = [(A, Some(1), -MAX), (A, Some(1), -MAX)];
+    run.step(&[&up, &down]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("1")]]));
+}
+
+/// A grouping key the state store cannot hold fails with the class that says so, before anything is written.
+#[tokio::test]
+async fn a_key_longer_than_the_store_takes_is_refused() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![sum()])).await;
+    let long: &'static str = "x".repeat(MAX_STATE_KEY_BYTES).leak();
+    let error = run
+        .epoch(&[&[(Some(long), Some(1), 1)]], BarrierKind::EpochOnly)
+        .await
+        .expect_err("the key is too long");
+    assert_eq!(error.error_class(), ErrorClass::KrishivIvmStateKeyTooLarge);
+}
+
+/// The output schema of a float inside a grouping column is that of the plan, not of the normalized key.
+#[test]
+fn a_nested_float_key_is_taken() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut spec = spec(&backend, true, vec![sum()]);
+    let mut fields: Vec<Field> = schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    let inner = Field::new("x", ArrowType::Float64, true);
+    fields[0] = Field::new("k", ArrowType::Struct(vec![inner].into()), true);
+    spec.key_types = vec![DataType::from_arrow_field(&fields[0]).expect("a type")];
+    spec.aggregate.input = Arc::new(Schema::new(fields));
+    StreamIncAggregate::new(spec).expect("an operator");
 }
 
 #[tokio::test]

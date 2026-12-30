@@ -75,6 +75,7 @@ pub(crate) mod test_hooks {
     }
 }
 mod sink;
+pub mod source;
 pub use self::changes::DeltaChanges;
 pub use self::sink::MvWriter;
 

@@ -31,7 +31,7 @@
 //!                                                                                  platform's metric view routes, `http` only on this machine; called with the
 //!                                                                                  catalog's own credential)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
-//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
@@ -156,7 +156,17 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write", "actAsUser", "metricViewsUrl"],
+            Self::IcebergRest => &[
+                "prefix",
+                "write",
+                "actAsUser",
+                "metricViewsUrl",
+                "signingName",
+                "region",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+            ],
             Self::Hive => &[
                 "requestTimeout",
                 "write",

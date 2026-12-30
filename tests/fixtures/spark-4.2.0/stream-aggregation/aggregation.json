@@ -55,6 +55,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, any_value(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_approx_count_distinct_complete": {
@@ -70,6 +82,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, approx_count_distinct(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_approx_count_distinct_update": {
@@ -84,6 +108,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT k, approx_count_distinct(v) AS r FROM src GROUP BY k"
  },
@@ -116,6 +152,18 @@
     "r": 1.0
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
+  ],
   "sql": "SELECT k, avg(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_bit_and_update": {
@@ -131,6 +179,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, bit_and(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_bool_and_update": {
@@ -145,6 +205,18 @@
     "k": "b",
     "r": false
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "boolean",
+    true
+   ]
   ],
   "sql": "SELECT k, bool_and(v > 1) AS r FROM src GROUP BY k"
  },
@@ -166,6 +238,18 @@
     ]
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "array<int>",
+    false
+   ]
+  ],
   "sql": "SELECT k, collect_list(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_collect_list_update": {
@@ -185,6 +269,18 @@
      1
     ]
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "array<int>",
+    false
+   ]
   ],
   "sql": "SELECT k, collect_list(v) AS r FROM src GROUP BY k"
  },
@@ -206,6 +302,18 @@
     ]
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "array<int>",
+    false
+   ]
+  ],
   "sql": "SELECT k, collect_set(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_corr_update": {
@@ -219,6 +327,18 @@
    {
     "k": "b"
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
   ],
   "sql": "SELECT k, corr(v, t) AS r FROM src GROUP BY k"
  },
@@ -234,6 +354,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT k, count(v) AS r FROM src GROUP BY k"
  },
@@ -314,6 +446,18 @@
     "r": "0000000100000000000000010000000100000014000000005D8D6AB900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "string",
+    false
+   ]
+  ],
   "sql": "SELECT k, hex(count_min_sketch(v, 0.1D, 0.1D, 1)) AS r FROM src GROUP BY k"
  },
  "agg_fn_count_star_update": {
@@ -328,6 +472,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT k, count(*) AS r FROM src GROUP BY k"
  },
@@ -344,6 +500,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, first(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_first_ignore_nulls_update": {
@@ -358,6 +526,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, first(v, true) AS r FROM src GROUP BY k"
  },
@@ -374,6 +554,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, first(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_first_value_order_by_within_group_update": {
@@ -388,6 +580,18 @@
     "k": "b",
     "r": 1.0
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
   ],
   "sql": "SELECT k, percentile_cont(0.5) WITHIN GROUP (ORDER BY v) AS r FROM src GROUP BY k"
  },
@@ -441,6 +645,23 @@
     "c": 4
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "v",
+    "int",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY CUBE(k, v)"
  },
  "agg_fn_form_cube_update": {
@@ -493,6 +714,23 @@
     "c": 4
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "v",
+    "int",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY CUBE(k, v)"
  },
  "agg_fn_form_group_by_expr_complete": {
@@ -507,6 +745,18 @@
     "c": 3,
     "kx": "ax"
    }
+  ],
+  "schema": [
+   [
+    "kx",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT k || 'x' AS kx, count(*) AS c FROM src GROUP BY k || 'x'"
  },
@@ -523,6 +773,18 @@
     "kx": "ax"
    }
   ],
+  "schema": [
+   [
+    "kx",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k || 'x' AS kx, count(*) AS c FROM src GROUP BY k || 'x'"
  },
  "agg_fn_form_group_by_float_key_nan_negzero_complete": {
@@ -538,6 +800,18 @@
     "d": 0.0
    }
   ],
+  "schema": [
+   [
+    "d",
+    "double",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT CASE v WHEN 5 THEN CAST('-0.0' AS DOUBLE) WHEN 7 THEN CAST('0.0' AS DOUBLE) ELSE CAST('NaN' AS DOUBLE) END AS d, count(*) AS c FROM src GROUP BY 1"
  },
  "agg_fn_form_group_by_float_key_nan_negzero_update": {
@@ -552,6 +826,18 @@
     "c": 2,
     "d": 0.0
    }
+  ],
+  "schema": [
+   [
+    "d",
+    "double",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT CASE v WHEN 5 THEN CAST('-0.0' AS DOUBLE) WHEN 7 THEN CAST('0.0' AS DOUBLE) ELSE CAST('NaN' AS DOUBLE) END AS d, count(*) AS c FROM src GROUP BY 1"
  },
@@ -583,6 +869,23 @@
     "k": "a"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "v",
+    "int",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY GROUPING SETS ((k), (v))"
  },
  "agg_fn_form_grouping_sets_update": {
@@ -613,6 +916,23 @@
     "k": "a"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "v",
+    "int",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, v, count(*) AS c FROM src GROUP BY GROUPING SETS ((k), (v))"
  },
  "agg_fn_form_having_complete": {
@@ -624,6 +944,18 @@
     "k": "a"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, count(*) AS c FROM src GROUP BY k HAVING count(*) > 1"
  },
  "agg_fn_form_having_update": {
@@ -634,6 +966,18 @@
     "c": 3,
     "k": "a"
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
   ],
   "sql": "SELECT k, count(*) AS c FROM src GROUP BY k HAVING count(*) > 1"
  },
@@ -653,6 +997,18 @@
     "c": 4
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, count(*) AS c FROM src GROUP BY ROLLUP(k)"
  },
  "agg_fn_form_rollup_update": {
@@ -671,6 +1027,18 @@
     "c": 4
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "sql": "SELECT k, count(*) AS c FROM src GROUP BY ROLLUP(k)"
  },
  "agg_fn_form_select_distinct_complete": {
@@ -684,6 +1052,13 @@
     "k": "b"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ]
+  ],
   "sql": "SELECT DISTINCT k FROM src"
  },
  "agg_fn_form_select_distinct_update": {
@@ -696,6 +1071,13 @@
    {
     "k": "b"
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ]
   ],
   "sql": "SELECT DISTINCT k FROM src"
  },
@@ -726,6 +1108,18 @@
     ]
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "array<struct<x:int,y:double>>",
+    true
+   ]
+  ],
   "sql": "SELECT k, histogram_numeric(v, 3) AS r FROM src GROUP BY k"
  },
  "agg_fn_hll_sketch_agg_update": {
@@ -741,6 +1135,18 @@
     "r": "0201070C030001082BF2FB0600000000000000000000000000000000000000000000000000000000"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "string",
+    false
+   ]
+  ],
   "sql": "SELECT k, hex(hll_sketch_agg(v)) AS r FROM src GROUP BY k"
  },
  "agg_fn_last_update": {
@@ -754,6 +1160,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, last(v) AS r FROM src GROUP BY k"
  },
@@ -785,6 +1203,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, max_by(v, t) AS r FROM src GROUP BY k"
  },
  "agg_fn_max_update": {
@@ -799,6 +1229,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, max(v) AS r FROM src GROUP BY k"
  },
@@ -815,6 +1257,18 @@
     "r": 1.0
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
+  ],
   "sql": "SELECT k, median(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_min_by_update": {
@@ -829,6 +1283,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, min_by(v, t) AS r FROM src GROUP BY k"
  },
@@ -845,6 +1311,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, min(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_mode_update": {
@@ -859,6 +1337,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, mode(v) AS r FROM src GROUP BY k"
  },
@@ -875,6 +1365,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
+  ],
   "sql": "SELECT k, percentile_approx(v, 0.5) AS r FROM src GROUP BY k"
  },
  "agg_fn_percentile_approx_update": {
@@ -889,6 +1391,18 @@
     "k": "b",
     "r": 1
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "int",
+    true
+   ]
   ],
   "sql": "SELECT k, percentile_approx(v, 0.5) AS r FROM src GROUP BY k"
  },
@@ -905,6 +1419,18 @@
     "r": 1.0
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
+  ],
   "sql": "SELECT k, percentile(v, 0.5) AS r FROM src GROUP BY k"
  },
  "agg_fn_stddev_update": {
@@ -918,6 +1444,18 @@
    {
     "k": "b"
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
   ],
   "sql": "SELECT k, stddev(v) AS r FROM src GROUP BY k"
  },
@@ -933,6 +1471,18 @@
     "k": "b",
     "r": "x"
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "string",
+    true
+   ]
   ],
   "sql": "SELECT k, string_agg(g, ',') AS r FROM src GROUP BY k"
  },
@@ -964,6 +1514,18 @@
     "k": "b"
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    true
+   ]
+  ],
   "sql": "SELECT k, sum(v) FILTER (WHERE v > 5) AS r FROM src GROUP BY k"
  },
  "agg_fn_sum_long_overflow_update_ansi_off": {
@@ -978,6 +1540,18 @@
     "k": "b",
     "r": 9223372036854775807
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    true
+   ]
   ],
   "sql": "SELECT k, sum(CASE WHEN v IS NULL THEN CAST(9223372036854775807 AS BIGINT) ELSE CAST(9223372036854775807 AS BIGINT) END) AS r FROM src GROUP BY k"
  },
@@ -1012,6 +1586,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    true
+   ]
+  ],
   "sql": "SELECT k, sum(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_try_sum_update": {
@@ -1027,6 +1613,18 @@
     "r": 1
    }
   ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "bigint",
+    true
+   ]
+  ],
   "sql": "SELECT k, try_sum(v) AS r FROM src GROUP BY k"
  },
  "agg_fn_var_pop_update": {
@@ -1041,6 +1639,18 @@
     "k": "b",
     "r": 0.0
    }
+  ],
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "r",
+    "double",
+    true
+   ]
   ],
   "sql": "SELECT k, var_pop(v) AS r FROM src GROUP BY k"
  },
@@ -1454,6 +2064,18 @@
  "global_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -1629,6 +2251,18 @@
  "global_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -1832,6 +2466,23 @@
  "multi_agg_windowed_chain_append": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "total",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -2136,6 +2787,23 @@
    "spark.sql.streaming.statefulOperator.allowMultiple": "false"
   },
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "total",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -2432,6 +3100,23 @@
  "null_key_plain_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -2576,6 +3261,23 @@
  "null_key_plain_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -2710,6 +3412,28 @@
  "null_key_tumbling_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -2848,6 +3572,28 @@
  "null_time_session_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -3064,6 +3810,28 @@
  "null_time_tumbling_append": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -3262,6 +4030,28 @@
  "null_time_tumbling_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -3444,6 +4234,23 @@
  "plain_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -3597,6 +4404,23 @@
  "plain_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -4050,6 +4874,33 @@
  "session_append": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -4319,6 +5170,33 @@
  "session_append_dynamic_gap_expr": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -4580,6 +5458,33 @@
  "session_append_gap_column": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -4787,6 +5692,33 @@
    "spark.sql.streaming.noDataMicroBatches.enabled": "false"
   },
   "mode": "append",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -4972,6 +5904,33 @@
  "session_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5229,6 +6188,33 @@
  "session_complete_gap_column": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5414,6 +6400,23 @@
  "session_complete_negative_gap_literal": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5451,6 +6454,23 @@
  "session_complete_zero_gap_literal": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "ss",
+    "bigint",
+    true
+   ],
+   [
+    "se",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5503,6 +6523,7 @@
  "session_without_key_refused": {
   "conf": {},
   "mode": "complete",
+  "schema": null,
   "steps": [
    {
     "batches": [],
@@ -5540,6 +6561,28 @@
  "sliding_10s_4s_update_nowm": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5626,6 +6669,28 @@
  "sliding_10s_5s_append": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -5904,6 +6969,28 @@
  "sliding_10s_5s_complete_nowm": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -6156,6 +7243,28 @@
  "sliding_10s_5s_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -6477,6 +7586,28 @@
  "sliding_10s_5s_update_negative_times": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -6640,6 +7771,23 @@
    "spark.sql.streaming.aggregation.stateFormatVersion": "1"
   },
   "mode": "update",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -6794,6 +7942,23 @@
    "spark.sql.streaming.aggregation.stateFormatVersion": "2"
   },
   "mode": "update",
+  "schema": [
+   [
+    "k",
+    "string",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -6891,6 +8056,28 @@
  "tumbling_append": {
   "conf": {},
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -7146,6 +8333,28 @@
    "spark.sql.streaming.statefulOperator.allowMultiple": "false"
   },
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -7401,6 +8610,28 @@
    "spark.sql.streaming.noDataMicroBatches.enabled": "false"
   },
   "mode": "append",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -7605,6 +8836,28 @@
  "tumbling_complete": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -7857,6 +9110,28 @@
  "tumbling_complete_nowm": {
   "conf": {},
   "mode": "complete",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -8109,6 +9384,28 @@
  "tumbling_update": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -8390,6 +9687,28 @@
    "spark.sql.streaming.statefulOperator.allowMultiple": "false"
   },
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -8669,6 +9988,28 @@
  "tumbling_update_negative_times": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -8751,6 +10092,28 @@
    "spark.sql.streaming.noDataMicroBatches.enabled": "false"
   },
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [
@@ -8985,6 +10348,28 @@
  "tumbling_update_nowm": {
   "conf": {},
   "mode": "update",
+  "schema": [
+   [
+    "ws",
+    "bigint",
+    true
+   ],
+   [
+    "we",
+    "bigint",
+    true
+   ],
+   [
+    "c",
+    "bigint",
+    false
+   ],
+   [
+    "s",
+    "bigint",
+    true
+   ]
+  ],
   "steps": [
    {
     "batches": [

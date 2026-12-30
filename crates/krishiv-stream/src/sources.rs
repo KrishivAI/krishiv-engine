@@ -9,7 +9,12 @@ pub mod file;
 pub mod memory;
 pub mod path_glob;
 pub mod rate;
+pub mod rate_per_second;
 pub mod schema_evolution;
 pub mod schema_inference;
 pub mod schema_log;
+pub mod socket;
 pub mod source_log;
+mod time_string;
+
+pub use time_string::time_string_ms;

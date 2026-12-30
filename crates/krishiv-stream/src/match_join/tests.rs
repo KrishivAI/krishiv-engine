@@ -371,6 +371,42 @@ async fn a_full_pool_asks_for_memory() {
     );
 }
 
+/// What a barrier builds is charged before it is built: a Δ that fits the pool, but whose evaluation does not, is
+/// refused as often as it is tried and keeps its rows, so a retry with enough memory can still run it.
+#[tokio::test]
+async fn a_barrier_that_does_not_fit_the_pool_asks_for_memory() {
+    let changes = vec![(A, ONE, 1); 4096];
+    for (limit, fits) in [(None, true), (Some(512 * 1024), false)] {
+        let backend = Arc::new(MemoryBackend::default());
+        let op =
+            StreamMatchJoin::new(spec(&backend, JoinType::LeftOuter, KEY)).expect("an operator");
+        let mut local = op.local_state(&context(limit)).await.expect("a task");
+        op.emit(&epoch_start(1), &mut local)
+            .await
+            .expect("an epoch");
+        let step = op.process(0, &batch(&changes), &mut local).expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{step:?}"
+        );
+        let held = task_of(&mut local).expect("the task").memory.size();
+        let barrier = EmitTrigger::Barrier(BarrierFrame {
+            epoch: EpochId(1),
+            kind: BarrierKind::EpochOnly,
+        });
+        for _ in 0..2 {
+            let step = op.emit(&barrier, &mut local).await.expect("a step");
+            if fits {
+                assert!(!matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+                break;
+            }
+            assert!(matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+            let task = task_of(&mut local).expect("the task");
+            assert_eq!(task.memory.size(), held, "only the Δ is still held");
+        }
+    }
+}
+
 #[test]
 fn a_join_it_cannot_run_is_refused() {
     let backend = Arc::new(MemoryBackend::default());

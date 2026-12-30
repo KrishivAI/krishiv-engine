@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Whether a correlated aggregate subquery over the outer block's own join runs as a window.
 pub static SUBQUERY_AS_WINDOW: ConfigEntry = ConfigEntry {
@@ -18,6 +18,7 @@ pub static SUBQUERY_AS_WINDOW: ConfigEntry = ConfigEntry {
           the same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -34,6 +35,7 @@ pub static SEMI_ANTI_JOIN_ORDER: ConfigEntry = ConfigEntry {
           same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -51,6 +53,7 @@ pub static SEMI_JOIN_THROUGH_JOIN: ConfigEntry = ConfigEntry {
           turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -71,6 +74,7 @@ pub static PRESERVED_SIDE_SEMI_JOIN: ConfigEntry = ConfigEntry {
           `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -91,6 +95,7 @@ pub static JOIN_PRUNE_FIRST: ConfigEntry = ConfigEntry {
           are the same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -105,6 +110,7 @@ pub static SHARE_REPEATED_SUBTREES: ConfigEntry = ConfigEntry {
           `krishiv.sql.optimizer.shareCteInstances`. Results are the same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -122,6 +128,7 @@ pub static SHARE_FILTERED_SCANS: ConfigEntry = ConfigEntry {
           `krishiv.sql.optimizer.shareCteInstances`. Results are the same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -141,6 +148,7 @@ pub static ROLLUP_FROM_PARENT: ConfigEntry = ConfigEntry {
           same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -159,6 +167,7 @@ pub static ROLLUP_FINALIZE_PER_SET: ConfigEntry = ConfigEntry {
           of 0.3.1 or later: set it to false while workers older than 0.3.1 are live.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -176,6 +185,7 @@ pub static SHARE_LITERAL_INSTANCES: ConfigEntry = ConfigEntry {
           `krishiv.sql.optimizer.shareCteInstances`. Results are the same either way; `false` turns it off.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -194,7 +204,26 @@ pub static DERIVED_KEYS_ABOVE: ConfigEntry = ConfigEntry {
           Results are the same either way. On since its timed A/B (ClickBench q36: 0.82x).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// A small top-N runs below the projection that computes its columns
+/// (`krishiv.optimizer.topNBelowProject`).
+pub static TOPN_BELOW_PROJECT: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.topNBelowProject",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Internal. Let `ORDER BY .. LIMIT n` over computed columns (a view that decodes a file's \
+          raw timestamps) sort by the raw columns and compute the others for the `n` rows kept, so \
+          the scan can skip data by the top-N's bound and fetch its other columns late. Applies \
+          only to deterministic expressions that cannot raise, over a scan, for `n` up to \
+          `krishiv.exec.lateFetch.maxRows`. Results are the same either way.",
+    scope: Scope::Session,
+    group: ConfigGroup::General,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 
@@ -211,6 +240,7 @@ pub static LATE_PAYLOAD_JOIN: ConfigEntry = ConfigEntry {
           are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -231,6 +261,7 @@ pub static PAYLOAD_ABOVE_AGGREGATE: ConfigEntry = ConfigEntry {
           either way. On by default (TPC-H q10: 0.75x at SF100, 0.59x at SF1000).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -250,6 +281,7 @@ pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
           (docs/guides/metadata-answers.md).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -268,6 +300,7 @@ pub static DISCOVER_KEYS: ConfigEntry = ConfigEntry {
           same either way. On by default; set false to never read data before planning.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -282,6 +315,7 @@ pub static DISCOVER_KEYS_TIMEOUT: ConfigEntry = ConfigEntry {
           runs out of time proves nothing; it is tried again only by a query given more time.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -301,6 +335,7 @@ pub static GROUP_KEY_CODE: ConfigEntry = ConfigEntry {
           or more dimensions.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -320,6 +355,7 @@ pub static GROUP_KEY_CODE_MULTI_DIMENSION: ConfigEntry = ConfigEntry {
           about 0.8x wall; q24, q72 about 1.05x).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -335,6 +371,7 @@ pub static EXPERIMENTAL_GROUP_KEY_CODE_FORCE: ConfigEntry = ConfigEntry {
           For measuring the rewrite; results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };

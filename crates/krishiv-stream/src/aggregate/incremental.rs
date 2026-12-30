@@ -27,12 +27,11 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivIvmWeightOverflow};
 use krishiv_exec::aggregate::AggregateSpec;
-use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::agg_state::{AggStateError, GroupState, IvmAggSpec, emit_array};
 use krishiv_exec::ivm::variants::{KeyVariants, VariantsState};
 use krishiv_exec::ivm::weighted::LateRetraction;
-use krishiv_exec::rows::norm_key::{NormKeyEncoder, normalize_floats};
+use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len, normalize_floats};
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
@@ -47,7 +46,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, internal, own_group, weight_value,
+    Evaluated, LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, epoch_scratch,
+    final_schema, internal, own_group, refused, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -113,15 +113,16 @@ type Values = Vec<Option<i128>>;
 struct Touched {
     /// The group's key as routed; [`KeyGroup`] does not give it back.
     raw_group: u16,
-    /// The group's net change: weight per distinct argument values.
-    changes: BTreeMap<Values, i64>,
+    /// The group's net change: weight per distinct argument values. Wide, since the changes of one epoch may leave
+    /// 64 bits on the way to a net change that fits.
+    changes: BTreeMap<Values, i128>,
     /// A row of the Δ with this key.
     row: Option<usize>,
 }
 
 /// The output rows and state writes of an epoch.
 #[derive(Default)]
-struct Evaluated {
+struct Folded {
     /// Per output row: the representative, the values and the weight.
     rows: Vec<(Vec<u8>, Values, i64)>,
     /// Per changed group: its state key and its new state, `None` to delete it.
@@ -142,10 +143,20 @@ fn encode(columns: &[ArrayRef], row: usize) -> Result<Vec<u8>> {
 }
 
 impl IncAggregateTask {
-    fn settle_memory(&mut self) {
-        let held = self.pending_bytes
+    /// The bytes of the held batches and of the writes since the last checkpoint.
+    fn held_bytes(&self) -> usize {
+        self.pending_bytes
             + self.agg.overlay.held_bytes()
-            + self.keys.as_ref().map_or(0, |t| t.overlay.held_bytes());
+            + self.keys.as_ref().map_or(0, |t| t.overlay.held_bytes())
+    }
+
+    fn refused(&mut self, missing: usize) -> Evaluated {
+        let held = self.held_bytes();
+        refused(&mut self.memory, held, missing)
+    }
+
+    fn settle_memory(&mut self) {
+        let held = self.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
 }
@@ -155,7 +166,8 @@ impl StreamIncAggregate {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for a column the input does not have or a grouping type that is never a key;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for an aggregate that has no inverse; the errors of [`KeyedAggregate::new`].
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for an aggregate that has no inverse; the errors of
+    /// [`AggregateSpec::output_schema`].
     pub fn new(spec: StreamIncAggregateSpec) -> Result<Self> {
         let aggregate = &spec.aggregate;
         if spec.key_types.len() != aggregate.group_by.len() {
@@ -180,7 +192,7 @@ impl StreamIncAggregate {
             .iter()
             .map(|call| IvmAggSpec::new(call, aggregate.ansi))
             .collect::<Result<Vec<_>>>()?;
-        let schema = Arc::clone(KeyedAggregate::new(aggregate.clone())?.output_schema());
+        let schema = final_schema(aggregate)?;
         let key_fields = schema
             .fields()
             .iter()
@@ -337,11 +349,8 @@ impl StreamIncAggregate {
             });
             let held = group.changes.entry(values).or_insert(0);
             *held = held
-                .checked_add(weight)
-                .ok_or_else(|| KrishivIvmWeightOverflow {
-                    operator_id: self.spec.operator.0.to_string(),
-                    state_name: self.agg_name(),
-                })?;
+                .checked_add(weight.into())
+                .ok_or_else(|| self.weight_overflow())?;
         }
         Ok(touched)
     }
@@ -392,6 +401,13 @@ impl StreamIncAggregate {
         Ok(states)
     }
 
+    fn weight_overflow(&self) -> KrishivIvmWeightOverflow {
+        KrishivIvmWeightOverflow {
+            operator_id: self.spec.operator.0.to_string(),
+            state_name: self.agg_name(),
+        }
+    }
+
     /// The error class of a failed state update or read of a group in key group `raw_group`.
     fn state_error(&self, error: AggStateError, raw_group: u16) -> KrishivError {
         error.into_error(self.spec.operator.0, &self.agg_name(), raw_group)
@@ -425,9 +441,9 @@ impl StreamIncAggregate {
         states: Vec<Option<GroupState>>,
         group_by: &[ArrayRef],
         variants: Option<&KeyVariants>,
-    ) -> Result<Evaluated> {
+    ) -> Result<Folded> {
         let keyed = !self.spec.key_types.is_empty();
-        let mut result = Evaluated::default();
+        let mut result = Folded::default();
         for (((norm_key, group), key), before) in touched.iter().zip(keys).zip(states) {
             let mut after = before
                 .clone()
@@ -436,8 +452,11 @@ impl StreamIncAggregate {
                 .changes
                 .iter()
                 .filter(|(_, weight)| **weight != 0)
-                .map(|(values, weight)| (values.as_slice(), *weight))
-                .collect();
+                .map(|(values, &weight)| {
+                    let weight = i64::try_from(weight).map_err(|_| self.weight_overflow())?;
+                    Ok((values.as_slice(), weight))
+                })
+                .collect::<Result<_>>()?;
             after
                 .apply_delta(&changes)
                 .map_err(|e| self.state_error(e, group.raw_group))?;
@@ -525,12 +544,14 @@ impl StreamIncAggregate {
     }
 
     /// Folds the held Δ onto the state and returns what changed. Nothing is written before every check passed.
-    async fn evaluate(
-        &self,
-        task: &mut IncAggregateTask,
-        touch_global: bool,
-    ) -> Result<Option<Batch>> {
+    async fn evaluate(&self, task: &mut IncAggregateTask, touch_global: bool) -> Result<Evaluated> {
         let fields = self.spec.aggregate.input.fields();
+        let num_rows: usize = task.pending.iter().map(Batch::num_rows).sum();
+        let scratch = epoch_scratch(task.pending_bytes, num_rows)
+            + num_rows * self.calls.len() * size_of::<Option<i128>>();
+        if task.memory.try_grow(scratch).is_err() {
+            return Ok(task.refused(scratch));
+        }
         let (columns, weights) = if task.pending.is_empty() {
             let empty = fields.iter().map(|f| new_empty_array(f.data_type()));
             (empty.collect(), Vec::new())
@@ -563,13 +584,15 @@ impl StreamIncAggregate {
         for (norm_key, group) in &touched {
             let key_group = own_group(group.raw_group, &task.groups)?;
             let key = encode_key(key_group, norm_key);
+            check_state_key_len(key.len(), self.spec.operator.0, &self.agg_name())?;
             loaded += GROUP_BYTES + 2 * key.len() + self.calls.len() * CALL_BYTES;
-            loaded += group.changes.len() * (size_of::<Values>() + self.calls.len() * 32);
             keys.push(key);
             own.push(key_group);
         }
         // Given back by `settle_memory`.
-        task.memory.try_grow(loaded)?;
+        if task.memory.try_grow(loaded).is_err() {
+            return Ok(task.refused(loaded));
+        }
         let raw_groups: Vec<u16> = touched.values().map(|group| group.raw_group).collect();
         let states = self.load(task, &keys, &raw_groups).await?;
 
@@ -578,9 +601,13 @@ impl StreamIncAggregate {
         if let Some(table) = &mut task.keys {
             let mut held = self.variants()?;
             for ((norm_key, &group), state) in touched.keys().zip(&own).zip(&states) {
-                for (state_key, weight) in table.entries(norm_key, group).await? {
-                    task.memory.try_grow(GROUP_BYTES + state_key.len())?;
-                    held.load_row(state_key, weight);
+                let missing = table
+                    .load_entries(norm_key, group, &mut task.memory, |state_key, weight| {
+                        held.load_row(state_key, weight);
+                    })
+                    .await?;
+                if let Some(missing) = missing {
+                    return Ok(task.refused(missing));
                 }
                 if let Some(state) = state {
                     held.load_rep(norm_key.clone(), state.rep().to_vec());
@@ -603,8 +630,6 @@ impl StreamIncAggregate {
         }
 
         let result = self.fold(&touched, &keys, states, &group_by, variants.as_ref())?;
-        let output = self.output(&result.rows)?;
-
         let growth: usize = result
             .writes
             .iter()
@@ -614,8 +639,14 @@ impl StreamIncAggregate {
                     .iter()
                     .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight))),
             )
+            .chain(result.rows.iter().map(|(rep, values, _)| {
+                2 * rep.len() + values.len() * size_of::<Option<i128>>() + size_of::<i64>()
+            }))
             .sum();
-        task.memory.try_grow(growth)?;
+        if task.memory.try_grow(growth).is_err() {
+            return Ok(task.refused(growth));
+        }
+        let output = self.output(&result.rows)?;
         for (key, value) in result.writes {
             match value {
                 Some(value) => task.agg.overlay.put(key, value),
@@ -632,7 +663,7 @@ impl StreamIncAggregate {
         task.pending_bytes = 0;
         task.seeded = true;
         task.settle_memory();
-        Ok(output)
+        Ok(Evaluated::Done(output))
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut IncAggregateTask) -> Result<EmitStep> {
@@ -646,10 +677,12 @@ impl StreamIncAggregate {
         let touch_global = self.spec.key_types.is_empty()
             && !task.seeded
             && task.groups.contains(&EMPTY_KEY_GROUP);
-        if (!task.pending.is_empty() || touch_global)
-            && let Some(output) = self.evaluate(task, touch_global).await?
-        {
-            return Ok(EmitStep::Batch(output));
+        if !task.pending.is_empty() || touch_global {
+            match self.evaluate(task, touch_global).await? {
+                Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
+                Evaluated::Done(None) => {}
+                Evaluated::NeedMemory(bytes) => return Ok(EmitStep::NeedMemory { bytes }),
+            }
         }
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));

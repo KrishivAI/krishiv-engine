@@ -429,7 +429,7 @@ impl FlightSqlServer {
         let inner = &self.inner;
         let cap = call.owner.cap_key();
         // A query takes its tags from its DoGet; refused here too, so that a bad header fails at once.
-        operation_tags(metadata)?;
+        let tags = operation_tags(metadata)?;
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
@@ -475,8 +475,11 @@ impl FlightSqlServer {
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
         let session = entry.session();
+        let options = QueryOptions::new()
+            .query_start(query_start)
+            .tags(tags.iter());
         let classified = session
-            .sql_query_with(&sql, QueryOptions::new().query_start(query_start))
+            .sql_query_with(&sql, options)
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {

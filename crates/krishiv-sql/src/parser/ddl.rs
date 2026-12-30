@@ -11,19 +11,20 @@
 //! `DESCRIBE` classes, `_LEGACY_ERROR_TEMP_0035`, ...) are raised here or
 //! in validation with Spark's class and SQLSTATE.
 
+use super::create::AlteredColumn;
 use super::metric_view::ViewHead;
 use super::{Close, Fail, PR, Parser};
 use crate::ast::{
-    AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
-    AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
-    CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
-    Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
-    FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
-    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind,
-    PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
-    RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
-    SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
-    SqlSecurity, Statement, TableAlias, Truncate, Update, UpdateAssignment,
+    AddResource, AlterNamespace, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
+    AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache, CacheKind, Call, ColumnDef,
+    ColumnName, CreatePermanentView, DdlName, Delete, Describe, DescribeKind, DescribeMode,
+    DirectoryFormat, DropPermanentView, FunctionScope, Ident, Insert, InsertClause,
+    InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause, MergeInsert,
+    MergeMatched, MergeSource, NamespaceKind, NumKind, PartitionSpec, PartitionSpecPart,
+    PartitionWithLocation, PermanentViewColumn, Query, RefDef, RefMode, Refresh, RefreshKind,
+    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
+    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, TableAlias, Truncate,
+    Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -321,6 +322,9 @@ impl<'s> Parser<'s> {
                     action,
                     span,
                 }))
+            } else if p.kw_at(0, "PIPELINE") {
+                p.bump();
+                p.alter_pipeline(start)
             } else {
                 p.fail()
             }
@@ -332,6 +336,9 @@ impl<'s> Parser<'s> {
     /// bare `CHANGE`).
     fn alter_table_action(&mut self, statement_start: usize) -> PR<AlterTableAction> {
         let start = self.start();
+        if let Some(action) = self.alter_fields_action(start, statement_start)? {
+            return Ok(action);
+        }
         if self.eat_kw("ADD") {
             // `ADD [COLUMN|COLUMNS] ...` or `ADD [IF NOT EXISTS]
             // PARTITION ...`.
@@ -441,109 +448,10 @@ impl<'s> Parser<'s> {
             });
         }
         if self.eat_kw("CHANGE") {
-            // `CHANGE [COLUMN] name ...`: a bare name is
-            // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("TYPE") {
-                let data_type = self.data_type()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Type(data_type),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("FIRST") {
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::First,
-                    span: self.span_from(start),
-                });
-            }
-            if self.eat_kw("AFTER") {
-                let column = self.column_name()?;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::After(column),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::ChangeColumn {
-                    name,
-                    action: ChangeColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            return Self::fatal(error::legacy_error_temp_0035(
-                "ALTER TABLE table CHANGE COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER"
-                    .to_owned(),
-                self.span_from(statement_start),
-            ));
+            return self.change_column_action(start, statement_start);
         }
         if self.eat_kw("ALTER") {
-            // `ALTER [COLUMN] name ...`.
-            self.eat_kw("COLUMN");
-            let name = self.column_path()?;
-            if self.eat_kw("COMMENT") {
-                let comment = self.string_after()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::Comment(comment),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "NOT") && self.kw_at(2, "NULL") {
-                self.pos += 3;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropNotNull,
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "SET") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                let default = self.expr()?;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::SetDefault(default),
-                    span: self.span_from(start),
-                });
-            }
-            if self.kw_at(0, "DROP") && self.kw_at(1, "DEFAULT") {
-                self.pos += 2;
-                return Ok(AlterTableAction::AlterColumn {
-                    name,
-                    action: AlterColumnAction::DropDefault,
-                    span: self.span_from(start),
-                });
-            }
-            return self.fail();
+            return self.alter_column_action(start, statement_start);
         }
         if self.eat_kw("SET") {
             if self.eat_kw("TBLPROPERTIES") {
@@ -583,6 +491,12 @@ impl<'s> Parser<'s> {
                     to,
                     span: self.span_from(start),
                 });
+            }
+            if self.kw_at(0, "CHANGE") {
+                return self.partition_change_column(statement_start);
+            }
+            if self.kw_at(0, "REPLACE") && self.kw_at(1, "COLUMNS") {
+                return self.partition_replace_columns(statement_start);
             }
             if !self.eat_kw("SET") {
                 return self.fail();
@@ -706,18 +620,18 @@ impl<'s> Parser<'s> {
         } else {
             self.comma_sep(Self::positioned_column)?
         };
-        let (defs, positions) = columns.into_iter().unzip();
+        let (defs, positions) = columns.into_iter().map(|(d, a)| (d, a.position)).unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))
     }
 
-    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// A column of `ADD COLUMNS` or `REPLACE COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
     /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
-    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+    pub(super) fn positioned_column(&mut self) -> PR<(ColumnDef, AlteredColumn)> {
         let start = self.start();
-        let mut position = None;
-        let mut def = self.table_column_at(Some(&mut position))?;
+        let mut altered = AlteredColumn::default();
+        let mut def = self.table_column_at(Some(&mut altered))?;
         def.span = self.span_from(start);
-        Ok((def, position))
+        Ok((def, altered))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
@@ -1435,23 +1349,6 @@ impl<'s> Parser<'s> {
         if self.eat_kw("TABLE") {
             return self.describe_table();
         }
-        // `DESCRIBE HISTORY name [LIMIT n]`, taken only when it is the whole statement: otherwise the
-        // statement is a table named `history` (`DESCRIBE history PARTITION (..)`, `.. AS JSON`) and is
-        // read again as one. `DESCRIBE history c` is the history of `c`, as in Delta's grammar (Spark
-        // would read the column `c` of the table `history`: known-differences.md).
-        if self.kw_at(0, "HISTORY")
-            && (matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
-                || (self.opts.double_quoted_identifiers
-                    && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
-        {
-            let at = self.checkpoint();
-            self.pos += 1;
-            if let Some(found) = self.describe_history_rest(start)? {
-                self.commit(at);
-                return Ok(found);
-            }
-            self.restore(at);
-        }
         if self.query_starts() {
             let query_start = self.start();
             let query = Box::new(self.query()?);
@@ -1461,33 +1358,6 @@ impl<'s> Parser<'s> {
             });
         }
         self.describe_table()
-    }
-
-    /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
-    /// follows in the statement; `None` leaves the cursor for the caller to restore.
-    fn describe_history_rest(&mut self, start: usize) -> PR<Option<DescribeKind>> {
-        let table = match self.ddl_name() {
-            Ok(table) => table,
-            Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
-            Err(_) => return Ok(None),
-        };
-        let limit = if self.eat_kw("LIMIT") {
-            match self.expr() {
-                Ok(expr) => Some(Box::new(expr)),
-                Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
-                Err(_) => return Ok(None),
-            }
-        } else {
-            None
-        };
-        if !self.item_end_at(0) {
-            return Ok(None);
-        }
-        Ok(Some(DescribeKind::History {
-            table,
-            limit,
-            span: self.span_from(start),
-        }))
     }
 
     /// `[EXTENDED|FORMATTED] table [PARTITION ...] [column] [AS JSON]`.
@@ -1965,3 +1835,4 @@ fn resource_paths(raw: &str) -> Vec<String> {
 }
 
 mod data;
+mod pipeline;

@@ -153,6 +153,7 @@ Like the catalog setting above, this has no visible effect until a release can c
 
 A view's table should always hold the rows of its query. To verify it, set an interval:
 
+<!-- no-run: no statement creates a materialized view in this release -->
 ```sql
 SET krishiv.ivm.driftCheckInterval = 24h;
 REFRESH MATERIALIZED VIEW daily_sales;

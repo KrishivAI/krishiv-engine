@@ -359,8 +359,12 @@ async fn committed_entries(backend: &MemoryBackend, snapshots: &[Vec<StateSnapsh
     let mut entries = 0;
     for snapshot in snapshots.iter().flatten() {
         let groups = snapshot.groups.clone();
-        let from = std::slice::from_ref(snapshot);
-        let state = backend.open(&snapshot.namespace, 0, groups, from);
+        let state = backend.open(
+            &snapshot.namespace,
+            1,
+            groups,
+            std::slice::from_ref(snapshot),
+        );
         let state = state.await.unwrap();
         // Above every key: they start with their key group.
         let end = [0xff; 64];

@@ -16,7 +16,8 @@ impl PhysNode {
             | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
-            | Self::StreamDeltaScan(_) => Vec::new(),
+            | Self::StreamDeltaScan(_)
+            | Self::StreamSource(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }
@@ -97,7 +98,8 @@ impl PhysNode {
             | Self::UnmatchedBuild(_)
             | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
-            | Self::StreamDeltaScan(_) => Vec::new(),
+            | Self::StreamDeltaScan(_)
+            | Self::StreamSource(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }

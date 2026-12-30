@@ -138,8 +138,11 @@ pub struct CandidatePairs {
     owners: Vec<(Vec<u8>, usize)>,
 }
 
-/// The pairs whose residual condition [`MatchCounts::apply`] needs: a new row of `side` with every stored row of
-/// `other`, and each row `side` holds after the epoch with every changed row of `other`.
+/// The pairs whose residual condition [`MatchCounts::apply`] needs: a new row of `side` with every row `other` holds
+/// after the epoch, and each row `side` keeps with every changed row of `other`.
+///
+/// A new row never meets a row of `other` that left: the residual condition of such a pair could fail (an ANSI error)
+/// where the batch answer has no such pair.
 ///
 /// `side_index` is the place of `side` among the two inputs, 0 or 1. Both arrangements are read as they were before
 /// the deltas.
@@ -178,10 +181,22 @@ pub fn candidate_pairs(
     let mut out = CandidatePairs::default();
     for (norm, rows) in keys {
         let changes = changed.get(norm).map_or(&[][..], Vec::as_slice);
+        let mut held: BTreeMap<&[u8], i64> = BTreeMap::new();
+        if rows.values().any(|&is_new| is_new) {
+            held.extend(other.probe(norm));
+            for &(row, weight) in changes {
+                let total = held.entry(row).or_insert(0);
+                *total = total
+                    .checked_add(weight)
+                    .ok_or_else(|| other.weight_overflow())?;
+            }
+            held.retain(|_, weight| *weight != 0);
+        }
+        let held: Vec<(&[u8], i64)> = held.into_iter().collect();
         for (row, is_new) in rows {
             let owner = out.owners.len();
-            let stored = is_new.then(|| other.probe(norm)).into_iter().flatten();
-            for (other_row, weight) in stored.chain(changes.iter().copied()) {
+            let others = if is_new { held.as_slice() } else { changes };
+            for &(other_row, weight) in others {
                 let mut pair = vec![row.to_vec(), other_row.to_vec()];
                 if side_index != 0 {
                     pair.reverse();

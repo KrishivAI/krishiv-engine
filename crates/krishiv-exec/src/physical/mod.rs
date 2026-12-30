@@ -68,8 +68,11 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod plan_walks;
+mod transfer;
 mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
+pub(crate) use transfer::TRANSFER_STEP;
+pub use transfer::{TransferFilter, TransferStep};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
@@ -81,9 +84,10 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, TaskSpec, WorkerContext,
-    delta_join_residual, exchange_schemas, instantiate, instantiate_task, match_join_residual,
-    plan_schemas, planned_exchange_schemas, stream_join_predicates,
+    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
+    WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
+    stream_operators,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -96,8 +100,8 @@ pub use stream::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
-    StreamWindowPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -878,6 +882,8 @@ pub enum PhysNode {
     StreamDistinct(StreamDistinctPlan),
     /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
     StreamRecomputeGroups(StreamAggregatePlan),
+    /// A streaming query's source (`stream_source`).
+    StreamSource(StreamSourcePlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).
@@ -1507,6 +1513,8 @@ pub struct PhysicalPlan {
     /// The scans planned under a security barrier, sorted (design `P3-E14-security-barrier.md`
     /// §6): coordinator-side, never in the plan codec, so a decoded plan has none.
     guarded: Vec<ScanId>,
+    /// Predicate transfer's steps (F-39): this process only, never in the plan codec.
+    transfers: Vec<TransferStep>,
 }
 
 impl PhysicalPlan {
@@ -1521,6 +1529,7 @@ impl PhysicalPlan {
             warnings: Vec::new(),
             env,
             guarded: Vec::new(),
+            transfers: Vec::new(),
         }
     }
 
@@ -1618,7 +1627,7 @@ impl PhysicalPlan {
     /// shared plans printed first when there are any.
     #[must_use]
     pub fn explain_all(&self) -> ExplainNode {
-        if self.shared.is_empty() {
+        if self.shared.is_empty() && self.transfers.is_empty() {
             return self.explain.clone();
         }
         let mut children: Vec<ExplainNode> = self
@@ -1627,6 +1636,7 @@ impl PhysicalPlan {
             .map(|s| shared_explain(s.id, s.explain.clone()))
             .collect();
         children.push(self.explain.clone());
+        children.extend(self.transfers.iter().map(TransferStep::printed));
         ExplainNode::new(WITH_SHARED, "", children)
     }
 
@@ -1773,6 +1783,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         })
     }
 
@@ -1816,6 +1827,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         }
     }
 

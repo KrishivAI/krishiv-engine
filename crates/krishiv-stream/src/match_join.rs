@@ -27,10 +27,10 @@ use krishiv_types::batch::{Batch, Weights};
 
 use crate::context::StreamTaskContext;
 use crate::delta_join::{
-    Joined, StreamDeltaJoin, StreamDeltaJoinSpec, Task, Touched, Writes, counted_batch, task_of,
-    writes,
+    Joined, StreamDeltaJoin, StreamDeltaJoinSpec, Task, Touched, Writes, build_bytes,
+    counted_batch, joined_size, task_of, write_bytes, writes,
 };
-use crate::ivm_state::{Table, internal};
+use crate::ivm_state::{Evaluated, Table, internal, resize};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
@@ -181,39 +181,79 @@ impl StreamMatchJoin {
         self.preserved.iter().map(side).collect()
     }
 
-    /// The stored match counts of the touched keys.
+    /// Loads the stored match counts of the touched keys; returns the bytes that are missing when the pool refuses
+    /// them. Their tables follow those of the `inputs`.
     async fn load_counts(
-        &self,
-        tables: &mut [Table],
+        task: &mut Task,
         touched: &Touched,
-        arrangements: &[Arrangement],
-    ) -> Result<Vec<MatchCounts>> {
-        let mut counts = self.counts(arrangements)?;
-        for (counts, table) in counts
-            .iter_mut()
-            .zip(tables.iter_mut().skip(arrangements.len()))
-        {
+        inputs: usize,
+        counts: &mut [MatchCounts],
+    ) -> Result<Option<usize>> {
+        for (counts, table) in counts.iter_mut().zip(task.tables.iter_mut().skip(inputs)) {
             for key in &touched.keys {
-                for (row, weight) in table.entries(key, touched.group).await? {
-                    counts.load(row, weight);
+                let missing = table
+                    .load_entries(key, touched.group, &mut task.memory, |row, weight| {
+                        counts.load(row, weight);
+                    })
+                    .await?;
+                if missing.is_some() {
+                    return Ok(missing);
                 }
             }
         }
-        Ok(counts)
+        Ok(None)
     }
 
-    async fn evaluate(&self, task: &mut Task) -> Result<Option<Batch>> {
+    /// What a key group's joined, candidate and shown rows take while they are built: at most every row of a side
+    /// is shown on its own, and at most every changed pair is a candidate or a joined row.
+    fn scratch(&self, arrangements: &[Arrangement], deltas: &[PreparedDelta]) -> usize {
+        let width = self.join.spec.schema.fields().len();
+        let outer = self.is_outer() || self.join.spec.residual.is_some();
+        let pairs = if outer {
+            let (rows, bytes) = joined_size(arrangements, deltas);
+            build_bytes(rows, bytes, width)
+        } else {
+            0
+        };
+        let shown = self.preserved.iter().map(|&input| {
+            let stored = arrangements.get(input).into_iter();
+            let stored = stored.flat_map(|side| side.entries().map(|(key, _)| key.len()));
+            let changed = deltas.get(input).into_iter();
+            let changed = changed.flat_map(|delta| delta.rows().map(|(_, row, _)| row.len()));
+            let (rows, bytes) = stored
+                .chain(changed)
+                .fold((0, 0), |(rows, bytes), size| (rows + 1, bytes + size));
+            build_bytes(rows, bytes, width)
+        });
+        shown.fold(pairs, usize::saturating_add)
+    }
+
+    async fn evaluate(&self, task: &mut Task) -> Result<Evaluated> {
+        if let Some(missing) = task.charge_epoch() {
+            return Ok(task.refused(missing));
+        }
+        // What stays charged from one key group to the next.
+        let mut kept = task.memory.size();
+        let mut alone_bytes = 0;
         let (changes, groups) = self.join.epoch_changes(task)?;
         let mut joined = Joined::default();
         let mut alone = Vec::new();
         let mut written: Vec<Writes> = vec![Vec::new(); task.tables.len()];
         let mut late_dropped = 0;
         for (raw, touched) in groups {
-            let mut arrangements = self.join.load(&mut task.tables, &touched).await?;
+            let mut arrangements = self.join.arrangements()?;
+            if let Some(missing) = self.join.load(task, &touched, &mut arrangements).await? {
+                return Ok(task.refused(missing));
+            }
             let (parts, deltas) = self.join.deltas(&changes, &touched, &arrangements)?;
-            let mut counts = self
-                .load_counts(&mut task.tables, &touched, &arrangements)
-                .await?;
+            let mut counts = self.counts(&arrangements)?;
+            let inputs = arrangements.len();
+            if let Some(missing) = Self::load_counts(task, &touched, inputs, &mut counts).await? {
+                return Ok(task.refused(missing));
+            }
+            if let Some(missing) = task.charge(self.scratch(&arrangements, &deltas)) {
+                return Ok(task.refused(missing));
+            }
             let (stored, count_written) = written.split_at_mut(arrangements.len());
 
             for (position, &input) in self.preserved.iter().enumerate() {
@@ -226,7 +266,9 @@ impl StreamMatchJoin {
                     Some(counts) => {
                         let (shown, delta) = self.by_count(&sides, counts, raw)?;
                         if let Some(written) = count_written.get_mut(position) {
-                            written.extend(writes(&delta, touched.group, |key| counts.count(key)));
+                            let new = writes(&delta, touched.group, |key| counts.count(key));
+                            kept += write_bytes(&new);
+                            written.extend(new);
                         }
                         shown
                     }
@@ -241,13 +283,17 @@ impl StreamMatchJoin {
                         )?);
                     }
                     if !rows.is_empty() {
-                        alone.push(self.preserved_batch(&sides, *keep, rows, raw)?);
+                        let batch = self.preserved_batch(&sides, *keep, rows, raw)?;
+                        alone_bytes += batch.data().get_array_memory_size()
+                            + batch.num_rows() * size_of::<i64>();
+                        alone.push(batch);
                     }
                 }
             }
 
             if self.is_outer() {
-                self.join
+                kept += self
+                    .join
                     .join(&mut arrangements, &deltas, raw, &mut joined)?;
             } else {
                 for (arrangement, delta) in arrangements.iter_mut().zip(&deltas) {
@@ -256,13 +302,23 @@ impl StreamMatchJoin {
             }
             for ((delta, arrangement), written) in deltas.iter().zip(&arrangements).zip(stored) {
                 late_dropped += delta.late_retractions_dropped();
-                written.extend(writes(delta, touched.group, |key| arrangement.weight(key)));
+                let new = writes(delta, touched.group, |key| arrangement.weight(key));
+                kept += write_bytes(&new);
+                written.extend(new);
             }
+            if let Some(missing) = resize(&mut task.memory, kept + alone_bytes) {
+                return Ok(task.refused(missing));
+            }
+        }
+        // the joined rows are copied once more, next to the rows shown on their own
+        let output_bytes = 2 * joined.output_bytes() + alone_bytes;
+        if let Some(missing) = task.charge(output_bytes) {
+            return Ok(task.refused(missing));
         }
         // the residual may fail, so the state is written after the output is made
         let output = self.output(joined, alone)?;
-        task.apply(written, late_dropped)?;
-        Ok(output)
+        task.apply(written, late_dropped);
+        Ok(Evaluated::Done(output))
     }
 
     /// The changes of the rows shown on their own when any row of the same key is a match.
@@ -392,10 +448,12 @@ impl StreamMatchJoin {
                 frame.epoch, task.epoch
             )));
         }
-        if task.has_pending()
-            && let Some(output) = self.evaluate(task).await?
-        {
-            return Ok(EmitStep::Batch(output));
+        if task.has_pending() {
+            match self.evaluate(task).await? {
+                Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
+                Evaluated::Done(None) => {}
+                Evaluated::NeedMemory(bytes) => return Ok(EmitStep::NeedMemory { bytes }),
+            }
         }
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));

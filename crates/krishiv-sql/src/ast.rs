@@ -169,6 +169,8 @@ pub enum Statement {
     AlterView(Box<AlterView>),
     /// `ALTER DATABASE|SCHEMA|NAMESPACE name ...`.
     AlterNamespace(AlterNamespace),
+    /// `ALTER PIPELINE ... OWNER TO`.
+    AlterPipeline(AlterPipeline),
     /// `INSERT INTO|OVERWRITE ...`, or `FROM ... INSERT INTO ... INSERT
     /// INTO ...` (a multi-table insert).
     Insert(Box<Insert>),
@@ -214,6 +216,9 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
+    /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
+    DeltaCommand(DeltaCommand),
     /// `OPTIMIZE table ...` (Delta Lake).
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
@@ -251,6 +256,7 @@ impl Statement {
             Self::AlterTable(a) => a.span,
             Self::AlterView(a) => a.span,
             Self::AlterNamespace(a) => a.span,
+            Self::AlterPipeline(a) => a.span,
             Self::Insert(i) => i.span,
             Self::Delete(d) => d.span,
             Self::Update(u) => u.span,
@@ -273,6 +279,7 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::DeltaCommand(c) => c.span(),
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
         }
@@ -858,6 +865,8 @@ pub struct LabelJump {
     pub span: Span,
 }
 
+mod alter_fields;
+pub use alter_fields::*;
 mod query_nodes;
 pub use query_nodes::*;
 
@@ -866,3 +875,6 @@ pub use ddl_nodes::*;
 
 mod pipeline_nodes;
 pub use pipeline_nodes::*;
+
+mod delta_nodes;
+pub use delta_nodes::*;

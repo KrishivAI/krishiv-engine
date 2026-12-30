@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The plain `GROUP BY` operator over epochs, barriers, restores and a full pool.
+
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, Int32Array, StringArray};
@@ -220,12 +222,18 @@ impl Run {
 
     async fn try_push(&mut self, batch: RecordBatch) -> Result<OperatorOutput> {
         let batch = Batch::new(batch);
-        while let PrefetchStep::More = self
-            .op
-            .prefetch(0, &batch, 1 << 20, &mut self.local)
-            .await?
-        {}
-        self.op.process(0, &batch, &mut self.local)
+        self.try_push_within(&batch, 1 << 20).await
+    }
+
+    /// Offers `batch` as the driver does: each prefetched slice is processed before the next one.
+    async fn try_push_within(&mut self, batch: &Batch, budget: usize) -> Result<OperatorOutput> {
+        loop {
+            let step = self.op.prefetch(0, batch, budget, &mut self.local).await?;
+            let output = self.op.process(0, batch, &mut self.local)?;
+            if step == PrefetchStep::Ready || !matches!(output, OperatorOutput::NeedMoreInput(_)) {
+                return Ok(output);
+            }
+        }
     }
 
     async fn push(&mut self, batch: RecordBatch) {
@@ -352,7 +360,7 @@ async fn a_result_larger_than_a_batch_comes_in_parts() {
             assert_eq!(found.len(), keys.len());
             assert!(found.iter().all(|row| row["c"] == count));
             let names: BTreeSet<&str> = found.iter().filter_map(|r| r["k"].as_str()).collect();
-            assert_eq!(names.len(), keys.len());
+            assert_eq!(names, keys.iter().map(String::as_str).collect());
         }
     }
 }
@@ -393,6 +401,8 @@ async fn two_smaller_tasks_go_on_from_the_state_of_one() {
             assert!(run.try_push(rows(&input)).await.is_err());
         }
         assert_eq!(found.len(), 200);
+        let names: BTreeSet<&str> = found.iter().filter_map(|r| r["k"].as_str()).collect();
+        assert_eq!(names, keys.iter().map(String::as_str).collect());
         assert!(found.iter().all(|row| row["c"] == 2 && row["s"] == 6));
     }
 }
@@ -556,4 +566,49 @@ proptest! {
     fn complete_matches_the_reference(keyed in any::<bool>(), epochs in epochs()) {
         check_against_the_reference(keyed, Complete, &epochs)?;
     }
+}
+
+#[tokio::test]
+async fn a_batch_over_the_prefetch_budget_is_folded_in_slices() {
+    let mut run = Run::new(spec(&Arc::new(MemoryBackend::new()), true, Complete)).await;
+    let keys: Vec<String> = (0..PREFETCH_ROWS).map(|n| format!("k{n}")).collect();
+    let input: Vec<Row<'_>> = (keys.iter().chain(&keys))
+        .map(|key| (Some(key.as_str()), Some(1)))
+        .collect();
+    run.begin().await;
+    run.barrier(BarrierKind::Checkpoint).await;
+    run.begin().await;
+    run.push(rows(&input)).await;
+    run.barrier(BarrierKind::Checkpoint).await;
+    run.begin().await;
+    let batch = Batch::new(rows(&input));
+    let first = run.op.prefetch(0, &batch, 1, &mut run.local).await;
+    assert_eq!(first.expect("a prefetch"), PrefetchStep::More);
+    assert!(run.task().pinned.size() > 0);
+    run.try_push_within(&batch, 1).await.expect("every slice");
+    assert_eq!(run.task().pinned.size(), 0);
+    let out = json_rows(&run.barrier(BarrierKind::Checkpoint).await.batches);
+    assert_eq!(out.len(), PREFETCH_ROWS);
+    assert!(
+        out.iter().all(|row| row["c"] == 4 && row["s"] == 4),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_collated_grouping_key_is_refused() {
+    let ty = "string collate utf8_lcase"
+        .parse::<DataType>()
+        .expect("a type");
+    let input: SchemaRef = Arc::new(arrow_schema::Schema::new(vec![
+        ty.to_arrow_field("k", true),
+    ]));
+    let count = vec![AggregateExpr::count_star("c")];
+    let spec = spec_of(&Arc::new(MemoryBackend::new()), input, &[0], count, Update);
+    let refused = StreamAggregate::new(spec).map(|_| ());
+    let class = refused.expect_err("refused").error_class();
+    assert_eq!(
+        class,
+        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
+    );
 }

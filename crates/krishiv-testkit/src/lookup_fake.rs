@@ -383,7 +383,10 @@ mod tests {
         let first = futures::executor::block_on(fake.lookup(&batch));
         assert!(first.is_err_and(|e| e.message.contains("injected failure of call 0")));
         let second = futures::executor::block_on(fake.lookup(&batch));
-        assert!(second.is_ok());
+        let answer = second.unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(answer.key_index.values(), &[0]);
+        let values = answer.rows.column(1).as_any().downcast_ref::<StringArray>();
+        assert_eq!(values.map(|v| (v.len(), v.value(0))), Some((1, "a")));
         let outcomes: Vec<_> = fake.calls().iter().map(|c| c.outcome).collect();
         assert_eq!(outcomes, vec![CallOutcome::Failed, CallOutcome::Answered]);
     }
