@@ -54,6 +54,7 @@ jobs:
           # webpki-roots is the same CDLA-Permissive-2.0 root store, krafka's
           # TLS trust store (krishiv-connectors-kafka);
           # libbz2-rs-sys is bzip2-1.0.6, owner-approved for .bz2 text files).
+          # xxhash-rust is BSL-1.0 (the permissive Boost licence), reached through redis.
           # brotli-decompressor 5.x declares the legacy "BSD-3-Clause/MIT" (both
           # allowed; cargo-deny reads it as OR), which GitHub cannot parse; reached
           # through parquet's default codecs, which iceberg 0.11 turns on.
@@ -116,6 +117,7 @@ jobs:
             pkg:cargo/webpki-roots,
             pkg:cargo/libbz2-rs-sys,
             pkg:cargo/brotli-decompressor,
+            pkg:cargo/xxhash-rust,
             pkg:githubactions/Swatinem/rust-cache,
             pkg:golang/golang.org/x/exp,
             pkg:golang/golang.org/x/net,

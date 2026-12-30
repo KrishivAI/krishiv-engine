@@ -568,6 +568,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
     (
+        "krishiv.pipeline.managedStorageRoot",
+        &PIPELINE_MANAGED_STORAGE_ROOT,
+    ),
+    (
         "krishiv.pipeline.onDefinitionChange",
         &PIPELINE_ON_DEFINITION_CHANGE,
     ),
