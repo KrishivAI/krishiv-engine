@@ -13,6 +13,7 @@ use super::super::super::append_tests::{MAX, create};
 use super::super::super::commit_tests::{TestClock, refs_only};
 use super::super::super::data_file::{WrittenDataFile, partition_tuple};
 use super::super::super::provider_tests::{Env, env};
+use super::super::super::scan::read_manifest_files;
 use super::super::super::storage::Registered;
 use super::super::attempt::{OnLost, Order, TableState, commit_table};
 use super::*;
@@ -358,7 +359,7 @@ fn mark(epoch: u64) -> (Option<String>, String) {
 
 #[test]
 fn files_staged_before_a_partition_column_was_widened_can_be_committed() {
-    use iceberg::spec::{Literal, NestedField, PrimitiveType, Schema, Struct, Type};
+    use iceberg::spec::{Literal, Manifest, NestedField, PrimitiveType, Schema, Struct, Type};
 
     let world = World::new();
     let sections = [world.files(3)];
@@ -386,11 +387,14 @@ fn files_staged_before_a_partition_column_was_widened_can_be_committed() {
         table.append(&on, 3, &sections).await.unwrap();
         let metadata = world.catalog.now();
         let snapshot = metadata.current_snapshot().unwrap();
-        let list = snapshot.load_manifest_list(&world.io, &metadata).await;
+        let list = read_manifest_files(&world.io, snapshot.manifest_list(), 2, MAX).await;
         let mut partitions = Vec::new();
-        for manifest in list.unwrap().entries() {
-            let manifest = manifest.load_manifest(&world.io).await.unwrap();
-            let files = manifest.entries().iter();
+        for manifest in list.unwrap() {
+            let input = world.io.new_input(&manifest.manifest_path).unwrap();
+            let (entries, _) = Manifest::parse_avro(&input.read().await.unwrap())
+                .unwrap()
+                .into_parts();
+            let files = entries.iter();
             partitions.extend(files.map(|e| e.data_file().partition().clone()));
         }
         partitions

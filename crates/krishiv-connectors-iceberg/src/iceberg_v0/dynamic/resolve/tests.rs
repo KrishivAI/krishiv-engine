@@ -98,6 +98,7 @@ fn primitive(t: &DataType) -> PrimitiveType {
     match t {
         DataType::Integer => PrimitiveType::Int,
         DataType::Long => PrimitiveType::Long,
+        DataType::Timestamp => PrimitiveType::Timestamptz,
         _ => PrimitiveType::String,
     }
 }
