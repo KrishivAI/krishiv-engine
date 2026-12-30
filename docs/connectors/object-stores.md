@@ -102,9 +102,12 @@ df.write.mode("append").option("fs.hf.token", token).parquet("hf://datasets/<org
 - `overwrite` deletes the old files in the same commit.
 - It needs a token that may write to the dataset, and an existing dataset and branch: a commit id or a tag cannot be
   written, and `@~parquet` is read-only.
-- Large and binary files are uploaded through Git LFS. Each file is held in memory while it is uploaded, and requests
-  are not retried.
+- Large and binary files are uploaded through Git LFS. Each file is held in memory while it is uploaded (a file over
+  1 GiB is refused), and the requests of a write are not retried.
 - Tables cannot be located on `hf://`, and writes from distributed executors are not supported.
+
+A glob over directories lists each matched directory on its own. If the branch moves during those listings, one read
+can combine files of two commits; name a commit (`@<40-character id>`) to read a fixed state.
 
 The tree API gives no modification times, so listed files carry 1970-01-01: `modifiedBefore` and `modifiedAfter` do not
 select `hf://` files by their real age.
@@ -131,7 +134,7 @@ check those addresses against an egress policy yet. No setting turns this off.
 | `fs.hdfs.conf.dir` | directory with the cluster's `core-site.xml` and `hdfs-site.xml` (a Krishiv option) |
 | `fs.hdfs.user` | the HDFS user; the default is your operating-system user (a Krishiv option) |
 | `fs.hdfs.kerberos.principal`, `fs.hdfs.kerberos.keytab`, `fs.hdfs.kerberos.cache` | the Kerberos login, see below (Krishiv options) |
-| `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files |
+| `dfs.*`, `hadoop.*`, `ipc.*`, `fs.permissions.umask-mode` | Hadoop client settings of the session; they win over the files. Keys are case-sensitive, as in Hadoop: spell each one as Hadoop does |
 
 `HADOOP_CONF_DIR`, `HADOOP_HOME` and `HADOOP_USER_NAME` are not read: set the options above. Not supported:
 encryption zones, `viewfs://`, and `hdfs:///` without a namenode.

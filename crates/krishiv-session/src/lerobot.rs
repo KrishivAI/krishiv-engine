@@ -67,6 +67,22 @@ fn invalid(message: impl Into<String>) -> KrishivError {
     .into()
 }
 
+/// Refuses a LeRobot read in the text of a view whose binding and trust checks analyze that text:
+/// they would not describe the plan that runs, which holds the dataset's files instead.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` when one of `queries` holds such a read.
+pub(crate) fn refuse_in_views<'a>(
+    mut queries: impl Iterator<Item = &'a Arc<LogicalPlan>>,
+) -> Result<(), KrishivError> {
+    if queries.any(holds_lerobot) {
+        return Err(invalid(
+            "a read inside a permanent view or a view with a default collation is not supported",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a plan holds a `format("lerobot")` read.
 pub(crate) fn holds_lerobot(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = matches!(&plan.node, PlanNode::Read(ReadSource::Files { format, .. }) if format.eq_ignore_ascii_case(FORMAT));
@@ -104,7 +120,10 @@ impl Session {
             }
             let request = Request::new(paths, options)?;
             let info = self.lerobot_info(&request, env).await?;
-            return Ok(Arc::new(request.plan(&info)?));
+            // The new root keeps the read's origin: `df.col` names columns by its `plan_id`.
+            let mut root = request.plan(&info)?;
+            root.origin = plan.origin;
+            return Ok(Arc::new(root));
         }
         let mut children = Vec::new();
         plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
@@ -116,8 +135,21 @@ impl Session {
         Arc::clone(plan).map_children(|child| Ok(expanded.next().unwrap_or(child)))
     }
 
-    /// Reads and parses `meta/info.json`, after asking the policy to read it.
+    /// Reads and parses `meta/info.json`, after asking the analysis' policy what an ordinary read
+    /// asks: the secrets and server-scoped store options before a store is built from them, then
+    /// `Select` on the path.
     async fn lerobot_info(&self, request: &Request, env: &QueryEnv) -> Result<Info, KrishivError> {
+        let policy = &*env.analysis.policy;
+        let secrets = krishiv_plan::analyzer::authorize_secret_refs(
+            policy,
+            &self.state.principal,
+            request.options.values(),
+        )
+        .await;
+        crate::access::audit_read(self, env, secrets)?;
+        let keys = request.options.keys().map(String::as_str);
+        let scoped = self.check_store_options(policy, &env.config, keys).await;
+        crate::access::audit_read(self, env, scoped)?;
         let stores = self.scoped_stores(&env.config);
         let paths = ObjectPaths::new(
             StoreId::new(LOCAL_STORE),
@@ -129,7 +161,7 @@ impl Session {
         let located = paths.locate_with_options(&name, &request.options)?;
         let class = krishiv_sql::StatementClass::Read;
         let checked = crate::access::physical(self, located, Privilege::Select, class)?;
-        crate::access::authorize_checked(self, &checked, &[Privilege::Select], class).await?;
+        crate::access::authorize_read(self, env, &checked).await?;
         let bytes = env
             .io
             .get_object(&checked.at.store, &checked.at.path)

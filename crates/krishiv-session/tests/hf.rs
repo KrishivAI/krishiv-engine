@@ -9,6 +9,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 
+use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
 use krishiv_session::Session;
@@ -326,19 +327,41 @@ fn session(port: u16) -> Session {
         .unwrap()
 }
 
-fn rows(s: &Session, path: &str) -> usize {
+/// The values of the one column of the CSV files at `path`, sorted.
+fn values(s: &Session, path: &str) -> Vec<String> {
     let batches = block_on(s.read().csv([path]).collect()).unwrap();
-    batches.iter().map(arrow_array::RecordBatch::num_rows).sum()
+    let mut values = Vec::new();
+    for batch in &batches {
+        let column = batch.column(0);
+        match column.as_string_view_opt() {
+            Some(c) => values.extend(c.iter().flatten().map(str::to_owned)),
+            None => values.extend(
+                column
+                    .as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_owned),
+            ),
+        }
+    }
+    values.sort();
+    values
 }
 
 #[test]
 fn a_directory_a_glob_and_the_parquet_branch_are_listed() {
     let (port, log) = serve();
     let s = session(port);
-    assert_eq!(rows(&s, "hf://datasets/acme/tiny/data/a.csv"), 2);
-    assert_eq!(rows(&s, "hf://datasets/acme/tiny/data/*.csv"), 3);
-    assert_eq!(rows(&s, "hf://datasets/acme/tiny/data/sub dir"), 1);
-    assert_eq!(rows(&s, "hf://datasets/acme/tiny@~parquet/data/"), 3);
+    assert_eq!(values(&s, "hf://datasets/acme/tiny/data/a.csv"), ["1", "2"]);
+    assert_eq!(
+        values(&s, "hf://datasets/acme/tiny/data/*.csv"),
+        ["1", "2", "3"]
+    );
+    assert_eq!(values(&s, "hf://datasets/acme/tiny/data/sub dir"), ["4"]);
+    assert_eq!(
+        values(&s, "hf://datasets/acme/tiny@~parquet/data/"),
+        ["1", "2", "3"]
+    );
     let seen = log.lock().unwrap();
     assert!(
         seen.iter()

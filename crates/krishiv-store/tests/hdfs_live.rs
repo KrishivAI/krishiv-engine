@@ -3,14 +3,15 @@
 //!
 //! `KRISHIV_TEST_HDFS_URL=hdfs://127.0.0.1:9000`, whose datanodes this host reaches. More settings, such as a
 //! Kerberos login: `KRISHIV_TEST_HDFS_SETTINGS=key=value;key=value` (without `fs.hdfs.user` when set). Everything is
-//! written under `/krishiv-test-<process id>`, which the test removes.
+//! written under a `/krishiv-test-…` directory of this run, which the test removes, also when it fails.
 #![cfg(feature = "hdfs")]
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use futures::TryStreamExt;
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use krishiv_store::{HDFS_USER, StoreRegistry};
 use object_store::path::Path;
 use object_store::{Error, ObjectStore, ObjectStoreExt, PutMode, PutPayload};
@@ -43,7 +44,37 @@ async fn reads_writes_lists_and_renames() {
         .open(&url)
         .unwrap()
         .store;
-    let root = Path::from(format!("krishiv-test-{}", std::process::id()));
+    // A name of this run: a process id repeats, and an earlier run may have left files.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let root = Path::from(format!(
+        "krishiv-test-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    let run = AssertUnwindSafe(scenario(Arc::clone(&store), root.clone()));
+    let result = run.catch_unwind().await;
+    remove(&*store, &root).await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Removes what the run left under `root`, best effort.
+async fn remove(store: &dyn ObjectStore, root: &Path) {
+    let left: Vec<_> = store.list(Some(root)).collect().await;
+    for meta in left.into_iter().flatten() {
+        let _ = store.delete(&meta.location).await;
+    }
+    // Deepest first: a directory is deleted only when empty.
+    for dir in ["x/y", "x", "dir"] {
+        let _ = store.delete(&Path::from(format!("{root}/{dir}"))).await;
+    }
+    let _ = store.delete(root).await;
+}
+
+async fn scenario(store: Arc<dyn ObjectStore>, root: Path) {
     let at = |name: &str| Path::parse(format!("{root}/{name}")).unwrap();
 
     // Put, replace, create-only.
@@ -100,9 +131,15 @@ async fn reads_writes_lists_and_renames() {
     upload.complete().await.unwrap();
     let size = 6 << 20;
     assert_eq!(store.head(&at("dir/big")).await.unwrap().size, size);
-    let middle = (3 << 20) - 1..(3 << 20) + 1;
-    let bytes = store.get_range(&at("dir/big"), middle).await.unwrap();
-    assert_eq!(&bytes[..], [1, 2]);
+    let whole = [part(1), part(2)].concat();
+    let bytes = store
+        .get(&at("dir/big"))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(bytes[..] == whole[..], "the parts are not in call order");
     assert!(
         store
             .get_range(&at("dir/big"), size..size + 1)
@@ -140,13 +177,16 @@ async fn reads_writes_lists_and_renames() {
     }
 
     let all = names(&*store, &root).await;
-    assert_eq!(all.len(), 5, "{all:?}");
-    for name in all {
-        store.delete(&Path::parse(name).unwrap()).await.unwrap();
-    }
-    // Deepest first: a directory is deleted only when empty.
-    for dir in ["x/y", "x", "dir"] {
-        store.delete(&at(dir)).await.unwrap();
-    }
-    store.delete(&root).await.unwrap();
+    assert_eq!(
+        all,
+        ["a b%20c", "copied", "dir/big", "new", "x/y/moved"].map(|name| at(name).to_string())
+    );
+    let copied = store
+        .get(&at("copied"))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(copied, format!("writer {winner}"));
 }

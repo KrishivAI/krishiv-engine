@@ -190,7 +190,28 @@ fn next_capacity(len: usize) -> usize {
 
 /// Bytes of the strings `m` owns.
 fn text_bytes(m: &ObjectMeta) -> usize {
-    let tag = m.e_tag.as_ref().map_or(0, String::len);
-    let version = m.version.as_ref().map_or(0, String::len);
+    let tag = m.e_tag.as_ref().map_or(0, String::capacity);
+    let version = m.version.as_ref().map_or(0, String::capacity);
     m.location.as_ref().len() + tag + version
+}
+
+#[cfg(test)]
+mod charge_tests {
+    use super::*;
+
+    #[test]
+    fn a_string_is_charged_by_its_capacity() {
+        let mut tag = String::with_capacity(100);
+        tag.push('a');
+        let mut version = String::with_capacity(40);
+        version.push('b');
+        let m = ObjectMeta {
+            location: Path::from("d/f"),
+            last_modified: Default::default(),
+            size: 1,
+            e_tag: Some(tag),
+            version: Some(version),
+        };
+        assert_eq!(text_bytes(&m), 3 + 100 + 40);
+    }
 }

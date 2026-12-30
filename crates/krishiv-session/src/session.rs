@@ -1461,9 +1461,6 @@ impl Session {
                 stored_body: false,
             }),
         )?;
-        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
-        // without one comes back as the same nodes (views are trusted by node identity).
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
@@ -1484,6 +1481,15 @@ impl Session {
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
         }
+        // Only now, so a principal who may not read a view learns nothing from a LeRobot read in
+        // its text. After the views, so a temporary view over such a read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        crate::lerobot::refuse_in_views(
+            (expansion.stored_reads.iter().map(|r| &r.query))
+                .chain(expansion.definers.iter().filter_map(|d| d.query.as_ref()))
+                .chain(expansion.temp_collations.iter().map(|(_, query)| query)),
+        )?;
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         // A change-feed conflict can name a table in a view's text: raised only now.
         #[cfg(feature = "delta")]
         if let Some(e) = feed_conflict {

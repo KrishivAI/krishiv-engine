@@ -77,13 +77,13 @@ impl IoContext {
     }
 }
 
-/// Whether the object store `store` may hold a directory with nothing in it: an Azure account
-/// with a hierarchical namespace does. `object_store` leaves directories out of `list`, so only
+/// Whether the object store `store` may hold a directory with nothing in it: HDFS does, and an
+/// Azure account with a hierarchical namespace. `object_store` leaves directories out of `list`, so only
 /// the parent's listing names such a one. The id does not say which kind of account it is,
 /// so an account with a flat namespace pays one parent listing for every path that is missing.
 fn empty_directories_exist(store: &StoreId) -> bool {
     store.key().split_once("://").is_some_and(|(scheme, _)| {
-        ["abfss", "abfs", "az", "azure"]
+        ["abfss", "abfs", "az", "azure", "hdfs"]
             .iter()
             .any(|azure| scheme.eq_ignore_ascii_case(azure))
     })
