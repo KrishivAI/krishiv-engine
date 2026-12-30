@@ -43,6 +43,7 @@ fn file(partition: Vec<Option<PrimitiveLiteral>>) -> WrittenDataFile {
         size: 1234,
         rows: 7,
         metrics: FileMetrics {
+            column_sizes: BTreeMap::from([(1, 40), (2, 55)]),
             value_counts: BTreeMap::from([(1, 7), (2, 7)]),
             null_counts: BTreeMap::from([(1, 0), (2, 3)]),
             nan_counts: BTreeMap::from([(2, 1)]),

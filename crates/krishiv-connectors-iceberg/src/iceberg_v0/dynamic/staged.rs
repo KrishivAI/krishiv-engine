@@ -63,6 +63,9 @@ pub(crate) struct StagedFile {
     /// One value per field of the section's spec.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     partition: Vec<Option<Hex>>,
+    /// Bytes per column in the file.
+    #[serde(default, skip_serializing_if = "Counts::is_empty")]
+    column_sizes: Counts,
     #[serde(default, skip_serializing_if = "Counts::is_empty")]
     values: Counts,
     #[serde(default, skip_serializing_if = "Counts::is_empty")]
@@ -101,6 +104,7 @@ impl StagedFile {
             size: file.size,
             rows: file.rows,
             partition,
+            column_sizes: file.metrics.column_sizes,
             values: file.metrics.value_counts,
             nulls: file.metrics.null_counts,
             nans: file.metrics.nan_counts,
@@ -170,6 +174,7 @@ impl StagedFile {
             size: self.size,
             rows: self.rows,
             metrics: FileMetrics {
+                column_sizes: self.column_sizes.clone(),
                 value_counts: self.values.clone(),
                 null_counts: self.nulls.clone(),
                 nan_counts: self.nans.clone(),
