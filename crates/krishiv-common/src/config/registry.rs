@@ -40,6 +40,7 @@ pub use python::{
 mod access;
 mod advisor;
 mod connect_client;
+mod events_http;
 mod io;
 mod lakehouse;
 mod lineage;
@@ -80,6 +81,10 @@ pub use connect_client::{
     PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
     REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
+pub use events_http::{
+    EVENTS_HTTP_CA_FILE, EVENTS_HTTP_ENDPOINT, EVENTS_HTTP_KINDS, EVENTS_HTTP_TOKEN_FILE,
+    EXPERIMENTAL_EVENTS_HTTP,
+};
 pub use io::{
     BINARY_FILE_MAX_LENGTH, IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES,
     IO_CACHE_ENABLED, IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES,
@@ -87,8 +92,8 @@ pub use io::{
     IO_FOOTER_READ_BYTES, IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS,
     IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES,
     IO_MULTIPART_PART_BYTES, IO_OBJECT_STORE_ALLOWED_PREFIXES, IO_PARQUET_BLOOM_FILTER_ENABLED,
-    IO_PARQUET_DICTIONARY_FILTER_ENABLED, IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES,
-    IO_REQUEST_TIMEOUT,
+    IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED, IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES, IO_REQUEST_TIMEOUT,
 };
 pub use lakehouse::{
     CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
@@ -111,7 +116,7 @@ pub use optimizer::{
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
     METADATA_ANSWERS, PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET,
     ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW, TOPN_BELOW_PROJECT,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -324,6 +329,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &GROUP_KEY_CODE,
     &GROUP_KEY_CODE_MULTI_DIMENSION,
     &DERIVED_KEYS_ABOVE,
+    &TOPN_BELOW_PROJECT,
     &EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
@@ -381,6 +387,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
+    &RUNTIME_FILTER_PREDICATE_TRANSFER,
     &RUNTIME_FILTER_RESIDUAL_BOUNDS,
     &RUNTIME_FILTER_SMALL_TABLE_WAIT,
     &DPP_ENABLED,
@@ -432,6 +439,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_DELIVERY,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     &IO_FOOTER_READ_BYTES,
     &IO_METADATA_CACHE_BYTES,
@@ -1063,71 +1071,6 @@ pub static EVENTS_PROGRESS_INTERVAL: ConfigEntry = ConfigEntry {
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(10))),
     doc: "How often each running query sends a `progress` event with its usage so far to the query event sinks. `0` sends none; other values below `1s` are refused. Without an event sink nothing is sampled.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    group: ConfigGroup::General,
-    version_added: "0.4.0",
-    spark_alias: None,
-};
-
-/// Experimental: the HTTP sender of usage records (EN-B1). The settings are `krishiv.events.http.*`.
-pub static EXPERIMENTAL_EVENTS_HTTP: ConfigEntry = ConfigEntry {
-    key: "krishiv.experimental.events.http",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: post the query events of the event file to the HTTP endpoint `krishiv.events.http.endpoint`. Needs `krishiv.events.file.path` and the `events-http` feature. The wire contract may change before this key is promoted.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    group: ConfigGroup::General,
-    version_added: "0.4.0",
-    spark_alias: None,
-};
-
-/// Endpoint of the HTTP sender (EN-B1).
-pub static EVENTS_HTTP_ENDPOINT: ConfigEntry = ConfigEntry {
-    key: "krishiv.events.http.endpoint",
-    value_type: ValueType::String,
-    default: None,
-    doc: "Experimental (needs `krishiv.experimental.events.http`): the full URL the event file's lines are posted to. `https` only, except `http` to a loopback address; a URL with user-info is refused.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    group: ConfigGroup::Egress,
-    version_added: "0.4.0",
-    spark_alias: None,
-};
-
-/// Token file of the HTTP sender (EN-B1).
-pub static EVENTS_HTTP_TOKEN_FILE: ConfigEntry = ConfigEntry {
-    key: "krishiv.events.http.tokenFile",
-    value_type: ValueType::String,
-    default: None,
-    doc: "Experimental: a file holding the bearer token of the HTTP sender; read again for each request. Required with the endpoint.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    group: ConfigGroup::Credential,
-    version_added: "0.4.0",
-    spark_alias: None,
-};
-
-/// CA roots of the HTTP sender (EN-B1).
-pub static EVENTS_HTTP_CA_FILE: ConfigEntry = ConfigEntry {
-    key: "krishiv.events.http.caFile",
-    value_type: ValueType::String,
-    default: None,
-    doc: "Experimental: a PEM file of root certificates. When set, only these are trusted by the HTTP sender.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    group: ConfigGroup::Security,
-    version_added: "0.4.0",
-    spark_alias: None,
-};
-
-/// Which events the HTTP sender posts (EN-B1).
-pub static EVENTS_HTTP_KINDS: ConfigEntry = ConfigEntry {
-    key: "krishiv.events.http.kinds",
-    value_type: ValueType::String,
-    default: Some(ConfigValue::String(Cow::Borrowed("usage"))),
-    doc: "Experimental: `usage` posts the `finished`, `cancelled` and `progress` events; `all` posts every event.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::General,

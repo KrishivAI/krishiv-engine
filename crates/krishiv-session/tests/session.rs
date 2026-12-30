@@ -1486,6 +1486,7 @@ fn session_scope_io_keys_can_be_set_and_read_back() {
         ("krishiv.io.lateMaterialization", "off"),
         ("krishiv.io.parquet.pageIndex.enabled", "false"),
         ("krishiv.io.parquet.bloomFilter.enabled", "false"),
+        ("krishiv.io.parquet.dictionaryCodeFilter.enabled", "true"),
         ("krishiv.io.parquet.dictionaryFilter.enabled", "false"),
         ("krishiv.io.prefetchBytes", "8mb"),
     ] {

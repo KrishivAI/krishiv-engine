@@ -506,6 +506,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.ndvSampling.rows", &NDV_SAMPLING_ROWS),
     ("krishiv.optimizer.rollupFromParent", &ROLLUP_FROM_PARENT),
     ("krishiv.optimizer.subqueryAsWindow", &SUBQUERY_AS_WINDOW),
+    ("krishiv.optimizer.topNBelowProject", &TOPN_BELOW_PROJECT),
     (
         "krishiv.python.worker.maxPerTenant",
         &PYTHON_WORKER_MAX_PER_TENANT,
@@ -913,6 +914,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
     ),
     (
+        "krishiv.runtimeFilter.predicateTransfer",
+        &RUNTIME_FILTER_PREDICATE_TRANSFER,
+    ),
+    (
         "krishiv.sql.legacy.statisticalAggregate",
         &LEGACY_STATISTICAL_AGGREGATE,
     ),
@@ -1203,6 +1208,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.senderMaxStreamDuration",
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    ),
+    (
+        "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+        &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     ),
     (
         "krishiv.io.parquet.variant.inferShreddingSchema",

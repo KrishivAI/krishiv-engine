@@ -1,0 +1,17 @@
+---
+source: crates/krishiv-optimizer/tests/it/topn_below_project.rs
+expression: "format!(\"{}\\n{}\", r.plan.root(), r.on.root())"
+---
+Limit 10
++- Sort [t#6 ASC NULLS FIRST, v#5 ASC NULLS FIRST], true
+   +- Project [t#6, u#7, d#8, sm#3, s#4, v#5]
+      +- Filter (s#4 like '%google%')
+         +- SubqueryAlias __auto_generated_subquery_name
+            +- Project [timestamp_seconds(t#0) AS t#6, timestamp_seconds(u#1) AS u#7, date_from_unix_date(d#2) AS d#8, sm#3, s#4, v#5]
+               +- Scan spark_catalog.default.h [t#0, u#1, d#2, sm#3, s#4, v#5]
+
+Project [timestamp_seconds(t#0) AS t#6, timestamp_seconds(u#1) AS u#7, date_from_unix_date(d#2) AS d#8, sm#3, s#4, v#5]
++- Limit 10
+   +- Sort [t#0 ASC NULLS FIRST, v#5 ASC NULLS FIRST], true
+      +- Filter (s#4 like '%google%')
+         +- Scan spark_catalog.default.h [t#0, u#1, d#2, sm#3, s#4, v#5]
