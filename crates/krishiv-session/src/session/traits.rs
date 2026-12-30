@@ -25,6 +25,9 @@ impl fmt::Debug for SessionBuilder {
 
 impl Drop for SessionState {
     fn drop(&mut self) {
+        // Before the stores and the runtime go: the queries' last epochs still use them.
+        #[cfg(feature = "streaming")]
+        self.streams.close(crate::stream::close_timeout(self));
         self.runtime.sessions.retire(self.number, || {
             crate::sessions::SessionRow::of(
                 self,
