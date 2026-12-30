@@ -420,6 +420,28 @@ pub static IO_IMAGE_MAX_PIXELS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `spark.sql.avro.compression.codec`.
+pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.avro.compression.codec",
+    // The order Spark prints (a Scala `Set` of six, so hash order), which the error text shows.
+    value_type: ValueType::Enum(&[
+        "bzip2",
+        "deflate",
+        "uncompressed",
+        "xz",
+        "snappy",
+        "zstandard",
+    ]),
+    default: Some(ConfigValue::String(Cow::Borrowed("snappy"))),
+    doc: "The block codec of Avro files written without a `compression` option. Writing with \
+          `bzip2`, `xz` or `zstandard` is refused.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.1.0",
+    spark_alias: Some("spark.sql.avro.compression.codec"),
+};
+
 /// `spark.sql.orc.compression.codec`.
 pub static ORC_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.orc.compression.codec",

@@ -81,8 +81,8 @@ pub use connect_client::{
     REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
 pub use io::{
-    BINARY_FILE_MAX_LENGTH, IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES,
-    IO_CACHE_ENABLED, IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES,
+    AVRO_COMPRESSION_CODEC, BINARY_FILE_MAX_LENGTH, IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES,
+    IO_CACHE_DISK_BYTES, IO_CACHE_ENABLED, IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES,
     IO_COALESCE_WASTE_BYTES, IO_COALESCE_WASTE_DIVISOR, IO_CREDENTIALS_REFRESH_SKEW,
     IO_FOOTER_READ_BYTES, IO_IMAGE_MAX_PIXELS, IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS,
     IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES,
@@ -1777,28 +1777,6 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
-};
-
-/// `spark.sql.avro.compression.codec`.
-pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.avro.compression.codec",
-    // The order Spark prints (a Scala `Set` of six, so hash order), which the error text shows.
-    value_type: ValueType::Enum(&[
-        "bzip2",
-        "deflate",
-        "uncompressed",
-        "xz",
-        "snappy",
-        "zstandard",
-    ]),
-    default: Some(ConfigValue::String(Cow::Borrowed("snappy"))),
-    doc: "The block codec of Avro files written without a `compression` option. Writing with \
-          `bzip2`, `xz` or `zstandard` is refused.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    group: ConfigGroup::General,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.avro.compression.codec"),
 };
 
 /// `spark.sql.avro.datetimeRebaseModeInRead`.
