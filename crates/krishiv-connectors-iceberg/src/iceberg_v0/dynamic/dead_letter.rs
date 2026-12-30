@@ -35,7 +35,7 @@ pub(crate) struct Dead {
 /// Where a batch holds the rows themselves.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Source<'a> {
-    /// The payload column: strings, or VARIANTs.
+    /// The payload column: strings or `VARIANT` values.
     Payload(&'a ArrayRef),
     /// Typed rows: a struct array of every column except the table name.
     Columns(&'a ArrayRef),
@@ -118,7 +118,7 @@ fn text(column: &ArrayRef) -> Result<ArrayRef, KrishivError> {
     arrow_cast::cast(column, &DataType::String.to_arrow()).map_err(arrow)
 }
 
-/// VARIANTs as JSON, and as the digits of their bytes when they are malformed.
+/// `VARIANT` values as JSON, and as the digits of their bytes when they are malformed.
 fn variants(column: &ArrayRef, zone: &dyn TimeZoneRules) -> Result<ArrayRef, KrishivError> {
     if let Ok(json) = variant::to_json(column, zone) {
         return text(&json);
