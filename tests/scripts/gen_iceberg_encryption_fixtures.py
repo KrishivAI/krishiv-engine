@@ -15,9 +15,10 @@ import hashlib
 import json
 import os
 
+from pyspark.sql import SparkSession
+
 from gen_iceberg_fixtures import typed
 from iceberg_golden_common import error_record
-from pyspark.sql import SparkSession
 
 WAREHOUSE = "/wh"
 DERBY = "jdbc:derby:;databaseName=/tmp/metastore;create=true"
