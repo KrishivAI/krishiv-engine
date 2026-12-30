@@ -1721,7 +1721,7 @@ Batch <batch> of streaming source <sourceId> has columns that cannot be added to
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint expects group <expected>. The rows may be in the table already, so group <group> was not committed. The table or its mark was restored, replaced or changed by hand. Check the table, then restart once with the sink option onLostCommitMark: skip leaves the group out (rows are lost if the table does not hold them); commit writes it (a table format adds only the files that the table does not hold, so rows are doubled only if such files were compacted; a JDBC table needs an upsertKey).
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
 ~~~
 
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
