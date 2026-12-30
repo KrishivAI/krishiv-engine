@@ -359,8 +359,12 @@ impl Taken {
     }
 
     fn exceeds(self, limit: &ReadLimit) -> bool {
+        if limit.reads_all() {
+            return false;
+        }
         match limit {
-            ReadLimit::All => false,
+            // The change sources have no limit option of their own.
+            ReadLimit::SourceDefault | ReadLimit::All => false,
             ReadLimit::MaxRows(max) => self.rows > *max,
             ReadLimit::MaxFiles(max) => self.files > *max,
             ReadLimit::MaxBytes(max) => self.bytes > *max,

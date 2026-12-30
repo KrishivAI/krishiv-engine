@@ -23,6 +23,7 @@ use krishiv_types::stream::{QueryId, TaskId};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::local::LocalTask;
+use crate::released::ReleasedThrough;
 use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
 
@@ -57,6 +58,8 @@ impl fmt::Debug for LoweredQuery {
 /// What the tasks of one run share.
 #[derive(Clone)]
 pub struct TaskRun {
+    /// How far the run's epochs are released; every task reads this one cell.
+    pub released: ReleasedThrough,
     /// The query id of the checkpoint.
     pub query_id: QueryId,
     /// The run's restore generation.
@@ -69,8 +72,6 @@ pub struct TaskRun {
     pub query: Arc<QueryContext>,
     /// The engine's executor.
     pub executor: Arc<dyn Executor>,
-    /// The released mark of the run, shared with its loop.
-    pub released: crate::released::ReleasedThrough,
 }
 
 impl fmt::Debug for TaskRun {
