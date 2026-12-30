@@ -9,7 +9,6 @@
 #![expect(clippy::print_stdout, reason = "the bench's result is its output")]
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;

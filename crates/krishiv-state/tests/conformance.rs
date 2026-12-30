@@ -51,10 +51,6 @@ fn group_start(group: KeyGroup) -> Bytes {
     key::slot_start(group, S)
 }
 
-fn group_end(group: KeyGroup) -> Bytes {
-    key::slot_end(group, S)
-}
-
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
