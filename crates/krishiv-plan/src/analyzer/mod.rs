@@ -783,7 +783,7 @@ pub struct AnalysisContext {
     /// (see [`VariableSnapshot`]).
     pub variables: Arc<VariableSnapshot>,
     /// `spark.wap.branch`: the branch a read that selects no version uses in the tables that publish
-    /// audited writes and have it ([`TableRead::SessionBranch`]).
+    /// audited writes and have it ([`crate::TableRead::SessionBranch`]).
     pub wap_branch: Option<Arc<str>>,
     /// What the analysis is for: the privilege its reads ask.
     pub mode: AnalysisMode,
