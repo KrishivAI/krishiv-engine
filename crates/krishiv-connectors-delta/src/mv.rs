@@ -74,6 +74,7 @@ pub(crate) mod test_hooks {
     }
 }
 mod sink;
+pub mod source;
 pub use self::sink::MvWriter;
 
 /// Protocol features a commit may add to an MV table without a full refresh: they put no

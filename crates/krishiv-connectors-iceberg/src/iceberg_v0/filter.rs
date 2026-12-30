@@ -110,6 +110,9 @@ pub(crate) struct Removals {
     /// A `ReplacePartitions` (operation `overwrite` always, summary
     /// `replace-partitions=true`).
     pub(crate) replace_partitions: bool,
+    /// A cherry-picked `ReplacePartitions`: still an `overwrite`, but Java's `CherryPickOperation`
+    /// writes no `replace-partitions` property on the copy.
+    pub(crate) picked: bool,
     /// A delete file of [`Self::delete_files`] no longer live is skipped, not
     /// "Missing required files to delete": a merge-on-read `DELETE`'s
     /// `RowDelta` without `validateDeletedFiles` (Java checks

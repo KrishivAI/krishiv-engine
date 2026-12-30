@@ -19,11 +19,17 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::Session;
+use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
 
+pub(crate) use diff::quoted;
+pub(crate) use lifecycle::{VisiblePipeline, visible_pipelines};
+pub(crate) use record::OwnerIdentity;
+pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
+
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use run::RefreshKind;
 
 mod analysis;
 mod assemble;
@@ -35,10 +41,15 @@ mod names;
 mod plans;
 mod policy;
 mod record;
+mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+
+pub(crate) use analysis::{case_sensitivity, folded};
+pub(crate) use storage::managed_root;
 pub(crate) mod store;
+mod system_tests;
 
 /// The parts of a dataset's name, catalog first.
 pub type DatasetName = Vec<String>;
@@ -62,6 +73,7 @@ pub enum PipelineKey {
 }
 
 impl fmt::Debug for PipelineKey {
+    // A storage URI may hold a credential, so only its scheme and length are printed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Storage(uri) => {
@@ -425,6 +437,11 @@ pub enum Effect {
 pub struct MemberPlan {
     /// The dataset's name.
     pub name: DatasetName,
+    /// Its kind; for a removed member, the kind it was deployed as.
+    pub kind: MemberKind,
+    /// The datasets its queries name in the new graph, qualified, a temporary view of the graph by
+    /// its name alone. Empty for a removed member.
+    pub reads: Vec<DatasetName>,
     /// How it differs.
     pub class: MemberClass,
     /// The decision that applies, for a changed member.
@@ -443,6 +460,12 @@ pub struct MemberPlan {
 }
 
 /// What a deploy did, or would do.
+///
+/// A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+/// the answer names that version and has no members. An id is forgotten when retention removes
+/// its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+/// such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+/// of a forgotten id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeployPlan {
@@ -450,6 +473,10 @@ pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     /// The deployment version now current, `None` when nothing is deployed.
     pub version: Option<u64>,
+    /// The fingerprint of the requested graph: its definitions and who reads whom.
+    pub graph_fingerprint: String,
+    /// The deployment version the graph was compared with, `None` when nothing was deployed.
+    pub compared_version: Option<u64>,
     /// Every member of the old and new graphs.
     pub members: Vec<MemberPlan>,
 }
@@ -524,6 +551,10 @@ pub struct RunEvent {
     pub member: Option<DatasetName>,
     /// The text shown to the user.
     pub message: String,
+    /// How the member is refreshed, on the events of its refresh.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, as on [`MemberRun::refresh_reasons`].
+    pub refresh_reasons: Vec<String>,
 }
 
 /// A finished run.
@@ -550,6 +581,23 @@ impl Session {
     }
 }
 
+impl Session {
+    /// `ALTER PIPELINE name OWNER TO owner`.
+    pub(crate) async fn exec_alter_pipeline(
+        &self,
+        a: &krishiv_sql::ast::AlterPipeline,
+    ) -> Result<DataFrame, KrishivError> {
+        let kind = if a.service {
+            PrincipalKind::Service
+        } else {
+            PrincipalKind::User
+        };
+        let key = PipelineKey::Name(a.name.clone());
+        self.pipelines().transfer(&key, kind, &a.owner).await?;
+        self.empty_frame().await
+    }
+}
+
 impl Pipelines<'_> {
     /// Deploys a pipeline, or plans it when `dry_run` is set.
     ///
@@ -569,8 +617,9 @@ impl Pipelines<'_> {
     /// # Errors
     /// `KRISHIV_PIPELINE_NOT_FOUND`, `KRISHIV_PIPELINE_PAUSED`, `KRISHIV_PIPELINE_AWAITING_OWNER`,
     /// `KRISHIV_PIPELINE_DEFINITION_CHANGED` for a changed member without a decision,
-    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. The refresh is not in this
-    /// build: a member that needs one fails with `KRISHIV_UNSUPPORTED_FEATURE`.
+    /// `KRISHIV_PIPELINE_STORAGE_*`, and the first error of a member's refresh. A refresh computes a
+    /// materialized view again in full and replaces its Iceberg table in a declared catalog; any other
+    /// member fails with `KRISHIV_UNSUPPORTED_FEATURE`.
     pub async fn run(
         &self,
         request: RunRequest,
@@ -612,6 +661,20 @@ impl Pipelines<'_> {
     /// `KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER` while a member runs code the new owner did not deploy.
     pub async fn resume(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         lifecycle::change(self.session, key, StateChange::Resume).await
+    }
+
+    /// Gives the pipeline to another owner: it stops, and no run starts until the new owner
+    /// resumes it. The new owner keeps the tenant of the old one.
+    ///
+    /// # Errors
+    /// As [`Self::stop`]; `INSUFFICIENT_PERMISSIONS` without `MANAGE` on the cluster.
+    pub async fn transfer(
+        &self,
+        key: &PipelineKey,
+        kind: PrincipalKind,
+        owner: &str,
+    ) -> Result<PipelineStatus, KrishivError> {
+        lifecycle::transfer(self.session, key, kind, owner).await
     }
 
     /// The state of one pipeline.

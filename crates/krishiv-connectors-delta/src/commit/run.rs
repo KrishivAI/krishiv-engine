@@ -1208,6 +1208,7 @@ pub(super) fn remove_actions(r: &StagedRemoves) -> Result<Vec<FileAction>, Krish
         out.push(FileAction {
             path,
             partition_values,
+            data_change: true,
         });
     }
     Ok(out)

@@ -187,8 +187,14 @@ impl State {
     fn answer(&mut self, fault: Fault, request: Request) -> CommitOutcome {
         let answered = |r: Result<TableMetadata, Refusal>| match r {
             Ok(m) => CommitOutcome::Committed(Box::new(m)),
-            Err(Refusal::Conflict) => CommitOutcome::Conflict { stale: false },
-            Err(Refusal::Stale) => CommitOutcome::Conflict { stale: true },
+            Err(Refusal::Conflict) => CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            },
+            Err(Refusal::Stale) => CommitOutcome::Conflict {
+                stale: true,
+                class: None,
+            },
             Err(Refusal::Duplicate) => {
                 CommitOutcome::Unknown("400 snapshot already exists".to_owned())
             }
@@ -214,8 +220,14 @@ impl State {
                 });
                 CommitOutcome::Unknown("504 gateway timeout".to_owned())
             }
-            Fault::Conflict409 => CommitOutcome::Conflict { stale: false },
-            Fault::Stale400 => CommitOutcome::Conflict { stale: true },
+            Fault::Conflict409 => CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            },
+            Fault::Stale400 => CommitOutcome::Conflict {
+                stale: true,
+                class: None,
+            },
             Fault::DuplicateId400 => {
                 CommitOutcome::Unknown("400 snapshot already exists".to_owned())
             }

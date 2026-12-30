@@ -883,10 +883,16 @@ impl QueryContext {
         listener.await;
     }
 
+    /// Whether the query finished and nothing counted by
+    /// [`blocking_started`](Self::blocking_started) is still running.
+    pub fn is_ended(&self) -> bool {
+        self.is_finished() && self.blocking.load(Ordering::Acquire) == 0
+    }
+
     /// Completes once no blocking closure of the query is running (they
     /// may hold memory; a cancelled query's closures stop at their next
     /// cancellation check).
-    pub(crate) async fn blocking_done(&self) {
+    pub async fn blocking_done(&self) {
         loop {
             let listener = self.blocking_idle.listen();
             if self.blocking.load(Ordering::Acquire) == 0 {
@@ -896,8 +902,11 @@ impl QueryContext {
         }
     }
 
-    /// Counts a blocking closure until the returned guard drops.
-    pub(crate) fn blocking_started(self: &Arc<Self>) -> InFlight {
+    /// Counts a blocking closure, or a task that can still change data after
+    /// its caller went away, until the returned guard drops.
+    /// [`blocking_done`](Self::blocking_done) waits for it.
+    #[must_use]
+    pub fn blocking_started(self: &Arc<Self>) -> InFlight {
         self.blocking.fetch_add(1, Ordering::AcqRel);
         InFlight(Arc::clone(self))
     }
@@ -1104,6 +1113,10 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// The epoch's batch time in microseconds since 1970 (UTC), for a
+    /// streaming task's operator: what `current_timestamp()` answers for
+    /// every row of the epoch. `None` in a batch query.
+    epoch_micros: Option<i64>,
     /// This task's own bad records, in place of the query's.
     bad_records: Option<Arc<BadRecords>>,
 }
@@ -1141,6 +1154,7 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            epoch_micros: None,
             bad_records: None,
         }
     }
@@ -1158,6 +1172,21 @@ impl TaskContext {
         name: &'static str,
     ) -> Self {
         Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context for the epoch whose batch time is `micros` (since
+    /// 1970, UTC): the clock of the epoch's expressions.
+    #[must_use]
+    pub fn with_epoch_time(mut self, micros: i64) -> Self {
+        self.epoch_micros = Some(micros);
+        self
+    }
+
+    /// The epoch's batch time (see [`with_epoch_time`](Self::with_epoch_time));
+    /// `None` outside a streaming epoch.
+    #[must_use]
+    pub fn epoch_time(&self) -> Option<i64> {
+        self.epoch_micros
     }
 
     /// The same context, keeping the task's bad records in `kept` instead of
@@ -1390,9 +1419,10 @@ impl TaskContext {
     }
 }
 
-/// One blocking closure in flight (dropped with the closure, or with the
-/// waiting future if the closure never started).
-pub(crate) struct InFlight(Arc<QueryContext>);
+/// One blocking closure or outliving task in flight (dropped with the
+/// closure, or with the waiting future if the closure never started).
+#[derive(Debug)]
+pub struct InFlight(Arc<QueryContext>);
 
 impl Drop for InFlight {
     fn drop(&mut self) {

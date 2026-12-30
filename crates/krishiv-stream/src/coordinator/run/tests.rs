@@ -9,8 +9,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
 use krishiv_types::stream::{
-    EpochId, EpochRecord, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
-    WatermarkId,
+    EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
+    TaskId, WatermarkId,
 };
 use tokio::sync::mpsc;
 
@@ -621,7 +621,10 @@ fn config(writer: WriterId) -> LoopConfig {
         writer,
         start_slot: START_SLOT,
         start_header: EntryHeader::start(None, None, GEN),
-        sources: vec![SourceId(0)],
+        sources: vec![SourceEntry {
+            id: SourceId(0),
+            name: None,
+        }],
         tasks: vec![task(0), task(1)],
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
@@ -1777,6 +1780,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
             )
             .next_record_view(),
         },
+        sources: config(WriterId([7; 16])).sources,
         end_offsets: Some(BTreeMap::new()),
         start_offsets: BTreeMap::new(),
         static_versions: BTreeMap::new(),
