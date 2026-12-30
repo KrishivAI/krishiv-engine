@@ -8,7 +8,7 @@ use krishiv_exec::files::LocalPaths;
 use krishiv_io::{IoConfig, IoScheduler, StoreId};
 use object_store::ObjectStore;
 
-use super::storage::{KrishivStorageFactory, StorageRegistration, from_iceberg};
+use super::storage::{KrishivStorageFactory, StorageRegistration, delete_or_warn, from_iceberg};
 
 /// A scheduler with the local file system registered as `file://` and a
 /// registration whose relative paths resolve under `dir`.
@@ -67,6 +67,15 @@ async fn storage_reads_and_writes_through_krishiv_io() {
         "{}",
         requests(&sched) - before
     );
+
+    // A table file is never replaced.
+    let again = io.new_output(&loc).unwrap();
+    let e = again
+        .write(bytes::Bytes::from_static(b"other"))
+        .await
+        .unwrap_err();
+    assert!(e.message().contains("TASK_WRITE_FAILED"), "{e}");
+    io.delete(&loc).await.unwrap();
 
     let mut w = io.new_output(&loc).unwrap().writer().await.unwrap();
     w.write(bytes::Bytes::from_static(b"xy")).await.unwrap();
@@ -426,18 +435,50 @@ fn names_differ_from_another_process() {
     assert!(factory.build(&iceberg::io::StorageConfig::new()).is_err());
 }
 
+/// A scan's schema carries what files without a column read as, at every depth, and the default an
+/// `INSERT` stores; a writer's schema carries neither for a column.
 #[test]
-fn column_defaults_are_refused() {
-    use iceberg::spec::{Literal, NestedField, PrimitiveType, Type};
-    for f in [
-        NestedField::optional(1, "a", Type::Primitive(PrimitiveType::Int))
-            .with_initial_default(Literal::int(1)),
-        NestedField::optional(1, "a", Type::Primitive(PrimitiveType::Int))
-            .with_write_default(Literal::int(1)),
-    ] {
-        let e = super::types::spark_field(&f).unwrap_err();
-        assert!(e.to_string().contains("column default values"), "{e}");
-    }
+fn scan_schema_carries_column_defaults() {
+    use arrow_schema::{DataType as A, Field};
+    use iceberg::spec::{Literal, NestedField, PrimitiveType, StructType, Type};
+    let int = || Type::Primitive(PrimitiveType::Int);
+    let inner = NestedField::optional(2, "x", int()).with_initial_default(Literal::int(7));
+    let schema = iceberg::spec::Schema::builder()
+        .with_schema_id(1)
+        .with_fields(vec![
+            NestedField::optional(1, "s", Type::Struct(StructType::new(vec![inner.into()]))).into(),
+            NestedField::optional(3, "c", int())
+                .with_initial_default(Literal::int(10))
+                .with_write_default(Literal::int(11))
+                .into(),
+            NestedField::optional(4, "ts", Type::Primitive(PrimitiveType::Timestamptz))
+                .with_write_default(Literal::timestamptz(1_500_000))
+                .into(),
+        ])
+        .build()
+        .unwrap();
+    let get = |f: &Field, key: &str| f.metadata().get(key).cloned();
+    let initial = |f: &Field| get(f, krishiv_io::INITIAL_DEFAULT_KEY);
+    let text = |v: i32| krishiv_io::default_text(&krishiv_io::ScalarValue::Int32(v));
+
+    let scan = super::types::scan_schema(&schema).unwrap();
+    let A::Struct(children) = scan.field(0).data_type() else {
+        panic!("{scan:?}")
+    };
+    assert_eq!(initial(&children[0]), text(7));
+    assert_eq!(initial(scan.field(0)), None);
+    assert_eq!(initial(scan.field(1)), text(10));
+    assert_eq!(get(scan.field(1), "CURRENT_DEFAULT").as_deref(), Some("11"));
+    assert_eq!(initial(scan.field(2)), None);
+    // Evaluated in the session's time zone, so the text names its own.
+    assert_eq!(
+        get(scan.field(2), "CURRENT_DEFAULT").as_deref(),
+        Some("TIMESTAMP '1970-01-01 00:00:01.5+00:00'")
+    );
+
+    let write = super::types::arrow_schema(&schema).unwrap();
+    assert_eq!(initial(write.field(1)), None);
+    assert_eq!(get(write.field(1), "CURRENT_DEFAULT"), None);
 }
 
 /// The Arrow table schema carries the id of every nested field: struct
@@ -542,4 +583,36 @@ async fn capped_reads_fetch_at_most_the_declared_bytes() {
             "{e}"
         );
     }
+}
+
+/// A clean-up delete that fails is logged and answers `false`; a file that is deleted, or was never
+/// written, is gone without a warning.
+#[test]
+fn a_failed_clean_up_delete_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_sched, reg) = rt.block_on(async { local(dir.path()) });
+    let io = reg.file_io();
+    let url = krishiv_exec::files::file_url(dir.path());
+    std::fs::write(dir.path().join("file"), b"x").unwrap();
+    // A directory with a file in it cannot be deleted as a file.
+    std::fs::create_dir(dir.path().join("full")).unwrap();
+    std::fs::write(dir.path().join("full/inner"), b"x").unwrap();
+    let delete = |name: &str| {
+        let events = Arc::new(std::sync::Mutex::new(0));
+        let gone = tracing::subscriber::with_default(
+            super::rest_commit_tests::Counting(Arc::clone(&events)),
+            || rt.block_on(delete_or_warn(&io, &format!("{url}/{name}"))),
+        );
+        let warnings = *events.lock().unwrap();
+        (gone, warnings > 0)
+    };
+    assert_eq!(delete("file"), (true, false));
+    assert!(!dir.path().join("file").exists());
+    assert_eq!(delete("missing"), (true, false));
+    assert_eq!(delete("full"), (false, true));
+    assert!(dir.path().join("full/inner").exists());
 }

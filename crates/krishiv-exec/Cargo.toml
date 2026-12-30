@@ -47,9 +47,9 @@ console-subscriber = { workspace = true, optional = true }
 # Installed with `try_init` (never panicking when the host owns the global
 # subscriber): registry support for the console layer above.
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 insta.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

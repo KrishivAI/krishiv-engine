@@ -6,11 +6,14 @@ use std::time::Duration;
 use super::*;
 use crate::error::ErrorClass;
 
+mod groups;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;
+mod state;
 mod stream;
 mod stream_recovery;
+mod watermark_policy;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -299,28 +302,6 @@ fn the_variant_pushdown_switch_is_a_boolean() {
         c.get(&VARIANT_PUSH_INTO_SCAN),
         Some(&ConfigValue::Bool(false))
     );
-}
-
-#[test]
-fn state_entries_parse_and_default() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        (
-            c.get(&STATE_MAX_INSTANCES_PER_WORKER)
-                .and_then(ConfigValue::as_int),
-            c.get(&STATE_PUT_BUFFER_BYTES)
-                .and_then(ConfigValue::as_size),
-            c.get(&STATE_BLOCK_CACHE_BYTES)
-                .and_then(ConfigValue::as_size),
-        )
-    };
-    assert_eq!(get(&c), (Some(128), Some(64 << 20), Some(256 << 20)));
-    c.set("krishiv.state.maxInstancesPerWorker", "16").unwrap();
-    c.set("krishiv.state.putBufferBytes", "8m").unwrap();
-    c.set("krishiv.state.blockCacheBytes", "1g").unwrap();
-    assert_eq!(get(&c), (Some(16), Some(8 << 20), Some(1 << 30)));
-    assert!(c.set("krishiv.state.maxInstancesPerWorker", "0").is_err());
-    assert!(c.set("krishiv.state.putBufferBytes", "lots").is_err());
 }
 
 #[test]
@@ -744,7 +725,7 @@ fn registry_is_well_formed() {
 #[test]
 fn docs_markdown_lists_every_entry_deterministically() {
     let md = docs_markdown();
-    assert!(md.contains("\n# Krishiv configuration reference\n"));
+    assert!(md.contains("\n# Krishiv Data Engine configuration reference\n"));
     assert!(md.contains(
         "| Key | Type | Default | Scope | Settable by | Since | Spark alias | Description |"
     ));
@@ -1795,6 +1776,10 @@ fn a_key_named_like_a_credential_is_on_the_allow_list() {
             "a number of calls one token may make in a minute, not a credential",
         ),
         (
+            "krishiv.stream.writerToken",
+            "a number that orders the starts of one query, not a credential",
+        ),
+        (
             "krishiv.write.idempotencyKey",
             "a caller-chosen job id that makes a retried write a no-op, not a credential",
         ),
@@ -1845,38 +1830,30 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 
 mod profile_aliases;
 
-/// The S18 join flags are off by default and take only a boolean.
 #[test]
-fn stream_join_flags_default_off() {
-    let mut c = Config::new();
-    for key in [
-        "krishiv.experimental.streaming.temporalJoin.enabled",
-        "krishiv.experimental.streaming.lookupJoin.enabled",
-    ] {
-        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
-        c.set(key, "true").unwrap();
-        assert!(crate::experimental::is_enabled(&c, key), "{key}");
-        assert!(c.set(key, "sometimes").is_err(), "{key}");
+fn the_progress_interval_defaults_to_ten_seconds() {
+    let entry = &EVENTS_PROGRESS_INTERVAL;
+    let config = Config::default();
+    assert_eq!(
+        config.get(entry).and_then(ConfigValue::as_duration),
+        Some(std::time::Duration::from_secs(10))
+    );
+    for (raw, secs) in [("0", 0), ("1s", 1), ("2m", 120)] {
+        assert_eq!(
+            entry.parse(entry.key, raw).unwrap().as_duration(),
+            Some(std::time::Duration::from_secs(secs))
+        );
     }
-    assert_eq!(
-        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
-            .and_then(ConfigValue::as_bool),
-        Some(true)
-    );
+    assert!(entry.parse(entry.key, "often").is_err());
 }
 
 #[test]
 fn mcp_http_entries_parse_and_default() {
     use super::registry::{
-        MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_ISSUER_ENABLED, MCP_ISSUER_KEY_FILE,
-        MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT, MCP_LIMITS_MAX_BYTES,
-        MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE, MCP_LIMITS_PER_TOKEN,
-        MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
+        MCP_AUDIENCE, MCP_HTTP_ENABLED, MCP_HTTP_WRITE_TOOLS, MCP_ISSUER_ENABLED,
+        MCP_ISSUER_KEY_FILE, MCP_ISSUER_PREVIOUS_KEY_FILE, MCP_ISSUER_URL, MCP_LIMITS_CONCURRENT,
+        MCP_LIMITS_MAX_BYTES, MCP_LIMITS_MAX_COST, MCP_LIMITS_MAX_ROWS, MCP_LIMITS_PER_MINUTE,
+        MCP_LIMITS_PER_TOKEN, MCP_LIMITS_TIMEOUT, MCP_REVOCATION_FILE,
     };
     let mut c = Config::new();
     for off in [&MCP_HTTP_ENABLED, &MCP_ISSUER_ENABLED] {
@@ -1884,6 +1861,7 @@ fn mcp_http_entries_parse_and_default() {
     }
     for unset in [
         &MCP_AUDIENCE,
+        &MCP_HTTP_WRITE_TOOLS,
         &MCP_ISSUER_URL,
         &MCP_ISSUER_KEY_FILE,
         &MCP_ISSUER_PREVIOUS_KEY_FILE,

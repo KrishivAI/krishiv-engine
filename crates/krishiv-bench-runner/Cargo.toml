@@ -27,6 +27,7 @@ krishiv-memory = { path = "../krishiv-memory" }
 krishiv-session = { path = "../krishiv-session" }
 mimalloc.workspace = true
 thiserror.workspace = true
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [lints]
 workspace = true
@@ -40,7 +41,6 @@ cloud = ["krishiv-session/cloud"]
 heap-stats = ["krishiv-alloc/heap-stats"]
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 parquet = { workspace = true, features = ["arrow"] }
 proptest = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }

@@ -27,10 +27,12 @@ krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # Session UDFs, for constant folding through the registry.
 krishiv-udf-sdk = { path = "../krishiv-udf-sdk", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
 # One trace event per privilege check (`analyzer/access.rs`, target `krishiv::authorize`).
 tracing.workspace = true
 twox-hash = { workspace = true, features = ["xxhash3_128"] }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # Test doubles (a function registry) for other crates' tests and benchmarks.
@@ -39,11 +41,9 @@ testing = []
 collations-icu = ["krishiv-kernels/collations-icu"]
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 insta.workspace = true
 proptest = { workspace = true, features = ["std"] }
-serde_json = { workspace = true, features = ["std"] }
 
 [[bench]]
 name = "plan_key"

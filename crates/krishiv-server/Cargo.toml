@@ -38,9 +38,10 @@ sha2.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
 tokio-rustls = { workspace = true, optional = true }
-tower = { workspace = true, features = ["util"], optional = true }
-hyper-util = { workspace = true, features = ["tokio"], optional = true }
+tower = { workspace = true, features = ["util"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "service"] }
 tracing.workspace = true
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # Prometheus exposition of the engine metrics snapshot (`GET /metrics`).
@@ -48,7 +49,7 @@ tracing.workspace = true
 # enables it, and the route additionally needs `krishiv.metrics.enabled`.
 metrics-prometheus = ["dep:krishiv-exec"]
 # `SessionSource`: the UI backend over an engine runtime (embedded mode), reading the system tables.
-session = ["dep:krishiv-session", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
+session = ["dep:krishiv-session", "dep:krishiv-exec", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
 # `krishiv.admin.v1` (design P3-T066): the control API over gRPC and REST, from one descriptor.
 admin-api = ["dep:prost", "dep:prost-types", "dep:prost-reflect", "dep:tonic", "dep:tonic-prost", "axum/http2"]
 # The `external` access-policy provider (ADR 0049 §3): a `krishiv.access.v1` gRPC client (HTTPS through
@@ -57,11 +58,10 @@ access-external = [
     "session",
     "dep:krishiv-access-proto",
     "dep:krishiv-plan",
+    "dep:krishiv-sql",
     "dep:prost",
     "dep:tonic",
     "dep:tonic-prost",
-    "dep:tower",
-    "dep:hyper-util",
     "tonic/channel",
     "tonic/codegen",
     "tonic/tls-aws-lc",
@@ -83,7 +83,6 @@ mcp-http = [
 tls = ["dep:tokio-rustls", "krishiv-session?/tls"]
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Turns on `session` for this package's own test targets, so the UI page tests (`tests/ui_pages.rs`) run
 # under default features too (the coverage gate runs them; without this they were compiled out).
 krishiv-server = { path = ".", features = ["session", "access-external", "access-check", "mcp-http"] }

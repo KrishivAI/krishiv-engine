@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 arrow-array = { workspace = true }
+arrow-buffer = { workspace = true }
 arrow-cast = { workspace = true }
 # Equality delete keys (row format) and dropping deleted rows.
 arrow-row = { workspace = true }
@@ -37,6 +38,7 @@ krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
 # The optimizer's statistics (`TableStats`, `Literal` bounds) from manifests.
 krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0" }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 # Deletion vectors (the portable roaring64 layout); already built for iceberg.
@@ -50,10 +52,9 @@ typetag = { workspace = true }
 # Feature `testing` only: the Parquet files and the local store of `testing::write_table`.
 parquet = { workspace = true, features = ["arrow"], optional = true }
 object_store = { workspace = true, optional = true }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
-arrow-buffer = { workspace = true }
 criterion.workspace = true
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 krishiv-sql = { path = "../krishiv-sql" }

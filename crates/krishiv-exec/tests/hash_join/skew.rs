@@ -183,10 +183,8 @@ async fn the_probe_reports_its_table_time_and_share() {
 
 /// The full-size run of design §6.5: 10M build rows over 10⁶ keys, 10M unique
 /// probe keys. Prints the skewed/uniform wall the design predicts at 1.5-2.5x.
-/// `KRISHIV_SKEW_MIB` sets the spilling run's budget. The default, 256 MiB,
-/// fails with `KRISHIV_JOIN_PARTITION_TOO_LARGE` until the hash join can fall
-/// back to sort-merge (T056): loading a partition holds its chunks and their
-/// concatenated copy at once, so the 1.9M-row hot key needs more than that.
+/// `KRISHIV_SKEW_MIB` sets the spilling run's budget (default 256). The run
+/// must spill: a budget that holds the whole build side fails the last check.
 /// Run by hand: `cargo nextest run -p krishiv-exec --release --run-ignored only zipf_full_size`.
 #[tokio::test(start_paused = true)]
 #[ignore = "10M rows: run by hand for the design's measurement"]

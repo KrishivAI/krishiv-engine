@@ -19,6 +19,7 @@ prost-types = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+krishiv-workspace-hack = { version = "0.3", path = "../crates/krishiv-workspace-hack" }
 
 [dev-dependencies]
 tempfile.workspace = true

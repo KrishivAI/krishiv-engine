@@ -3,7 +3,7 @@
 
 mod descriptors;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -89,6 +89,10 @@ pub(super) struct Bindings {
     pub(super) pins: BTreeMap<TableIdent, TableVersion>,
     pub(super) epochs: BTreeMap<String, u64>,
     pub(super) securables: Vec<(Securable, Privilege)>,
+    /// The row filter and column masks of a [`Self::securables`] entry (a catalog table read
+    /// with `Select`) that the policy answered `AllowWith` (E14): Resolve places a
+    /// [`crate::PlanNode::SecurityBarrier`] over every read of it.
+    pub(super) policies: HashMap<usize, Arc<super::catalog::RowColumnPolicy>>,
     /// The [`Self::securables`] read only under a `SQL SECURITY DEFINER` view's text
     /// ([`AnalysisContext::definer_texts`]): authorized for the view's owner, never asked of the
     /// principal here, so the column pass skips them and the analysis does not report them.
@@ -99,6 +103,24 @@ pub(super) struct Bindings {
     /// Spark's search path, for `TABLE_OR_VIEW_NOT_FOUND` and
     /// `UNRESOLVED_ROUTINE`.
     pub(super) search_path: String,
+}
+
+impl Bindings {
+    /// The tables and views the catalogs have, less those only a definer view's text reads.
+    pub(super) fn found(&self) -> BTreeSet<TableIdent> {
+        let tables = self.tables.values().filter_map(|t| match t {
+            BoundTable::Found { securable, .. } => Some(securable),
+            BoundTable::Files(_) | BoundTable::Missing => None,
+        });
+        tables
+            .chain(self.scans.values())
+            .filter(|i| !self.definer_only.contains(i))
+            .filter_map(|&i| match self.securables.get(i) {
+                Some((Securable::Table(t) | Securable::View(t), _)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 pub(super) fn addr<T: ?Sized>(p: &T) -> usize {
@@ -246,6 +268,10 @@ enum Found<'a> {
         &'a [BoundColumn],
         Origin,
     ),
+    /// A streaming read of a table: its name and columns.
+    StreamTable(&'a [String], &'a [BoundColumn], Origin),
+    /// The paths, secrets and store options of a streaming source.
+    StreamPaths(&'a ReadSource, Origin),
     /// A read by path.
     Files(&'a ReadSource, Origin),
     /// A read through a connector.
@@ -343,6 +369,32 @@ fn visit<'a>(
                     // A connector scan (a stored view's plan) is checked like a fresh read:
                     // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
                     // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
+                    }
+                    ReadSource::Local(_) => {}
+                },
+                PlanNode::StreamScan(s) => match &s.source {
+                    ReadSource::Table { name, options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
+                        found.push(Found::StreamTable(name, &s.output, p.origin));
+                    }
+                    source @ ReadSource::Files { .. } => {
+                        found.push(Found::StreamPaths(source, p.origin));
+                    }
+                    // Checked as the batch scan of a connector is.
                     ReadSource::Connector { options, .. } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
@@ -1157,8 +1209,12 @@ fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
     }
     TableIdent {
         catalog: ident.catalog.clone(),
-        namespace: ident.namespace.iter().map(|s| s.to_lowercase()).collect(),
-        name: ident.name.to_lowercase(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: krishiv_types::fold_name(&ident.name),
     }
 }
 
@@ -1232,12 +1288,17 @@ async fn authorize_as(
     // A policy that decides columns is asked only whether the schema may be seen here; the rows
     // are asked per referenced column once the query is resolved (`authorize_columns`).
     let asked = asked_privilege(ctx, &securable, privilege);
-    super::access::authorize_reported(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
-        .await
-        .map_err(|e| AnalysisError::new(e, origin))?;
+    let policy =
+        super::access::authorize_read(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
+            .await
+            .map_err(|e| AnalysisError::new(e, origin))?;
     b.securables.push((securable.clone(), privilege));
-    checked.push((securable, b.securables.len() - 1));
-    Ok(b.securables.len() - 1)
+    let i = b.securables.len() - 1;
+    if let Some(policy) = policy {
+        b.policies.insert(i, Arc::new(policy));
+    }
+    checked.push((securable, i));
+    Ok(i)
 }
 
 /// The privilege [`authorize_as`] asks for `privilege` on `securable`: `Browse` for a table or
@@ -1269,7 +1330,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
     let mut items: Vec<(Securable, Privilege)> = Vec::new();
     for f in found {
         let name = match f {
-            Found::Table(name, _) | Found::Scan(name, ..) => *name,
+            Found::Table(name, _) | Found::Scan(name, ..) | Found::StreamTable(name, ..) => *name,
             _ => continue,
         };
         let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
@@ -1305,10 +1366,10 @@ async fn load(
     prefetch_reads(ctx, b, &found).await;
     // Scans already validated, by table: a scan of one table may differ from
     // another in version and columns, and each is checked on its own.
-    type Seen<'a> = (Option<TableVersion>, &'a [BoundColumn]);
+    type Seen<'a> = (bool, Option<TableVersion>, &'a [BoundColumn]);
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
-        let (name, version, columns, origin, scan) = match f {
+        let (name, version, columns, origin, scan, stream) = match f {
             Found::Connector(source, origin) => {
                 bind_connector(ctx, b, &mut checked, source, origin).await?;
                 continue;
@@ -1339,6 +1400,10 @@ async fn load(
                 authorize_usage(ctx, b, &mut checked, &scopes, origin).await?;
                 continue;
             }
+            Found::StreamPaths(source, origin) => {
+                authorize_stream(ctx, b, &mut checked, source, origin).await?;
+                continue;
+            }
             Found::StoreOptions(origin) => {
                 authorize_store_options(ctx, b, &mut checked, origin).await?;
                 continue;
@@ -1347,14 +1412,17 @@ async fn load(
                 descriptors::bind_descriptor(ctx, b, &mut checked, path, origin).await?;
                 continue;
             }
-            Found::Table(name, origin) => (name, None, &[][..], origin, false),
-            Found::Scan(name, version, columns, origin) => (name, version, columns, origin, true),
+            Found::Table(name, origin) => (name, None, &[][..], origin, false, false),
+            Found::Scan(name, version, columns, origin) => {
+                (name, version, columns, origin, true, false)
+            }
+            Found::StreamTable(name, columns, origin) => (name, None, columns, origin, true, true),
         };
         if !scan && b.tables.contains_key(name)
             || scan
                 && validated.get(name).is_some_and(|v| {
                     v.iter()
-                        .any(|(ver, cols)| *ver == version && *cols == columns)
+                        .any(|(s, ver, cols)| *s == stream && *ver == version && *cols == columns)
                 })
         {
             continue;
@@ -1446,12 +1514,16 @@ async fn load(
             }
         }
         let mut meta = None;
+        // The securables asked for the name as written: a row filter or column mask answered
+        // for one of them must be the one the table's own name gets (E14), or the read fails.
+        let mut spellings = Vec::new();
         for (catalog, ident) in candidates {
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
             for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
-                authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
+                let i = authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
+                spellings.push(i);
             }
             let failed = |e: krishiv_common::error::KrishivError| {
                 // A delegated catalog's refusal, a catalog limit (P3-T067 §3.3) and a table the
@@ -1518,6 +1590,14 @@ async fn load(
             TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
+        let guarded = b.policies.get(&securable);
+        if spellings.iter().any(|i| b.policies.get(i) != guarded) {
+            let (refused, privilege) = &b.securables[securable];
+            return Err(AnalysisError::new(
+                super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
+                origin,
+            ));
+        }
         if let Some(v) = meta.version {
             b.pins.entry(meta.ident.clone()).or_insert(v);
         }
@@ -1527,8 +1607,18 @@ async fn load(
                     .iter()
                     .any(|m| m.name == c.name && m.data_type == c.data_type)
             });
-            if !known || version != meta.version {
+            // A stream reads the table's versions as they come, so it pins none.
+            if !known || (!stream && version != meta.version) {
                 return Err(unsupported("a scan that does not match its table", origin));
+            }
+            // A scan resolved before this analysis carries no barrier: a filtered or masked
+            // reader must read the table by name, which Resolve guards (E14). Fail closed.
+            if b.policies.contains_key(&securable) {
+                let (refused, privilege) = &b.securables[securable];
+                return Err(AnalysisError::new(
+                    super::access::insufficient_permissions(&ctx.principal, refused, *privilege),
+                    origin,
+                ));
             }
             b.scans.insert(name.to_vec(), securable);
             let declared: HashMap<String, Arc<str>> = meta
@@ -1547,7 +1637,10 @@ async fn load(
                     .collect();
                 b.scan_comments.insert(name.to_vec(), comments);
             }
-            validated.entry(name).or_default().push((version, columns));
+            validated
+                .entry(name)
+                .or_default()
+                .push((stream, version, columns));
         } else {
             b.tables.insert(
                 name.to_vec(),
@@ -1640,6 +1733,47 @@ fn sql_on_files(
     }
 }
 
+/// Asks the policy about a streaming source: every qualified path, the scopes of the secrets its options name, and its
+/// server-scoped store options. Nothing is listed or inferred: the source carries its schema.
+async fn authorize_stream(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    source: &ReadSource,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    let ReadSource::Files { paths, options, .. } = source else {
+        return Ok(());
+    };
+    let qualified = match &ctx.files {
+        Some(files) => paths
+            .iter()
+            .map(|p| files.qualify(p))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AnalysisError::new(e, origin))?,
+        None if paths.is_empty() => Vec::new(),
+        None => return Err(unsupported("reading files by path", origin)),
+    };
+    b.reads_files |= !qualified.is_empty();
+    for path in &qualified {
+        authorize_as(
+            ctx,
+            b,
+            checked,
+            Securable::Path(path.clone()),
+            Privilege::Select,
+            origin,
+        )
+        .await?;
+    }
+    let scopes = super::access::secret_scopes(options.values().chain(&qualified));
+    authorize_usage(ctx, b, checked, &scopes, origin).await?;
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    Ok(())
+}
+
 /// Binds the read by path `source` once per query: qualifies its paths
 /// (the form the read uses), asks the policy about each qualified path
 /// before anything is listed, then infers the columns. Returns the
@@ -1681,6 +1815,10 @@ async fn bind_files(
     for path in &qualified {
         let path = Securable::Path(path.clone());
         authorize_as(ctx, b, checked, path, Privilege::Select, origin).await?;
+    }
+    for reached in files.also_reads(format, options).map_err(fail)? {
+        let reached = Securable::Path(reached);
+        authorize_as(ctx, b, checked, reached, Privilege::Select, origin).await?;
     }
     // A `secret('scope', 'key')` reference in the options (or a path) is
     // resolved for the principal only with USAGE on its scope (E12), checked

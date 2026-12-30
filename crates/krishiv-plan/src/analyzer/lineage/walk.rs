@@ -19,9 +19,7 @@ use krishiv_common::stack::{STEP, on_big_stack};
 use super::{ColumnLineage, FilterKind, Leaf, Lineage, LineageWarning, Source, Transform};
 use crate::analyzer::AnalyzedPlan;
 use crate::analyzer::views::ViewExpansion;
-use crate::plan::{
-    GeneratorKind, JoinCondition, JoinKind, LogicalPlan, PlanNode, ReadSource, Scan,
-};
+use crate::plan::{GeneratorKind, JoinCondition, JoinKind, LogicalPlan, PlanNode, ReadSource};
 use crate::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, Grouping, MAX_DEPTH, ResolvedExpr, generator_arg,
 };
@@ -375,7 +373,8 @@ impl<'a> Walker<'a> {
     #[deny(clippy::wildcard_enum_match_arm)]
     fn rule(&mut self, p: &'a LogicalPlan, offset: u64) -> Result<Rule, KrishivError> {
         match &p.node {
-            PlanNode::Scan(s) => self.scan(s, offset).map(Rule::New),
+            PlanNode::Scan(s) => self.scan(&s.source, &s.output, s.metadata_column().map(|c| c.id), offset).map(Rule::New),
+            PlanNode::StreamScan(s) => self.scan(&s.source, &s.output, None, offset).map(Rule::New),
             PlanNode::OneRowRelation => Ok(Rule::New(Vec::new())),
             PlanNode::Range { output, .. } => Ok(Rule::New(vec![(
                 shifted(output.id, offset)?,
@@ -464,6 +463,8 @@ impl<'a> Walker<'a> {
                 seed: _,
             }
             | PlanNode::ReplicateRows { input, .. }
+            // Kept over a stream only.
+            | PlanNode::Distinct { input }
             // `observe` passes its rows through; its metrics are reported apart, not as columns of the output.
             | PlanNode::CollectMetrics { input, .. } => Ok(Rule::Same(self.plan(input, offset)?)),
             PlanNode::SubqueryAlias { input, alias, .. } => self.alias(p, input, alias, offset),
@@ -516,6 +517,12 @@ impl<'a> Walker<'a> {
                 }
                 out.map(Rule::New)
                     .ok_or_else(|| internal("a union without inputs"))
+            }
+            // Kept over a stream only.
+            PlanNode::SetOp { left, right, .. } => {
+                let l = self.plan(left, offset)?.to_vec();
+                let r = self.plan(right, offset)?;
+                Ok(Rule::New(positional(l, &r)?))
             }
             PlanNode::Window {
                 input,
@@ -713,13 +720,11 @@ impl<'a> Walker<'a> {
             | PlanNode::Hint { .. }
             | PlanNode::ColumnNames { .. }
             | PlanNode::PipeOperator { .. }
-            | PlanNode::SetOp { .. }
             | PlanNode::Zip { .. }
             | PlanNode::Pivot { .. }
             | PlanNode::Unpivot { .. }
             | PlanNode::InlineTable { .. }
-            | PlanNode::TableFunction { .. }
-            | PlanNode::Distinct { .. } => Err(internal("an unresolved relation")),
+            | PlanNode::TableFunction { .. } => Err(internal("an unresolved relation")),
         }
     }
 
@@ -1059,9 +1064,15 @@ impl<'a> Walker<'a> {
     /// A scan's columns: leaves of the table, or of each path read (the `_metadata` column one leaf per
     /// field).
     #[deny(clippy::wildcard_enum_match_arm)]
-    fn scan(&mut self, s: &'a Scan, offset: u64) -> Result<Vec<(AttrId, Info)>, KrishivError> {
+    fn scan(
+        &mut self,
+        source: &'a ReadSource,
+        output: &'a [crate::BoundColumn],
+        metadata: Option<AttrId>,
+        offset: u64,
+    ) -> Result<Vec<(AttrId, Info)>, KrishivError> {
         let leaves = |column: &str| -> Vec<Leaf> {
-            match &s.source {
+            match source {
                 ReadSource::Table { name, .. } => vec![Leaf::Table {
                     name: name.clone(),
                     column: column.to_owned(),
@@ -1078,13 +1089,12 @@ impl<'a> Walker<'a> {
                 ReadSource::Local(_) | ReadSource::Connector { .. } => Vec::new(),
             }
         };
-        let metadata = s.metadata_column().map(|c| c.id);
-        let table = match &s.source {
+        let table = match source {
             ReadSource::Table { name, .. } => Some(self.table_slot(name)),
             ReadSource::Files { .. } | ReadSource::Local(_) | ReadSource::Connector { .. } => None,
         };
-        let mut out = Vec::with_capacity(s.output.len());
-        for c in &s.output {
+        let mut out = Vec::with_capacity(output.len());
+        for c in output {
             if let (Some((table, name)), false) = (table, metadata == Some(c.id)) {
                 let sid = self.table_column(table, name, &c.name)?;
                 out.push((

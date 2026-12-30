@@ -41,19 +41,20 @@ axum = { workspace = true, optional = true }
 # `tonic::service::Routes` carries the statement API and Flight SQL on the Connect listener (feature `server`).
 tonic = { workspace = true, features = ["router"], optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
+tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 serde_json = { workspace = true }
 krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
 getrandom = { workspace = true, optional = true }
 # `krishiv auth` asks the admin API over HTTPS (feature `mcp-http`).
 reqwest = { workspace = true, features = ["blocking", "rustls"], optional = true }
 jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
+krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 # Signs the OIDC token of `tests/server.rs`.
 aws-lc-rs.workspace = true
@@ -61,7 +62,7 @@ arrow-flight = { workspace = true, features = ["flight-sql"] }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
 tonic = { workspace = true, features = ["channel"] }
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tempfile.workspace = true
 libmimalloc-sys = { workspace = true, features = ["extended"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
@@ -78,6 +79,10 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
+streaming = ["krishiv/streaming"]
+# Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
+vortex = ["krishiv/vortex"]
+jdbc = ["krishiv/jdbc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
@@ -99,6 +104,8 @@ server = [
     "krishiv-session/tls",
     # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
     "krishiv-session/oidc",
+    # OpenLineage events over HTTP (`krishiv.openlineage.url`).
+    "krishiv-session/openlineage",
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",
@@ -123,7 +130,7 @@ ui = ["krishiv/ui", "server"]
 catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
 # `krishiv server` builds declared `sql` catalogs: Iceberg's JDBC catalog on a SQLite file, shared with PyIceberg's
 # `SqlCatalog` (IF-2a). A C build (bundled SQLite).
-catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
+catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite", "krishiv-catalogs/mv-store"]
 # `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
 catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # `krishiv server` builds declared `hive` catalogs (Iceberg tables by their metadata file, Delta and unpartitioned
@@ -139,9 +146,9 @@ mimalloc = ["dep:mimalloc", "dep:krishiv-alloc"]
 # needs `RUSTFLAGS="--cfg tokio_unstable"` for the task names.
 tokio-console = ["krishiv/tokio-console"]
 # JSON logs on stderr with `KRISHIV_LOG=json` (T116).
-telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session"]
+telemetry-logs = ["krishiv/telemetry-logs", "dep:krishiv-session", "dep:tracing-subscriber"]
 # OTLP export of the query spans and engine metrics.
-telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session"]
+telemetry-otlp = ["krishiv/telemetry-otlp", "dep:krishiv-session", "dep:tracing-subscriber"]
 # Cloud object stores (S3, GCS, Azure). Opt-in so the default build stays
 # inside the dependency and binary-size budgets.
 cloud = ["krishiv/cloud"]
