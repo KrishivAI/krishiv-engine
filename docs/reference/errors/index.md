@@ -1872,6 +1872,7 @@ Krishiv raises.
 | [`KRISHIV_JOIN_PARTITION_TOO_LARGE`](krishiv.md#krishiv_join_partition_too_large) | `53200` |
 | [`KRISHIV_JSON_NUMBER_NOT_DECIMAL`](krishiv.md#krishiv_json_number_not_decimal) | `22018` |
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
+| [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE`](krishiv.md#krishiv_lookup_join_unsupportedjoin_type) | `0A000` |
 | [`KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT`](krishiv.md#krishiv_lookup_join_unsupportednot_built) | `0A000` |
@@ -1894,6 +1895,7 @@ Krishiv raises.
 | [`KRISHIV_MYSQL_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_mysql_cdc_schema_changed) | `55000` |
 | [`KRISHIV_MYSQL_CDC_TABLE_STOPPED`](krishiv.md#krishiv_mysql_cdc_table_stopped) | `55000` |
 | [`KRISHIV_NATIVE_ENGINE_UNAVAILABLE`](krishiv.md#krishiv_native_engine_unavailable) | `58030` |
+| [`KRISHIV_NATS_CLIENT_ERROR`](krishiv.md#krishiv_nats_client_error) | `08000` |
 | [`KRISHIV_NO_OBSERVE_BEFORE_GET`](krishiv.md#krishiv_no_observe_before_get) | `42K0E` |
 | [`KRISHIV_OBJECT_STORE_ACCESS_DENIED`](krishiv.md#krishiv_object_store_access_denied) | `42501` |
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
@@ -1927,6 +1929,7 @@ Krishiv raises.
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_TABLE_STOPPED`](krishiv.md#krishiv_postgres_cdc_table_stopped) | `55000` |
 | [`KRISHIV_PREPARED_COMMIT_CORRUPT`](krishiv.md#krishiv_prepared_commit_corrupt) | `58030` |
+| [`KRISHIV_PULSAR_CLIENT_ERROR`](krishiv.md#krishiv_pulsar_client_error) | `08000` |
 | [`KRISHIV_PYTHON_ARTIFACT_REFUSED`](krishiv.md#krishiv_python_artifact_refused) | `22023` |
 | [`KRISHIV_PYTHON_DATA_SOURCE_LIMIT`](krishiv.md#krishiv_python_data_source_limit) | `53400` |
 | [`KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH`](krishiv.md#krishiv_python_udf_eval_type_mismatch) | `39000` |
@@ -1940,6 +1943,7 @@ Krishiv raises.
 | [`KRISHIV_QUERY_RESULT_LIMIT`](krishiv.md#krishiv_query_result_limit) | `HY008` |
 | [`KRISHIV_QUERY_SCAN_LIMIT`](krishiv.md#krishiv_query_scan_limit) | `HY008` |
 | [`KRISHIV_QUERY_TIMEOUT`](krishiv.md#krishiv_query_timeout) | `HY008` |
+| [`KRISHIV_REDIS_CLIENT_ERROR`](krishiv.md#krishiv_redis_client_error) | `08000` |
 | [`KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED`](krishiv.md#krishiv_regexp_backtrack_limit_exceeded) | `54000` |
 | [`KRISHIV_RESERVED_NAME`](krishiv.md#krishiv_reserved_name) | `42939` |
 | [`KRISHIV_RESERVED_TEMP_VIEW_NAME`](krishiv.md#krishiv_reserved_temp_view_name) | `42602` |
