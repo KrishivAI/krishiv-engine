@@ -18,3 +18,5 @@ numpy==2.4.4; python_version < "3.12"
 pyspark-client==4.3.0
 # The IANA zones on Windows (a krishiv dependency there): pyarrow converts a zoned timestamp through zoneinfo.
 tzdata==2026.5
+# The krishiv.rerun exporter tests; the same version as the mcap-interop job of nightly.yml.
+rerun-sdk==0.47.0
