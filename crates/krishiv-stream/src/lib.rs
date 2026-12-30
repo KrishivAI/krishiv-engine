@@ -52,6 +52,7 @@ pub mod query;
 pub mod recompute;
 pub mod record;
 pub mod recovery;
+pub mod refresh;
 pub mod released;
 pub mod sink;
 pub mod sinks;

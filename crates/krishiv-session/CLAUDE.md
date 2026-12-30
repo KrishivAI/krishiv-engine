@@ -19,7 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/session.rs` `Session` and the query pipeline entry
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
-- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/upkeep.rs` the versions `VACUUM` keeps for views and planning errors as a reason; `mv/checks.rs` `system.materialized_view_checks`
+- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/upkeep.rs` the versions `VACUUM` keeps for views and planning errors as a reason; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary

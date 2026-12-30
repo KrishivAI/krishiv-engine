@@ -1912,9 +1912,11 @@ Krishiv raises.
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
 | [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
+| [`KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE`](krishiv.md#krishiv_mv_concurrent_external_write) | `40001` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |
 | [`KRISHIV_MV_NOT_INCREMENTALIZABLE`](krishiv.md#krishiv_mv_not_incrementalizable) | `0A000` |
+| [`KRISHIV_MV_TABLE_HISTORY_EXPIRED`](krishiv.md#krishiv_mv_table_history_expired) | `55000` |
 | [`KRISHIV_MV_TABLE_METADATA_UNSUPPORTED`](krishiv.md#krishiv_mv_table_metadata_unsupported) | `55000` |
 | [`KRISHIV_MV_TABLE_STATE_MISMATCH`](krishiv.md#krishiv_mv_table_state_mismatch) | `XX000` |
 | [`KRISHIV_MYSQL_CDC_FAILED`](krishiv.md#krishiv_mysql_cdc_failed) | `58000` |
@@ -2024,6 +2026,9 @@ Krishiv raises.
 | [`KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`](krishiv.md#krishiv_stream_columns_not_addable) | `55000` |
 | [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
+| [`KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID`](krishiv.md#krishiv_stream_dynamic_payload_invalid) | `22023` |
+| [`KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT`](krishiv.md#krishiv_stream_dynamic_schema_conflict) | `42K09` |
+| [`KRISHIV_STREAM_DYNAMIC_TABLE_FAILED`](krishiv.md#krishiv_stream_dynamic_table_failed) | `58030` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
@@ -2037,6 +2042,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
+| [`KRISHIV_STREAM_STAGED_FILE_MISSING`](krishiv.md#krishiv_stream_staged_file_missing) | `58030` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
 | [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |
 | [`KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE`](krishiv.md#krishiv_stream_timeout_not_positive) | `22023` |

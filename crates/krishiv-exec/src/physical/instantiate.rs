@@ -100,7 +100,7 @@ mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
-pub use stream_ops::{StreamOperators, stream_operators};
+pub use stream_ops::{StreamOperators, stream_operators, stream_operators_over};
 mod compile;
 mod observe;
 mod stream_join;

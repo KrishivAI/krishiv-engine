@@ -146,6 +146,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
   (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
+  `mv.rs` (+ `mv/tests.rs`): `MvStreamSink`, a refresh's writes to a materialized view's table: rows are staged in the
+  checkpoint root and committed as one overwrite or merge per commit group. `mv/staged.rs`: the staged files, their
+  names and the transaction payload. `mv/consolidate.rs`: the net rows of a change before it is merged.
   `file/log.rs` (+ `file/log/tests.rs`): the format of `_spark_metadata` (file names, compaction interval, compaction,
   expiry, Krishiv's commit mark and `krishiv.json`), a port of Spark's rules without I/O; change it only with a golden.
   `file/commit.rs` (+ `file/commit/tests.rs`): `FileCommitter`, one group's commit over a caller's `FileLogStore`
@@ -284,6 +287,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
   the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
   `BarrierStep` over two refreshes, and the nodes it refuses.
+- `refresh.rs`: the refresh of a materialized view as a query of one epoch. `refresh/lower.rs`: `lower_refresh`, a change
+  plan (`krishiv_exec::planner::plan_incremental`) to a `LoweredRefresh`: cut below every stateful operator, one edge per
+  input, rows routed by the hash of the operator's keys, fragments numbered by position with the root last (`Sink`).
+  `ChangeBinding` gives each scan its `ChangeSource` and `SourceRange` (`from: None` reads the whole table at `to`);
+  `RefreshState` the backend and the snapshots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
+  range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
+  keys over several refreshes and task counts, against the rows' summed weights.
 - `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
   releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
   `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace

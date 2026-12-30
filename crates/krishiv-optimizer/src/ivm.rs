@@ -6,6 +6,7 @@
 //! whose lost state may be computed again ([`state_is_rebuildable`]).
 
 mod classify;
+mod join_condition;
 mod keys;
 mod ordered;
 mod rebuild;
@@ -16,6 +17,7 @@ mod temporal;
 pub use classify::{
     AnnotatedNode, Classification, classify, classify_with, refresh_reasons, refresh_reasons_with,
 };
+pub use join_condition::{MaintainedJoinCondition, maintained_join_condition};
 pub use keys::{output_key, unique_keys};
 pub use ordered::total_order;
 pub use rebuild::state_is_rebuildable;

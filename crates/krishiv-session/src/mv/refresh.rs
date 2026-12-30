@@ -51,6 +51,7 @@ const TABLE_PROPERTIES: [(&str, &str); 4] = [
 ];
 
 /// How long the table keeps the sink's mark (design §2.4).
+// `pending::REMEMBER_US` is the same time.
 const RETENTION: &str = "interval 14 days";
 
 /// How one successful refresh ended.
@@ -253,6 +254,10 @@ impl Session {
             .await?;
         let inputs = inputs_of(&analysis).await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
+        // Without a recorded version the table was not looked at.
+        if entry.state.table_version.is_some() {
+            entry.state.forget_old_roots(now_us());
+        }
         let found = Found {
             entry: &entry,
             mode,

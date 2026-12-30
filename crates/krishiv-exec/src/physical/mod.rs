@@ -87,7 +87,7 @@ pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
     match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
-    stream_operators,
+    stream_operators, stream_operators_over,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
