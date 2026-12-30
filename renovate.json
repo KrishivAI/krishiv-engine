@@ -5,7 +5,8 @@
   ],
   "ignorePaths": [
     "**/node_modules/**",
-    "**/bower_components/**"
+    "**/bower_components/**",
+    "crates/krishiv-workspace-hack/**"
   ],
   "schedule": [
     "before 6am on monday"
