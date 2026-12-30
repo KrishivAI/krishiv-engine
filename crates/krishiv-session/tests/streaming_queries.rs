@@ -415,7 +415,7 @@ impl StreamSource for Three {
             let from = i64::from(unit.descriptor.first().copied().unwrap_or(0));
             let ids = Int64Array::from_iter_values(from..3);
             let rows = RecordBatch::try_new(id_schema(), vec![Arc::new(ids)])
-                .map_err(|e| ConnectorError::unsupported(&e.to_string()))?;
+                .map_err(|e| ConnectorError::unsupported(e.to_string()))?;
             let rows = (rows.num_rows() > 0).then_some(rows);
             Ok(Box::new(ThreeReader(rows, at(3))) as Box<dyn SplitReader>)
         })
