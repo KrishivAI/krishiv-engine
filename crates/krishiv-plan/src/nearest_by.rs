@@ -84,8 +84,13 @@ impl NearestBy {
                 .into());
             }
         };
-        if let Some(e) = nearest_by_out_of_range(Some(num_results), &num_results.to_string()) {
-            return Err(e.into());
+        if !(1..=MAX_NUM_RESULTS).contains(&num_results) {
+            return Err(NearestByJoinNumResultsOutOfRange {
+                num_results: num_results.to_string(),
+                min: "1".to_owned(),
+                max: MAX_NUM_RESULTS.to_string(),
+            }
+            .into());
         }
         if !cross_join {
             return Err(NearestByJoinCrossJoinNotEnabled {}.into());
@@ -96,22 +101,6 @@ impl NearestBy {
             num_results,
         })
     }
-}
-
-/// The error for a result count outside `1..=100000`; `value` is `None` when `text` is no `i64`.
-#[must_use]
-pub fn nearest_by_out_of_range(
-    value: Option<i64>,
-    text: &str,
-) -> Option<NearestByJoinNumResultsOutOfRange> {
-    if value.is_some_and(|v| (1..=MAX_NUM_RESULTS).contains(&v)) {
-        return None;
-    }
-    Some(NearestByJoinNumResultsOutOfRange {
-        num_results: value.map_or_else(|| text.to_owned(), |v| v.to_string()),
-        min: "1".to_owned(),
-        max: MAX_NUM_RESULTS.to_string(),
-    })
 }
 
 /// `left` joined with the rows of `right` nearest to each of its rows by `ranking`. Every node
