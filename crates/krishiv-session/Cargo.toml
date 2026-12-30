@@ -95,6 +95,7 @@ iana-time-zone.workspace = true
 [dev-dependencies]
 base64.workspace = true
 zeroize.workspace = true
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
 aws-lc-rs.workspace = true
 bytes.workspace = true
@@ -206,6 +207,14 @@ required-features = ["vortex"]
 
 [[test]]
 name = "delta_tables"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_sql"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_vacuum"
 required-features = ["delta"]
 
 [[test]]
