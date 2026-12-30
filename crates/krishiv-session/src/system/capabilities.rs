@@ -220,7 +220,7 @@ mod tests {
             ("grants", "1", "reads=1-1"),
             ("plan", "5", "epoch=1;reads_epochs=0-1"),
             ("query_history", "1", "reads=1-1"),
-            ("query_profile", "1.9", "reads=1-1"),
+            ("query_profile", "1.10", "reads=1-1"),
         ] {
             let row = find("format", name);
             assert_eq!(

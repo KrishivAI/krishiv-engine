@@ -389,3 +389,10 @@ async fn a_dropped_column_is_known_in_any_case_of_its_name() {
     fake.answer(DROPS, vec![vec![string(drop), commit(7)]]);
     assert_eq!(latest(&source, 4).await.unwrap(), at(7).prev());
 }
+
+#[test]
+fn a_file_limit_bounds_nothing_and_leaves_the_other_limits() {
+    assert_eq!(bounds(&ReadLimit::MaxFiles(1)), (None, None));
+    let both = ReadLimit::Composite(vec![ReadLimit::MaxFiles(1), ReadLimit::MaxRows(7)]);
+    assert_eq!(bounds(&both), (Some(7), None));
+}
