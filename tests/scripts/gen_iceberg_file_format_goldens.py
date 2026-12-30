@@ -4,8 +4,9 @@
 Spark 4.1.0 + iceberg-spark-runtime-4.1_2.13 1.12.0, a Hadoop catalog with the warehouse at ``/wh``.
 Run from the repository root:
 
-    OUT=$(mktemp -d)
-    docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:/wh" \
+    OUT=$(mktemp -d); PASSWD=$(mktemp)
+    echo "spark:x:$(id -u):0::/tmp:/bin/sh" > "$PASSWD"  # Hadoop refuses a uid without a passwd entry
+    docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$PASSWD:/etc/passwd:ro" -v "$OUT:/wh" \
         -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit \
         apache/spark:4.1.0 \
         --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 --conf spark.jars.ivy=/tmp/ivy \
@@ -40,9 +41,7 @@ import sys
 from gen_iceberg_fixtures import WAREHOUSE, spark_session, table_expected, typed
 from iceberg_golden_common import error_record
 
-MOR = (
-    "'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read', 'write.merge.mode'='merge-on-read'"
-)
+MOR = "'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read', 'write.merge.mode'='merge-on-read'"
 
 ROW_1 = (
     "1, true, 10, 5000000000, CAST(1.5 AS FLOAT), 2.5D, CAST(12.34 AS DECIMAL(9,2)), "
@@ -126,9 +125,7 @@ def main() -> None:
         attempt(
             name,
             "insert",
-            lambda name=name: insert(
-                name, "1, 'f79c3e09-677c-4bbd-a479-3f349cb785e7', X'0001feff'", "2, NULL, NULL"
-            ),
+            lambda name=name: insert(name, "1, 'f79c3e09-677c-4bbd-a479-3f349cb785e7', X'0001feff'", "2, NULL, NULL"),
         )
 
         name = f"{fmt}_nested"
@@ -216,9 +213,7 @@ def main() -> None:
             more=", 'write.orc.stripe-size-bytes'='16384', 'write.orc.block-size-bytes'='65536', "
             "'write.orc.compression-codec'='none', 'write.avro.compression-codec'='uncompressed'",
         )
-        sql(
-            f"INSERT INTO o.db.{name} SELECT /*+ COALESCE(1) */ id, concat(repeat('v', 20), id) FROM range(0, 6000)"
-        )
+        sql(f"INSERT INTO o.db.{name} SELECT /*+ COALESCE(1) */ id, concat(repeat('v', 20), id) FROM range(0, 6000)")
         sql(f"DELETE FROM o.db.{name} WHERE id % 1000 IN (0, 999) OR id BETWEEN 3100 AND 3300")
 
         name = f"{fmt}_codecs"
@@ -229,7 +224,7 @@ def main() -> None:
         }[fmt]
         for i, codec in enumerate(codecs):
 
-            def write(name=name, i=i, codec=codec):
+            def write(name=name, i=i, codec=codec, fmt=fmt):
                 sql(f"ALTER TABLE o.db.{name} SET TBLPROPERTIES ('write.{fmt}.compression-codec'='{codec}')")
                 sql(
                     f"INSERT INTO o.db.{name} SELECT /*+ COALESCE(1) */ id + {i * 100}, repeat('{codec}', 20) "
@@ -260,7 +255,9 @@ def main() -> None:
         attempt(
             name,
             "insert",
-            lambda name=name: insert(name, "3, named_struct('a', 3, 'b', 33L), 1, 'stored', CAST(1.23 AS DECIMAL(9,2))"),
+            lambda name=name: insert(
+                name, "3, named_struct('a', 3, 'b', 33L), 1, 'stored', CAST(1.23 AS DECIMAL(9,2))"
+            ),
         )
 
     for name in ("mixed", "mixed_deletes"):
