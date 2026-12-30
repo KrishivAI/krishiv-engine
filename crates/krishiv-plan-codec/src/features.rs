@@ -203,6 +203,7 @@ registry! {
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
     (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
+    (stream_source, StreamSource, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSource` node: a streaming query's source (`readStream`), its format or table, options and columns (0.4 DS-2)."),
     (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
     (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
@@ -634,6 +635,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
+            PhysNode::StreamSource(_) => Some(Feature::StreamSource),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
             PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
@@ -1087,6 +1089,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             .for_each(|field| visit_arrow_field(field, f)),
         PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => visit_scan(scan, f),
         PhysNode::StreamDeltaScan(s) => visit_scan(&s.scan, f),
+        PhysNode::StreamSource(s) => visit_read_source(&s.source, f),
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::UnionLoop { .. }
@@ -1273,6 +1276,9 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     if let PhysNode::StreamDeltaScan(s) = node {
         out.extend(s.scan.scan.output.iter().map(|c| &c.data_type));
     }
+    if let PhysNode::StreamSource(s) = node {
+        out.extend(s.output.iter().map(|c| &c.data_type));
+    }
     if let PhysNode::TableWrite { table, request, .. } = node {
         out.extend(table.output.iter().map(|c| &c.data_type));
         if let TableWriteRequest::RowLevel(r) = request {
@@ -1435,6 +1441,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamLimit(_)
         | PhysNode::StreamTopN(_)
         | PhysNode::StreamWindow(_)
+        | PhysNode::StreamSource(_)
         | PhysNode::StreamRecomputeGroups(_) => {}
     }
     // Expressions share subtrees: each is visited once.

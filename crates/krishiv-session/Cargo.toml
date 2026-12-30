@@ -74,6 +74,9 @@ tracing-subscriber = { workspace = true, optional = true, features = ["registry"
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }
 url = { workspace = true, optional = true }
+# Streaming queries (`stream/`, feature `streaming`).
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0", optional = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
 # Vortex files (`vortex.rs`, feature `vortex`).
 krishiv-format-vortex = { path = "../krishiv-format-vortex", version = "=0.3.0", optional = true }
 # Writes to a PostgreSQL server (`jdbc_write.rs`, feature `jdbc`).
@@ -121,6 +124,9 @@ oidc = ["krishiv-jose/verify", "dep:aws-lc-rs", "dep:reqwest", "dep:thiserror"]
 openlineage = ["dep:reqwest"]
 # Delta tables in the session (`USING delta`, `delta.`path``, `format("delta")`): P3-T021.
 delta = ["dep:krishiv-connectors-delta", "dep:url"]
+# Structured Streaming: `Session::read_stream`, `DataFrame::write_stream` (ADR 0070) and `Session::streams`, run in
+# this process (ADR 0016).
+streaming = ["dep:krishiv-stream", "dep:uuid"]
 # Vortex files (`format("vortex")`, `USING vortex`). Off by default and in no `full`: on Linux it needs a C++17
 # compiler and libclang (owner 2026-12-17, option B).
 vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
@@ -178,6 +184,14 @@ required-features = ["telemetry-logs"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "streaming_refusals"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_queries"
+required-features = ["streaming"]
 
 [[test]]
 name = "vortex_goldens"

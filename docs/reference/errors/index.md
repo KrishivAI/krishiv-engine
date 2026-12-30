@@ -1916,6 +1916,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_SECRET_LITERAL`](krishiv.md#krishiv_pipeline_secret_literal) | `22023` |
 | [`KRISHIV_PIPELINE_SELECTION_INVALID`](krishiv.md#krishiv_pipeline_selection_invalid) | `42K03` |
 | [`KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE`](krishiv.md#krishiv_pipeline_session_scoped_reference) | `42K0F` |
+| [`KRISHIV_PIPELINE_STALE_PARENT`](krishiv.md#krishiv_pipeline_stale_parent) | `40001` |
 | [`KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED`](krishiv.md#krishiv_pipeline_storage_access_denied) | `42501` |
 | [`KRISHIV_PIPELINE_STORAGE_INVALID`](krishiv.md#krishiv_pipeline_storage_invalid) | `22023` |
 | [`KRISHIV_PIPELINE_STORAGE_NOT_EMPTY`](krishiv.md#krishiv_pipeline_storage_not_empty) | `55000` |
@@ -1993,12 +1994,18 @@ Krishiv raises.
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
+| [`KRISHIV_STREAM_QUERY_ID_ACTIVE`](krishiv.md#krishiv_stream_query_id_active) | `42710` |
+| [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
 | [`KRISHIV_STREAM_STATE_ANCESTRY_LIMIT`](krishiv.md#krishiv_stream_state_ancestry_limit) | `54000` |
+| [`KRISHIV_STREAM_STOP_TIMEOUT`](krishiv.md#krishiv_stream_stop_timeout) | `57014` |
+| [`KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE`](krishiv.md#krishiv_stream_timeout_not_positive) | `22023` |
+| [`KRISHIV_STREAM_TOO_MANY_QUERIES`](krishiv.md#krishiv_stream_too_many_queries) | `54000` |
+| [`KRISHIV_STREAM_WAIT_ON_OWN_THREAD`](krishiv.md#krishiv_stream_wait_on_own_thread) | `55000` |
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.SEALED`](krishiv.md#krishiv_stream_writer_fencedsealed) | `40001` |

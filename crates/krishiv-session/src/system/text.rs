@@ -66,7 +66,7 @@ impl TextPolicy {
 
     /// [`apply_message`](Self::apply_message), and under `mask` the error parameters that carry a raw value
     /// (a malformed record, printed without quotes) replaced by `?` wherever the message shows them.
-    pub(super) fn apply_message_with(
+    pub(crate) fn apply_message_with(
         self,
         message: &str,
         parameters: &[(&'static str, String)],
