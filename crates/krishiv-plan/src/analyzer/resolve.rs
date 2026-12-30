@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 2, Resolve: one bottom-up pass over the relations.
 
+pub(super) use super::free_ids::first_free_id;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -342,6 +343,12 @@ pub(super) struct Resolver<'a> {
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
+    /// A stream was resolved in this analysis (or in the prefix a warm start seeded from): only then does
+    /// [`Resolver::streams`] walk a plan.
+    pub(super) saw_stream: bool,
+    /// The output attributes of the `WITH` definitions that read a stream: a [`crate::CteRef`] names its definition
+    /// by them.
+    pub(super) streaming_ctes: std::collections::HashSet<AttrId>,
 }
 
 type Resolved = (
@@ -414,6 +421,8 @@ pub(super) fn resolve(
         session_ranges: std::collections::HashSet::new(),
         window_columns: std::collections::HashSet::new(),
         saw_hint: false,
+        saw_stream: false,
+        streaming_ctes: std::collections::HashSet::new(),
     };
     // Fresh ids start past every id the input already holds (a plan that
     // is resolved in part, or re-analysed).
@@ -513,63 +522,6 @@ pub(super) fn resolve(
     ))
 }
 
-/// One past the largest attribute id in `root` (a `Shift` counted at its
-/// offset).
-pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
-    use crate::walk::{Node, visit_distinct};
-    use crate::{ExprNode, ResolvedExpr};
-    let mut top = 0_u64;
-    let mut shifts = 0_u64;
-    let _ = visit_distinct(Node::Plan(root), |node| {
-        let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
-        match node {
-            Node::Plan(p) => match &p.node {
-                PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
-                PlanNode::Range { output, .. } => bump(output),
-                PlanNode::MapPartitions { output, .. }
-                | PlanNode::GroupMap { output, .. }
-                | PlanNode::CoGroupMap { output, .. }
-                | PlanNode::PythonTableFunction { output, .. }
-                | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
-                PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
-                PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
-                // The `exists` column is defined by the join alone: an
-                // unread one appears nowhere else.
-                PlanNode::Join {
-                    kind: crate::JoinKind::Existence(id),
-                    ..
-                } => top = top.max(id.0.saturating_add(1)),
-                _ => {}
-            },
-            Node::Expr(e) => {
-                if let ExprNode::Resolved(
-                    ResolvedExpr::Column(c)
-                    | ResolvedExpr::OuterColumn(c)
-                    | ResolvedExpr::LambdaVar(c)
-                    | ResolvedExpr::Alias { output: c, .. },
-                ) = &e.node
-                {
-                    bump(c);
-                }
-                if let ExprNode::Lambda { params, .. } = &e.node {
-                    // Unresolved lambdas carry placeholder identities (see
-                    // `Expr::lambda`); only bound variables reserve ids.
-                    params
-                        .iter()
-                        .filter(|c| c.id.0 != u64::MAX)
-                        .for_each(&mut bump);
-                }
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    let next = top.saturating_add(shifts);
-    if next > super::ops::MAX_ID {
-        return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
-    }
-    Ok(next)
-}
-
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
@@ -655,6 +607,7 @@ impl Resolver<'_> {
             if first_call {
                 match &p.node {
                     PlanNode::Scan(_)
+                    | PlanNode::StreamScan(_)
                     | PlanNode::Sql { .. }
                     | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
                     // `Read(Local)` is cacheable on purpose (content-addressed,
@@ -1270,6 +1223,7 @@ impl Resolver<'_> {
             )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Shift { .. }
@@ -1331,8 +1285,9 @@ impl Resolver<'_> {
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
-            PlanNode::Scan(s) => {
-                let name = match &s.source {
+            PlanNode::Scan(crate::Scan { source: read, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source: read, output }) => {
+                self.saw_stream |= matches!(p.node, PlanNode::StreamScan(_));
+                let name = match read {
                     ReadSource::Table { name, .. } => name.clone(),
                     ReadSource::Files { .. }
                     | ReadSource::Local(_)
@@ -1341,26 +1296,25 @@ impl Resolver<'_> {
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
                 // never reaches a plan.
-                if matches!(s.source, ReadSource::Table { .. }) && source.is_none() {
+                if matches!(read, ReadSource::Table { .. }) && source.is_none() {
                     return Err(unsupported("a scan of an unchecked table", o));
                 }
                 if let Some(declared) = self.b.scan_declared.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(d) = declared.get(&c.name) {
                             self.declared.insert(c.id, Arc::clone(d));
                         }
                     }
                 }
                 if let Some(comments) = self.b.scan_comments.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(t) = comments.get(&c.name) {
                             self.comments.insert(c.id, Arc::clone(t));
                         }
                     }
                 }
                 let qual: Arc<[String]> = name.into();
-                let out = s
-                    .output
+                let out = output
                     .iter()
                     .map(|c| Attr {
                         col: c.clone(),
@@ -1644,6 +1598,9 @@ impl Resolver<'_> {
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
             let r = self.rel(&c.plan, &e)?;
+            if self.streams(&r.plan) {
+                self.streaming_ctes.extend(r.out.iter().map(|a| a.col.id));
+            }
             defs.push(Cte {
                 name: c.name.clone(),
                 plan: Arc::clone(&r.plan),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire form of a Python relation node, checked on decode.
+//! A Python relation node's UDF, frame sides and result from their wire form (kept out of `decode.rs`, which is at the
+//! file-size cap).
 
+use krishiv_exec::physical::{PythonFrameSide, PythonOutputColumn, PythonRelationPlan};
 use krishiv_plan::PythonEvalType;
 
 use crate::decode::{required, spark_type, usizes};
@@ -8,9 +10,7 @@ use crate::error::{Result, corrupt};
 use crate::proto as pb;
 
 /// A Python relation node's UDF, frame sides and declared result.
-pub(crate) fn python_relation(
-    p: &pb::PythonRelation,
-) -> Result<krishiv_exec::physical::PythonRelationPlan> {
+pub(crate) fn python_relation(p: &pb::PythonRelation) -> Result<PythonRelationPlan> {
     let u = required(&p.udf, "a Python relation UDF identity")?;
     if !u.arg_names.is_empty() {
         return Err(corrupt("a Python relation UDF with argument names"));
@@ -31,7 +31,7 @@ pub(crate) fn python_relation(
             if s.names.len() != s.columns.len() || s.types.len() != s.columns.len() {
                 return Err(corrupt("a Python frame side of uneven lengths"));
             }
-            Ok(krishiv_exec::physical::PythonFrameSide {
+            Ok(PythonFrameSide {
                 columns: usizes(&s.columns)?,
                 names: s.names.clone(),
                 types: s.types.iter().map(spark_type).collect::<Result<_>>()?,
@@ -42,12 +42,12 @@ pub(crate) fn python_relation(
         .output
         .iter()
         .map(|c| {
-            Ok(krishiv_exec::physical::PythonOutputColumn {
+            Ok(PythonOutputColumn {
                 name: c.name.clone(),
                 data_type: spark_type(required(&c.data_type, "a Python result type")?)?,
                 nullable: c.nullable,
             })
         })
         .collect::<Result<_>>()?;
-    Ok(krishiv_exec::physical::PythonRelationPlan { udf, sides, output })
+    Ok(PythonRelationPlan { udf, sides, output })
 }

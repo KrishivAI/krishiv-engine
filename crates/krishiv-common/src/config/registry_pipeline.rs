@@ -50,3 +50,16 @@ pub static PIPELINE_HISTORY_RETENTION: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
 };
+
+/// `krishiv.pipeline.managedStorageRoot`.
+pub static PIPELINE_MANAGED_STORAGE_ROOT: ConfigEntry = ConfigEntry {
+    key: "krishiv.pipeline.managedStorageRoot",
+    value_type: ValueType::String,
+    default: None,
+    doc: "A URI such as s3://bucket/pipelines. A pipeline whose storage is a direct child folder of it needs no WRITE FILES on that path, from the caller or the owner. All other checks stay. It gives nobody access to the folder outside the engine.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

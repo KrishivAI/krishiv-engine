@@ -27,6 +27,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | Images | yes | no | no | none | [Images](image.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
 | Excel (Krishiv extension) | yes | yes | no (a workbook is read whole) | n/a | [Excel](excel.md) |
+| Vortex (only in a build with the `vortex` feature) | yes | yes | yes (row blocks) | none | [Vortex](vortex.md) |
 | LibSVM | yes | yes | yes, when uncompressed | none | [LibSVM](libsvm.md) |
 
 **Not available.** Any other format name is refused with `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)

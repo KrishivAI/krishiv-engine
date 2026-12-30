@@ -18,7 +18,7 @@
   "flight-sql": "Arrow Flight SQL",
   "mcp": "Query your data from an AI agent (MCP)",
   "mcp-http": "Serve MCP tools over HTTP",
-  "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
+  "bi-tools": "BI and SQL tools: DBeaver, Superset, Tableau and Power BI",
   "dbt": "Use dbt with Krishiv",
   "mlflow": "Use MLflow with Krishiv",
   "airflow": "Use Apache Airflow with Krishiv",
@@ -37,6 +37,8 @@
   "robot-datasets": "Robot datasets (LeRobot)",
   "python-table-functions": "Python table functions",
   "incremental-views": "Incremental materialized views",
+  "streaming-queries-rust": "Streaming queries from Rust (preview)",
+  "streaming-queries-python": "Streaming queries from Python (preview)",
   "pipelines": "Declarative pipelines",
   "late-rows": "Late rows in streaming queries"
 }

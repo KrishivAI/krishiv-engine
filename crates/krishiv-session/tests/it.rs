@@ -515,6 +515,8 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
@@ -675,6 +677,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]

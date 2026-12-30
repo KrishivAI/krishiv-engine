@@ -9,6 +9,8 @@ import warnings
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
+from krishiv._context import SparkConf, SparkContext
+from krishiv._context import _lock as _context_lock
 from krishiv.errors import (
     AnalysisException,
     PySparkRuntimeError,
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
     from krishiv._udf.profiler import Profile
     from krishiv.pipelines import Pipelines
     from krishiv.sql.datasource import DataSourceRegistration
+    from krishiv.sql.streaming import DataStreamReader, StreamingQueryManager
     from krishiv.sql.udf import UDFRegistration
 
 #: The Spark version this engine is compatible with.
@@ -65,9 +68,14 @@ class SparkSession:
             key: str | None = None,
             value: Any = None,
             *,
-            conf: None = None,
+            conf: SparkConf | None = None,
             map: dict[str, Any] | None = None,
         ) -> SparkSession.Builder:
+            if conf is not None:
+                # As PySpark: with ``conf`` the other arguments are not read.
+                for k, v in conf.getAll():
+                    self._put(k, v)
+                return self
             if map is not None:
                 for k, v in map.items():
                     self._put(k, v)
@@ -98,6 +106,16 @@ class SparkSession:
 
         def getOrCreate(self) -> SparkSession:
             """The active session (with this builder's options applied to it), or a new one."""
+            # Bound to its context before the caller has it: a session bound at its first use could
+            # take the context of a session made later, and stop that one. The context lock is taken
+            # before the session lock, as when a context stops.
+            with _context_lock:
+                session = self._get_or_create()
+                SparkContext._of(session)
+                return session
+
+        def _get_or_create(self) -> SparkSession:
+            """``getOrCreate`` without the context, which ``SparkContext()`` sets itself."""
             global _active
             with _lock:
                 if _active is None:
@@ -109,7 +127,7 @@ class SparkSession:
                             "Using an existing Spark session; only runtime SQL configurations will take effect "
                             f"(ignored: {', '.join(skipped)}).",
                             UserWarning,
-                            stacklevel=2,
+                            stacklevel=3,
                         )
                     for k, v in self._config.items():
                         if k not in skipped:
@@ -118,7 +136,9 @@ class SparkSession:
 
         def create(self) -> SparkSession:
             """A new session, which does not become the active one."""
-            return SparkSession(_native.Session(list(self._config.items())), list(self._config.items()))
+            session = SparkSession(_native.Session(list(self._config.items())), list(self._config.items()))
+            SparkContext._of(session)  # as in getOrCreate
+            return session
 
     class _BuilderProperty:
         """``SparkSession.builder``: a fresh Builder per access, so options do not leak between callers."""
@@ -138,6 +158,8 @@ class SparkSession:
         self._profile_registry = Registry()
         # The options the session was built with: `newSession` starts from them.
         self._config = list(config or [])
+        # The `SparkContext` this session showed, kept so that it shows the same one after `stop`.
+        self._context: SparkContext | None = None
         # The session's web console once `krishiv.ui()` has started one; `stop` stops it.
         self._console: Console | None = None
         # Held to read and to change `_console`, here and by `krishiv.ui()`.
@@ -221,9 +243,9 @@ class SparkSession:
             )
 
     @property
-    def sparkContext(self) -> Any:
-        """Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API."""
-        raise unsupported_attribute("SparkSession.sparkContext (SparkContext and RDDs; use the DataFrame API)")
+    def sparkContext(self) -> SparkContext:
+        """A view of the session for setup code (``appName``, ``getConf``, ``setLogLevel``, ...); no RDDs."""
+        return SparkContext._of(self)
 
     @property
     def conf(self) -> RuntimeConfig:
@@ -697,7 +719,9 @@ class SparkSession:
         this session was built with, not from later ``conf.set`` changes, and
         shares this session's engine: its catalog, warehouse and global
         temporary views."""
-        return SparkSession(self._native.new_session(), self._config)
+        session = SparkSession(self._native.new_session(), self._config)
+        session._context = self.sparkContext
+        return session
 
     def _create_from_rows(
         self, data: list[Any], schema: list[Any] | tuple[Any, ...] | None, verify: bool = True
@@ -784,14 +808,18 @@ class SparkSession:
         return session
 
     @property
-    def readStream(self) -> Any:
-        """Not available: streaming reads are not part of 0.3 (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("SparkSession.readStream (streaming)")
+    def readStream(self) -> DataStreamReader:
+        """Reads a stream as a streaming :class:`DataFrame`, as ``pyspark.sql.SparkSession.readStream``."""
+        from krishiv.sql.streaming import DataStreamReader
+
+        return DataStreamReader(self)
 
     @property
-    def streams(self) -> Any:
-        """Not available: streaming queries are not part of 0.3 (``NOT_IMPLEMENTED``)."""
-        raise not_implemented_attribute("SparkSession.streams (streaming)")
+    def streams(self) -> StreamingQueryManager:
+        """The streaming queries of this session, as ``pyspark.sql.SparkSession.streams``."""
+        from krishiv.sql.streaming import StreamingQueryManager
+
+        return StreamingQueryManager(_native._streams(self._native))
 
     @property
     def tvf(self) -> TableValuedFunction:
@@ -837,12 +865,17 @@ class SparkSession:
         """Spark Connect only (``ONLY_SUPPORTED_WITH_SPARK_CONNECT``)."""
         raise only_with_connect("SparkSession.clearProgressHandlers")
 
-    def stop(self) -> None:
-        """Ends this session; the next ``getOrCreate`` makes a new one."""
+    @staticmethod
+    def _drop_active(context: SparkContext) -> None:
+        """No active session any more when the active one is bound to ``context``, which has stopped."""
         global _active
         with _lock:
-            if _active is self:
+            if _active is not None and _active._context is context:
                 _active = None
+
+    def stop(self) -> None:
+        """Ends this session and its ``SparkContext``; the next ``getOrCreate`` makes a new one."""
+        self.sparkContext._mark_stopped()
         with self._console_lock:
             console, self._console = self._console, None
         if console is not None:

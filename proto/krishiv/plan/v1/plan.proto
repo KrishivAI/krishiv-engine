@@ -237,6 +237,8 @@ message Node {
     StreamTopNNode stream_top_n = 46;
     // feature: stream_window_v1
     StreamWindowNode stream_window = 48;
+    // feature: stream_source
+    StreamSourceNode stream_source = 51;
     // feature: keyed_merge
     KeyedMergeNode keyed_merge = 60;
   }
@@ -412,6 +414,15 @@ message SampleNode {
 message TailNode {
   uint32 input = 1;
   uint64 limit = 2;
+}
+
+// feature: stream_source
+// A streaming query's source, as `readStream` named it. No offsets: a query's
+// checkpoint holds them.
+message StreamSourceNode {
+  ReadSource source = 1;
+  // The source's columns, in its schema's order.
+  repeated BoundColumn output = 2;
 }
 
 // feature: ivm_v1

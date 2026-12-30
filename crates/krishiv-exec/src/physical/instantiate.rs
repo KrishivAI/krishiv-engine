@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+mod stream_ops;
 mod table_write;
 mod union;
 mod variant;
@@ -98,6 +99,7 @@ mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
+pub use stream_ops::{StreamOperators, stream_operators};
 mod compile;
 mod observe;
 mod stream_join;
@@ -1076,7 +1078,8 @@ impl Instantiation<'_> {
             | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => Err(internal(
+            | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamSource(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),

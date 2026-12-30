@@ -28,8 +28,8 @@ doctest = false
 [features]
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
-# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp`.
-default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp"]
+# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming`.
+default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp", "streaming"]
 abi3-py311 = ["pyo3/abi3-py311"]
 # mimalloc is the global allocator of the extension module (P2-T012).
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -52,6 +52,11 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Apache Hudi tables.
 hudi = ["krishiv-session/hudi"]
+# Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
+streaming = ["krishiv-session/streaming"]
+# Vortex files (`format("vortex")`, `USING vortex`). In no published wheel yet: on Linux it needs a C++17 compiler and
+# libclang at build time.
+vortex = ["krishiv-session/vortex"]
 # `df.write.format("jdbc")` to PostgreSQL. In no wheel yet.
 jdbc = ["krishiv-session/jdbc"]
 

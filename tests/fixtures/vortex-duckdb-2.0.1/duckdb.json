@@ -1,0 +1,129 @@
+{
+ "duckdb": "2.0.1",
+ "extension": "89091fc7df",
+ "rows": 40,
+ "cases": {
+  "boolean": {
+   "type": "BOOLEAN"
+  },
+  "tinyint": {
+   "type": "TINYINT"
+  },
+  "smallint": {
+   "type": "SMALLINT"
+  },
+  "int": {
+   "type": "INTEGER"
+  },
+  "bigint": {
+   "type": "BIGINT"
+  },
+  "hugeint": {
+   "type": "HUGEINT",
+   "failed": "Binder Error: I128 is not in Vortex type system"
+  },
+  "utinyint": {
+   "type": "UTINYINT"
+  },
+  "usmallint": {
+   "type": "USMALLINT"
+  },
+  "uinteger": {
+   "type": "UINTEGER"
+  },
+  "ubigint": {
+   "type": "UBIGINT"
+  },
+  "float": {
+   "type": "FLOAT"
+  },
+  "double": {
+   "type": "DOUBLE"
+  },
+  "decimal_4_1": {
+   "type": "DECIMAL(4,1)"
+  },
+  "decimal_9_2": {
+   "type": "DECIMAL(9,2)"
+  },
+  "decimal_18_3": {
+   "type": "DECIMAL(18,3)"
+  },
+  "decimal_38_10": {
+   "type": "DECIMAL(38,10)"
+  },
+  "varchar": {
+   "type": "VARCHAR"
+  },
+  "varchar_long": {
+   "type": "VARCHAR"
+  },
+  "enum": {
+   "type": "ENUM('a', 'b', 'c')",
+   "failed": "Binder Error: DUCKDB_TYPE_ENUM -> DType conversion is not supported"
+  },
+  "uuid": {
+   "type": "UUID"
+  },
+  "blob": {
+   "type": "BLOB"
+  },
+  "bit": {
+   "type": "BIT",
+   "failed": "Binder Error: DUCKDB_TYPE_BIT -> DType conversion is not supported"
+  },
+  "date": {
+   "type": "DATE"
+  },
+  "time": {
+   "type": "TIME"
+  },
+  "timestamp_s": {
+   "type": "TIMESTAMP_S"
+  },
+  "timestamp_ms": {
+   "type": "TIMESTAMP_MS"
+  },
+  "timestamp": {
+   "type": "TIMESTAMP"
+  },
+  "timestamp_ns": {
+   "type": "TIMESTAMP_NS"
+  },
+  "timestamp_ns_digits": {
+   "type": "TIMESTAMP_NS"
+  },
+  "timestamptz": {
+   "type": "TIMESTAMPTZ"
+  },
+  "interval": {
+   "type": "INTERVAL",
+   "failed": "Binder Error: DUCKDB_TYPE_INTERVAL -> DType conversion is not supported"
+  },
+  "list": {
+   "type": "BIGINT[]"
+  },
+  "list_nested": {
+   "type": "VARCHAR[][]"
+  },
+  "array": {
+   "type": "BIGINT[2]"
+  },
+  "struct": {
+   "type": "STRUCT(a BIGINT, b VARCHAR)"
+  },
+  "list_unsigned": {
+   "type": "UINTEGER[]"
+  },
+  "struct_time": {
+   "type": "STRUCT(t TIME)"
+  },
+  "struct_timestamp_ns": {
+   "type": "STRUCT(t TIMESTAMP_NS)"
+  },
+  "map": {
+   "type": "MAP(VARCHAR, BIGINT)",
+   "failed": "Binder Error: DUCKDB_TYPE_MAP -> DType conversion is not supported"
+  }
+ }
+}

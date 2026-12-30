@@ -83,6 +83,35 @@ async fn a_slow_request_times_out_but_an_event_stream_does_not() {
 }
 
 #[tokio::test]
+async fn a_cancel_by_tag_may_wait_past_the_request_timeout() {
+    let late = || async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        "done"
+    };
+    let app = Router::new()
+        .route("/api/v1/queries:cancelByTag", get(late))
+        .route(
+            "/krishiv.admin.v1.AdminService/CancelQueriesByTag",
+            get(late),
+        )
+        .route("/api/v1/queries", get(std::future::pending::<&'static str>));
+    let limits = HttpLimits {
+        request_timeout: Duration::from_millis(100),
+        ..HttpLimits::default()
+    };
+    let (addr, _stop) = start(app, limits).await;
+    for path in [
+        "/api/v1/queries:cancelByTag",
+        "/krishiv.admin.v1.AdminService/CancelQueriesByTag",
+    ] {
+        let r = get_raw(addr, path).await;
+        assert!(r.starts_with("HTTP/1.1 200"), "{path}: {r}");
+    }
+    let r = get_raw(addr, "/api/v1/queries").await;
+    assert!(r.starts_with("HTTP/1.1 408"), "{r}");
+}
+
+#[tokio::test]
 async fn connections_past_the_cap_wait_for_one_to_close() {
     let limits = HttpLimits {
         max_connections: 1,
