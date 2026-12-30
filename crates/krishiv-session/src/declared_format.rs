@@ -58,9 +58,10 @@ pub(crate) async fn load(
         vec![OptionValue::from_user("path", location)],
         BTreeMap::new(),
     );
+    // With the lengths of `CHAR(n)` and `VARCHAR(n)`: the writes of the table check them.
     meta.columns = format
         .reads
-        .columns(&source)
+        .target_columns(&source)
         .await
         .map_err(|e| missing_table(e, &meta.ident, format.title))?;
     let table = FormatTable {

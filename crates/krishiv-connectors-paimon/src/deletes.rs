@@ -54,10 +54,16 @@ impl Deletes {
         if stored + if wide { FRAME } else { 0 } != length {
             return Err(damaged("its length is not the one the snapshot gives"));
         }
-        let mut bitmap = usize::try_from(stored)
+        let (counted, rest) = usize::try_from(stored)
             .ok()
-            .and_then(|end| bytes.get(4..end))
+            .and_then(|end| bytes.split_at_checked(end))
             .ok_or_else(|| damaged("it ends early"))?;
+        // Over the magic and the bitmap: a flipped bit would delete other rows.
+        let checksum = rest.first_chunk().ok_or_else(|| damaged("it ends early"))?;
+        if u32::from_be_bytes(*checksum) != crc32fast::hash(counted) {
+            return Err(damaged("its checksum does not match"));
+        }
+        let mut bitmap = counted.get(4..).ok_or_else(|| damaged("it ends early"))?;
         let read = |bytes: &mut &[u8]| {
             RoaringBitmap::deserialize_from(bytes).map_err(|e| damaged(&e.to_string()))
         };
@@ -107,7 +113,8 @@ mod tests {
         let mut bytes = length.to_be_bytes().to_vec();
         bytes.extend(magic);
         bytes.extend(body);
-        bytes.extend([0; 4]);
+        let checksum = crc32fast::hash(&bytes[4..]);
+        bytes.extend(checksum.to_be_bytes());
         bytes
     }
 
@@ -144,7 +151,13 @@ mod tests {
         let twice = wide(&[(1, &[3]), (1, &[4])]);
         assert!(Deletes::read(&twice, twice.len() as u64).is_err());
         let good = wide(&[(0, &[3])]);
-        for end in 0..good.len() - 4 {
+        // One flipped bit of the last position, which the bitmap still decodes.
+        let mut flipped = good.clone();
+        let at = flipped.len() - 6;
+        flipped[at] ^= 1;
+        let error = Deletes::read(&flipped, good.len() as u64).unwrap_err();
+        assert!(error.to_string().contains("checksum"), "{error}");
+        for end in 0..good.len() {
             assert!(Deletes::read(&good[..end], good.len() as u64).is_err());
         }
         let unknown = record([9; 4], &bitmap(&[1]));

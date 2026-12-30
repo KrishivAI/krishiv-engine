@@ -194,8 +194,20 @@ impl PaimonFiles {
         if let Some(found) = stores.get(&origin) {
             return Ok(found.clone());
         }
-        let id = self.store_id(location.scheme, &origin).map_err(refused)?;
         let url = Url::parse(&origin).map_err(|_| not_a_path())?;
+        // A store that is not the root's is set up only for a path the session allows: setting
+        // one up uses the query's store options.
+        if let Some(root) = Location::parse(&self.inner.root)
+            && matches!(self.inner.stores_of, StoresOf::Registry { .. })
+            && location.scheme != "file"
+            && !same_store(&root, location)
+        {
+            let key = object_path(location.key).map_err(io_error)?;
+            Places::new(&url, None, Arc::clone(&self.inner.elsewhere))
+                .check(self.inner.ctx.principal(), &key, false)
+                .map_err(refused)?;
+        }
+        let id = self.store_id(location.scheme, &origin).map_err(refused)?;
         // The root's folder counts only in the root's own store.
         let root = match Location::parse(&self.inner.root) {
             Some(root)
@@ -260,6 +272,15 @@ fn not_a_path() -> paimon::Error {
     }
 }
 
+/// Whether two locations name one store: `s3`, `s3a` and `s3n` are one scheme.
+fn same_store(a: &Location<'_>, b: &Location<'_>) -> bool {
+    let family = |scheme: &str| match scheme {
+        "s3a" | "s3n" => "s3".to_owned(),
+        other => other.to_owned(),
+    };
+    family(a.scheme) == family(b.scheme) && a.authority == b.authority
+}
+
 fn refused(error: KrishivError) -> paimon::Error {
     paimon::Error::UnexpectedError {
         message: error.to_string(),
@@ -277,6 +298,25 @@ fn io_error(error: opendal_core::Error) -> paimon::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_store_is_not_set_up_for_a_path_that_is_refused() {
+        let sched = IoScheduler::new(IoConfig::default());
+        let config = Arc::new(krishiv_common::config::Config::new());
+        let registry = Arc::new(krishiv_io::query_registry(config, &sched));
+        let files = PaimonFiles::new(
+            sched.context(),
+            registry,
+            BTreeMap::new(),
+            "s3://b/wh",
+            Arc::new(|_: &str, _| false),
+        );
+        let error = futures::executor::block_on(files.create("s3://other/x")).unwrap_err();
+        assert!(
+            error.to_string().contains("INSUFFICIENT_PERMISSIONS"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_path_is_split_as_text() {

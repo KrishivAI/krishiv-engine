@@ -192,3 +192,46 @@ fn rows_go_in_and_come_out_by_the_catalogs_names() {
     rows(&reader, "INSERT INTO lake.db.t VALUES (1, 'a')").unwrap_err();
     assert_eq!(rows(&reader, "SELECT * FROM lake.db.t").unwrap(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_warehouse_behind_a_link_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let s = session(&link, true);
+    for sql in [
+        "CREATE SCHEMA lake.db",
+        "CREATE TABLE lake.db.t (id INT) USING paimon",
+        "INSERT INTO lake.db.t VALUES (1)",
+    ] {
+        rows(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(rows(&s, "SELECT * FROM lake.db.t").unwrap(), 1);
+    assert!(real.join("db.db").join("t").is_dir());
+}
+
+#[test]
+fn an_insert_by_the_catalogs_name_keeps_the_declared_lengths() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), true);
+    for sql in [
+        "CREATE SCHEMA lake.db",
+        "CREATE TABLE lake.db.t (c CHAR(3), v VARCHAR(2)) USING paimon",
+        "INSERT INTO lake.db.t VALUES ('a', 'bb')",
+    ] {
+        rows(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    for sql in [
+        "INSERT INTO lake.db.t VALUES ('abcd', 'b')",
+        "INSERT INTO lake.db.t VALUES ('a', 'bbb')",
+    ] {
+        assert_eq!(refused(&s, sql), "EXCEED_LIMIT_LENGTH", "{sql}");
+    }
+    assert_eq!(
+        rows(&s, "SELECT * FROM lake.db.t WHERE length(c) = 3").unwrap(),
+        1
+    );
+}

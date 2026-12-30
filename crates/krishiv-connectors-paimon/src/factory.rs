@@ -87,14 +87,19 @@ impl CatalogFactory for PaimonFactory {
             )
         })?;
         let root = stores.open(&key_of(decl, "uri"), uri)?;
-        let files = PaimonFiles::opened(root.store, &root.path, uri.trim_end_matches('/'))
-            .ok_or_else(|| {
-                invalid(
-                    decl,
-                    "uri",
-                    "the folder must be written as plain text, without percent encoding",
-                )
-            })?;
+        // A local folder is named as it was resolved: a link in the uri names the same files.
+        let written = if uri.starts_with('/') || uri.starts_with("file:") {
+            format!("file:///{}", root.path)
+        } else {
+            uri.trim_end_matches('/').to_owned()
+        };
+        let files = PaimonFiles::opened(root.store, &root.path, written).ok_or_else(|| {
+            invalid(
+                decl,
+                "uri",
+                "the folder must be written as plain text, without percent encoding",
+            )
+        })?;
         Ok(Arc::new(DeclaredPaimon {
             name: decl.name.clone(),
             warehouse: PaimonWarehouse::new(files)?,

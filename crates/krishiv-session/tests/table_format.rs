@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A table format registered on a session (ADR 0087): reads, writes and the refusals around it.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unwrap_in_result,
+    reason = "test code"
+)]
 
 use std::sync::{Arc, atomic::Ordering};
 
 use arrow_array::{Int64Array, RecordBatch};
 use async_trait::async_trait;
 use futures::executor::block_on;
+use futures::future::BoxFuture;
 use krishiv_common::{
     config::Config,
     error::{ErrorClass, KrishivError},
@@ -16,9 +23,12 @@ use krishiv_exec::{
     connector::ConnectorTable,
     planner::{MemoryTable, TableCapabilities, TableProvider, WriteRequest},
 };
-use krishiv_plan::{ReadSource, analyzer::TableColumn};
+use krishiv_plan::{
+    ReadSource,
+    analyzer::{AccessDecision, PolicyVersion, Privilege, RowColumnPolicy, Securable, TableColumn},
+};
 use krishiv_session::{
-    AllowAll, PathPrefixPolicy, Principal, PrincipalKind, Session,
+    AccessPolicy, AllowAll, PathPrefixPolicy, Principal, PrincipalKind, Session,
     table_format::{TableFormat, TableFormatInputs, TableFormatReads, fields_columns},
 };
 use krishiv_types::batch::Batch;
@@ -177,4 +187,90 @@ fn a_server_reads_a_registered_format_only_under_its_allowed_folders() {
             );
         }
     }
+}
+
+/// Allows everything but `Manage`; with `filtered`, reads come back through a row filter.
+struct Limited {
+    filtered: bool,
+}
+
+impl AccessPolicy for Limited {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = match privilege {
+            Privilege::Manage => AccessDecision::Deny {
+                reason: "no".to_owned(),
+            },
+            // The tables are filtered, the paths are not.
+            Privilege::Select if self.filtered && !matches!(securable, Securable::Path(_)) => {
+                AccessDecision::AllowWith(RowColumnPolicy::default())
+            }
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// Reads a `mem` table and saves it, under `policy`: the refusal's class and the rows written.
+fn save_under(policy: Limited, option: Option<&str>) -> (ErrorClass, usize) {
+    let journal = Arc::new(Journal::default());
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(policy))
+        .table_format(Arc::new(Mem("mem", Arc::clone(&journal))))
+        .build()
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let mut write = s
+        .read()
+        .format("mem")
+        .load([path])
+        .write()
+        .format("mem")
+        .mode("append");
+    if let Some(key) = option {
+        write = write.option(key, "http://store.example");
+    }
+    let error = block_on(write.save(path)).unwrap_err();
+    (error.error_class(), journal.rows.load(Ordering::SeqCst))
+}
+
+#[test]
+fn a_save_with_a_server_scoped_option_needs_manage() {
+    let policy = Limited { filtered: false };
+    let got = save_under(policy, Some("fs.s3a.endpoint"));
+    assert_eq!(got, (ErrorClass::KrishivInsufficientPermissions, 0));
+}
+
+#[test]
+fn a_save_of_a_filtered_read_is_refused() {
+    let journal = Arc::new(Journal::default());
+    let s = Session::builder()
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(Limited { filtered: true }))
+        .table_format(Arc::new(Mem("mem", Arc::clone(&journal))))
+        .build()
+        .unwrap();
+    let column = Arc::new(Int64Array::from(vec![1, 2]));
+    let rows = RecordBatch::try_new(schema(), vec![Arc::clone(&column) as _, column]).unwrap();
+    s.register_batches("t", schema(), vec![rows]).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let read = block_on(s.sql("SELECT * FROM t")).unwrap();
+    let write = read.write().format("mem").mode("append");
+    let error = block_on(write.save(folder.path().to_str().unwrap())).unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{error}"
+    );
+    assert_eq!(journal.rows.load(Ordering::SeqCst), 0);
 }

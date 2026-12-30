@@ -19,6 +19,7 @@ use krishiv_session::table_format::{
     TableFormat, TableFormatInputs, TableFormatReads, fields_columns, same_columns, table_key,
     unsupported,
 };
+use krishiv_types::arrow::SPARK_METADATA_KEY;
 use url::Url;
 
 use crate::{PaimonReadOptions, PaimonTable};
@@ -153,14 +154,24 @@ impl TableFormatReads for PaimonReads {
         let table = self.open(source).await?;
         let schema = table.schema();
         let columns = fields_columns(schema)?;
-        Ok(columns
+        columns
             .into_iter()
             .zip(schema.fields())
-            .map(|(c, field)| TableColumn {
-                char_varchar: field.metadata().get(CHAR_VARCHAR).map(ToString::to_string),
-                ..c
+            .map(|(c, field)| {
+                // Spark's field metadata travels in one Arrow key.
+                let metadata = field
+                    .metadata()
+                    .get(SPARK_METADATA_KEY)
+                    .map(|json| krishiv_types::parse_metadata(json))
+                    .transpose()?;
+                let char_varchar = metadata
+                    .as_ref()
+                    .and_then(|m| m.as_map().get(CHAR_VARCHAR))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                Ok(TableColumn { char_varchar, ..c })
             })
-            .collect())
+            .collect()
     }
 
     async fn open_scanned(

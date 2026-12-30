@@ -110,6 +110,9 @@ impl Session {
         options: &BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
         let mode = SaveMode::parse(mode)?;
+        // Before the store is built from them and before the path is looked at.
+        self.authorize_write_options(options, &BTreeMap::new())
+            .await?;
         let qualified = self.qualify_path(path)?;
         // Before the path is looked at, so that a refused caller learns nothing about it.
         self.authorize_qualified_root(
@@ -126,6 +129,8 @@ impl Session {
             .get(format)
             .ok_or_else(|| not_registered(format))?;
         let (name, title, reads) = (*name, *title, Arc::clone(reads));
+        // A query that reads through a row filter or a column mask is never written out.
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         reads.check_write_options(options)?;
         let source = ReadSource::files(
             name,
