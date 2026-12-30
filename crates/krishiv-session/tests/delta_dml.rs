@@ -760,6 +760,111 @@ fn a_delta_dml_by_path_needs_modify_on_the_path() {
     sql(&session, &format!("SELECT * FROM {t}")).unwrap();
 }
 
+/// `UPDATE` of struct fields as delta-spark's `UpdateExpressionsSupport` does it: the column is
+/// rebuilt with the row's other fields, a `NULL` struct becomes one, a column assigned together
+/// with its own field is a conflict, and an impossible cast is the cast's own error.
+#[test]
+fn an_update_sets_struct_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let session = Session::builder().build().unwrap();
+    let t = format!("delta.`{}`", dir.display());
+    let run = |text: &str| sql(&session, text);
+    run(&format!(
+        "CREATE TABLE {t} (id INT, s STRUCT<a: INT, b: STRUCT<c: STRING, d: INT>>) USING delta"
+    ))
+    .unwrap();
+    run(&format!(
+        "INSERT INTO {t} VALUES (1, named_struct('a', 1, 'b', named_struct('c', 'x', 'd', 2))), \
+         (2, NULL)"
+    ))
+    .unwrap();
+    let commits = || commits_from(&dir, 0).len();
+    let before = commits();
+    for (text, class) in [
+        ("s = NULL, s.a = 1", "DELTA_CONFLICT_SET_COLUMN"),
+        ("s.b.c = 'y', S.B = NULL", "DELTA_CONFLICT_SET_COLUMN"),
+        ("id = array(1)", "DATATYPE_MISMATCH.CAST_WITHOUT_SUGGESTION"),
+        ("s.nope = 1", "FIELD_NOT_FOUND"),
+        // Fields are stored by position, so reordered names are refused.
+        (
+            "s = named_struct('b', s.b, 'a', 1)",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+        (
+            "s.b = named_struct('d', 1, 'c', 'y')",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+    ] {
+        let e = run(&format!("UPDATE {t} SET {text}")).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{text}: {e}");
+    }
+    assert_eq!(commits(), before, "nothing was committed");
+    run(&format!("UPDATE {t} SET s.b.d = id + 10, s.a = s.b.d")).unwrap();
+    let (_, rows) = run(&format!(
+        "SELECT id, s.a, s.b.c, s.b.d FROM {t} ORDER BY id"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows,
+        serde_json::json!([[1, 2, "x", 11], [2, null, null, 12]])
+    );
+}
+
+/// An alias hides the table's name in a `SET` target, as in any reference (Spark 4.2.0 and 4.3.0
+/// give `UNRESOLVED_COLUMN.WITH_SUGGESTION` for `UPDATE t AS x SET t.a = ..`).
+#[test]
+fn an_update_target_is_qualified_by_the_alias_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let table = |name: &str, columns: &str| {
+        let t = format!("delta.`{}`", tmp.path().join(name).display());
+        sql(&s, &format!("CREATE TABLE {t} ({columns}) USING delta")).unwrap();
+        t
+    };
+    let t = table("t", "a INT, d INT");
+    sql(&s, &format!("INSERT INTO {t} VALUES (1, 2)")).unwrap();
+    sql(
+        &s,
+        &format!("UPDATE {t} AS x SET x.a = x.d + 5 WHERE x.a = 1"),
+    )
+    .unwrap();
+    sql(&s, &format!("UPDATE {t} x SET X.d = 9")).unwrap();
+    let rows = |t: &str| sql(&s, &format!("SELECT * FROM {t}")).unwrap().1;
+    assert_eq!(rows(&t), serde_json::json!([[7, 9]]));
+    let e = sql(&s, &format!("UPDATE {t} AS x SET y.a = 0")).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(rows(&t), serde_json::json!([[7, 9]]));
+
+    // By name: the table's own name is no qualifier under an alias.
+    for text in [
+        "CREATE TABLE alias_t (a INT, d INT) USING delta",
+        "INSERT INTO alias_t VALUES (1, 2)",
+        "UPDATE alias_t SET alias_t.a = 3",
+    ] {
+        sql(&s, text).unwrap();
+    }
+    let e = sql(&s, "UPDATE alias_t AS x SET alias_t.a = 0").unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    assert_eq!(rows("alias_t"), serde_json::json!([[3, 2]]));
+
+    // A struct column with the table's name: `alias_s.a` is its field, not the column `a`.
+    for text in [
+        "CREATE TABLE alias_s (a INT, alias_s STRUCT<a: INT>) USING delta",
+        "INSERT INTO alias_s SELECT 1, named_struct('a', 2)",
+    ] {
+        sql(&s, text).unwrap();
+    }
+    sql(&s, "UPDATE alias_s AS x SET alias_s.a = 0").unwrap();
+    let a = sql(&s, "SELECT a, x.alias_s.a FROM alias_s AS x")
+        .unwrap()
+        .1;
+    assert_eq!(a, serde_json::json!([[1, 0]]));
+}
+
 /// Allows everything but one privilege on the paths that end in `suffix`.
 struct NoPath {
     suffix: &'static str,

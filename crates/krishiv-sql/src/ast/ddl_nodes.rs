@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and DML nodes, and the `impl Expr` helpers.
+//! AST nodes of DDL and utility statements (names, tables, columns, partitions, options), SHOW, DESCRIBE, cache and
+//! DML nodes, and the `impl Expr` helpers.
 
 use super::*;
 
@@ -809,6 +810,8 @@ pub enum AlterTableAction {
     AddColumns(Vec<ColumnDef>, Vec<Option<ChangeColumnAction>>),
     /// `DROP [COLUMN|COLUMNS] [IF EXISTS] ...`: the columns, and whether `IF EXISTS` was written.
     DropColumns(Vec<ColumnName>, bool),
+    /// `CLUSTER BY (column, ...)`, or `CLUSTER BY NONE` (no columns).
+    ClusterBy(Vec<ColumnName>),
     /// `RENAME [COLUMN] from TO to`.
     RenameColumn {
         /// The column to rename.
@@ -930,6 +933,17 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
+    /// `REPLACE COLUMNS (columns)`.
+    ReplaceColumns(Vec<ColumnDef>),
+    /// `ALTER COLUMN` of several columns: each one a [`Self::ChangeColumn`] or
+    /// [`Self::AlterColumn`].
+    AlterColumns(Vec<AlterTableAction>),
+    /// `ADD|DROP|REPLACE PARTITION FIELD ..` (Iceberg's extension grammar).
+    PartitionField(PartitionFieldChange),
+    /// `WRITE ..` (Iceberg's extension grammar).
+    WriteOrder(WriteSpec),
+    /// `SET|DROP IDENTIFIER FIELDS ..` (Iceberg's extension grammar).
+    IdentifierFields(IdentifierFields),
     /// `ADD [CONSTRAINT name] CHECK | PRIMARY KEY | UNIQUE | FOREIGN KEY ...` (Spark 4.1).
     AddConstraint(TableConstraint),
     /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
@@ -993,6 +1007,16 @@ pub enum ChangeColumnAction {
     SetNotNull,
     /// `DROP NOT NULL`.
     DropNotNull,
+    /// Hive's `CHANGE [COLUMN] name name type [COMMENT '...'] [FIRST | AFTER column]`, whose new
+    /// name is the old one (the parser refuses a rename).
+    Hive {
+        /// The type.
+        data_type: DataTypeSpec,
+        /// `COMMENT '...'`.
+        comment: Option<String>,
+        /// `FIRST` or `AFTER column`.
+        position: Option<Box<ChangeColumnAction>>,
+    },
 }
 
 /// The change of an `ALTER TABLE ... ALTER [COLUMN]` action.
@@ -1218,6 +1242,8 @@ pub struct Update {
 /// `MERGE INTO target USING source ON ... WHEN ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Merge {
+    /// `WITH SCHEMA EVOLUTION` was written.
+    pub with_schema_evolution: bool,
     /// The target table.
     pub target: DdlName,
     /// `WITH (...)` target options.
@@ -1854,6 +1880,33 @@ pub struct ShowDropped {
     pub scope: Option<DdlName>,
     /// `LIMIT n`.
     pub limit: Option<u64>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `OPTIMIZE table [FULL] [WHERE predicate] [ZORDER BY (cols)]` (Delta Lake's grammar).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Optimize {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// `FULL`: a liquid clustered table is clustered again in whole.
+    pub full: bool,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
+    /// The `ZORDER BY` columns, dotted for a nested field; empty without the clause.
+    pub zorder_by: Vec<ObjectName>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `REORG TABLE table [WHERE predicate] APPLY (PURGE)` (Delta Lake's grammar): rewrites the files
+/// that hold soft-deleted data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reorg {
+    /// The table; a quoted path is `` delta.`<path>` ``.
+    pub table: DdlName,
+    /// The partitions to rewrite.
+    pub where_clause: Option<Expr>,
     /// Source text.
     pub span: Span,
 }

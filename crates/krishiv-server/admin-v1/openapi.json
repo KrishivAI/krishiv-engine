@@ -20,17 +20,35 @@
           },
           "selector": {
             "type": "string"
+          },
+          "waitMs": {
+            "type": "integer"
           }
         },
         "type": "object"
       },
       "CancelQueriesByTagResponse": {
         "properties": {
+          "ended": {
+            "type": "boolean"
+          },
           "queryIds": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "runningIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "serverInstance": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -248,6 +266,22 @@
         },
         "type": "object"
       },
+      "GetDiagnosticBundleRequest": {
+        "properties": {
+          "queryId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GetDiagnosticBundleResponse": {
+        "properties": {
+          "bundle": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GetDrainStatusRequest": {
         "properties": {},
         "type": "object"
@@ -353,6 +387,9 @@
         "properties": {
           "adminV1Revision": {
             "format": "int64",
+            "type": "string"
+          },
+          "memberId": {
             "type": "string"
           },
           "preview": {
@@ -583,6 +620,25 @@
         },
         "type": "object"
       },
+      "PausePipelineRequest": {
+        "properties": {
+          "pipeline": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PipelineStateResponse": {
+        "properties": {
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Query": {
         "properties": {
           "ended": {
@@ -642,6 +698,28 @@
             "type": "boolean"
           },
           "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RefreshPipelineRequest": {
+        "properties": {
+          "fullRefresh": {
+            "type": "boolean"
+          },
+          "pipeline": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RefreshPipelineResponse": {
+        "properties": {
+          "runId": {
             "type": "string"
           }
         },
@@ -761,6 +839,17 @@
             "type": "string"
           },
           "workloadClass": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResumePipelineRequest": {
+        "properties": {
+          "pipeline": {
+            "type": "string"
+          },
+          "requestId": {
             "type": "string"
           }
         },
@@ -927,6 +1016,31 @@
         },
         "type": "object"
       },
+      "SetLogLevelRequest": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "tenant": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SetLogLevelResponse": {
+        "properties": {
+          "durationSeconds": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Stream": {
         "properties": {
           "backpressureRatio": {
@@ -1029,7 +1143,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "5"
+    "version": "9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1281,6 +1395,188 @@
         "x-privilege": "authenticated"
       }
     },
+    "/api/admin/v1/logLevels": {
+      "put": {
+        "operationId": "SetLogLevel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetLogLevelRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetLogLevelResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline}:pause": {
+      "post": {
+        "operationId": "PausePipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PausePipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineStateResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline}:refresh": {
+      "post": {
+        "operationId": "RefreshPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline}:resume": {
+      "post": {
+        "operationId": "ResumePipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumePipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineStateResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
     "/api/admin/v1/queries": {
       "get": {
         "operationId": "ListQueries",
@@ -1345,6 +1641,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ListQueriesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/queries/{query_id}/diagnostics": {
+      "get": {
+        "operationId": "GetDiagnosticBundle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "query_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetDiagnosticBundleResponse"
                 }
               }
             },

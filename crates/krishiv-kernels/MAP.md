@@ -3,7 +3,7 @@
 Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per entry. Find an entry by file name.
 
 ## Layout (kernel specialization framework, P2-T020)
-- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.0/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
+- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.1's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.1/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
 - `policy` (4 overflow policies as ZSTs), `ops` (`Operand`, `BinaryOp`), `dispatch` (`Target`, `KernelCtx`; `KRISHIV_KERNEL_TARGET`
   caps `Target::best` for the whole process, read once, only ever lowering it: `Target::cap_from_env`, `tests/target_cap.rs`).
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch. No
@@ -109,4 +109,5 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
   describe the column is `INTERNAL_ERROR`. Oracle `reference::collation_key_lists`, property `collation_key_matches_reference`, bench `collation_key`.
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms (4.1/4.2 `Rules::Fold`, 4.3 `Rules::Tree`); goldens from real Spark in `tests/fixtures/parquet/variant-shredding-inference/`, checked by krishiv-io `parquet/variant_shred_tests.rs`.
+- `space_filling.rs`: Z-order (interleaved bits) and Hilbert keys of fixed-width byte columns, byte for byte what Iceberg 1.12 computes; used by the Iceberg connector's `maintenance/curve.rs`.
 - `reference`: row-at-a-time oracle for property tests (`tests/props.rs`), the fuzz target (`fuzz/`) and benches.

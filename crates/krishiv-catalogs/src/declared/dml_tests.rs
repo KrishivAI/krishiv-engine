@@ -12,7 +12,7 @@ use krishiv_session::Session;
 
 use super::read_tests::{pairs, rows, session_under};
 use super::tests::path;
-use super::write_tests::catalog;
+use super::write_tests::{Fault, LEASE_LOST, catalog};
 use crate::iceberg_rest::test_server::Server;
 
 /// An embedded session with the writable declared catalog `lake` on `server`.
@@ -88,6 +88,20 @@ fn delete_from_a_declared_table() {
     run(&s, "DELETE FROM lake.db.t").unwrap();
     assert_eq!(read_back(&s), pairs(&[]));
     assert_eq!(operations(&server), ["delete", "overwrite", "delete"]);
+}
+
+/// `TRUNCATE TABLE` takes every file in one `delete` commit, as Spark's does on Iceberg.
+#[test]
+fn truncate_empties_a_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    run(&s, "TRUNCATE TABLE lake.db.t").unwrap();
+    assert_eq!(read_back(&s), pairs(&[]));
+    assert_eq!(operations(&server), ["delete"]);
+    let e = run(&s, "TRUNCATE TABLE lake.db.missing").unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
 }
 
 /// `UPDATE` rewrites the file it touches, and so does a `MERGE` that updates and inserts.
@@ -523,4 +537,27 @@ fn a_write_of_guarded_rows_to_a_declared_table_is_refused() {
     // The same write of an open table is taken.
     run(&s, "INSERT INTO lake.db.t SELECT id, name FROM open").unwrap();
     assert_eq!(operations(&server), ["append"]);
+}
+
+/// The catalog refuses an `INSERT`'s commit with a class (ADR 0075 A point 8): the statement
+/// fails with that class and the status after one request, and the table is as it was.
+#[test]
+fn an_insert_refused_with_a_class_names_it_after_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[Fault::RefusedWithClass]);
+    let s = writable(&server);
+    let e = run(&s, "INSERT INTO lake.db.t VALUES (4, 'd')").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitRefused,
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("40000"));
+    let text = e.to_string();
+    assert!(text.contains(LEASE_LOST), "{text}");
+    assert!(text.contains("HTTP 403"), "{text}");
+    // One commit request reached the catalog.
+    assert_eq!(operations(&server), ["append"]);
+    assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }

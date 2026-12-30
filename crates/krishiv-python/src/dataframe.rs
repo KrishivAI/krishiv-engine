@@ -193,9 +193,11 @@ impl PyDataFrame {
         let slot = reader.error_slot();
         // A consumer reading with the GIL held must not block the Python
         // UDF calls the query waits on (design P2-T059 §2.5).
-        Ok(ArrowStream::new(Box::new(crate::stream::Detaching(reader)))
-            .with_error_slot(slot)
-            .with_interrupt_slot(raised))
+        Ok(
+            ArrowStream::new(Box::new(crate::stream::Detaching::new(reader)))
+                .with_error_slot(slot)
+                .with_interrupt_slot(raised),
+        )
     }
 }
 

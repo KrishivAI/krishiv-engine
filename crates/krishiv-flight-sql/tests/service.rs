@@ -39,12 +39,16 @@ use tonic::service::Routes;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 
+#[path = "service/data_only.rs"]
+mod data_only;
 #[path = "service/ingest.rs"]
 mod ingest;
 #[path = "service/metadata.rs"]
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/query_tags.rs"]
+mod query_tags;
 #[path = "service/read_only.rs"]
 mod read_only;
 #[path = "service/revocation.rs"]
@@ -62,6 +66,7 @@ mod updates;
 
 const OPS: &str = "flight-operator-token-0123456789abcdef";
 const OTHER: &str = "flight-other-token-0123456789abcdefgh";
+const PORTAL: &str = "flight-portal-token-0123456789abcdef";
 
 fn secret(dir: &Path, name: &str, token: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
@@ -71,19 +76,33 @@ fn secret(dir: &Path, name: &str, token: &str) -> String {
     format!("file:{}", path.display())
 }
 
-/// Two operators: `ops` and `other`.
-fn server_auth(dir: &Path) -> Arc<ServerAuth> {
+/// Two operators, `ops` and `other`, and the service `portal`, an admin that may act for `alice`
+/// (an operator through her group `analysts`); `extra` are further auth settings.
+fn server_auth(dir: &Path, extra: &[(&str, &str)]) -> Arc<ServerAuth> {
     let o = secret(dir, "o", OPS);
     let t = secret(dir, "t", OTHER);
-    let config = AuthConfig::from_settings([
+    let p = secret(dir, "p", PORTAL);
+    let base = [
         ("krishiv.auth.tokens.o.secret", o.as_str()),
         ("krishiv.auth.tokens.o.principal", "ops"),
         ("krishiv.auth.tokens.o.role", "operator"),
         ("krishiv.auth.tokens.t.secret", t.as_str()),
         ("krishiv.auth.tokens.t.principal", "other"),
         ("krishiv.auth.tokens.t.role", "operator"),
-    ])
-    .expect("auth config");
+        ("krishiv.auth.tokens.p.secret", p.as_str()),
+        ("krishiv.auth.tokens.p.principal", "portal"),
+        ("krishiv.auth.tokens.p.kind", "service"),
+        ("krishiv.auth.tokens.p.role", "admin"),
+        ("krishiv.auth.principals.portal.expires", "2099-01-01"),
+        ("krishiv.auth.principals.portal.privileges", "impersonate"),
+        (
+            "krishiv.auth.principals.portal.impersonates",
+            "alice, group:analysts",
+        ),
+        ("krishiv.auth.impersonation.roles.operator", "analysts"),
+    ];
+    let config = AuthConfig::from_settings(base.into_iter().chain(extra.iter().copied()))
+        .expect("auth config");
     Arc::new(ServerAuth::new(&config).expect("auth"))
 }
 
@@ -123,6 +142,8 @@ struct Setup {
     base: Option<Session>,
     /// The platform's session-open check (MCP-E3); none when `None`.
     gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
+    /// Auth settings after those of `server_auth`.
+    auth: &'static [(&'static str, &'static str)],
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -133,9 +154,10 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         factory,
         base,
         gate,
+        auth: auth_settings,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
-    let auth = server_auth(dir.path());
+    let auth = server_auth(dir.path(), auth_settings);
     let denials = Arc::new(DeniedCounts::new());
     let base = base.unwrap_or_else(|| Session::new().expect("session"));
     let runtime = Arc::clone(base.runtime());
@@ -151,6 +173,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
     let connect_auth = || {
         ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
             .with_denials(Arc::clone(&denials))
+            .with_impersonation(Arc::clone(&auth))
     };
     let server = ConnectServer::new(Arc::clone(&manager), server_config).with_auth(connect_auth());
     let flight = FlightSqlServer::new(
@@ -2256,4 +2279,60 @@ async fn a_requests_traceparent_names_the_trace_of_its_query_and_update() {
     );
     assert_eq!(by_text.get("SELECT 42 AS plain_query"), Some(&vec![None]));
     assert_eq!(by_text.get("SELECT 43 AS odd_header"), Some(&vec![None]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requests_operation_tags_reach_its_query_history_row() {
+    const TAGS: &str = "krishiv-operation-tags";
+    let mut h = start(FlightSqlConfig::default()).await;
+    let cmd = CommandStatementQuery {
+        query: "SELECT 44 AS tagged_query".to_owned(),
+        transaction_id: None,
+    };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let response = h
+        .client
+        .get_flight_info(authed(descriptor.clone(), OPS, None))
+        .await
+        .expect("info");
+    let cookie = set_cookie(response.metadata()).expect("cookie");
+    // A query runs on DoGet, so its tags are that request's.
+    let mut get = authed(ticket(&response.into_inner()), OPS, Some(&cookie));
+    let value = "krishiv.ml.run_id=abc, etl".parse().expect("header");
+    get.metadata_mut().insert(TAGS, value);
+    let stream = h.client.do_get(get).await.expect("stream").into_inner();
+    let stream = stream.map_err(|s| FlightError::Tonic(Box::new(s)));
+    FlightRecordBatchStream::new_from_flight_data(stream)
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("rows");
+
+    let history = "SELECT concat_ws(',', CAST(size(tags) AS STRING), \
+                   tags['krishiv.ml.run_id=abc'], tags['etl']) FROM system.queries \
+                   WHERE query_text = 'SELECT 44 AS tagged_query'";
+    let (info, _) = info(&mut h, OPS, Some(&cookie), history).await.unwrap();
+    let ticket = self::ticket(&info);
+    let batches = fetch(&mut h, OPS, Some(&cookie), ticket)
+        .await
+        .expect("history");
+    let column = batches[0].column(0).as_any().downcast_ref::<StringArray>();
+    assert_eq!(column.expect("strings").value(0), "2,,");
+
+    // Refused at GetFlightInfo already, and again on the DoGet that runs the query.
+    let mut ask = authed(descriptor.clone(), OPS, Some(&cookie));
+    ask.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.get_flight_info(ask).await.expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+
+    let response = h
+        .client
+        .get_flight_info(authed(descriptor, OPS, Some(&cookie)))
+        .await
+        .expect("info");
+    let mut get = authed(self::ticket(&response.into_inner()), OPS, Some(&cookie));
+    get.metadata_mut()
+        .insert(TAGS, "a,,b".parse().expect("header"));
+    let refused = h.client.do_get(get).await.expect_err("empty tag");
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
 }

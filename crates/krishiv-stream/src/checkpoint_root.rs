@@ -6,16 +6,20 @@
 //! coordinator owns the checkpoint (`CONCURRENT_STREAM_LOG_UPDATE`). An I/O error on the read-back
 //! is the store's error, never blamed on a second coordinator (S0 r28).
 //!
-//! After S2 merges this becomes the object-store implementation of its `CheckpointStore` (D7).
+//! It is also the object-store implementation of the coordinator's [`CheckpointStore`] (D7), whose
+//! `create` does the same read-back over the raw answers given here.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::TryStreamExt as _;
+use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
 use crate::checkpoint_file::{concurrent_update, is_own_create};
+use crate::coordinator::store::{CheckpointStore, PutOutcome};
 
 /// A checkpoint root: an object store and the root's path in it. Paths given to it are relative
 /// to the root (`epochs/3.json`).
@@ -50,6 +54,19 @@ impl CheckpointRoot {
     /// `CONCURRENT_STREAM_LOG_UPDATE` when the file exists with other bytes; the store's error
     /// (after its retries) for a failed write or read-back.
     pub async fn create(&self, rel: &str, bytes: Vec<u8>) -> Result<(), KrishivError> {
+        if self.create_if_free(rel, bytes).await? {
+            Ok(())
+        } else {
+            Err(concurrent_update(rel))
+        }
+    }
+
+    /// As [`create`](Self::create), with `false` when the file exists with other bytes: for a
+    /// caller that may take another name.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back.
+    pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
         let path = self.path(rel);
         let mine = Bytes::from(bytes);
         let opts = PutOptions {
@@ -57,7 +74,7 @@ impl CheckpointRoot {
             ..PutOptions::default()
         };
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
                     .store
@@ -67,13 +84,20 @@ impl CheckpointRoot {
                     .bytes()
                     .await
                     .map_err(|e| store_error("read back", rel, &e))?;
-                if is_own_create(&mine, &found) {
-                    Ok(())
-                } else {
-                    Err(concurrent_update(rel))
-                }
+                Ok(is_own_create(&mine, &found))
             }
             Err(e) => Err(store_error("create", rel, &e)),
+        }
+    }
+
+    /// Deletes `rel`; a file that is already gone is no error.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
+        match self.store.delete(&self.path(rel)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(store_error("delete", rel, &e)),
         }
     }
 
@@ -93,8 +117,8 @@ impl CheckpointRoot {
         }
     }
 
-    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
-    /// Subdirectories are not listed: recursive listing and delete belong to retention (D7).
+    /// The names of the files directly in the directory `rel` (`epochs`), in no order.
+    /// Subdirectories are not listed; [`CheckpointStore::list`] does.
     ///
     /// # Errors
     /// The store's error (after its retries).
@@ -109,6 +133,85 @@ impl CheckpointRoot {
             .into_iter()
             .filter_map(|m| m.location.filename().map(str::to_owned))
             .collect())
+    }
+
+    /// The names in the directory `rel` that sort after `after`, in no order: a store that lists
+    /// in key order skips the earlier ones.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_after(&self, rel: &str, after: &str) -> Result<Vec<String>, KrishivError> {
+        let dir = self.path(rel);
+        let after = dir.clone().join(after);
+        self.store
+            .list_with_offset(Some(&dir), &after)
+            .try_filter_map(|m| {
+                let name = m.location.filename().map(str::to_owned);
+                std::future::ready(Ok(name))
+            })
+            .try_collect()
+            .await
+            .map_err(|e| store_error("list", rel, &e))
+    }
+}
+
+impl CheckpointStore for CheckpointRoot {
+    fn put_if_absent<'a>(
+        &'a self,
+        path: &'a str,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<PutOutcome, KrishivError>> {
+        Box::pin(async move {
+            let opts = PutOptions {
+                mode: PutMode::Create,
+                ..PutOptions::default()
+            };
+            let payload = Bytes::copy_from_slice(bytes).into();
+            match self.store.put_opts(&self.path(path), payload, opts).await {
+                Ok(_) => Ok(PutOutcome::Written),
+                Err(object_store::Error::AlreadyExists { .. }) => Ok(PutOutcome::Exists),
+                Err(e) => Err(store_error("create", path, &e)),
+            }
+        })
+    }
+
+    fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, KrishivError>> {
+        Box::pin(async move { Ok(self.get(path).await?.map(|b| b.to_vec())) })
+    }
+
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>> {
+        Box::pin(async move {
+            // An object store lists whole path segments, so the last, partial one is matched here.
+            let folder = prefix.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let listed: Vec<_> = self
+                .store
+                .list(Some(&self.path(folder)))
+                .try_collect()
+                .await
+                .map_err(|e| store_error("list", prefix, &e))?;
+            let mut paths: Vec<String> = listed
+                .iter()
+                .filter_map(|m| m.location.prefix_match(&self.root))
+                .map(|parts| {
+                    parts
+                        .map(|p| p.as_ref().to_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .filter(|path| path.starts_with(prefix))
+                .collect();
+            paths.sort_unstable();
+            Ok(paths)
+        })
+    }
+
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            match self.store.delete(&self.path(path)).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(store_error("delete", path, &e)),
+            }
+        })
     }
 }
 

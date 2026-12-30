@@ -173,33 +173,25 @@ status = "included"
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_udf_with_variant_input"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_udf_with_complex_variant_input"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs: the runtime sees VARIANT as struct<metadata,value> and does not convert to or from VariantVal"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_udf_with_variant_output"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
 cls = "BaseUDFTestsMixin"
 name = "test_udf_with_complex_variant_output"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_udf.py"
@@ -207,7 +199,7 @@ cls = "BaseUDFTestsMixin"
 name = "test_chained_udfs_with_variant"
 status = "xfail"
 category = "engine-feature"
-reason = "Variant values in Python UDFs"
+reason = "chained UDFs: its last block returns a dict from an ArrayType UDF; Spark hands the raw object to the next UDF, Krishiv converts it (known-differences.md)"
 
 [[test]]
 file = "test_udf.py"
@@ -823,25 +815,19 @@ status = "included"
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udf_with_variant_input"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udf_with_variant_output"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udf_with_nested_variant_input"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs: the runtime sees VARIANT as struct<metadata,value> and does not convert to or from VariantVal"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
@@ -853,25 +839,19 @@ status = "included"
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_udf_with_variant_nested_output"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs: the runtime sees VARIANT as struct<metadata,value> and does not convert to or from VariantVal"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_chained_udfs_with_variant"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"
 cls = "ScalarPandasUDFTestsMixin"
 name = "test_chained_udfs_with_complex_variant"
-status = "xfail"
-category = "engine-feature"
-reason = "Variant values in Python UDFs: the runtime sees VARIANT as struct<metadata,value> and does not convert to or from VariantVal"
+status = "included"
 
 [[test]]
 file = "test_pandas_udf_scalar.py"

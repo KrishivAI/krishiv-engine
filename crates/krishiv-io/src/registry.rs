@@ -67,9 +67,10 @@ impl FormatRegistry {
     }
 
     /// The built-in formats (Parquet, CSV, Avro, JSON, text, ORC, which
-    /// reads but does not write, and Excel): the only formats a session sees,
-    /// so no other format becomes user-visible by accident. Excel is a Krishiv
-    /// extension, not an Apache Spark source (see [`crate::excel`]).
+    /// reads but does not write, Excel and MCAP): the only formats a session
+    /// sees, so no other format becomes user-visible by accident. Excel and
+    /// MCAP are Krishiv extensions, not Apache Spark sources (see
+    /// [`crate::excel`]); MCAP is in preview.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -80,9 +81,12 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::csv::CsvFormat));
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
+        let _ = r.register(Arc::new(crate::libsvm::LibSvmFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
         let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
+        // Not a Spark source: a Krishiv extension, read-only, in preview.
+        let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
@@ -167,14 +171,11 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
-            "orc", "ORC", "excel", "Excel",
+            "orc", "ORC", "excel", "Excel", "libsvm", "LIBSVM",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
         }
-        // Spark built-in sources without an implementation are still
-        // unregistered here; reads and writes report them as unsupported.
-        assert!(!r.contains("libsvm"));
         for name in ["delta", "nosuchformat"] {
             let Err(e) = r.get(name) else {
                 panic!("unknown format resolved")
@@ -208,6 +209,8 @@ mod tests {
                 "csv",
                 "excel",
                 "json",
+                "libsvm",
+                "mcap",
                 "orc",
                 "parquet",
                 "text",

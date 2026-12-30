@@ -160,12 +160,19 @@ pub(crate) struct WriteTarget {
     pub(crate) partition_by: Vec<String>,
     /// Duplicate column names are not refused (csv of `INSERT OVERWRITE DIRECTORY`).
     pub(crate) skip_duplicate_check: bool,
+    /// Rows without columns, or with a struct column without fields, are refused: `save` refuses them, a table
+    /// write does not (Spark 4.2.0 and 4.3.0 runs).
+    pub(crate) refuse_empty_schema: bool,
     /// The partition directory a static `INSERT OVERWRITE ... PARTITION` replaces.
     pub(crate) replace_under: Option<String>,
     /// Whether an overwrite of a partitioned table replaces only the partitions it writes, when the statement
     /// already decided it (`INSERT OVERWRITE` of a catalog table): the write then never decides it again from
     /// another configuration snapshot or from options it was not given. `None`: decided from `options`.
     pub(crate) overwrite_dynamic: Option<bool>,
+    /// The dead-letter table of a write into a table; `None` for a write by path, which has none.
+    pub(crate) bad_records: Option<crate::dead_letters::DeadLetters>,
+    /// The quoted name of the catalog table whose files these are; `None` for a write by path.
+    pub(crate) table: Option<String>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

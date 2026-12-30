@@ -210,6 +210,8 @@ mod decimal_carrier;
 mod decimal_rounding_goldens;
 #[path = "declared_catalogs.rs"]
 mod declared_catalogs;
+#[path = "declared_metric_views.rs"]
+mod declared_metric_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -238,6 +240,8 @@ mod error_context;
 mod estimate;
 #[path = "events.rs"]
 mod events;
+#[path = "events_audit.rs"]
+mod events_audit;
 #[path = "except_nested.rs"]
 mod except_nested;
 #[path = "execute_immediate.rs"]
@@ -342,6 +346,10 @@ mod interval_storage;
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "jdbc_read.rs"]
+mod jdbc_read;
+#[path = "jdbc_write.rs"]
+mod jdbc_write;
 #[path = "join_condition_exprs.rs"]
 mod join_condition_exprs;
 #[path = "join_condition_subqueries.rs"]
@@ -460,6 +468,10 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "on_bad_record.rs"]
+mod on_bad_record;
+#[path = "openlineage.rs"]
+mod openlineage;
 #[path = "orc_reads.rs"]
 mod orc_reads;
 #[path = "ordered_collect.rs"]
@@ -494,6 +506,10 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_path.rs"]
+mod procedure_path;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
@@ -650,6 +666,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
@@ -844,6 +862,8 @@ mod window_range_interval_keys;
 mod window_range_month_goldens;
 #[path = "write_modes_oracle.rs"]
 mod write_modes_oracle;
+#[path = "write_semantics_oracle.rs"]
+mod write_semantics_oracle;
 #[path = "write_under_file.rs"]
 mod write_under_file;
 #[path = "xml_functions.rs"]

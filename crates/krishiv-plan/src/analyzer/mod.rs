@@ -76,13 +76,16 @@ mod bind;
 mod builtins;
 mod catalog;
 mod catalog_soft_delete;
+mod catalog_views;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
 mod exprs;
+mod field_transform;
 mod table_change;
+mod table_change_json;
 mod time_window;
 
 /// Spark's `toPrettySQL` name of a resolved expression (timestamp literals
@@ -138,6 +141,7 @@ mod resolve;
 mod row_policy;
 mod setops;
 mod sqlfn;
+mod streaming;
 mod subquery;
 mod subquery_cte;
 mod subquery_legacy;
@@ -186,17 +190,26 @@ pub use catalog::{
     TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind, TableMeta,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
+pub use catalog_views::{
+    CatalogViews, CreateMetricViewOutcome, CreateMetricViewRequest, ExistingKind, LoadedMetricView,
+    MetricField, MetricFieldKind, MetricViewContent, ResolvedIn,
+};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
 pub use coerce::{cast_always_refused, cast_may_yield_null};
+pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
+pub use streaming::{
+    OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,
+};
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use table_change_json::{table_changes_from_json, table_changes_to_json};
 pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
@@ -224,6 +237,13 @@ pub enum SessionZone {
 pub struct RegionZone {
     id: String,
     zone: ZoneRef,
+}
+
+impl RegionZone {
+    /// The zone's id, lower-cased.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 impl PartialEq for RegionZone {
@@ -979,6 +999,9 @@ pub struct AnalyzedPlan {
     pub pins: BTreeMap<TableIdent, TableVersion>,
     /// The securables read, in first-use order.
     pub securables: Vec<SecurableUse>,
+    /// The tables and views of [`Self::securables`] the catalogs have. The others are names that were
+    /// checked and led nowhere: a miss on the SQL path, another spelling, or a file path.
+    pub found: BTreeSet<TableIdent>,
     /// The structural hash of the unresolved input.
     pub input_key: StructuralHash,
     /// The context inputs.
@@ -1006,6 +1029,7 @@ impl PartialEq for AnalyzedPlan {
             && self.output == other.output
             && self.pins == other.pins
             && self.securables == other.securables
+            && self.found == other.found
             && self.input_key == other.input_key
             && self.context == other.context
             && self.query_text == other.query_text
@@ -1408,6 +1432,7 @@ async fn analyze_with(
         plan.root().origin,
     )
     .await?;
+    let found = bindings.found();
     // What only a definer view's text reads is its owner's, not the principal's (P3-T062 §2.4).
     if !bindings.definer_only.is_empty() {
         securables = securables
@@ -1467,6 +1492,7 @@ async fn analyze_with(
         output_comments,
         pins,
         securables,
+        found,
         input_key: input.structural_hash(),
         context,
         query_text,

@@ -55,7 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-pub(crate) use provider::PROVIDERS;
+pub(crate) use provider::is_file_provider;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -186,7 +186,7 @@ impl TableName {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let (namespace, name, bare) = match parts {
@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -812,6 +815,10 @@ impl Session {
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
+        if let Some(name) = self.declared_parts(parts, &env) {
+            self.drop_declared_view(&name, d.if_exists, &env).await?;
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
@@ -1144,6 +1151,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
+        self.refuse_declared_alter_view(a, &env).await?;
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1356,6 +1364,9 @@ impl Session {
         ) {
             return self.exec_alter_refs(a).await;
         }
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1446,21 +1457,34 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
+                let typed = |t: &krishiv_sql::ast::DataTypeSpec| {
+                    t.to_column_type()
+                        .map(|(ty, declared)| ColumnChange::Type(ty, declared))
+                };
+                let changes = match action {
+                    ChangeColumnAction::Type(t) => vec![typed(t)?],
+                    ChangeColumnAction::Comment(c) => vec![ColumnChange::Comment(Some(c.clone()))],
                     ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
+                        vec![ColumnChange::Position]
                     }
                     ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
+                        vec![ColumnChange::Nullability]
+                    }
+                    ChangeColumnAction::Hive {
+                        data_type,
+                        comment,
+                        position,
+                    } => {
+                        let mut changes = vec![typed(data_type)?];
+                        changes.extend(comment.clone().map(|c| ColumnChange::Comment(Some(c))));
+                        changes.extend(position.as_ref().map(|_| ColumnChange::Position));
+                        changes
                     }
                     _ => return Err(unsupported("this CHANGE COLUMN")),
                 };
-                self.change_column(&mut changed, column, change, &env)?;
+                for change in changes {
+                    self.change_column(&mut changed, column, change, &env)?;
+                }
             }
             AlterTableAction::AlterColumn {
                 name: column,
@@ -1806,10 +1830,16 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
     }
 }
 
-/// The `PARTITIONED BY` column names and `CLUSTERED BY` of a new table.
+/// The `PARTITIONED BY` column names, `CLUSTERED BY` and `CLUSTER BY` of a new table.
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
+    /// The `CLUSTER BY` columns (name parts), Delta tables only.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "read by the Delta write path only")
+    )]
+    cluster_by: &'a [Vec<String>],
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and
@@ -1862,7 +1892,7 @@ use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1889,14 +1919,18 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod column_mapping;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
+mod declared_views;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 mod create;
@@ -1904,6 +1938,8 @@ pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
+#[cfg(not(feature = "delta"))]
+mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
@@ -1911,12 +1947,16 @@ mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
 #[cfg(feature = "delta")]
+mod delta_evolution;
+#[cfg(feature = "delta")]
+mod delta_optimize;
+#[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;

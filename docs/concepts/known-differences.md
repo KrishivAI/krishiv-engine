@@ -101,6 +101,30 @@ own format. A table of a database other than `default` is under `<warehouse>/<da
 external, so `DROP TABLE` leaves its files. A partitioned table shows no rows until
 `MSCK REPAIR TABLE t` recovers its partitions. A view has to be created again.
 
+## Time zone rules newer than Spark's
+
+Krishiv ships one set of time zone rules (IANA 2026f) and uses it under every Spark profile. Spark takes the rules
+from its JVM, so they are as old as the JVM it runs on. Where a zone's rules changed in between, a conversion between
+an instant and local time differs by one hour from that Spark version. Measured against the Apache Spark images at
+the 15th of each month of 2026 and 2027:
+
+| Zones | Spark 4.0.0, 4.1.0 and 4.2.0 images | Krishiv and the Spark 4.3.0 image |
+| --- | --- | --- |
+| `America/Vancouver`, `Canada/Pacific` | UTC-8 from November to early March | UTC-7 all year, from November 2026 |
+| `America/Edmonton`, `America/Inuvik`, `America/Yellowknife`, `Canada/Mountain` | UTC-7 from November to early March | UTC-6 all year, from November 2026 |
+| `America/Winnipeg`, `America/Rainy_River`, `Canada/Central` | UTC-6 from November to early March | UTC-5 all year, from November 2026 |
+| `Africa/Casablanca`, `Africa/El_Aaiun` | UTC+1 outside Ramadan | UTC+0 from October 2026 |
+
+Krishiv's rules for `America/Havana` and `Cuba` are newer than those of all four images, 4.3.0 included: UTC-4
+through the winter of 2026 to 2027, where the images have UTC-5 from November to mid-March.
+
+Every other zone the images know gave the same offsets at those instants. A Spark installation on a newer JVM, or one
+whose zone data was updated, has the newer rules too. Instants, and results in `UTC` or a fixed offset, do not depend
+on the rules.
+
+The JVM also knows 13 zone ids that are not in the IANA data, `SystemV/AST4` to `SystemV/YST9YDT`. Spark accepts
+them; Krishiv refuses them with `INVALID_TIMEZONE`.
+
 ## Zstandard text files under the Spark 3.5 and 4.0 profiles
 
 CSV, JSON and text reads decompress `.zst` and `.zstd` files from the 4.1 profile on. Under the 3.5 and 4.0 profiles
@@ -423,6 +447,12 @@ returns rows, Krishiv keeps it above and raises `CAST_INVALID_INPUT`. Results di
 conjunct after a nondeterministic one would have kept a raising expression from a row. Pinned by
 `distribute_by_goldens.rs` (`DIFFERENT`).
 
+## Chained Python UDFs
+
+In `g(f(x))`, Spark runs both Python UDFs in one worker and hands the object `f` returned to `g` as it is. Krishiv
+converts it to `f`'s declared return type first and `g` reads it back. A value that does not fit that type (a dict
+from a UDF declared `ArrayType`) reaches `g` in Spark and is an error in Krishiv.
+
 ## PySpark's `VariantVal`
 
 Krishiv's Python `VariantVal` (`krishiv.sql.variant`) decodes a value as Spark's JVM `Variant` and `VariantUtil` do, so
@@ -560,9 +590,10 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
 
 ## `VARIANT` inputs to Python functions
 
-Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv refuses it, also inside arrays, structs and
-maps, with `KRISHIV_UNSUPPORTED_FEATURE`: this covers Python UDFs, UDTFs, the pandas and Arrow functions and Python
-data source writes. Pass `to_json(v)` to the function and parse the text there.
+Spark passes a `VARIANT` to a Python function as a `VariantVal`. Krishiv does this for scalar Python UDFs, also the
+pandas and Arrow ones. It refuses a `VARIANT`, also inside arrays, structs and maps, with
+`KRISHIV_UNSUPPORTED_FEATURE` as the input of a UDTF, of a map, grouped, cogrouped, aggregate or window function and
+of a Python data source write. Pass `to_json(v)` to these and parse the text there.
 
 ## Parquet `VARIANT` annotation settings
 
@@ -597,6 +628,19 @@ A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is
 (the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
 differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
 (`value`, `metadata`).
+
+## Shredded Iceberg `VARIANT` writes
+
+Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `write.parquet.shred-variants` is
+true, inferring the schema from the first `write.parquet.variant-inference-buffer-size` rows as Iceberg 1.12 does.
+It differs from Spark with Iceberg 1.12 in layout only (the rows read the same in both engines):
+
+- the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read, nor
+  are the write option and session setting for the inference buffer size;
+- a number narrower than its shredded column (an `int8` in a column inferred as `int64`) is widened into
+  `typed_value` and reads back with the column's type; Iceberg keeps it as it is in `value`;
+- time, UUID and nanosecond timestamp fields stay unshredded;
+- the files carry no bounds for shredded fields.
 
 ## Variant fields read in the scan, and which partitions raise
 
@@ -901,10 +945,25 @@ lists only `spark_catalog`. A declared catalog (`krishiv.catalog.<name>.*`, or S
 ## Row filters and column masks (Krishiv extension)
 
 Spark has no row filter or column mask of its own. When an access policy service answers a table read with one
-([Access control](../guides/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
+([Access control](../deploy/access-control.md#row-filters-and-column-masks)), a query sees only the admitted rows and
 the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the plan below it, a statement that reads
 the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
 without such a policy behaves as Spark does.
+
+## `SparkContext` and `SparkConf` are stand-ins
+
+`spark.sparkContext`, `krishiv.SparkContext` and `krishiv.SparkConf` exist so that setup code runs. A context
+is a view of a session: there are no RDDs, broadcast variables, accumulators or JVM, and those members raise
+`KRISHIV_UNSUPPORTED_FEATURE`. Besides that:
+
+- `getConf()` returns the settings the context started with and `spark.app.id`; Spark also lists its own
+  `spark.driver.*`, `spark.executor.*` and other defaults.
+- `setLogLevel` sets the level of the `krishiv` Python logger only; the engine's own log output is unchanged.
+- `applicationId` is `local-<milliseconds>` of the context's start.
+- `addPyFile` and `pyFiles` raise `NOT_IMPLEMENTED`, as `spark.addArtifacts` does.
+- `SparkConf` starts empty: it reads no `spark.*` system properties. `setSparkHome`, `setExecutorEnv` and
+  `toDebugString` raise.
+- `SQLContext` and `HiveContext` do not exist, and the JavaScript and Rust packages have no `SparkContext`.
 
 ## `remote("local")` is not supported
 
@@ -946,8 +1005,9 @@ the server restarts.
 
 ## ORC files
 
-ORC files are not supported in 0.3.x: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`.
+On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
+ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
 
 ## Window pandas UDFs in an embedded session
 
@@ -1154,12 +1214,13 @@ observed node has its own, so the count can exceed `n`.
 - **Connect:** struct, map, array, binary and day-time interval metrics go out as Spark's `ObservedMetrics` literal forms
   (year-month and calendar intervals too: Spark's Python client raises `UNSUPPORTED_LITERAL` for those, the server sends them);
   a name with no plan id reports `plan_id` 0. A calendar-interval metric cannot be built yet (the engine has no aggregate over it).
-- **Streaming:** the engine has no streaming `DataFrame` yet (a Connect `Read` with `is_streaming` is refused when it is translated,
-  `UNSUPPORTED_FEATURE`), so there is nothing for `observe(Observation, ...)` to refuse. Spark refuses it at `observe()`: classic
-  `IllegalArgumentException` (no class) "Observation does not support streaming Datasets.This is because ..." (sic, no space);
-  Connect `UNSUPPORTED_OPERATION` "Streaming DataFrame with Observation is not supported."; `observe("name", ...)` on a stream is
-  allowed and reports per micro-batch in `StreamingQueryProgress.observedMetrics`
-  (`observe-goldens-followup.json`, `streaming`). Both belong to the streaming plan row, not here.
+- **Streaming:** Python refuses `observe(Observation, ...)` on a streaming `DataFrame` at the call, as classic Spark does:
+  `IllegalArgumentException` (no class) "Observation does not support streaming Datasets.This is because ..." (sic, no space).
+  Rust does not refuse it at `observe()`. A Connect `Read` with `is_streaming` is refused when it is translated
+  (`UNSUPPORTED_FEATURE`), before Spark Connect's own refusal, `UNSUPPORTED_OPERATION` "Streaming DataFrame with
+  Observation is not supported." `observe("name", ...)` on a stream is allowed in Spark and reports per micro-batch in
+  `StreamingQueryProgress.observedMetrics` (`observe-goldens-followup.json`, `streaming`); the engine accepts the call,
+  and starting the query is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 - **Cancelled actions:** a dropped result stream completes the observation with `{}` or the rows
   folded before the drivers stopped (Spark: a partial value); a failed finalization of a metric is what `get`
   raises.
@@ -1176,6 +1237,18 @@ observed node has its own, so the count can exceed `n`.
 - **`Observation.get` blocks** a thread; do not call it from async code on a runtime thread.
 - **Result cache:** a plan that observes is never served from the result cache (every action runs it).
 - **`spark.sql.timestampType = TIMESTAMP_NTZ`:** a bare `TIMESTAMP` follows the setting everywhere Spark's type parser reads it (SQL, views as of their `CREATE`, Spark Connect type and schema strings, `from_json` / `from_csv` / `from_xml` schemas, `variant_get` types, the return type of a UDF registered on a session) except the return type of an unregistered Python `udf(...)`, which is built without a session and still means `TIMESTAMP_LTZ`.
+
+## JDBC writes
+
+A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
+
+- **Partitions.** `numPartitions=1` is kept to; a higher number does not limit the connections (Spark coalesces to it). A number
+  below `1` is refused before the table is touched, where Spark finds it after emptying or creating the table.
+- **Checks first.** Options, column types, rights and egress rules are checked before the server is contacted, so a write that
+  cannot work leaves the old table in place.
+- **Commits.** Partitions are committed one after another when all rows have been sent; a commit whose outcome is unknown fails
+  with `KRISHIV_WRITE_COMMIT_STATE_UNKNOWN` and is not retried.
+- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, `USING jdbc` and `saveAsTable`.
 
 ## Delta Lake writes
 
@@ -1207,16 +1280,34 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Checkpoints.** A checkpoint after a commit is written without the `.crc` file, and a V2
   checkpoint without sidecars; it runs after the statement returns, and a failure is logged,
   never raised.
-- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`) and `overwriteSchema`
-  on an existing table are refused by
-  name. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
+- **Refused.** `replaceWhere` on data columns is refused by name. So is `overwriteSchema` in
+  `saveAsTable`, together with `replaceWhere` or a dynamic partition overwrite, and on a table with
+  column mapping, change data feed, CHECK constraints or in-commit timestamps; a `save` to the path
+  of any other table takes it. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in
   `spark.sql.session.timeZone` (Krishiv's filter translation does not know the zone yet).
+- **Table properties of a create or replace.** Keys under `delta.` are checked and spelled as
+  delta-spark does (`DELTA_UNKNOWN_CONFIGURATION`), but the setting that error names,
+  `spark.databricks.delta.allowArbitraryProperties.enabled`, is not supported. The
+  `delta.autoOptimize*` properties are stored and not acted on: Krishiv runs no automatic
+  compaction. A value of theirs that is not a boolean fails with
+  `KRISHIV_INVALID_FORMAT_OPTION_VALUE`, where delta-spark raises Java's `IllegalArgumentException`.
+- **`OPTIMIZE` and `REORG`** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). A bad value of
+  `spark.databricks.delta.optimize.{minFileSize,maxFileSize,maxDeletedRowsRatio,batchSize}` fails when
+  the statement runs, with delta-spark's error, where delta-spark fails at `SET`. `maxThreads` and
+  `repartition.enabled` are not read: files are compacted on up to 15 tasks at once.
+  `ZORDER BY` samples a group of files once, where delta-spark samples it for each column and again
+  for the output files, so on large tables the rows can be divided between files differently.
+  `spark.databricks.io.skipping.mdc.sortWithinFiles = true` and tables with row tracking are refused
+  by name.
+- **Liquid clustering** (`tests/fixtures/delta-4.4.1/OPTIMIZE.json`). `CREATE TABLE ... LOCATION` over
+  an existing table with `CLUSTER BY` and no column list is refused by name.
 - **Write options** (`tests/fixtures/delta-4.4.1/OPTIONS.json`). Values are checked as
   delta-spark checks them (`DELTA_ILLEGAL_OPTION`, `DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS`) and
-  unknown names are accepted, as delta-spark only logs them; `userMetadata` and `mergeSchema`
-  (`canMergeSchema`, the string `"true"`) reach the commit. Refused by name where delta-spark
+  unknown names are accepted, as delta-spark only logs them; `userMetadata`, `mergeSchema`
+  (`canMergeSchema`) and `overwriteSchema` (`canOverwriteSchema`) reach the commit, each value as
+  a string (`"true"`, where delta-spark writes the boolean). Refused by name where delta-spark
   commits: idempotent writes (`txnAppId` + `txnVersion`), `dataChange = false`, `replaceOn`,
   `replaceUsing`, `targetAlias` and `useNullIntolerantEqualityWithDPO = true`
   (`writePartitionColumns` is accepted and has no effect, as in delta-spark). A DataFrame
@@ -1224,9 +1315,11 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
   does, with or without `mergeSchema` (`OPTIONS.json` `merge_schema`): narrower integrals,
   NULL-typed columns and other nested nullability are taken, other types are
   `DELTA_FAILED_TO_MERGE_FIELDS`, and a merge that would change the table's schema is
-  `DELTA_METADATA_MISMATCH` without `mergeSchema`; with it (type widening on a `typeWidening`
-  table, a wider integral, a new nested field) it is refused by name, since the kernel commits no
-  schema change on a write. Type widening follows delta-spark's default
+  `DELTA_METADATA_MISMATCH` without `mergeSchema`; with it (or
+  `spark.databricks.delta.schema.autoMerge.enabled`, `INSERT WITH SCHEMA EVOLUTION`, `MERGE WITH
+  SCHEMA EVOLUTION`) new columns and nested fields are added, and a change of a column's type
+  (type widening on a `typeWidening` table, a wider integral) is refused by name. Type widening
+  follows delta-spark's default
   `spark.databricks.delta.typeWidening.allowAutomaticWidening = same_family_type`; the conf is
   not read. A non-numeric `maxRecordsPerFile` is
   `KRISHIV_INVALID_FORMAT_OPTION_VALUE` where delta-spark raises a classless
@@ -1270,12 +1363,16 @@ They differ in:
   (delta-spark's internal flag admitting `EXISTS` in a `DELETE`) is not read.
 - **Write errors.** An error raised while the rewrite writes its rows is `TASK_WRITE_FAILED` (the
   table's root) caused by the error, as Spark's writer raises it; an overflow of the stored value's
-  cast is `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`, naming the first assigned column whose new value's
-  type casts to the overflowing type. Krishiv's own refusals, conflicts, internal errors and
-  cancellations stay unwrapped.
+  cast is `DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`, naming the first assigned column (for a nested
+  field, the field) whose new value's type casts to the overflowing type. Krishiv's own refusals,
+  conflicts, internal errors and cancellations stay unwrapped.
 - **Refused.** On a table with the change data feed on, `UPDATE` and a `DELETE` that rewrites rows
   are refused (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) before any file is written: Krishiv writes no
   change data files yet. A `DELETE` of whole partitions commits.
+- **Struct fields.** `UPDATE .. SET s.a = v` rebuilds the struct with the row's other fields, as
+  delta-spark does. Refused by name: `s.a = DEFAULT` and a field of the structs inside an array or
+  a map. Where a struct is `NULL` in the row and has a `NOT NULL` field that is not assigned, the
+  update fails on that field.
 
 `MERGE INTO` a Delta table (copy-on-write; the session's `table_commands/merge.rs`, the connector's
 `src/write/merge.rs`) leaves the rows, the command's four counts, the files removed and the counted
@@ -1308,11 +1405,10 @@ reads the tables back, `merge/krishiv-written/`). It differs in:
   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`) before any file is written; delta-spark commits it with
   change data files. A `MERGE` that only inserts commits, as delta-spark's does (with no change
   data files).
-- **Schema evolution.** Under `spark.databricks.delta.schema.autoMerge.enabled = true` a `MERGE`
-  that would add a column (a `*` clause whose source has a column the target lacks, an
-  assignment to a source column the target lacks) is refused (`KRISHIV_UNSUPPORTED_FEATURE`); other
-  `MERGE`s run, with `*` taking the target columns the source has. `MERGE WITH SCHEMA EVOLUTION`
-  does not parse.
+- **Schema evolution.** `MERGE WITH SCHEMA EVOLUTION`, and any `MERGE` under
+  `spark.databricks.delta.schema.autoMerge.enabled = true`, adds the source's new columns as
+  delta-spark does (`tests/fixtures/delta-4.4.1/SCHEMA-EVOLUTION.json`). A change of a
+  column's type is refused by name, as for the DataFrame writes above.
 - **Refused.** A `MERGE` under `spark.sql.caseSensitive = true`, `SET c = DEFAULT`, a nested
   assignment key (`SET s.f = ..`) and a table whose row-level rule is Spark's own
   `MERGE_CARDINALITY_VIOLATION` (no oracle yet) are refused by name.
@@ -1373,15 +1469,25 @@ both forms, so a sketch written by one engine can be estimated or unioned by the
 
 ## Several grouped-aggregate pandas UDFs in one `agg`
 
-Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. Krishiv gives each UDF
-its own Python UDF worker, because each is a task that holds its worker until its partition ends. On the
-default (`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1),
-`df.groupBy(k).agg(udf1(x), udf2(y))` with two such UDFs therefore fails with
-`KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the default is the
-executor thread count, so with two or more executor threads two grouped-aggregate UDFs can run without that error.
-Raise `krishiv.python.udf.threads` to the number of grouped-aggregate UDFs in the `agg` plus one (one thread stays
-free for scalar UDFs that feed them) and the query runs. The setting is startup-only: an existing session rejects a
-runtime change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
+Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. The embedded runtime does the
+same for `df.groupBy(k).agg(udf1(x), udf2(y))` when every UDF of the `agg` is a grouped-aggregate pandas or Arrow UDF
+that takes whole columns, not an iterator of batches: they share one Python UDF worker, so they run on a one-worker pool.
+
+Some calls still take one Python UDF worker each, because each is a task that holds its worker until its partition
+ends: the UDFs over a window, all UDFs of an `agg` that has an iterator aggregate among them, and the UDFs of one
+`agg` on the server's worker pool. In the embedded runtime, on the default
+(`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1), two such UDFs
+fail with `KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the
+default is the executor thread count, so with two or more executor threads they can run without that error. Raise
+`krishiv.python.udf.threads` to the number of such UDFs plus one (one thread stays free for scalar UDFs that feed
+them) and the query runs. That setting does not size the server's worker pool: see
+[Python UDF workers per session](#python-udf-workers-per-session-server-mode) for the limits there.
+
+The embedded runtime does not run a grouped-aggregate UDF that is locked to one call at a time
+(`thread_safe=False`): the query fails with `KRISHIV_UNSUPPORTED_FEATURE` at any thread count.
+
+The setting is startup-only: an existing session rejects a runtime
+change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
 resized, so put the value in the configuration passed when the session is created (or set it at engine startup, or
 start a fresh interpreter with the higher value).
 A single-thread pool starts one spare thread for scalar UDF calls (which still run one at a time), so a scalar UDF
@@ -1421,8 +1527,19 @@ these differences:
 - **`CANNOT_UP_CAST_DATATYPE` after a source column changed type.** The class, SQLSTATE and types are Spark's;
   the `expression` parameter is Krishiv's form of the dimension, where Spark qualifies its columns
   (`spark_catalog.default.t.k`).
-- **Not matched yet:** `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not
-  record the SQL configuration a view captures); a self-join of a metric view (Spark's
+- **Where a declared catalog's view finds its source.** Spark resolves the names in a metric view's source in the
+  reader's current catalog and schema, or, when an ordinary view reads the metric view, in that view's. Krishiv does
+  the same for a view in the session catalog. For a view kept by a declared catalog (`option.metricViewsUrl`) the
+  names are resolved where the view was created, so it reads the same table under any `USE`. When the catalog does
+  not return the sources it recorded, a bare name is looked up in the first schema of the creator's SQL path only: a
+  source the creator found in a later schema is then reported as not found, and a two-part name whose schema is named
+  like a file format (`json.events`) is read as files, where Spark looks for the table first. The functions the source calls are looked
+  up the same way, never among the reader's temporary functions: a view whose source calls a temporary function or a
+  function registered in the session can be created, as in Spark, but a read of it reports `UNRESOLVED_ROUTINE`
+  (`UNRESOLVABLE_TABLE_VALUED_FUNCTION` for a table function), also when the call is written `session.f()`.
+- **Not matched yet:** a declared catalog's metric view read in the body of a SQL function (`TABLE_OR_VIEW_NOT_FOUND`);
+  `DESCRIBE EXTENDED .. AS JSON` of a metric view (refused, as for every view: Krishiv does not record the SQL
+  configuration a view captures); a self-join of a metric view (Spark's
   `UNRESOLVED_COLUMN`, Krishiv's internal error); `WHERE measure(m)` under an aggregate (Spark's
   `MISSING_ATTRIBUTES.*`, Krishiv's `INVALID_WHERE_CONDITION`); the physical plan `EXPLAIN` prints.
 
@@ -1507,31 +1624,26 @@ state by writing the directory again, or check for `_SUCCESS` before reading a d
 
 Each line is a difference checked against Spark 4.3.0, with the workaround that was run. <!-- RELEASE-DAY: delete each line whose fix is in the 0.3.1 changelog (research/qa/2026-11-26-acceptance-0.3.1-issues.md, FINAL TRIAGE: rows 1-18 of ops/release-0.3.1-plan.md). -->
 
-- **A spill directory under `$HOME` in a read-only container** (QA3-1). The default `krishiv.spill.dir` is
+- **A spill directory under `$HOME` in a read-only container**. The default `krishiv.spill.dir` is
   `~/.cache/krishiv/spill`; with only `/tmp` writable a query that spills fails with `KRISHIV_SPILL_IO_ERROR`
   (Spark spills under `/tmp`). Set `krishiv.spill.dir=/tmp/spill`.
-- **A group-writable `krishiv.spill.dir`** (QA3-3) is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
+- **A group-writable `krishiv.spill.dir`** is refused with `KRISHIV_SPILL_IO_ERROR` ("writable by group or
   others"; deliberate hardening, Spark accepts it). `chmod go-w` the directory.
-- **`_krishiv_log` is never pruned** (QA3-4). Every write and read of a directory that was overwritten thousands of
+- **`_krishiv_log` is never pruned**. Every write and read of a directory that was overwritten thousands of
   times slows with the log's length (about 0.3 s per write after 12,000 overwrites of one directory, against 0.1 s
   on a fresh one). Spark keeps no log. Write to a new directory for a table that is rewritten in a loop; never
   delete the log of a table that is still written.
-- **`split` and `str_to_map` over a collated string** (QA3-6) are refused, as `rlike` and `regexp_*` are. Cast
+- **`split` and `str_to_map` over a collated string** are refused, as `rlike` and `regexp_*` are. Cast
   the string to the binary collation first: `split(s collate utf8_binary, ',')`. The error message names ICU, not
   only the operation.
 
-- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** (R1-D-5) is refused. Set
-  `spark.sql.sources.partitionOverwriteMode=dynamic` and write `insert overwrite t select ..` without the clause,
-  or use the DataFrame writer. Dynamic overwrite replaces every partition present in the input, not the one the
-  clause names, and an empty input replaces nothing (the static clause would empty `k='a'`). It matches the
-  clause only when the input holds rows for the target partition alone.
-- **When both operands of a division raise** (QA3-17), the error class can differ from Spark's. For
+- **`INSERT OVERWRITE .. PARTITION (k='a')` into a Parquet table** works on 0.3.2 and main, also with an empty input.
+  Dynamic overwrite (`spark.sql.sources.partitionOverwriteMode=dynamic`) replaces every partition present in the input, not only the one the clause names.
+- **When both operands of a division raise**, the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
-- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested, variant or NULL values** (QA3-22) are refused
-  with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
-  before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
-  retained row.
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested or NULL values** (QA3-22) work on 0.3.2 and main, and
+  `dropDuplicates(subset)` keeps every column of each retained row, as Spark does. VARIANT values were not run.
 - **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
   dates, timestamps, structs and arrays Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer
   than 128 groups over one input partition (on the Spark 4.3 profile in one phase, as Spark 4.3 does). The pick can
@@ -1557,14 +1669,11 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **`mode` over a struct or array that holds a `FLOAT` or `DOUBLE`** is refused with an error that names the type.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
-- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of
-  a client over the release wheel; check the result of your own call.
+- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` on the 0.3.2 release wheel. They
+  return the right rows on main.
 - **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
-  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) fails the whole read, where Spark skips it:
-  delete the empty file or list the non-empty paths.
-- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the
-  0.3.0 file readers, so every file was read. Filter the file list yourself (pass the paths, or a glob in the
-  path). A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
+  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped by every read. Under profiles before 4.3 (`inference.rs:35-36`), schema inference fails with `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` when the zero-byte file is the first file inferred, or under `mergeSchema`, as Spark 4.2 does. Under the 4.3 profile it is skipped there too.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
 - **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
 - **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
@@ -1575,7 +1684,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
   `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
   raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
-- **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
+- **`vector_sum` and `vector_avg` of float vectors** differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 
 ## Not in 0.3
@@ -1594,8 +1703,20 @@ Each line names what does not work and what to use instead.
   table functions in SQL, keep your own list of input paths, and exchange data through Parquet, CSV or JSON files.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
-- **Streaming** (`spark.readStream`, `spark.streams`, `df.writeStream`, `withWatermark`,
-  `dropDuplicatesWithinWatermark`) raises `NOT_IMPLEMENTED`. Run batch queries over the data that has arrived.
+- **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
+  sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
+  temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
+  `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
+  checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
+  `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
+  hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
+  [Streaming queries in Python](../guides/streaming-queries-python.md).
+  One recovery rule differs from Spark: a query restarted from a checkpoint is refused with
+  `KRISHIV_STREAM_SOURCE_CHANGED` when a source no longer holds the data the checkpoint read, for example a Kafka
+  topic that was deleted and created again under its name. Spark compares offsets only, so it reads on in the new
+  topic once that has grown past the stored offset. With the source option `failOnDataLoss` set to `false` Krishiv
+  warns and continues. When the broker gives no topic ids, Krishiv compares offsets only too, and does not notice a
+  recreated topic that has already grown past the stored offset.
 - **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are
   not available. Use timestamp columns, or format a time of day with `date_format`.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
@@ -1610,7 +1731,8 @@ answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SH
 `schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
 current schema, as Databricks does.
 
-`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
+`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. Krishiv refuses it on 0.3.2 and main (planned for 0.4), so no
+history is returned yet. The parser reads it as Delta does: when it is the whole statement, it names the table `name`:
 `DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
 (`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
 describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
@@ -1634,6 +1756,24 @@ SELECT (false AND (m % m) = 0) FROM t;                -- both: false
 Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
 (`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
 and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
+
+## Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write
+
+Under `serializable` isolation Krishiv refuses two cases that Spark commits:
+
+- **The schema changed during the statement.** Krishiv then treats every file added meanwhile as a conflict. Spark keeps
+  the statement's condition and binds it by name to the new schema, which can miss a conflict when columns were renamed.
+- **A statement that changes nothing** (`WHERE false`). Spark's optimizer removes the scan and commits without the
+  check; Krishiv still checks, so the statement can fail against a concurrent append.
+
+Under both `serializable` and `snapshot` isolation Krishiv also refuses a third:
+
+- **A concurrent delete of rows outside the condition.** A copy-on-write `UPDATE` or `DELETE` fails with a commit
+  conflict when another writer meanwhile added an equality or position delete that applies to a file the statement
+  rewrites, even for rows its condition does not select. The rewrite copies those rows, so committing could bring them
+  back. Spark narrows this check by the condition.
+
+Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
 
 ## Named arguments of functions that take none
 

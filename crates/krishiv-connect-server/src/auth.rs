@@ -47,6 +47,7 @@ use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::ml_command::Command as MlCommandType;
+use krishiv_connect::proto::v4_3::pipeline_command::CommandType as PipelineCommandType;
 use krishiv_plan::analyzer::{SparkProfile, insufficient_permissions};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, Authenticator, BasicHeader, Credentials, DeniedCounts, Method,
@@ -303,7 +304,12 @@ impl ConnectAuth {
                 "refused a caller with no role"
             );
             if let Some(d) = &self.denials {
-                d.record(surface, Privilege::Browse);
+                d.refused(
+                    surface,
+                    &caller.principal,
+                    &Securable::System("cluster".to_owned()),
+                    Privilege::Browse,
+                );
             }
             return Err(Refusal::Error(error));
         }
@@ -341,6 +347,9 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
+        if let Some(d) = &self.denials {
+            d.impersonation_refused(&caller.principal.name);
+        }
         Refusal::Error(krishiv_session::auth::Denial::NoPrivilege.error())
     }
 
@@ -558,17 +567,9 @@ pub fn provider_sessions(
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
             let policy: Arc<dyn AccessPolicy> = Arc::new(policy(caller.role)?);
-            let principal = caller.principal.clone();
             let profile = profile.unwrap_or_else(|| base.spark_profile());
-            // ON-E1: a caller that asked for less gets a session that only reads, for its life.
-            let session = if caller.read_only {
-                base.new_read_only_session_as_with_profile(principal, policy, profile)
-            } else if caller.no_paths {
-                // WR-1: reads and writes under its grants, no path, no client code.
-                base.new_no_paths_session_as_with_profile(principal, policy, profile)
-            } else {
-                base.new_session_as_with_profile(principal, policy, profile)
-            };
+            // Read-only (ON-E1), no-paths (WR-1) and data-only are the session's for its life.
+            let session = base.new_session_for(caller, policy, profile);
             // The manager builds sessions for its listener's services only (Connect, Flight SQL).
             let surface = Surface::of(transport).unwrap_or(Surface::Connect);
             session.count_denials(Arc::clone(&denials), surface);
@@ -601,6 +602,8 @@ pub struct SessionOwner {
     /// The id of the token a confirmed program checked: a new token is a new session, and a new
     /// check with the platform.
     token_id: Option<String>,
+    /// Whether the session is a data-only one (`impersonationDataOnly`), for the same reason.
+    data_only: bool,
 }
 
 impl SessionOwner {
@@ -626,6 +629,7 @@ impl SessionOwner {
             actor: caller.principal.actor.clone(),
             // Other callers have a token id too, which changes at each refresh of one session.
             token_id: caller.program.as_ref().and(caller.token_id.clone()),
+            data_only: caller.data_only,
         }
     }
 
@@ -656,6 +660,7 @@ impl SessionOwner {
             act_as_groups,
             read_only,
             no_paths,
+            data_only,
             actor,
             token_id: _,
         } = self;
@@ -682,7 +687,11 @@ impl SessionOwner {
         ] {
             part(&mut hash, p);
         }
-        hash.update([u8::from(*read_only), u8::from(*no_paths)]);
+        hash.update([
+            u8::from(*read_only),
+            u8::from(*no_paths),
+            u8::from(*data_only),
+        ]);
         hash.update((act_as_groups.len() as u64).to_le_bytes());
         for group in act_as_groups {
             part(&mut hash, Some(group));
@@ -703,6 +712,7 @@ impl SessionOwner {
             no_paths: false,
             actor: None,
             token_id: None,
+            data_only: false,
             ..self.clone()
         }
     }
@@ -754,6 +764,11 @@ pub enum Check {
     /// (a viewer is refused even for a plan that reads no table): [`enforce`] asks `Operate` on
     /// `System("cache")` before anything is registered or held.
     SideEffect,
+    /// `StartRun`: [`Check::SideEffect`], except in a no-paths session, which
+    /// runs it without the operator floor (its policy refuses `Operate` to
+    /// every role): the deploy and the run ask the caller's grants about each
+    /// dataset, and the pipeline's own statements keep the no-path rule.
+    PipelineRun,
     /// The `Write` class: `Modify` on the target, plus `Create` when the save mode makes one,
     /// plus the source plan's securables, through the session's write path (P3-T012 runs it).
     Write,
@@ -859,7 +874,19 @@ pub fn check_command(command: &pb::Command) -> Check {
             Check::Unsupported("create_resource_profile_command")
         }
         CommandType::ExecuteExternalCommand(_) => Check::Unsupported("execute_external_command"),
-        CommandType::PipelineCommand(_) => Check::Unsupported("pipeline_command"),
+        // Defining a graph only changes the session; running one writes its datasets, whose own
+        // privileges the deploy and the run check.
+        CommandType::PipelineCommand(c) => match &c.command_type {
+            Some(
+                PipelineCommandType::CreateDataflowGraph(_)
+                | PipelineCommandType::DropDataflowGraph(_)
+                | PipelineCommandType::DefineOutput(_)
+                | PipelineCommandType::DefineFlow(_)
+                | PipelineCommandType::DefineSqlGraphElements(_),
+            ) => Check::OwnSession,
+            Some(PipelineCommandType::StartRun(_)) => Check::PipelineRun,
+            _ => Check::Unsupported("pipeline_command"),
+        },
         CommandType::WriteStreamOperationStart(_)
         | CommandType::StreamingQueryCommand(_)
         | CommandType::StreamingQueryManagerCommand(_)
@@ -902,7 +929,8 @@ pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivErro
         }
         // The operator floor of the non-durable side-effect row: `Operate` on the session's cache
         // (an operator and an admin hold it, a viewer does not, whatever the plan reads).
-        Check::SideEffect => {
+        Check::PipelineRun if session.is_no_paths() => Ok(()),
+        Check::SideEffect | Check::PipelineRun => {
             session
                 .authorize_privilege(
                     &Securable::System(SYSTEM_CACHE.to_owned()),

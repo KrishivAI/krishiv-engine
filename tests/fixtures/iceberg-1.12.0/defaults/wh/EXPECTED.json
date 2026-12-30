@@ -1,0 +1,940 @@
+{
+ "iceberg": "1.12.0",
+ "insert_without_the_column": {
+  "rows": [
+   {
+    "d": 11,
+    "id": 1
+   }
+  ]
+ },
+ "spark": "4.1.0",
+ "tables": {
+  "changed": {
+   "metadata": "file:/wh/db/changed/metadata/v6.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "id": 1,
+       "renamed": 10
+      },
+      {
+       "id": 2,
+       "renamed": 20
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE renamed = 10": {
+     "rows": [
+      {
+       "id": 1
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE renamed = 11": {
+     "rows": []
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "11",
+       "EXISTS_DEFAULT": "10"
+      },
+      "name": "renamed",
+      "nullable": true,
+      "type": "integer"
+     }
+    ],
+    "type": "struct"
+   }
+  },
+  "deleted": {
+   "metadata": "file:/wh/db/deleted/metadata/v5.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "d": 10,
+       "id": 1,
+       "k": 1
+      },
+      {
+       "d": 10,
+       "id": 3,
+       "k": 3
+      },
+      {
+       "d": 50,
+       "id": 5,
+       "k": 5
+      }
+     ]
+    },
+    "SELECT count(*) AS n, count(d) AS c FROM t": {
+     "rows": [
+      {
+       "c": 3,
+       "n": 3
+      }
+     ]
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "k",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "10",
+       "EXISTS_DEFAULT": "10"
+      },
+      "name": "d",
+      "nullable": true,
+      "type": "integer"
+     }
+    ],
+    "type": "struct"
+   }
+  },
+  "nested": {
+   "metadata": "file:/wh/db/nested/metadata/v6.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "id": 1,
+       "l": [
+        {
+         "a": 1,
+         "b": "in a list"
+        },
+        null
+       ],
+       "m": {
+        "k": {
+         "a": 1,
+         "b": 9
+        }
+       },
+       "s": {
+        "a": 1,
+        "b": 7
+       }
+      },
+      {
+       "id": 2,
+       "l": null,
+       "m": null,
+       "s": null
+      },
+      {
+       "id": 3,
+       "l": [],
+       "m": {},
+       "s": {
+        "a": null,
+        "b": 7
+       }
+      },
+      {
+       "id": 4,
+       "l": [
+        {
+         "a": 4,
+         "b": "stored"
+        }
+       ],
+       "m": {
+        "k": {
+         "a": 4,
+         "b": 40
+        }
+       },
+       "s": {
+        "a": 4,
+        "b": null
+       }
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE s.b = 7 ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 3
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE s.b IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 2
+      },
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id, s.b AS b FROM t ORDER BY id": {
+     "rows": [
+      {
+       "b": 7,
+       "id": 1
+      },
+      {
+       "b": null,
+       "id": 2
+      },
+      {
+       "b": 7,
+       "id": 3
+      },
+      {
+       "b": null,
+       "id": 4
+      }
+     ]
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {},
+      "name": "s",
+      "nullable": true,
+      "type": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "a",
+         "nullable": true,
+         "type": "integer"
+        },
+        {
+         "metadata": {
+          "CURRENT_DEFAULT": "7",
+          "EXISTS_DEFAULT": "7"
+         },
+         "name": "b",
+         "nullable": true,
+         "type": "integer"
+        }
+       ],
+       "type": "struct"
+      }
+     },
+     {
+      "metadata": {},
+      "name": "l",
+      "nullable": true,
+      "type": {
+       "containsNull": true,
+       "elementType": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "a",
+          "nullable": true,
+          "type": "integer"
+         },
+         {
+          "metadata": {
+           "CURRENT_DEFAULT": "'in a list'",
+           "EXISTS_DEFAULT": "'in a list'"
+          },
+          "name": "b",
+          "nullable": true,
+          "type": "string"
+         }
+        ],
+        "type": "struct"
+       },
+       "type": "array"
+      }
+     },
+     {
+      "metadata": {},
+      "name": "m",
+      "nullable": true,
+      "type": {
+       "keyType": "string",
+       "type": "map",
+       "valueContainsNull": true,
+       "valueType": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "a",
+          "nullable": true,
+          "type": "integer"
+         },
+         {
+          "metadata": {
+           "CURRENT_DEFAULT": "9L",
+           "EXISTS_DEFAULT": "9L"
+          },
+          "name": "b",
+          "nullable": true,
+          "type": "long"
+         }
+        ],
+        "type": "struct"
+       }
+      }
+     }
+    ],
+    "type": "struct"
+   }
+  },
+  "partitioned": {
+   "metadata": "file:/wh/db/partitioned/metadata/v5.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "id": 1,
+       "p": "old"
+      },
+      {
+       "id": 2,
+       "p": "new"
+      },
+      {
+       "id": 3,
+       "p": "old"
+      },
+      {
+       "id": 4,
+       "p": null
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE p = 'old' ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 3
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE p IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT p, count(*) AS n FROM t GROUP BY p ORDER BY p": {
+     "rows": [
+      {
+       "n": 1,
+       "p": null
+      },
+      {
+       "n": 1,
+       "p": "new"
+      },
+      {
+       "n": 2,
+       "p": "old"
+      }
+     ]
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "'old'",
+       "EXISTS_DEFAULT": "'old'"
+      },
+      "name": "p",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   }
+  },
+  "required": {
+   "metadata": "file:/wh/db/required/metadata/v4.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "id": 1,
+       "r": 5
+      },
+      {
+       "id": 2,
+       "r": 6
+      }
+     ]
+    },
+    "SELECT count(r) AS c, min(r) AS lo, max(r) AS hi FROM t": {
+     "rows": [
+      {
+       "c": 2,
+       "hi": 6,
+       "lo": 5
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE r IS NULL": {
+     "rows": []
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "5",
+       "EXISTS_DEFAULT": "5"
+      },
+      "name": "r",
+      "nullable": false,
+      "type": "integer"
+     }
+    ],
+    "type": "struct"
+   }
+  },
+  "types": {
+   "metadata": "file:/wh/db/types/metadata/v4.metadata.json",
+   "queries": {
+    "SELECT * FROM t ORDER BY id": {
+     "rows": [
+      {
+       "c_binary": "AQL/",
+       "c_boolean": true,
+       "c_date": "2024-12-17",
+       "c_decimal": 14.2,
+       "c_decimal38": -1.2345678901234568e+18,
+       "c_double": -0.5,
+       "c_empty": "",
+       "c_fixed": "AAH+/w==",
+       "c_float": 12.25,
+       "c_int": 34,
+       "c_long": 4900000000,
+       "c_string": "iceberg",
+       "c_timestamp": "2024-12-17T23:59:59.999",
+       "c_timestamptz": "2024-12-17T23:59:59.999Z",
+       "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+       "id": 1
+      },
+      {
+       "c_binary": "AQL/",
+       "c_boolean": true,
+       "c_date": "2024-12-17",
+       "c_decimal": 14.2,
+       "c_decimal38": -1.2345678901234568e+18,
+       "c_double": -0.5,
+       "c_empty": "",
+       "c_fixed": "AAH+/w==",
+       "c_float": 12.25,
+       "c_int": 34,
+       "c_long": 4900000000,
+       "c_string": "iceberg",
+       "c_timestamp": "2024-12-17T23:59:59.999",
+       "c_timestamptz": "2024-12-17T23:59:59.999Z",
+       "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+       "id": 2
+      },
+      {
+       "c_binary": "Cg==",
+       "c_boolean": false,
+       "c_date": "2020-01-01",
+       "c_decimal": 1.23,
+       "c_decimal38": 1.0,
+       "c_double": 2.5,
+       "c_empty": "stored",
+       "c_fixed": null,
+       "c_float": 1.5,
+       "c_int": 1,
+       "c_long": 2,
+       "c_string": "stored",
+       "c_timestamp": "2020-01-01T00:00:00.000",
+       "c_timestamptz": "2020-01-01T00:00:00.000Z",
+       "c_uuid": null,
+       "id": 3
+      },
+      {
+       "c_binary": null,
+       "c_boolean": null,
+       "c_date": null,
+       "c_decimal": null,
+       "c_decimal38": null,
+       "c_double": null,
+       "c_empty": null,
+       "c_fixed": null,
+       "c_float": null,
+       "c_int": null,
+       "c_long": null,
+       "c_string": null,
+       "c_timestamp": null,
+       "c_timestamptz": null,
+       "c_uuid": null,
+       "id": 4
+      }
+     ]
+    },
+    "SELECT c_int, count(*) AS n FROM t GROUP BY c_int ORDER BY c_int": {
+     "rows": [
+      {
+       "c_int": null,
+       "n": 1
+      },
+      {
+       "c_int": 1,
+       "n": 1
+      },
+      {
+       "c_int": 34,
+       "n": 2
+      }
+     ]
+    },
+    "SELECT count(*) AS n, count(c_int) AS c, min(c_int) AS lo, max(c_int) AS hi, sum(c_int) AS s FROM t": {
+     "rows": [
+      {
+       "c": 3,
+       "hi": 34,
+       "lo": 1,
+       "n": 4,
+       "s": 69
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE NOT (c_int <=> 34) ORDER BY id": {
+     "rows": [
+      {
+       "id": 3
+      },
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_binary IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_boolean IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_date > DATE'2024-01-01' ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 2
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_date IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_decimal = 14.20 ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 2
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_decimal IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_decimal38 IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_double IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_empty IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_fixed IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 3
+      },
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_float IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_int < 34 ORDER BY id": {
+     "rows": [
+      {
+       "id": 3
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_int <> 34 ORDER BY id": {
+     "rows": [
+      {
+       "id": 3
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_int = 34 ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 2
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_int IN (1, 34) ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 2
+      },
+      {
+       "id": 3
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_int IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_long IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_string IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_string LIKE 'ice%' ORDER BY id": {
+     "rows": [
+      {
+       "id": 1
+      },
+      {
+       "id": 2
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_timestamp IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_timestamptz IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id FROM t WHERE c_uuid IS NULL ORDER BY id": {
+     "rows": [
+      {
+       "id": 3
+      },
+      {
+       "id": 4
+      }
+     ]
+    },
+    "SELECT id, CAST(c_float AS STRING) AS c_float, CAST(c_double AS STRING) AS c_double, CAST(c_decimal AS STRING) AS c_decimal, CAST(c_decimal38 AS STRING) AS c_decimal38, CAST(c_date AS STRING) AS c_date, CAST(c_timestamp AS STRING) AS c_timestamp, CAST(c_timestamptz AS STRING) AS c_timestamptz FROM t ORDER BY id": {
+     "rows": [
+      {
+       "c_date": "2024-12-17",
+       "c_decimal": "14.20",
+       "c_decimal38": "-1234567890123456789.0123456789",
+       "c_double": "-0.5",
+       "c_float": "12.25",
+       "c_timestamp": "2024-12-17 23:59:59.999999",
+       "c_timestamptz": "2024-12-17 23:59:59.999999",
+       "id": 1
+      },
+      {
+       "c_date": "2024-12-17",
+       "c_decimal": "14.20",
+       "c_decimal38": "-1234567890123456789.0123456789",
+       "c_double": "-0.5",
+       "c_float": "12.25",
+       "c_timestamp": "2024-12-17 23:59:59.999999",
+       "c_timestamptz": "2024-12-17 23:59:59.999999",
+       "id": 2
+      },
+      {
+       "c_date": "2020-01-01",
+       "c_decimal": "1.23",
+       "c_decimal38": "1.0000000000",
+       "c_double": "2.5",
+       "c_float": "1.5",
+       "c_timestamp": "2020-01-01 00:00:00",
+       "c_timestamptz": "2020-01-01 00:00:00",
+       "id": 3
+      },
+      {
+       "c_date": null,
+       "c_decimal": null,
+       "c_decimal38": null,
+       "c_double": null,
+       "c_float": null,
+       "c_timestamp": null,
+       "c_timestamptz": null,
+       "id": 4
+      }
+     ]
+    },
+    "SELECT min(c_date) AS lo, max(c_date) AS hi, min(c_long) AS a, max(c_long) AS b FROM t": {
+     "rows": [
+      {
+       "a": 2,
+       "b": 4900000000,
+       "hi": "2024-12-17",
+       "lo": "2020-01-01"
+      }
+     ]
+    }
+   },
+   "schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "id",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "true",
+       "EXISTS_DEFAULT": "true"
+      },
+      "name": "c_boolean",
+      "nullable": true,
+      "type": "boolean"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "34",
+       "EXISTS_DEFAULT": "34"
+      },
+      "name": "c_int",
+      "nullable": true,
+      "type": "integer"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "4900000000L",
+       "EXISTS_DEFAULT": "4900000000L"
+      },
+      "name": "c_long",
+      "nullable": true,
+      "type": "long"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "CAST('12.25' AS FLOAT)",
+       "EXISTS_DEFAULT": "CAST('12.25' AS FLOAT)"
+      },
+      "name": "c_float",
+      "nullable": true,
+      "type": "float"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "-0.5D",
+       "EXISTS_DEFAULT": "-0.5D"
+      },
+      "name": "c_double",
+      "nullable": true,
+      "type": "double"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "14.20BD",
+       "EXISTS_DEFAULT": "14.20BD"
+      },
+      "name": "c_decimal",
+      "nullable": true,
+      "type": "decimal(9,2)"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "-1234567890123456789.0123456789BD",
+       "EXISTS_DEFAULT": "-1234567890123456789.0123456789BD"
+      },
+      "name": "c_decimal38",
+      "nullable": true,
+      "type": "decimal(38,10)"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "DATE '2024-12-17'",
+       "EXISTS_DEFAULT": "DATE '2024-12-17'"
+      },
+      "name": "c_date",
+      "nullable": true,
+      "type": "date"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "TIMESTAMP_NTZ '2024-12-17 23:59:59.999999'",
+       "EXISTS_DEFAULT": "TIMESTAMP_NTZ '2024-12-17 23:59:59.999999'"
+      },
+      "name": "c_timestamp",
+      "nullable": true,
+      "type": "timestamp_ntz"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "TIMESTAMP '2024-12-17 23:59:59.999999'",
+       "EXISTS_DEFAULT": "TIMESTAMP '2024-12-17 23:59:59.999999'"
+      },
+      "name": "c_timestamptz",
+      "nullable": true,
+      "type": "timestamp"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "'iceberg'",
+       "EXISTS_DEFAULT": "'iceberg'"
+      },
+      "name": "c_string",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "''",
+       "EXISTS_DEFAULT": "''"
+      },
+      "name": "c_empty",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "'f79c3e09-677c-4bbd-a479-3f349cb785e7'",
+       "EXISTS_DEFAULT": "'f79c3e09-677c-4bbd-a479-3f349cb785e7'"
+      },
+      "name": "c_uuid",
+      "nullable": true,
+      "type": "string"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "X'0001FEFF'",
+       "EXISTS_DEFAULT": "X'0001FEFF'"
+      },
+      "name": "c_fixed",
+      "nullable": true,
+      "type": "binary"
+     },
+     {
+      "metadata": {
+       "CURRENT_DEFAULT": "X'0102FF'",
+       "EXISTS_DEFAULT": "X'0102FF'"
+      },
+      "name": "c_binary",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   }
+  }
+ }
+}

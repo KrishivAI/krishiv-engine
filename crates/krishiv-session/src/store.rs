@@ -28,6 +28,7 @@ use krishiv_common::error::{KrishivError, TableOrViewAlreadyExists};
 use krishiv_types::DataType;
 use std::sync::Arc;
 
+use crate::pipelines::store::{DeployRefused, DeployWrite, PipelineCatalog};
 use crate::sql_functions::Entry;
 
 /// The namespace that always exists and cannot be dropped.
@@ -477,7 +478,7 @@ impl StoredFunctions {
     /// The function `name` of `namespace`.
     pub(crate) fn get(&self, namespace: &str, name: &str) -> Option<&StoredFunction> {
         self.entries
-            .get(&(namespace.to_owned(), name.to_lowercase()))
+            .get(&(namespace.to_owned(), krishiv_types::fold_name(name)))
     }
 
     /// Every function, by namespace and name.
@@ -622,6 +623,8 @@ struct StoreState {
     namespaces: BTreeMap<String, NamespaceMeta>,
     tables: BTreeMap<(String, String), Arc<CatalogTable>>,
     functions: Arc<StoredFunctions>,
+    /// Under the same lock as the tables: a deploy is one write of the catalog.
+    pipelines: PipelineCatalog,
 }
 
 impl Default for InMemoryCatalogStore {
@@ -644,10 +647,33 @@ impl InMemoryCatalogStore {
                 )]),
                 tables: BTreeMap::new(),
                 functions: Arc::new(StoredFunctions::default()),
+                pipelines: PipelineCatalog::default(),
             }),
             epoch: AtomicU64::new(0),
             partition_locks: Mutex::default(),
         }
+    }
+
+    /// A private copy of this store's namespaces, tables and functions with the entries of
+    /// `members` in place: what a deploy analyses its members against, so that a member reads another of the
+    /// same deploy with the columns that deploy gives it. Nothing written to the copy reaches this store. An
+    /// entry of `members` replaces the one of its name; the caller has checked that it may.
+    pub(crate) fn snapshot_with(&self, members: &[CatalogTable]) -> Self {
+        let copy = Self::default();
+        {
+            let from = self.lock();
+            let mut to = copy.lock();
+            to.namespaces = from.namespaces.clone();
+            to.tables = from.tables.clone();
+            to.functions = Arc::clone(&from.functions);
+            for table in members {
+                let key = (table.namespace.clone(), table.name.clone());
+                to.tables.insert(key, Arc::new(table.clone()));
+            }
+        }
+        copy.epoch
+            .store(self.epoch.load(Ordering::Acquire), Ordering::Release);
+        copy
     }
 
     /// The partition lock of the table at `location` (see the field).
@@ -687,6 +713,25 @@ impl InMemoryCatalogStore {
     /// analyses are stale though the metadata is the same.
     pub(crate) fn bump(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Records a pipeline deployment in one write (see [`PipelineCatalog::deploy`]). A refused one
+    /// changes nothing, the epoch included.
+    pub(crate) fn deploy_pipeline(&self, write: DeployWrite) -> Result<(), DeployRefused> {
+        self.lock().pipelines.deploy(write)?;
+        self.bump();
+        Ok(())
+    }
+
+    /// Reads the pipelines at one moment. `read` runs under the catalog's lock: it only copies out
+    /// what it needs.
+    pub(crate) fn pipelines<R>(&self, read: impl FnOnce(&PipelineCatalog) -> R) -> R {
+        read(&self.lock().pipelines)
+    }
+
+    /// Changes what the pipelines' runs and lifecycle record. No epoch: none of it changes a plan.
+    pub(crate) fn change_pipelines<R>(&self, write: impl FnOnce(&mut PipelineCatalog) -> R) -> R {
+        write(&mut self.lock().pipelines)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
@@ -963,7 +1008,7 @@ impl CatalogStore for InMemoryCatalogStore {
         }
         let mut next = StoredFunctions::clone(&state.functions);
         next.entries
-            .remove(&(namespace.to_owned(), name.to_lowercase()));
+            .remove(&(namespace.to_owned(), krishiv_types::fold_name(name)));
         next.version += 1;
         state.functions = Arc::new(next);
         self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -1025,7 +1070,8 @@ fn configured_dir(configured: Option<&str>) -> Option<PathBuf> {
 }
 
 /// Makes `dir`, which must not exist yet, for this user alone (mode 0700 on Unix), and its
-/// parents when missing.
+/// parents when missing. A directory that is already there is refused with its path: another user
+/// of the temporary directory could have made it.
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1034,7 +1080,19 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir).map_err(|e| {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return e;
+        }
+        std::io::Error::new(
+            e.kind(),
+            format!(
+                "the warehouse directory {} already exists and is not used; remove it or set \
+                 spark.sql.warehouse.dir",
+                dir.display()
+            ),
+        )
+    })
 }
 
 impl OwnDir {
@@ -1390,5 +1448,21 @@ mod warehouse_tests {
         let dir = warehouse.root(None).unwrap();
         let mode = std::fs::metadata(dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_directory_already_there_is_refused_with_its_path() {
+        let warehouse = Warehouse::default();
+        let dir = warehouse.root(None).unwrap();
+        let error = super::make_private_dir(&dir).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the warehouse directory {} already exists and is not used; remove it or set \
+                 spark.sql.warehouse.dir",
+                dir.display()
+            )
+        );
     }
 }

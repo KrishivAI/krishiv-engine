@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `krishiv.exec.join.buildProjection` entry (kept out of `registry.rs`, which is at its size cap).
 
-use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use super::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Hash joins compute a build-side expression before building
 /// (design S4', `P2b-S4p-q09-amount-below-join.md`).
@@ -15,6 +15,7 @@ pub static EXEC_JOIN_BUILD_PROJECTION: ConfigEntry = ConfigEntry {
           those columns. Results are the same either way; false computes it above the join.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
