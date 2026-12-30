@@ -1315,6 +1315,7 @@ impl Session {
             config,
             history_hold: None,
             bad_records: None,
+            memory_target: None,
             refused,
             parser,
             analysis,

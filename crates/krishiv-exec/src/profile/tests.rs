@@ -5,6 +5,7 @@
     reason = "test-only fixture read; never runs on a compute worker"
 )]
 
+use crate::planner::{MemoryBasis, MemoryEstimate};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -727,6 +728,7 @@ fn schema_matches_the_writer() {
         }],
     }];
     profile.planning_ns = Some(1_500);
+    profile.memory_estimate = Some(MemoryEstimate::new((2, 1), MemoryBasis::Default, true));
     let doc = profile.to_json_value();
     let keys = |v: &Value| -> Vec<String> {
         let mut k: Vec<String> = v
@@ -1163,7 +1165,9 @@ fn a_scanned_table_keeps_the_boundaries_of_its_name() {
 }
 
 fn with_facts() -> ExplainNode {
-    use crate::planner::{FilterGap, FilterGapReason, InputFacts, NodeFacts};
+    use crate::planner::{
+        FilterGap, FilterGapReason, InputFacts, MemoryBasis, MemoryEstimate, NodeFacts,
+    };
     let mut e = matching();
     e.facts = Some(Arc::new(NodeFacts {
         estimated_rows: Some(12.5),
@@ -1178,6 +1182,11 @@ fn with_facts() -> ExplainNode {
             reason: FilterGapReason::NoScanColumn,
         }],
         tables_without_stats: vec!["t".to_owned()],
+        memory: Some(MemoryEstimate::new(
+            (412 << 20, 26 << 20),
+            MemoryBasis::Default,
+            true,
+        )),
     }));
     e
 }
