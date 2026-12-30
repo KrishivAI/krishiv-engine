@@ -518,6 +518,8 @@ mod metric_views_tests;
 #[cfg(test)]
 mod overwrite_tests;
 #[cfg(test)]
+mod pipeline_tests;
+#[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod rewrite_curve_tests;

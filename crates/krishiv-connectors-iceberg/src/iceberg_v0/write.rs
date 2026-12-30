@@ -681,7 +681,10 @@ impl Drop for DataFileWriter {
             return;
         }
         let io = self.io.clone();
+        // A statement that is cancelled is not ended while its files go.
+        let kept = krishiv_exec::kept();
         let delete = async move {
+            let _kept = kept;
             for f in files {
                 delete_finished(&io, &f).await;
             }

@@ -273,6 +273,24 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `publish_changes` | `wap_id` (required) | none |
 | `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
 
+`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
+snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
+changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
+snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
+
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
+refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
+leaves nothing behind.
+
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
 counts every top-level column that is not a struct, array or map. It returns the path of the file, and no row for a

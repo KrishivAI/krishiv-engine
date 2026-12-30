@@ -11,10 +11,6 @@ impl DataFrame {
     /// relation or result, which may hold another choice, is read or filled. The rows are stored
     /// with the source versions they came from, and a cached relation may also be older than the
     /// version a table has now.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "only a refresh into a Delta table calls it")
-    )]
     pub(crate) fn refreshing(mut self) -> Self {
         self.refreshing = true;
         self

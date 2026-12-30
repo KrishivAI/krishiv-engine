@@ -126,7 +126,10 @@ impl CommitTable for Catalog {
         }
         let mut s = self.state.lock().unwrap();
         if requirements.iter().any(|r| r.check(Some(&s.0)).is_err()) {
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         let mut b = TableMetadataBuilder::new_from_metadata(s.0.clone(), Some(s.1.clone()));
         for u in updates {
@@ -134,7 +137,10 @@ impl CommitTable for Catalog {
                 Ok(b) => b,
                 // As the real committers: another writer's commit moved the sequence number.
                 Err(e) if STALE.iter().any(|s| e.to_string().contains(s)) => {
-                    return CommitOutcome::Conflict { stale: true };
+                    return CommitOutcome::Conflict {
+                        stale: true,
+                        class: None,
+                    };
                 }
                 Err(e) => panic!("an update was refused: {e}"),
             };

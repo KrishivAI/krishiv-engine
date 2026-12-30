@@ -40,7 +40,7 @@ use super::super::append::{
     CHANGED_PARTITION_COUNT, PARTITION_SUMMARIES_INCLUDED, WriteIds, write_new_manifests,
 };
 use super::super::commit::{
-    Budget, CommitClock, CommitContext, CommitOutcome, CommitTable, commit_validated,
+    Budget, CommitClock, CommitContext, CommitOutcome, CommitTable, commit_validated, refused_error,
 };
 use super::super::data_file::{WrittenDataFile, data_file_as, partition_tuple};
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, schema_fields};
@@ -380,6 +380,10 @@ async fn ensure_name_mapping(target: &Target<'_>) -> Result<TableMetadata, Krish
         {
             CommitOutcome::Committed(m) => return Ok(*m),
             CommitOutcome::Failed(e) => return Err(e),
+            // Final: setting the mapping leaves no files behind.
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(target.table.name(), class, status));
+            }
             CommitOutcome::Conflict { .. } => "the table changed".to_owned(),
             CommitOutcome::Unknown(reason) => reason,
         };

@@ -150,11 +150,6 @@ const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     opt("where", T::String),
     opt("branch", T::String),
 ];
-const COMPUTE_TABLE_STATS: &[ProcedureParameter] = &[
-    req("table", T::String),
-    opt("snapshot_id", T::Long),
-    opt("columns", T::StringArray),
-];
 const ADD_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
     req("source_table", T::String),
@@ -169,6 +164,11 @@ const MIGRATE: &[ProcedureParameter] = &[
     opt("backup_table_name", T::String),
     opt("parallelism", T::Int),
     opt("ignore_missing_files", T::Boolean),
+];
+const COMPUTE_TABLE_STATS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("snapshot_id", T::Long),
+    opt("columns", T::StringArray),
 ];
 const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     req("table", T::String),

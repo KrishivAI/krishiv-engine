@@ -112,6 +112,10 @@ result. Pending: a `MERGE` on Spark's `mor2`/`mor3` files. Concurrent writers: `
   and answers 409). A `commit_append` dropped or cancelled after its first request is an unknown outcome too: the
   caller (`sink.rs`'s finalize, whose guard is disarmed before the loop) must not delete the write's files. Only
   v2 → v3 is rebased; Java reuses manifests across any upgrade (a divergence toward refusal).
+- A catalog's refusal with a class (`CommitOutcome::Refused`: a 4xx with `krishiv_error_class`, not a
+  `CommitFailedException`; ADR 0075 A point 8) is final: one look for the write's key, no resend and no rebase;
+  `KRISHIV_ICEBERG_COMMIT_REFUSED`, or state unknown naming the class (files kept) once any request had an unknown
+  answer or when that look fails. `maintenance/refs.rs` looks the same way for a branch made on an empty table.
 - An overwrite's removals (`filter.rs`) are re-applied to **every** attempt's base, never reused from an earlier one;
   a rewritten manifest carries only live entries (an older `DELETED` entry copied as `EXISTING` would bring a removed
   file back), and a base manifest is never deleted. A file to remove that is not live in the base is a conflict, never
@@ -156,6 +160,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Expire cleanup memory: `maintenance/expire.rs` `cleanup` holds the paths every removed snapshot reached
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
+- `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
+- `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
+- `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
 - `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)

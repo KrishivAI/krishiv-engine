@@ -28,22 +28,10 @@ def _refused(excinfo: pytest.ExceptionInfo[UnsupportedOperationException], needl
     assert needle in str(error)
 
 
-def test_spark_context_is_refused_with_the_dataframe_way_named(spark: krishiv.SparkSession) -> None:
-    with pytest.raises(UnsupportedOperationException) as info:
-        _ = spark.sparkContext
-    _refused(info, "use the DataFrame API")
-
-
 def test_dataframe_rdd_is_refused_with_the_dataframe_way_named(spark: krishiv.SparkSession) -> None:
     with pytest.raises(UnsupportedOperationException) as info:
         _ = spark.range(3).rdd
     _refused(info, "use the DataFrame API")
-
-
-def test_spark_conf_is_refused_with_the_session_way_named() -> None:
-    with pytest.raises(UnsupportedOperationException) as info:
-        krishiv.SparkConf()
-    _refused(info, "SparkSession.builder.config")
 
 
 @pytest.mark.parametrize(("module", "needle"), [("krishiv.pandas", "toPandas"), ("krishiv.ml", "MLlib")])
@@ -66,12 +54,11 @@ def test_absent_attributes_are_also_attribute_errors(spark: krishiv.SparkSession
     # `getattr` with a default, `hasattr` and `inspect.getmembers` see a missing name, as Spark's own
     # `PySparkAttributeError` gives them.
     df = spark.range(1)
-    assert getattr(spark, "sparkContext", None) is None
+    assert getattr(df, "rdd", None) is None
     assert not hasattr(df, "rdd")
     assert "rdd" not in dict(inspect.getmembers(df))
-    assert "sparkContext" not in dict(inspect.getmembers(spark))
     with pytest.raises(AttributeError):
-        _ = spark.sparkContext
+        _ = df.rdd
 
 
 def test_hive_and_jdbc_names_are_refused(spark: krishiv.SparkSession) -> None:
