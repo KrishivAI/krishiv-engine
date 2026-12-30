@@ -46,6 +46,7 @@ pub mod pages;
 #[cfg(feature = "access-check")]
 mod platform_http;
 pub mod readiness;
+mod serve;
 mod streams;
 #[cfg(feature = "tls")]
 pub mod tls;

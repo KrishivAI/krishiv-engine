@@ -40,8 +40,8 @@ sha2.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
 tokio-rustls = { workspace = true, optional = true }
-tower = { workspace = true, features = ["util"], optional = true }
-hyper-util = { workspace = true, features = ["tokio"], optional = true }
+tower = { workspace = true, features = ["util"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "service"] }
 tracing.workspace = true
 
 [features]
@@ -63,8 +63,6 @@ access-external = [
     "dep:prost",
     "dep:tonic",
     "dep:tonic-prost",
-    "dep:tower",
-    "dep:hyper-util",
     "tonic/channel",
     "tonic/codegen",
     "tonic/tls-aws-lc",

@@ -93,6 +93,7 @@ mod input_coalesce;
 pub mod ai_eval;
 pub mod ivm;
 mod join;
+mod kept;
 mod loops;
 mod map_keys;
 mod metrics;
@@ -125,8 +126,8 @@ pub mod window;
 pub use cancel::CancellationToken;
 pub use console::maybe_init_tokio_console;
 pub use context::{
-    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, LiveCounters, MemoryHandle, OperatorId,
-    QueryContext, QueryId, TaskContext,
+    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, InFlight, LiveCounters, MemoryHandle,
+    OperatorId, QueryContext, QueryId, TaskContext,
 };
 pub use cores::{CappedExecutor, CoreBudget};
 pub use error::Result;
@@ -141,6 +142,7 @@ pub use join::{
     NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
     SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
+pub use kept::{Kept, inherit, keeping, kept};
 pub use metrics::prometheus;
 pub use metrics::registry::{
     AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,

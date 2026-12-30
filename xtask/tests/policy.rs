@@ -517,20 +517,21 @@ fn ci_policy_wiring() {
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
-        "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        "    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]\n",
         // A docs-only change under docs/reference/rust/ has rust=false but runs docs-rust, so `hack` must run too.
         "    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')\n",
         "FUZZ: ${{ needs.fuzz-build.result }}",
         "DOCS: ${{ needs.docs-rust.result }}",
+        "VORTEX: ${{ needs.vortex.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
     }
     // The rejecting loop itself, run for each result: success and skipped pass; failure and cancelled fail.
-    let reject = "for r in \"$FUZZ\" \"$DOCS\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
+    let reject = "for r in \"$FUZZ\" \"$DOCS\" \"$VORTEX\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
     assert!(
         hack.contains(reject),
-        "hack lacks the loop rejecting failed fuzz-build and docs-rust results"
+        "hack lacks the loop rejecting failed fuzz-build, docs-rust and vortex results"
     );
     for (result, passes) in [
         ("success", true),
@@ -538,14 +539,23 @@ fn ci_policy_wiring() {
         ("failure", false),
         ("cancelled", false),
     ] {
-        for (fuzz, docs) in [(result, "success"), ("success", result)] {
+        for (fuzz, docs, vortex) in [
+            (result, "success", "success"),
+            ("success", result, "success"),
+            ("success", "success", result),
+        ] {
             let status = std::process::Command::new("bash")
                 .args(["-c", reject])
                 .env("FUZZ", fuzz)
                 .env("DOCS", docs)
+                .env("VORTEX", vortex)
                 .status()
                 .expect("bash runs");
-            assert_eq!(status.success(), passes, "FUZZ={fuzz} DOCS={docs}");
+            assert_eq!(
+                status.success(),
+                passes,
+                "FUZZ={fuzz} DOCS={docs} VORTEX={vortex}"
+            );
         }
     }
     // The fuzz targets are built by their own job.
@@ -1994,10 +2004,10 @@ fn release_publishing_is_manual_and_gated() {
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
     // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
-    // which depends on krishiv-state. krishiv-connectors-jdbc is listed because krishiv-session
-    // depends on it (#1630). I13 adds krishiv-ai-sdk (krishiv-exec's AI operator depends on it). I13 also adds
-    // krishiv-ai (krishiv-session's AI functions depend on it).
-    assert_eq!(listed.len(), 37, "the release publishes 37 crates");
+    // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
+    // because krishiv-session depends on them (#1630, V5). I13 adds krishiv-ai-sdk (krishiv-exec's AI
+    // operator depends on it) and krishiv-ai (krishiv-session's AI functions depend on it).
+    assert_eq!(listed.len(), 38, "the release publishes 38 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
