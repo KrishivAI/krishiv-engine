@@ -478,7 +478,7 @@ fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String
 }
 
 /// Recorded source versions, `<table id>@<version>` by root, as marks.
-fn source_marks(
+pub(super) fn source_marks(
     versions: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SourceMark>, KrishivError> {
     versions

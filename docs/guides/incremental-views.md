@@ -148,6 +148,18 @@ In a view with a `PRIMARY KEY`, columns outside the key may call non-determinist
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,
 when the values must differ.
 
+## Views and `VACUUM`
+
+This too has no visible effect until a release can create materialized views.
+
+A refresh reads what changed in a source table since the view's last refresh, so it needs the files of those versions.
+`VACUUM` of a source table keeps them, also with `RETAIN 0 HOURS`, and deletes them in the first run after the view is
+refreshed. A view that is never refreshed therefore keeps its sources' old files: refresh it or drop it.
+
+`VACUUM` fails before it deletes anything when it cannot read the views. It sees only the views the session loads: a
+`VACUUM` from another engine, or from a session without the view's catalog, does not keep these files. The next
+refresh then has the reason `expired_source_snapshot`: a full refresh under `AUTO`, an error under `ALWAYS`.
+
 ## Checking a view for drift
 
 Like the catalog setting above, this has no visible effect until a release can create materialized views.

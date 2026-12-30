@@ -13,6 +13,8 @@ mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
 pub mod store;
+#[cfg(feature = "delta")]
+pub(crate) mod upkeep;
 
 #[cfg(feature = "delta")]
 use std::collections::HashMap;
