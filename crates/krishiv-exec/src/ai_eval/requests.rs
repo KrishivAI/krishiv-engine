@@ -481,6 +481,14 @@ impl RequestEnv {
     }
 }
 
+fn bad_vector() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::InvalidResponse,
+        "the embedding is empty or holds a value that is not a finite number",
+        &[],
+    )
+}
+
 impl CallSpec {
     /// Gives a completion without a limit on its answer one, so that the most
     /// it can use is known before it is sent.
@@ -554,6 +562,10 @@ impl CallSpec {
     /// quote the answer: it may hold data of the row.
     /// A label outside the set is not an error: its row is NULL.
     fn checked(&self, answer: Answer) -> Outcome<Answer> {
+        let answer = match answer {
+            Answer::Embedding(e) => return self.checked_vector(e),
+            other => other,
+        };
         let fits = match (&answer, &self.typed) {
             (Answer::Text(c), Some(typed)) => typed.fits(&c.text),
             (Answer::Text(c), None) if self.function == AiFunction::Filter => {
@@ -569,6 +581,19 @@ impl CallSpec {
             "the answer does not match the response_format",
             &[],
         ))
+    }
+
+    /// A vector of the model's dimension, holding finite numbers only.
+    fn checked_vector(&self, embedding: krishiv_ai_sdk::Embedding) -> Outcome<Answer> {
+        let embedding = match self.resolved.model.dimension {
+            Some(dimension) => check_embeddings(1, dimension, vec![Ok(embedding)])
+                .and_then(|mut one| one.pop().unwrap_or_else(|| Err(bad_vector())))?,
+            None => embedding,
+        };
+        if embedding.values.is_empty() || !embedding.values.iter().all(|v| v.is_finite()) {
+            return Err(bad_vector());
+        }
+        Ok(Answer::Embedding(embedding))
     }
 
     async fn send(
@@ -587,24 +612,11 @@ impl CallSpec {
                 Ok(answers.into_iter().map(|a| a.map(Answer::Text)).collect())
             }
             AiFunction::Embed => {
-                let dimension = model.dimension;
                 let batch = EmbedBatch::new(model, texts);
-                let answers = provider.embed(batch, &context).await?;
-                let answers = match dimension {
-                    Some(dimension) => check_embeddings(rows.len(), dimension, answers)?,
-                    None => check_rows(rows.len(), answers)?,
-                };
-                let finite = |a: Outcome<krishiv_ai_sdk::Embedding>| match a {
-                    Ok(e) if e.values.is_empty() || !e.values.iter().all(|v| v.is_finite()) => {
-                        Err(ProviderError::new(
-                            ProviderErrorKind::InvalidResponse,
-                            "the embedding is empty or holds a value that is not a finite number",
-                            &[],
-                        ))
-                    }
-                    other => other.map(Answer::Embedding),
-                };
-                Ok(answers.into_iter().map(finite).collect())
+                let answers = check_rows(rows.len(), provider.embed(batch, &context).await?)?;
+                // The vectors are checked in `checked`, after their tokens are counted.
+                let wrap = |a: Outcome<krishiv_ai_sdk::Embedding>| a.map(Answer::Embedding);
+                Ok(answers.into_iter().map(wrap).collect())
             }
             AiFunction::CountTokens => {
                 let batch = TokenBatch::new(model, texts);

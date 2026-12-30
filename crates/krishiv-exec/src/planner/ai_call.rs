@@ -211,9 +211,19 @@ impl Planner<'_> {
     pub(super) fn ai_filter(&mut self, input: Planned, predicate: &Arc<Expr>) -> Result<Planned> {
         let mut conjuncts = Vec::new();
         super::join::conjuncts_of(predicate, &mut conjuncts);
-        let (first, rest): (Vec<_>, Vec<_>) = conjuncts
-            .into_iter()
-            .partition(|c| !holds_call(c) && krishiv_plan::is_deterministic(c));
+        // A condition written after a model call stays after it when it can
+        // raise: the call's answer may be what keeps its bad rows out.
+        let (mut first, mut rest) = (Vec::new(), Vec::new());
+        let mut after_call = false;
+        for c in conjuncts {
+            let pinned = holds_call(&c) || !krishiv_plan::is_deterministic(&c);
+            if pinned || (after_call && krishiv_plan::may_raise(&c, self.env.ansi)) {
+                after_call = true;
+                rest.push(c);
+            } else {
+                first.push(c);
+            }
+        }
         let input = match conjoined(first) {
             Some(first) => self.filter(input, &first)?,
             None => input,

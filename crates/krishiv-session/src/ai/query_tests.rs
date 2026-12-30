@@ -233,6 +233,31 @@ async fn a_label_is_one_of_the_set_or_null() {
 }
 
 #[tokio::test]
+async fn a_condition_that_can_raise_does_not_move_before_the_model_call() {
+    let (session, _) = session().await;
+    session
+        .sql("SET spark.sql.ansi.enabled=true")
+        .await
+        .unwrap();
+    let query = "SELECT t FROM VALUES ('false', 'x'), ('true', '1') AS v(t, n) \
+                 WHERE ai_filter('Is it so?', t) AND CAST(n AS INT) > 0";
+    assert_eq!(rows(&session, query).await.unwrap(), ["true"]);
+}
+
+#[tokio::test]
+async fn a_changed_concurrency_limit_reaches_the_next_query() {
+    let (session, _) = session().await;
+    for limit in [8, 2, 16] {
+        session
+            .sql(&format!("SET krishiv.ai.maxInFlightPerSession={limit}"))
+            .await
+            .unwrap();
+        rows(&session, "SELECT ai_complete('a')").await.unwrap();
+        assert_eq!(session.state.ai.permits_available(), Some(limit));
+    }
+}
+
+#[tokio::test]
 async fn a_filter_answer_is_true_or_false_or_an_error() {
     let (session, _) = session().await;
     let kept = "SELECT t FROM VALUES ('true'), ('false') AS v(t) WHERE ai_filter('Is it so?', t)";

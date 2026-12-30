@@ -141,13 +141,14 @@ impl ModelProvider for Fake {
         _: &CallContext,
     ) -> std::result::Result<Vec<Outcome<Embedding>>, ProviderError> {
         self.request(&batch.texts).await?;
+        let usage = *lock(&self.usage);
         Ok(batch
             .texts
             .iter()
             .map(|t| {
                 #[expect(clippy::cast_precision_loss, reason = "a short text")]
                 let n = if t == "nan" { f32::NAN } else { t.len() as f32 };
-                Ok(Embedding::new(vec![n, 0.5], TokenUsage::default()))
+                Ok(Embedding::new(vec![n, 0.5], usage))
             })
             .collect())
     }
@@ -1066,6 +1067,26 @@ async fn the_tokens_of_a_refused_answer_still_count() {
         .collect();
     assert_eq!(errors, [true]);
     l.rig.assert_released();
+}
+
+#[tokio::test]
+async fn the_tokens_of_a_refused_vector_still_count() {
+    // The fake's vectors have two values, and `nan` is not finite.
+    for (text, dimension) in [("nan", None), ("a", Some(3))] {
+        let setup = Setup {
+            function: AiFunction::Embed,
+            output: vector_type(),
+            dimension,
+            ..Setup::default()
+        };
+        let l = limited(Some(2 * ONE_CALL), None, setup);
+        *lock(&l.rig.provider.usage) = reported(10, 0);
+        let e = l.rig.run(vec![texts(0, &[text])]).await.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_AI_FUNCTION_CALL_FAILED");
+        let totals = l.usage.totals();
+        assert_eq!((totals.calls, totals.tokens_in), (1, 10), "{text}");
+        l.rig.assert_released();
+    }
 }
 
 #[tokio::test]
