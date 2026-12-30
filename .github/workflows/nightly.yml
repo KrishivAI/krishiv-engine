@@ -83,6 +83,8 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0
+      # `--all-features` turns on krishiv-format-vortex's `vortex` (C++ compiler and libclang; option B, 2026-12-17).
+      - uses: $/.github/actions/setup-vortex-build
       - name: clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: sccache stats
@@ -122,6 +124,8 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0,cargo-nextest@0.9.148
+      # The `--all-features` steps below build `vortex` too.
+      - uses: $/.github/actions/setup-vortex-build
       - name: nextest (all features)
         # The row-layout aggregate's tight-memory property at full size (64
         # cases per PR).
@@ -651,6 +655,33 @@ jobs:
       - name: Unity Catalog client against the OSS server
         run: tests/scripts/unity_catalog_fixture.sh
 
+  # The Pulsar connector against a broker in Docker: restarts, a data loss, codecs, chunks and partitions. The test is
+  # `#[ignore]`d, so the PR gate never needs Docker.
+  pulsar-server:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      PULSAR_IMAGE: apachepulsar/pulsar@sha256:ade7ad72f4a4ac64319544f8d31fd12afa92e5cfc27dea2f82b76e842c8dbb72 # 5.0.2, amd64
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Pulsar connector against a real broker
+        run: tests/scripts/pulsar_server.sh
+
   # Iceberg write conformance (P3-T028b, PR-53b): Krishiv's append sink writes tables, Spark 4.1.0 + Iceberg 1.12.0
   # (Docker, apache/spark:4.1.0; the runtime jar from Maven Central) reads them and appends on top, Krishiv reads
   # the result. The Rust steps are `#[ignore]`d tests, so the PR gate never needs Docker.
@@ -688,6 +719,34 @@ jobs:
           name: iceberg-write-conformance
           path: ${{ runner.temp }}/iceberg-write-conformance
           retention-days: 7
+
+  # The NATS and Redis Streams connectors against throw-away servers (0.4 queues): write, read in epochs, restart the
+  # server under both, and report messages that are gone. The script names and stops only its own containers.
+  queue-servers:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+      NATS_IMAGE: nats@sha256:0764f1952d72e92e35ad8b152da0f9652a49cb1186b6445fdd45131d81ad6d7e # 2.12
+      REDIS_IMAGE: redis@sha256:e27dca3017a2e3f5d4aae584ad19e44657ffcb9ec0d39baabba471ea3946a2e6 # 8.4
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: NATS and Redis connectors against real servers
+        run: tests/scripts/queue_servers.sh
 
   # Iceberg round trip (P3-T028b, PR-53b): Spark 4.1.0 + Iceberg 1.12.0 makes tables with position deletes, a DV and an
   # evolved schema and spec; Krishiv appends and runs copy-on-write DELETE/UPDATE; Spark reads, time travels and runs
@@ -1171,7 +1230,9 @@ jobs:
   # P2-T090: the public API of the Rust facade, the session crate and the
   # UDF SDK (P2-T060a; default features; the `unstable-ir` feature is
   # outside semver, ADR 0027) must match the checked-in snapshots; a change
-  # updates them in the same PR.
+  # updates them in the same PR. krishiv-format-vortex's snapshot also may
+  # not name a Vortex item (design note D13): Vortex's API breaks at every
+  # bump, so none of it may reach our public signatures.
   public-api:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1188,6 +1249,8 @@ jobs:
       # rustdoc JSON ships only on nightly; pinning keeps runs reproducible.
       - name: Nightly toolchain
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
+      # krishiv-format-vortex's snapshot is taken with its `vortex` feature (C++ compiler and libclang).
+      - uses: $/.github/actions/setup-vortex-build
       - name: Pinned tools (sccache, cargo-public-api)
         uses: $/.github/actions/install-tool
         with:
@@ -1328,9 +1391,46 @@ jobs:
             gh issue create --repo "$REPO" --title "$title" --body "$body"
           fi
 
+  # The MCAP files krishiv writes, read by the MCAP project's Python library and CLI and by Rerun.
+  mcap-interop:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - uses: $/.github/actions/setup-uv
+      - name: mcap CLI v0.4.0 (checksum pinned)
+        run: |
+          mkdir -p "$RUNNER_TEMP/mcap"
+          curl -fsSL -o "$RUNNER_TEMP/mcap/mcap-linux-amd64" \
+            https://github.com/foxglove/mcap/releases/download/releases%2Fmcap-cli%2Fv0.4.0/mcap-linux-amd64
+          echo "3ace13bc8f0273c69742f25695f7f2df84aed57ddd7c36d5f9a59561dc719fb1  $RUNNER_TEMP/mcap/mcap-linux-amd64" | sha256sum -c -
+          install -m 755 "$RUNNER_TEMP/mcap/mcap-linux-amd64" "$RUNNER_TEMP/mcap/mcap"
+          echo "$RUNNER_TEMP/mcap" >> "$GITHUB_PATH"
+      - name: Write the files
+        run: |
+          KRISHIV_MCAP_DUMP="$RUNNER_TEMP/dump" cargo test --locked -p krishiv-io --lib \
+            dump_written_files_for_readers -- --ignored
+      - name: Read them back
+        run: >
+          uv run --no-project --python 3.12 --with mcap==1.7.0
+          --with mcap-protobuf-support==0.6.0 --with rerun-sdk==0.47.0
+          python tests/scripts/check_mcap_written.py "$RUNNER_TEMP/dump"
+
   # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
   rerun-lost-runners:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, moved-jobs-notice, nightly-result, mlflow-connect, pulsar-server, queue-servers]
     if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1348,7 +1448,7 @@ jobs:
   # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
   # never a green run that tested nothing.
   nightly-result:
-    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, binaries, docker, js-packages, mlflow-connect]
+    needs: [guard, clippy-all-features, all-features, differential, stream-kill, tpcds-sf1, ignored-tests, cli-main, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, variant-roundtrip, golden-profiles, function-matrix-replay, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, mcap-interop, binaries, docker, js-packages, mlflow-connect, pulsar-server, queue-servers]
     if: always() && github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
     timeout-minutes: 5

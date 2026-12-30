@@ -436,10 +436,11 @@ impl Drop for FileGuard {
         }
         let files = self.all();
         let engine = self.engine.clone();
-        drop(
-            self.engine
-                .handle()
-                .spawn(async move { delete_files(&engine, &files).await }),
-        );
+        // The statement is not ended while its files are being deleted.
+        let in_flight = self.engine.in_flight();
+        drop(self.engine.handle().spawn(async move {
+            let _in_flight = in_flight;
+            delete_files(&engine, &files).await;
+        }));
     }
 }

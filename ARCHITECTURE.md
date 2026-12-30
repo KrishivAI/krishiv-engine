@@ -132,6 +132,7 @@ Do not edit these by hand; each names its generator.
 |---|---|
 | `crates/krishiv-plan-codec/src/proto/krishiv.plan.v1.pb.rs` | `tools/plan-protogen` (`--write`; CI runs `--check`) |
 | `crates/krishiv-connect/src/proto/` | `tools/connect-protogen` |
+| `crates/krishiv-connectors-pulsar/src/proto.pb.rs` | `tools/pulsar-protogen` (`--write`; CI runs `--check`) |
 | `crates/krishiv-common/vendored/spark-error-conditions.json`, `spark-error-conditions-4.2.1.json` | `tests/scripts/gen_error_classes.py` |
 | `crates/krishiv-functions/vendored/spark-functions.tsv` | `tests/scripts/gen_function_registry.py` |
 | `tests/fixtures/spark-*/` and `tests/fixtures/analysis/` (one file per function or coercion file) | the `tests/scripts/gen_*.py` scripts and `KRISHIV_UPDATE_MANIFEST=1` |

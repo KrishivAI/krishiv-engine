@@ -329,9 +329,11 @@ async fn the_offset_of_a_quiet_shard_moves_on() {
     let fake = Fake::start(vec![shard("s0", 0, &[])]).await;
     let source = source(&fake, &[]);
     let old = one("s0", &Offset::Time(now_ms() - 13 * HOUR));
+    let before = now_ms();
     let moved = cut(&source, &old).await;
     let time = at(&moved, "s0").time_ms().unwrap();
-    assert!((now_ms() - CLOCK_SKEW_MS - time).abs() < 60_000, "{time}");
+    let expected = before - CLOCK_SKEW_MS..=now_ms() - CLOCK_SKEW_MS;
+    assert!(expected.contains(&time), "{time} not in {expected:?}");
     assert_eq!(cut(&source, &moved).await, moved);
     // Such an epoch has nothing to read.
     assert!(
@@ -528,7 +530,10 @@ async fn an_unbounded_unit_follows_the_shard() {
         panic!("{units:?}")
     };
     let mut reader = source.reader(unit.clone()).await.unwrap();
-    assert!(matches!(reader.next().await.unwrap(), SplitEvent::Data(_)));
+    let SplitEvent::Data(batch) = reader.next().await.unwrap() else {
+        panic!("no data")
+    };
+    assert_eq!(data(&[batch]), ["a"]);
     assert!(matches!(reader.next().await.unwrap(), SplitEvent::Idle));
     fake.put(0, 2, "b");
     let SplitEvent::Data(batch) = reader.next().await.unwrap() else {
@@ -677,4 +682,55 @@ async fn an_epoch_with_fan_out_is_cut_and_read() {
         .unwrap();
     assert_eq!(data(&read), ["a", "b"]);
     assert_eq!(position, at(&end, "s"));
+}
+
+#[tokio::test]
+async fn a_reopened_iterator_past_the_retention_is_data_loss() {
+    let fake = Fake::start(vec![shard("s0", 5_000, &[(1, "a")])]).await;
+    let source = source(&fake, &[EARLIEST]);
+    let units = source
+        .read_units(SplitId::new("s0"), Offset::Horizon.encode(), None)
+        .await
+        .unwrap();
+    let mut reader = source.reader(units[0].clone()).await.unwrap();
+    assert!(matches!(reader.next().await.unwrap(), SplitEvent::Data(_)));
+    // The retention has not been asked for yet, so the reopening sees the new value.
+    fake.stream().retention_hours = 0;
+    fake.stream().expired = 1;
+    let mut result = reader.next().await;
+    while matches!(result, Ok(SplitEvent::Idle)) {
+        result = reader.next().await;
+    }
+    let Err(error) = result else {
+        panic!("the records after the position may be gone")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("KRISHIV_STREAM_SOURCE_DATA_LOSS"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_continuous_query_refuses_a_child_of_a_listed_shard() {
+    let parent = FakeShard {
+        closed: true,
+        ..shard("s0", 9_000, &[(1, "parent")])
+    };
+    let child = FakeShard {
+        parent: Some("s0"),
+        ..shard("s1", 5_000, &[(9, "child")])
+    };
+    let fake = Fake::start(vec![parent, child]).await;
+    let source = source(&fake, &[EARLIEST]);
+    source.splits().await.unwrap();
+    let units = source
+        .read_units(SplitId::new("s1"), Offset::Horizon.encode(), None)
+        .await
+        .unwrap();
+    let Err(error) = source.reader(units[0].clone()).await else {
+        panic!("the child of a listed shard was read")
+    };
+    assert!(error.to_string().contains("continuous query"), "{error}");
 }

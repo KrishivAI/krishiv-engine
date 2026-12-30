@@ -10,6 +10,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Feature | Python wheel (`pip install krishiv`) | Free-threaded wheel (cp314t) | CLI release binaries (install.sh, GitHub releases) | Container image | `cargo install krishiv-cli` | `krishiv` crate (default features) | `krishiv` crate (`full`) | npm addon (`npm install krishiv`) |
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
+| Vortex files (read and write) | no | no | no | no | no | no | no | no |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
@@ -17,6 +18,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
 | File notifications for cloudFiles (Amazon SQS, Azure Queue Storage) | no | no | no | no | no | no | no | no |
+| Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
+| NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
+| Redis Streams sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
 | Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
@@ -36,6 +40,16 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - `cargo install krishiv-cli`: the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`.
 - `krishiv` crate (default features): opt-in feature `delta`.
+
+### Vortex files (read and write)
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang.
+- CLI release binaries (install.sh, GitHub releases): `vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- Container image: `vortex` is not in the image's `KRISHIV_FEATURES` yet.
+- `cargo install krishiv-cli`: the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- `krishiv` crate (default features): opt-in feature `vortex`.
+- `krishiv` crate (`full`): `full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name.
+- npm addon (`npm install krishiv`): the addon does not enable `vortex` yet.
 
 ### Iceberg tables through declared `iceberg-rest` catalogs
 
@@ -70,6 +84,18 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### File notifications for cloudFiles (Amazon SQS, Azure Queue Storage)
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066).
+
+### Apache Pulsar sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066).
+
+### NATS JetStream sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066).
+
+### Redis Streams sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066).
 
 ### Change data capture sources
 

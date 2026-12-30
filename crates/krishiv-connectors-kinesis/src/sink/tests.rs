@@ -174,8 +174,9 @@ async fn a_failed_write_fails_the_epoch_and_the_writer() {
 #[tokio::test]
 async fn records_refused_until_the_time_is_up_are_an_error() {
     let fake = Fake::start(Vec::new()).await;
-    fake.stream().refuse = vec![Some(THROTTLED); 100].into();
-    let mut writer = sink(&fake, &[("deliveryTimeoutMs", "500")]).task_writer(0);
+    // More refusals than the time allows, and time for a second try on a busy machine.
+    fake.stream().refuse = vec![Some(THROTTLED); 10_000].into();
+    let mut writer = sink(&fake, &[("deliveryTimeoutMs", "3000")]).task_writer(0);
     writer.write(&rows(&[("a", "k")])).await.unwrap();
     let error = writer.prepare(EpochId(1)).await.unwrap_err().to_string();
     assert!(error.contains(THROTTLED), "{error}");
@@ -212,6 +213,8 @@ async fn the_streams_record_limit_counts_the_key() {
     fake.stream().max_record_kib = Some(2048);
     let mut writer = sink(&fake, &[]).task_writer(0);
     writer.write(&rows(&[(&more, "k")])).await.unwrap();
+    writer.prepare(EpochId(1)).await.unwrap();
+    assert_eq!(sent(&fake).last().unwrap(), &[more.as_str()]);
 }
 
 #[tokio::test]
@@ -290,8 +293,12 @@ async fn rows_that_cannot_be_records_name_the_column() {
             "`explicitHashKey`",
         ),
         (
-            vec![("Data", numbers()), ("DATA", numbers()), key()],
-            "`data`",
+            vec![
+                ("Data", strings(&[Some("hidden")])),
+                ("DATA", strings(&[Some("hidden")])),
+                key(),
+            ],
+            "more than one column is named `data` when case is ignored",
         ),
     ] {
         let mut writer = sink.task_writer(0);
@@ -304,6 +311,8 @@ async fn rows_that_cannot_be_records_name_the_column() {
     let mut writer = sink.task_writer(0);
     let longest = "é".repeat(256);
     writer.write(&rows(&[("a", &longest)])).await.unwrap();
+    writer.prepare(EpochId(1)).await.unwrap();
+    assert_eq!(fake.stream().puts[0][0]["PartitionKey"], longest.as_str());
     let weighted = Batch::with_weights(
         rows(&[("a", "k")]).data().clone(),
         Weights::Column(Int64Array::from(vec![-1])),

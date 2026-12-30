@@ -26,6 +26,9 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | JDBC (PostgreSQL) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
 | Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
+| Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
+| NATS JetStream | not yet | not yet | n/a | no | no | no | [NATS JetStream](nats.md) |
+| Redis Streams | not yet | not yet | n/a | no | no | no | [Redis Streams](redis-streams.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -37,6 +40,9 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 - **`cloudFiles` notifications.** The code to read new files from a queue exists, but no session can use it yet; see
   [cloudFiles: file notifications](cloud-files.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
+- **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
+- **NATS JetStream.** The connector's code exists, but no session can use it yet; see [NATS JetStream](nats.md).
+- **Redis Streams.** The connector's code exists, but no session can use it yet; see [Redis Streams](redis-streams.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

@@ -10,6 +10,7 @@ use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::BoxFuture;
+use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_exec::Result;
 use krishiv_stream::source::{ReadUnit, SplitEvent, SplitReader};
 use krishiv_types::DataType;
@@ -85,6 +86,25 @@ impl ShardReader {
         let position = shared.check_kept(id, &from).await?;
         let found = shared.shard(id).await?;
         let gone = found.is_none();
+        // An open-ended read of a new shard would run beside its parent's and break the order of each key.
+        if to.is_none()
+            && let Some(shard) = &found
+        {
+            for parent in [&shard.parent, &shard.adjacent_parent]
+                .into_iter()
+                .flatten()
+            {
+                if shared.is_known(parent) {
+                    return Err(KrishivUnsupportedFeature {
+                        feature: format!(
+                            "a continuous query over the Kinesis shard {id}, made from {parent} which the stream \
+                             still lists; use a micro-batch trigger"
+                        ),
+                    }
+                    .into());
+                }
+            }
+        }
         if gone {
             shared.data_loss(id, "the rest of the shard", NOT_LISTED)?;
         }
@@ -116,6 +136,14 @@ impl ShardReader {
     /// Every await comes before the state it changes, so a dropped call loses nothing.
     async fn advance(&mut self) -> Result<SplitEvent> {
         while !self.done {
+            // The service does not tell that records were dropped: an iterator after a dropped one starts at the
+            // oldest that is left. So every reopening asks, as the opening does.
+            if self.iterator.is_none() && self.subscription.is_none() {
+                self.position = self
+                    .shared
+                    .check_kept(&self.shard.id, &self.position)
+                    .await?;
+            }
             let Some(start) = self.position.iterator() else {
                 self.done = true;
                 break;

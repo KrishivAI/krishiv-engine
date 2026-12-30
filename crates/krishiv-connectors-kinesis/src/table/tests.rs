@@ -183,6 +183,9 @@ async fn only_the_projected_columns_are_returned() {
     assert_eq!(schema.fields().len(), 1);
     assert_eq!(schema.field(0).name(), "shardId");
     assert_eq!(batches[0].num_rows(), 1);
+    let ids = batches[0].column(0);
+    let ids = arrow_array::cast::AsArray::as_string_view(ids);
+    assert_eq!(ids.value(0), "s0");
 }
 
 #[tokio::test]
@@ -206,4 +209,12 @@ async fn wrong_options_are_refused_by_name() {
     }
     let both = [("endingOffsets", "latest"), ("endingTimestamp", "5")];
     assert!(open(&fake, &both).await.is_err());
+}
+
+#[tokio::test]
+async fn the_tip_is_found_however_many_pages_the_shard_has() {
+    let records: Vec<_> = (1..=8).map(|n| (n, 5_000, "r")).collect();
+    let fake = Fake::start(vec![shard("s0", &records)]).await;
+    fake.stream().page = 1;
+    assert_eq!(read(&fake, &[]).await, ["r"; 8]);
 }

@@ -62,9 +62,15 @@ fn a_stream_is_a_name_or_an_arn() {
         "",
         "a b",
         "arn:aws:sqs:eu-west-1:1:stream/orders",
-        "arn:aws:kinesis:eu-west-1:1:orders",
+        "arn:aws:kinesis:eu-west-1:123456789012:orders",
+        "arn:aws:kinesis:eu-west-1:1:stream/orders",
+        "arn:aws:kinesis::123456789012:stream/orders",
     ] {
-        assert!(StreamRef::parse(bad).is_err(), "{bad}");
+        assert_eq!(
+            StreamRef::parse(bad).unwrap_err(),
+            KinesisError::Config("the stream is neither a stream name nor a stream ARN"),
+            "{bad}"
+        );
     }
 }
 
@@ -212,7 +218,8 @@ async fn each_record_written_has_its_own_outcome() {
             { "Data": "aGk=", "PartitionKey": "k", "ExplicitHashKey": u128::MAX.to_string() }])
     );
     let missing = client.put_records(&stream(), &records).await;
-    assert!(matches!(missing, Err(KinesisError::Protocol(_))));
+    let message = "it does not have one result for each record";
+    assert_eq!(missing, Err(KinesisError::Protocol(message)));
     assert_eq!(client.put_records(&stream(), &[]).await, Ok(Vec::new()));
 }
 
@@ -289,9 +296,14 @@ async fn answers_that_are_not_the_apis_are_errors() {
             .to_owned(),
     ])
     .await;
-    for _ in 0..4 {
+    for message in [
+        "a redirect, which is not followed",
+        "it is compressed, which was not asked for",
+        "it is not JSON",
+        "a list is missing",
+    ] {
         let error = client.list_shards(&stream()).await.unwrap_err();
-        assert!(matches!(error, KinesisError::Protocol(_)), "{error:?}");
+        assert_eq!(error, KinesisError::Protocol(message));
     }
     let error = client.list_shards(&stream()).await.unwrap_err();
     assert_eq!(error.code(), Some("AccessDeniedException"));
@@ -309,9 +321,10 @@ async fn an_answer_without_the_described_object_is_an_error() {
     let (client, _) = scripted(answers.collect()).await;
     for body in &bodies {
         let error = client.describe_stream(&stream()).await.unwrap_err();
-        assert!(matches!(error, KinesisError::Protocol(_)), "{body}");
+        let missing = KinesisError::Protocol("an object is missing");
+        assert_eq!(error, missing, "{body}");
         let error = client.describe_consumer("arn", "c").await.unwrap_err();
-        assert!(matches!(error, KinesisError::Protocol(_)), "{body}");
+        assert_eq!(error, missing, "{body}");
     }
 }
 
@@ -325,8 +338,25 @@ async fn more_records_than_a_request_holds_are_not_sent() {
     };
     let records = vec![record; MAX_PUT_RECORDS + 1];
     let error = client.put_records(&stream(), &records).await.unwrap_err();
-    assert!(matches!(error, KinesisError::Config(_)), "{error}");
+    let message = "one request can write 500 records at most";
+    assert_eq!(error, KinesisError::Config(message));
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_text_field_that_is_empty_or_not_a_text_is_an_error() {
+    for code in [json!(""), json!(1)] {
+        let result = json!({ "Records": [{ "ErrorCode": code }] });
+        let (client, _) = scripted(vec![answer(200, &result)]).await;
+        let record = PutRecord {
+            data: Bytes::new(),
+            partition_key: "k".to_owned(),
+            explicit_hash_key: None,
+        };
+        let error = client.put_records(&stream(), &[record]).await.unwrap_err();
+        let message = "a text field is empty or not a text";
+        assert_eq!(error, KinesisError::Protocol(message), "{code}");
+    }
 }
 
 #[tokio::test]

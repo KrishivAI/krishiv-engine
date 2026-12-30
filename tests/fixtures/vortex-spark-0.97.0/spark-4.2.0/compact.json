@@ -1,0 +1,29 @@
+{
+ "rows": 5000,
+ "checksum": "550365955792286747586",
+ "read_equals_written": true,
+ "steps": {
+  "value TRUE": "compact",
+  "value false": "default",
+  "value yes": {
+   "condition": null,
+   "message": "vortex.write.compact must be true or false, got 'yes'"
+  },
+  "value 1": {
+   "condition": null,
+   "message": "vortex.write.compact must be true or false, got '1'"
+  },
+  "value abc": {
+   "condition": null,
+   "message": "vortex.write.compact must be true or false, got 'abc'"
+  },
+  "value ": {
+   "condition": null,
+   "message": "vortex.write.compact must be true or false, got ''"
+  },
+  "key in upper case": "compact",
+  "key compact": "default",
+  "table option": "compact",
+  "session conf": "default"
+ }
+}

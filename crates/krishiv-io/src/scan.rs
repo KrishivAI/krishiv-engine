@@ -397,7 +397,8 @@ impl ScanStream {
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
         self.whole = meta.whole_file().cloned();
-        let file_schema = if format.capabilities(o).self_describing {
+        let capabilities = format.capabilities(o);
+        let file_schema = if capabilities.self_describing {
             meta.schema()
         } else {
             std::sync::Arc::clone(&req.table_schema)
