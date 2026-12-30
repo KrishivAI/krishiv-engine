@@ -42,6 +42,7 @@ pub struct PartitionColumn {
 }
 
 /// The checked options of one read. The URL may hold a password, so `Debug` leaves it out.
+#[derive(Clone)]
 pub struct Options {
     /// The `url` option.
     pub url: String,

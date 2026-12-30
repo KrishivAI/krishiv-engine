@@ -121,7 +121,8 @@ pub(crate) fn bucket_hash(source: &IcebergType, value: &ScalarValue) -> Option<i
     Some(i32::from_ne_bytes(murmur3_32(&bytes).to_ne_bytes()))
 }
 
-fn uuid_bytes(s: &str) -> Option<[u8; 16]> {
+/// The bytes of a canonical `uuid` text.
+pub(crate) fn uuid_bytes(s: &str) -> Option<[u8; 16]> {
     let hex: Vec<u8> = s.bytes().filter(|b| *b != b'-').collect();
     if hex.len() != 32 || s.len() != 36 {
         return None;

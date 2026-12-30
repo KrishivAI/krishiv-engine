@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{
-    FailedJdbcConnection, FailedJdbcUnclassified, InternalError, KrishivError,
+    FailedJdbcConnection, FailedJdbcUnclassified, InternalError,
+    JdbcExternalEngineSyntaxErrorDuringOutputSchemaResolution, KrishivError,
     KrishivJdbcMessageTooLarge,
 };
 use krishiv_common::redact::redact;
@@ -276,14 +277,48 @@ fn select(column: &Column) -> Select<'_> {
     }
 }
 
-/// The error Spark's class names, without the URL's parameters and with the server's text redacted.
-fn failed(target: &Target, error: &ReadError) -> KrishivError {
-    let url = format!(
-        "jdbc:postgresql://{}:{}/{}",
-        target.host,
+/// The error of asking the server for the columns of `statement`, the schema statement. As in Spark,
+/// what the server refuses with a SQLSTATE of class 42 is a syntax error that names the statement.
+#[must_use]
+pub fn describe_error(target: &Target, statement: &str, error: &ReadError) -> KrishivError {
+    let ReadError::Session(ConnectError::Server(server)) = error else {
+        return failed(target, error);
+    };
+    let message = redact(&error.to_string()).into_owned();
+    if server
+        .code()
+        .is_some_and(|code| code.code().starts_with("42"))
+    {
+        return JdbcExternalEngineSyntaxErrorDuringOutputSchemaResolution {
+            jdbc_query: redact(statement).into_owned(),
+            external_engine_error: message.trim_end_matches('.').to_owned(),
+        }
+        .into();
+    }
+    FailedJdbcUnclassified {
+        url: url(target),
+        message,
+    }
+    .into()
+}
+
+fn url(target: &Target) -> String {
+    let host = if target.host.contains(':') {
+        format!("[{}]", target.host)
+    } else {
+        target.host.clone()
+    };
+    format!(
+        "jdbc:postgresql://{host}:{}/{}",
         target.port,
         target.database.as_deref().unwrap_or_default()
-    );
+    )
+}
+
+/// The error Spark's class names, without the URL's parameters and with the server's text redacted.
+#[must_use]
+pub fn failed(target: &Target, error: &ReadError) -> KrishivError {
+    let url = url(target);
     let message = redact(&error.to_string()).into_owned();
     match error {
         ReadError::Session(ConnectError::Limit(LimitError::TooLarge { length, limit })) => {
