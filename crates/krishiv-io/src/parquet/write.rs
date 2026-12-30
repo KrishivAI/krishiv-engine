@@ -619,7 +619,9 @@ fn writer(
     // A struct that is no variant but carries the extension name (from a
     // source file) needs the descriptor too, to stay unannotated.
     let tagged = schema.fields().iter().any(super::variant::tagged);
-    if !spatial.is_empty() || has_variant || tagged || int96 {
+    // So is a UUID's 16 bytes' `UUID` annotation.
+    let annotate_uuid = schema.fields().iter().any(|f| super::uuid::holds_uuid(f));
+    if !spatial.is_empty() || has_variant || tagged || int96 || annotate_uuid {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(&super::variant::unmarked(schema))
@@ -629,6 +631,7 @@ fn writer(
         } else {
             descr
         };
+        let descr = super::uuid::annotate(descr, schema.fields())?;
         if int96 {
             marked = int96::marked_leaves(schema, logical, &descr)?;
             properties = int96::properties(&properties, schema, &descr, &marked);

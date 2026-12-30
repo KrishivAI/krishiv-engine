@@ -775,7 +775,7 @@ pub(super) fn annotate(
     Ok(SchemaDescriptor::new(Arc::new(root)))
 }
 
-fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
+pub(super) fn write_failed(e: &parquet::errors::ParquetError) -> FormatError {
     FormatError::WriteFailed(e.to_string())
 }
 

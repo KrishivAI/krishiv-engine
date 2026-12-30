@@ -215,8 +215,15 @@ impl DataFrame {
         // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
         // persisted frame reads the cached data. A LeRobot read is no file table either
-        // (no file format is named `lerobot`): its view keeps the expanded plan.
+        // (no file format is named `lerobot`): its view keeps the expanded plan. Nor is a JDBC load:
+        // its view is expanded and analyzed again by each query, so the access policy is asked each time.
+        #[cfg(feature = "jdbc")]
+        let of_server = matches!(&self.plan.node,
+            PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
+        #[cfg(not(feature = "jdbc"))]
+        let of_server = false;
         if !global
+            && !of_server
             && !crate::lerobot::holds_lerobot(&self.plan)
             && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
             && !self.persisted(&analysis.analyzed).await

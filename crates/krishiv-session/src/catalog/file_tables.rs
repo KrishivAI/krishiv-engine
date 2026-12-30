@@ -66,6 +66,12 @@ impl QueryCatalog {
         else {
             return Ok(None);
         };
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            // A table of a server, never listed as files. The analysis described it
+            // after asking the access policy.
+            return Ok(None);
+        }
         let listing = match key {
             FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
                 let Some(partitions) = partitions else {

@@ -1838,6 +1838,11 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
 | [`KRISHIV_FLUSS_CLIENT_ERROR`](krishiv.md#krishiv_fluss_client_error) | `08000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
+| [`KRISHIV_ICEBERG_ALTER_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_alter_commit_failed) | `40001` |
+| [`KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_alter_commit_state_unknown) | `40003` |
+| [`KRISHIV_ICEBERG_ALTER_UNSUPPORTED`](krishiv.md#krishiv_iceberg_alter_unsupported) | `0A000` |
+| [`KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES`](krishiv.md#krishiv_iceberg_changelog_delete_files) | `0A000` |
+| [`KRISHIV_ICEBERG_CHANGELOG_OPTION`](krishiv.md#krishiv_iceberg_changelog_option) | `22023` |
 | [`KRISHIV_ICEBERG_COMMIT_CONFLICT`](krishiv.md#krishiv_iceberg_commit_conflict) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_COMMIT_REFUSED`](krishiv.md#krishiv_iceberg_commit_refused) | `40000` |
@@ -2003,6 +2008,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`](krishiv.md#krishiv_stream_checkpoint_plan_features) | `0A000` |
 | [`KRISHIV_STREAM_COLUMNS_ADDED`](krishiv.md#krishiv_stream_columns_added) | `55000` |
 | [`KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`](krishiv.md#krishiv_stream_columns_not_addable) | `55000` |
+| [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
@@ -2011,6 +2017,9 @@ Krishiv raises.
 | [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
+| [`KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`](krishiv.md#krishiv_stream_sink_key_not_unique) | `55000` |
+| [`KRISHIV_STREAM_SINK_KEY_UNPROVEN`](krishiv.md#krishiv_stream_sink_key_unproven) | `55000` |
+| [`KRISHIV_STREAM_SINK_MARK_TABLE`](krishiv.md#krishiv_stream_sink_mark_table) | `55000` |
 | [`KRISHIV_STREAM_SOURCE_CHANGED`](krishiv.md#krishiv_stream_source_changed) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_DATA_LOSS`](krishiv.md#krishiv_stream_source_data_loss) | `22000` |
 | [`KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED`](krishiv.md#krishiv_stream_source_options_changed) | `55000` |
