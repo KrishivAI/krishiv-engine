@@ -54,6 +54,7 @@ mod thrift_guard;
 mod uuid;
 mod variant;
 mod variant_check;
+mod variant_prune;
 pub(crate) mod variant_read;
 #[cfg(test)]
 mod variant_shred_tests;
@@ -577,6 +578,11 @@ impl FileFormat for ParquetFormat {
             .collect();
         let mut plan = UnitPlan::default();
         let predicate = calendar::without_columns(req.predicate.as_ref(), &rebased);
+        let variant_predicates: Vec<_> = req
+            .variant_predicates
+            .iter()
+            .filter_map(|p| calendar::without_columns(Some(p), &rebased))
+            .collect();
         for (index, rg) in meta.row_groups.iter().enumerate() {
             if !split.owns(&rg.bytes) {
                 continue;
@@ -585,6 +591,13 @@ impl FileFormat for ParquetFormat {
             if predicate
                 .as_ref()
                 .is_some_and(|p| prune(p, &rg.statistics) == TriState::False)
+                || variant_prune::excludes(
+                    meta,
+                    index,
+                    rg.statistics.rows.clone(),
+                    &req.variant_requests,
+                    &variant_predicates,
+                )
             {
                 plan.pruned_by_statistics += 1;
                 continue;

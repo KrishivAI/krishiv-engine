@@ -155,10 +155,10 @@ pub static IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED: ConfigEntry = ConfigEntry 
           column chunk is all dictionary encoded, and turns itself off for a column when the \
           filter keeps more than 90% of the rows. Query results are the same either way.",
     scope: Scope::Session,
+    group: ConfigGroup::General,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
-    group: ConfigGroup::General,
 };
 
 /// `krishiv.io.parquet.dictionaryFilter.enabled`.

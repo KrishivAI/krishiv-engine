@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The profile document's minor-7 members: a plan node's `facts` and the query's `hints`, and
-//! minor 11's `facts.mem`, a node's estimated memory. A reader that does not know them ignores them;
+//! minor 10's `facts.mem`, a node's estimated memory. A reader that does not know them ignores them;
 //! this reader skips a malformed one rather than refuse the document.
 
 use serde_json::{Value, json};

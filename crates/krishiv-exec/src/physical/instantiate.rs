@@ -549,6 +549,7 @@ fn instantiate_with_schemas(
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
+            variant_predicates: HashMap::new(),
             guarded: Arc::from(plan.guarded()),
         };
         let mut declared = HashSet::new();
@@ -654,6 +655,8 @@ struct Instantiation<'a> {
     partition_ordered: HashSet<ScanId>,
     /// Key-bounds cells sorted-runs aggregates hand the scans below them.
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
+    /// Predicates on variant request fields, from the `Filter` above each scan.
+    variant_predicates: HashMap<ScanId, Vec<krishiv_io::PushdownExpr>>,
     /// The scans below a security barrier: an error of reading one is withheld from the reader.
     guarded: Arc<[ScanId]>,
 }
@@ -1205,6 +1208,10 @@ impl Instantiation<'_> {
                 predicate,
                 subqueries,
             } => {
+                if let PhysNode::Scan(s) = input.as_ref() {
+                    let found = crate::planner::field_predicates(&s.scan, predicate, self.env.ansi);
+                    self.variant_predicates.insert(s.id, found);
+                }
                 self.note_output_filter(input, layout, predicate, subqueries);
                 let bad = bad_rows(
                     &*self.worker.tables,
@@ -1607,6 +1614,11 @@ impl Instantiation<'_> {
             metadata: crate::operators::scan_metadata(&s.scan),
             sorted_bounds: self.sorted_scans.remove(&s.id),
             variant_requests: s.scan.variant_requests.clone(),
+            variant_predicates: self
+                .variant_predicates
+                .get(&s.id)
+                .cloned()
+                .unwrap_or_default(),
             ..ScanPushdowns::default()
         })?;
         Ok(source)

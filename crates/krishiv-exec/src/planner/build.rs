@@ -1335,6 +1335,7 @@ impl<'a> Planner<'a> {
             row_id,
             metadata,
             variant_requests: scan.variant_requests.clone(),
+            variant_predicates: variant::offered(scan, whole, self.env.ansi),
             ..ScanPushdowns::default()
         };
         if let Some(v) = variant::shown(scan) {
@@ -1826,6 +1827,7 @@ mod order;
 mod passes;
 pub(super) mod variant;
 pub use passes::DefaultPlanner;
+pub(crate) use variant::field_predicates;
 
 pub(super) mod util;
 pub(crate) use util::*;

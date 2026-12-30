@@ -51,10 +51,10 @@ pub static RUNTIME_FILTER_PREDICATE_TRANSFER: ConfigEntry = ConfigEntry {
           join order estimates are weak. Queries that run in one process only; needs \
           `krishiv.runtimeFilter.enabled`. Results do not change.",
     scope: Scope::Session,
+    group: ConfigGroup::General,
     settable_by: SettableBy::Admin,
     version_added: "0.4.0",
     spark_alias: None,
-    group: ConfigGroup::General,
 };
 
 /// `krishiv.runtimeFilter.equatedSites`: runtime filters also reach scans through inner-join key equalities.

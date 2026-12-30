@@ -9,7 +9,7 @@
   "properties": {
     "format": { "const": "krishiv.query-profile" },
     "version": { "const": 1 },
-    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`, 9 adds the operators' `spill_time_ns` (taken out of `blocked_on_memory_ns`), 10 adds `usage.resource_group` and `usage.queued_ns`, 11 adds each plan node's estimated memory, `facts.mem`, and the query's, `query.memory_estimate`. A reader ignores members it does not know." },
+    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`, 9 adds the operators' `spill_time_ns` (taken out of `blocked_on_memory_ns`), 10 adds each plan node's estimated memory, `facts.mem`, and the query's, `query.memory_estimate`, 11 adds `usage.resource_group` and `usage.queued_ns`. A reader ignores members it does not know." },
     "planning": { "$ref": "#/$defs/planning", "description": "Present for EXPLAIN ANALYZE VERBOSE (added in minor 1)." },
     "trace": {
       "type": "object",
@@ -73,8 +73,8 @@
         "planning_ns": { "$ref": "#/$defs/u64", "description": "The time the query spent planning before its run (minor 8): parse, analysis, optimization and physical planning, outside `wall_ns`; as `system.queries.planning_ns`. Absent outside a session." },
         "principal": { "type": "string", "description": "Who ran the query (minor 5). Absent outside a session and in a shared profile." },
         "tags": { "type": "object", "additionalProperties": { "type": "string" }, "description": "The session's tags (minor 5). Absent with `principal`." },
-        "resource_group": { "type": "string", "description": "The resource group that admitted the query (minor 10). Absent when no resource-group file is loaded." },
-        "queued_ns": { "$ref": "#/$defs/u64", "description": "Nanoseconds the query waited in its group's queue (minor 10). Absent with `resource_group`." },
+        "resource_group": { "type": "string", "description": "The resource group that admitted the query (minor 11). Absent when no resource-group file is loaded." },
+        "queued_ns": { "$ref": "#/$defs/u64", "description": "Nanoseconds the query waited in its group's queue (minor 11). Absent with `resource_group`." },
         "scan": {
           "type": "object",
           "required": ["bytes", "rows"],
@@ -104,7 +104,7 @@
         "hash_probe_share": { "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }], "description": "Added within v1 (absent in earlier documents): the operators' probe_table_ns over busy_ns; null when no hash table was probed. Derived, so a reader recomputes it." },
         "memory_estimate": {
           "type": "object",
-          "description": "Added in minor 11 (absent in earlier documents): the operator part of the query's estimated memory, in bytes, as each plan node's `facts.mem`.",
+          "description": "Added in minor 10 (absent in earlier documents): the operator part of the query's estimated memory, in bytes, as each plan node's `facts.mem`.",
           "required": ["peak_bytes", "min_bytes", "basis", "lower_bound"],
           "additionalProperties": false,
           "properties": {
@@ -306,7 +306,7 @@
         "tables_without_stats": { "type": "array", "items": { "type": "string" } },
         "mem": {
           "type": "object",
-          "description": "The node's estimated memory (added in minor 11): its peak if nothing spills and what it needs to finish by spilling, in bytes. Per-node minimums overlap: size a process from the query total, never from node numbers.",
+          "description": "The node's estimated memory (added in minor 10): its peak if nothing spills and what it needs to finish by spilling, in bytes. Per-node minimums overlap: size a process from the query total, never from node numbers.",
           "required": ["peak_bytes", "min_bytes", "basis", "lower_bound"],
           "properties": {
             "peak_bytes": { "$ref": "#/$defs/u64" },

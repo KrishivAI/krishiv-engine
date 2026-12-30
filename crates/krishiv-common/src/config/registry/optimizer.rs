@@ -221,10 +221,10 @@ pub static TOPN_BELOW_PROJECT: ConfigEntry = ConfigEntry {
           only to deterministic expressions that cannot raise, over a scan, for `n` up to \
           `krishiv.exec.lateFetch.maxRows`. Results are the same either way.",
     scope: Scope::Session,
+    group: ConfigGroup::General,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
     spark_alias: None,
-    group: ConfigGroup::General,
 };
 
 /// A dimension's payload joins above the semi and anti joins that never read it
