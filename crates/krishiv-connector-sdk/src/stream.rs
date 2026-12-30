@@ -17,6 +17,7 @@ use crate::{BoxFuture, ConnectorError};
 
 /// The name of one split of a source, stable over restarts (a topic partition, a table, a slot).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct SplitId(Arc<str>);
 
 impl SplitId {

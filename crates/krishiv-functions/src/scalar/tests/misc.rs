@@ -159,7 +159,11 @@ fn a_find_regex_matches_any_part_unless_anchored() {
         let m = Find::new(pattern, "`subscribePattern`").unwrap();
         assert_eq!(m.is_match(text).unwrap(), want, "{pattern} on {text}");
     }
-    assert!(Find::new("(", "`subscribePattern`").is_err());
+    let Err(e) = Find::new("(", "`subscribePattern`") else {
+        panic!("not a pattern");
+    };
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValuePattern);
+    assert!(e.to_string().contains("`subscribePattern`"), "{e}");
 }
 
 /// `hash` and `xxhash64` of a calendar interval, against Spark runs over a

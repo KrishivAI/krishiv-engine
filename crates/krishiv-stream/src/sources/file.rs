@@ -139,7 +139,18 @@ impl FileSourceOptions {
         let max_file_age_ms = match get("maxFileAge") {
             None => DEFAULT_MAX_FILE_AGE_MS,
             Some(text) => {
-                time_string_ms(text).map_err(|reason| invalid("maxFileAge", text, &reason))?
+                let age =
+                    time_string_ms(text).map_err(|reason| invalid("maxFileAge", text, &reason))?;
+                // Spark requires an age of zero or more where the age is used (`SeenFilesMap`);
+                // `latestFirst` with `maxFilesPerTrigger` does not use it.
+                if age < 0 && !(flag("latestFirst")? && max_files.is_some()) {
+                    return Err(invalid(
+                        "maxFileAge",
+                        text,
+                        "maxFileAge must not be negative",
+                    ));
+                }
+                age
             }
         };
         let clean_source = match get("cleanSource").map(|t| (t, t.to_ascii_lowercase())) {

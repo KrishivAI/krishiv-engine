@@ -371,7 +371,7 @@ async fn the_context_offers_java_patterns_time_strings_memory_and_the_blocking_p
     let bad = context.java_pattern("(").expect_err("not a pattern");
     assert_eq!(bad.class, "INVALID_PARAMETER_VALUE.PATTERN");
 
-    assert_eq!(context.duration_ms("2 minutes").expect("time"), 120_000);
+    assert_eq!(context.duration_ms("2min").expect("time"), 120_000);
     assert!(context.duration_ms("soon").is_err());
 
     let lease = context.reserve(1024).expect("memory");

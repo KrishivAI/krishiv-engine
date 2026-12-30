@@ -364,11 +364,14 @@ impl KafkaReader {
         }
         let next = if self.position >= latest || earliest >= self.to {
             self.to
+        } else if earliest > self.position {
+            earliest
         } else {
-            // An offset at or above the earliest that is out of range anyway: skip to `to` rather
-            // than ask for it again (Spark retries it).
-            let next = earliest.max(self.position);
-            if next <= self.position { self.to } else { next }
+            // In range although it was refused: ask again, as Spark, and lose nothing. Not in a
+            // tight loop; `count_wait` ends a refusal that does not go away.
+            tokio::time::sleep(POLL).await;
+            self.reseek = true;
+            return Ok(());
         };
         self.lose(self.position, next)?;
         self.position = next;
@@ -516,7 +519,7 @@ impl KafkaReader {
             values.append_option(r.value.as_deref());
             let micros = r.timestamp.checked_mul(1000).ok_or_else(|| {
                 error::malformed_timestamp(
-                    &r.topic.to_string(),
+                    r.topic.as_ref(),
                     &r.partition.to_string(),
                     &r.offset.to_string(),
                     &r.timestamp.to_string(),

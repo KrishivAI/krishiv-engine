@@ -238,7 +238,10 @@ fn size_cap_and_utf8() {
         Err(PathFailure::Content(_))
     ));
     put(d.path(), "ok", &"a".repeat(MAX_FILE_BYTES), 0o600);
-    assert!(read_key(d.path(), "ok", Layout::File).is_ok());
+    assert_eq!(
+        read_key(d.path(), "ok", Layout::File).unwrap(),
+        "a".repeat(MAX_FILE_BYTES)
+    );
     std::fs::write(d.path().join("bin"), [0xff, 0xfe]).unwrap();
     std::fs::set_permissions(d.path().join("bin"), std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(

@@ -253,13 +253,15 @@ impl KrishivError {
         if names.len() != parameters.len() {
             return None;
         }
-        let filled = names
+        let mut filled = names
             .iter()
             .map(|&n| {
                 let (_, value) = parameters.iter().find(|(given, _)| given == n)?;
                 Some((n, value.clone()))
             })
             .collect::<Option<Vec<_>>>()?;
+        let fixed = class.fixed_parameters().iter();
+        filled.extend(fixed.map(|&(n, v)| (n, v.to_owned())));
         Some(Self::from_parts(class, filled))
     }
 

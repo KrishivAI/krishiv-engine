@@ -45,6 +45,18 @@ impl Canary {
         ];
         // A formatter that cuts the value keeps its head: the first 12 bytes must not show either.
         forms.push(("prefix", v[..12.min(v.len())].to_vec()));
+        // Inside a longer base64 text (`user:password`) the value may start at any of three
+        // positions of a group.
+        for (name, url, before) in [
+            ("base64 at 0", false, 0),
+            ("base64 at 1", false, 1),
+            ("base64 at 2", false, 2),
+            ("base64url at 0", true, 0),
+            ("base64url at 1", true, 1),
+            ("base64url at 2", true, 2),
+        ] {
+            forms.push((name, base64_inner(v, url, before).into_bytes()));
+        }
         forms
     }
 
@@ -88,6 +100,15 @@ fn base64(bytes: &[u8], url: bool) -> String {
         }
     }
     out
+}
+
+/// The characters of a base64 text that `bytes` alone decide when `before` bytes precede them in
+/// their group of three, whatever those bytes and the following ones are.
+fn base64_inner(bytes: &[u8], url: bool, before: usize) -> String {
+    let mut padded = vec![0; before];
+    padded.extend_from_slice(bytes);
+    let (start, end) = ((before * 8).div_ceil(6), padded.len() * 8 / 6);
+    base64(&padded, url)[start..end].to_owned()
 }
 
 fn hex(bytes: &[u8], upper: bool) -> String {
@@ -201,6 +222,19 @@ mod tests {
     fn a_leak_names_its_surface() {
         let c = Canary::new("t");
         c.assert_absent("the EXPLAIN text", format!("password = {}", c.value()));
+    }
+
+    #[test]
+    fn a_value_inside_a_base64_text_is_caught_at_every_position() {
+        let c = Canary::new("t");
+        for (before, name) in ["", "u", "u:"].iter().zip(["at 0", "at 1", "at 2"]) {
+            let text = base64(format!("{before}{}@host", c.value()).as_bytes(), false);
+            let found = c.found_in(text.as_bytes());
+            assert!(
+                found.contains(&format!("base64 {name}").as_str()),
+                "{before:?}: {found:?}"
+            );
+        }
     }
 
     #[test]

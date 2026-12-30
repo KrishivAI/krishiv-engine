@@ -285,6 +285,18 @@ fn option_errors_carry_spark_messages() -> TestResult {
 }
 
 #[test]
+fn a_negative_max_file_age_is_refused_where_it_is_used() {
+    let unused = [("latestFirst", "true"), ("maxFilesPerTrigger", "1")];
+    for used in [&[][..], &unused[..1], &unused[1..]] {
+        let pairs = [used, &[("maxFileAge", "-1s")]].concat();
+        let err = FileSourceOptions::parse(&options(&pairs)).expect_err("negative");
+        assert!(err.to_string().contains("must not be negative"), "{err}");
+    }
+    let pairs = [&unused[..], &[("maxFileAge", "-1s")]].concat();
+    assert!(FileSourceOptions::parse(&options(&pairs)).is_ok());
+}
+
+#[test]
 fn max_file_age_is_open_on_the_first_batch_and_follows_the_newest_file_later() -> TestResult {
     let hour = 3_600_000;
     let store = Arc::new(MemStore::default());

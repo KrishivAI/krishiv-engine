@@ -1015,4 +1015,19 @@ fn a_class_name_with_its_parameters_builds_the_same_error() {
         );
     }
     assert!(KrishivError::from_class_name("NO_SUCH_CLASS", &[]).is_none());
+
+    // A class with parameters its message does not name carries them too.
+    let built = KrishivError::from_class_name(
+        "CAST_INVALID_INPUT",
+        &given(&[
+            ("expression", "'x'"),
+            ("sourceType", "\"STRING\""),
+            ("targetType", "\"INT\""),
+        ]),
+    )
+    .expect("registered");
+    assert_eq!(
+        built.message_parameters().last(),
+        Some(&("ansiConfig", "\"spark.sql.ansi.enabled\"".to_owned()))
+    );
 }

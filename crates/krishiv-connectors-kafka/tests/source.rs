@@ -199,7 +199,11 @@ async fn reads_records_with_spark_columns() {
         "CreateTime"
     );
     let headers = b.column(7).as_list::<i32>();
-    assert_eq!(headers.value(0).len(), 1);
+    let header = headers.value(0);
+    assert_eq!(header.len(), 1);
+    let header = header.as_struct();
+    assert_eq!(header.column(0).as_string_view().value(0), "h");
+    assert_eq!(header.column(1).as_binary_view().value(0), b"x");
     let last = batches.last().expect("a batch");
     assert_eq!(
         last.column(7)
@@ -1327,6 +1331,28 @@ async fn an_offset_in_range_that_stays_refused_fails_the_read() {
     assert_eq!(class(&e), ErrorClass::KrishivKafkaClientError, "{e}");
     assert!(e.to_string().contains("offset 3 of"), "{e}");
     assert_eq!(decode(&reader.position()), 3);
+    assert!(!source.data_lost());
+}
+
+/// A bounded read asks again for a refused offset that the log still has, and skips nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bounded_read_asks_again_for_an_offset_in_range() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 3).await;
+    let source = source(&broker, &LENIENT);
+    let units = source
+        .read_units(split("t-0"), offset(0), Some(offset(3)))
+        .await
+        .expect("units");
+    let mut reader = source.reader(units[0].clone()).await.expect("reader");
+    let refused = broker.inject(
+        Fault::new(ApiKey::Fetch)
+            .times(1)
+            .then(Control::Error(ErrorCode::OffsetOutOfRange)),
+    );
+    assert_eq!(read_records(&mut reader, 3).await, vec![0, 1, 2]);
+    assert_eq!(refused.hits(), 1);
     assert!(!source.data_lost());
 }
 

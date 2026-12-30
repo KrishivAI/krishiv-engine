@@ -44,6 +44,7 @@ type Matcher = dyn Fn(&str) -> Result<bool, ConnectorError> + Send + Sync;
 
 /// A compiled `java.util.regex` pattern, from [`StreamContext::java_pattern`]. Clones share it.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct JavaPattern(Arc<Matcher>);
 
 impl JavaPattern {
@@ -222,7 +223,7 @@ impl StreamContext {
         self.host.java_pattern(pattern)
     }
 
-    /// The milliseconds of a time string (`30s`, `15 min`), the value of an
+    /// The milliseconds of a time string (`30s`, `15min`), the value of an
     /// [`OptionKind::Duration`](crate::OptionKind::Duration).
     ///
     /// # Errors

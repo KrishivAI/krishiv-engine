@@ -413,6 +413,17 @@ fn client_errors_are_redacted() {
 }
 
 #[test]
+fn a_credential_that_looks_like_a_switch_or_a_count_is_still_hidden() {
+    for value in ["true", "500", "1"] {
+        let hidden = parse(&base(&[("kafka.sasl.password", value)]))
+            .unwrap()
+            .hidden;
+        let e = engine_error(&hidden.client_error("connect", &format!("password {value}")));
+        assert_eq!(reason(&e), format!("password {REDACTED}"));
+    }
+}
+
+#[test]
 fn client_errors_leave_out_every_kafka_option_value() {
     let hidden = parse(&base(&[
         (

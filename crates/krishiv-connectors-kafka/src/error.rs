@@ -20,7 +20,7 @@ fn error(
 ) -> ConnectorError {
     parameters.iter().fold(
         ConnectorError::other(class, sqlstate, message),
-        |e, (name, value)| e.with_parameter(*name, *value),
+        |e, (name, value)| e.with_parameter(name, *value),
     )
 }
 

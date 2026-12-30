@@ -607,9 +607,13 @@ fn hide(name: &str, value: &str, hidden: &mut BTreeSet<String>) {
     let mut add = |text: &str| {
         let text = text.trim();
         // Counts, times and switches say nothing, and hiding a `1` would spoil every message.
+        // A credential is hidden whatever it looks like.
+        let credential = ["password", "secret", "token", "jaas", "key"]
+            .iter()
+            .any(|part| name.contains(part));
         let plain = text.parse::<bool>().is_ok()
             || (text.len() < 4 && text.bytes().all(|b| b.is_ascii_digit()));
-        if !plain {
+        if credential && !text.is_empty() || !plain {
             hidden.insert(text.to_owned());
         }
     };
