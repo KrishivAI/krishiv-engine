@@ -60,7 +60,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   leaves a readable header); `WriterId` (design D6); a newer
   version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
-  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete;
+  identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete,
+  and `require_exclusive_create`, the check every start makes that the store refuses a second create;
   also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
   entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`

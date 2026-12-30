@@ -1,0 +1,229 @@
+{
+ "part": "last_checkpoint",
+ "cases": [
+  {
+   "name": "as_written",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,6,None,Some(18459),Some(4),Some(StructType(StructField(txn,StructType(StructField(appId,StringType,true),StructField(version,LongType,true),StructField(lastUpdated,LongType,true))",
+   "hint_seconds": 0.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "no_checksum",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,6,None,Some(18458),Some(4),Some(StructType(StructField(txn,StructType(StructField(appId,StringType,true),StructField(version,LongType,true),StructField(lastUpdated,LongType,true))",
+   "hint_seconds": 0.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "required_only",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,6,None,None,None,None,None,None)",
+   "hint_seconds": 0.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "wrong_checksum",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,-1,None,None,None,None,None,None)",
+   "hint_seconds": 7.8,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "stale_checksum",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,-1,None,None,None,None,None,None)",
+   "hint_seconds": 6.1,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "missing_version",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(99,1,None,None,None,None,None,None)",
+   "hint_seconds": 0.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "not_json",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": "LastCheckpointInfo(4,-1,None,None,None,None,None,None)",
+   "hint_seconds": 6.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  },
+  {
+   "name": "no_file",
+   "written_keys": [
+    "checkpointSchema",
+    "checksum",
+    "numOfAddFiles",
+    "size",
+    "sizeInBytes",
+    "version"
+   ],
+   "hint": null,
+   "hint_seconds": 0.0,
+   "version": 5,
+   "checkpoint_used": 4,
+   "insert": {
+    "do": "INSERT INTO $T VALUES (5)",
+    "conf": {},
+    "ok": true
+   },
+   "rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  }
+ ]
+}

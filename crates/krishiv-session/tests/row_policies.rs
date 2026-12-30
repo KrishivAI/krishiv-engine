@@ -907,6 +907,8 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
         "DESCRIBE TABLE u PARTITION (p = 'x')",
         "DESCRIBE EXTENDED u a",
         "DESCRIBE EXTENDED u",
+        // delta-spark's statement only in a build with Delta.
+        #[cfg(feature = "delta")]
         "DESCRIBE HISTORY u",
     ] {
         let e = run(&s, sql).unwrap_err();
@@ -914,6 +916,12 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
             e.to_string().contains("row filters and column masks"),
             "{sql}: {e}"
         );
+    }
+    // Without Delta it is Spark's: the column `u` of a table `HISTORY`, so no history is shown.
+    #[cfg(not(feature = "delta"))]
+    {
+        let e = run(&s, "DESCRIBE HISTORY u").unwrap_err();
+        assert!(e.to_string().contains("TABLE_OR_VIEW_NOT_FOUND"), "{e}");
     }
     // What needs only `Browse` still answers.
     run(&s, "DESCRIBE TABLE u").unwrap();
