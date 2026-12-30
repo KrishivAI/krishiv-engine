@@ -4,6 +4,18 @@
 use super::{WindowPlan, eval};
 use crate::error::Result;
 
+/// The most rows [`eval::cost`] is asked for at once: its arithmetic is unchecked, as it is made for the rows
+/// of real batches, and this leaves 2^24 bytes per row before it overflows.
+const COSTED_ROWS: usize = 1 << (usize::BITS - 24);
+
+/// The evaluation cost of a partition of `n` estimated rows, which can be any number up to `usize::MAX`.
+/// The cost is subadditive, so whole multiples of a smaller cost cover the larger one.
+fn estimated_cost(plan: &WindowPlan, n: usize) -> Result<usize> {
+    let rows = n.min(COSTED_ROWS);
+    let cost = eval::cost(plan, rows, 1, rows, rows)?;
+    Ok(cost.saturating_mul(n.div_ceil(COSTED_ROWS).max(1)))
+}
+
 /// The estimated (peak, minimum) bytes of the window `plan` over `rows` input rows of `width` bytes, the
 /// largest partition holding `partition` of them, on `drivers` threads with batches of `batch` rows.
 ///
@@ -22,7 +34,7 @@ pub(crate) fn window_estimate(
 ) -> Result<(usize, usize)> {
     let held = |n: usize| -> Result<usize> {
         Ok(n.saturating_mul(width)
-            .saturating_add(eval::cost(plan, n, 1, n, n)?))
+            .saturating_add(estimated_cost(plan, n)?))
     };
     let drivers = drivers.max(1);
     let unit = partition.max(batch).min(rows);
@@ -77,6 +89,21 @@ mod tests {
     fn an_empty_input_holds_nothing_large() {
         let (peak, min) = window_estimate(&plan(), 0, 0, 16, 4096, 4).unwrap();
         assert!(peak < 1024 && min <= peak);
+    }
+
+    #[test]
+    fn a_row_count_near_the_largest_integer_saturates() {
+        let max = usize::MAX;
+        let (peak, min) = window_estimate(&plan(), max, max, 16, 4096, 4).unwrap();
+        assert_eq!(peak, max);
+        assert!(min < max);
+        // `range(9223372036854775807)` without a `PARTITION BY`, and rows of no width.
+        let half = max / 2;
+        let (peak, _) = window_estimate(&plan(), half, half, 0, 4096, 4).unwrap();
+        assert!(peak > half);
+        // Where the scaling starts, the cost does not fall.
+        let below = estimated_cost(&plan(), COSTED_ROWS).unwrap();
+        assert!(estimated_cost(&plan(), COSTED_ROWS + 1).unwrap() >= below);
     }
 
     #[test]
