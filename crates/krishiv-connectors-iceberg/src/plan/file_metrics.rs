@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use krishiv_io::{FileStatistics, ScalarValue};
+use krishiv_io::{ColumnPath, FileStatistics, ScalarValue};
 
 use super::bounds::{encode, is_nan};
 use super::metrics::MetricsMode;
@@ -30,6 +30,9 @@ use super::types::{IcebergType, SchemaField};
 /// A data file's column metrics, by field id (Iceberg's `Metrics`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileMetrics {
+    /// Compressed bytes per column, of an imported file (`add_files`); a
+    /// file Krishiv wrote records none.
+    pub(crate) column_sizes: BTreeMap<i32, u64>,
     /// Values per column, nulls and NaNs included.
     pub(crate) value_counts: BTreeMap<i32, u64>,
     /// Nulls per column.
@@ -107,6 +110,37 @@ pub(crate) fn file_metrics(
         }
     }
     out
+}
+
+/// Adds the counts of `variants` columns, shredded or not, to `out`, as Java's
+/// `ParquetMetrics` gives them: the values and nulls of the `metadata` leaf,
+/// no bounds (those come from shredded `typed_value` leaves only).
+pub(crate) fn variant_metrics(
+    out: &mut FileMetrics,
+    stats: &FileStatistics,
+    variants: &[(i32, ColumnPath)],
+    mode: impl Fn(i32) -> MetricsMode,
+) {
+    let Some(rows) = stats.rows.exact().copied() else {
+        return;
+    };
+    for (id, path) in variants {
+        if mode(*id) == MetricsMode::None {
+            continue;
+        }
+        let mut leaf = path.0.clone();
+        leaf.push("metadata".to_owned());
+        let leaf = ColumnPath(leaf);
+        out.value_counts.insert(*id, rows);
+        if let Some(n) = stats
+            .columns
+            .iter()
+            .find(|c| c.path == leaf)
+            .and_then(|c| c.null_count.exact())
+        {
+            out.null_counts.insert(*id, *n);
+        }
+    }
 }
 
 fn truncate_min(v: &ScalarValue, ty: &IcebergType, length: usize) -> Option<ScalarValue> {

@@ -16,6 +16,7 @@ use sha2::{Digest as _, Sha256};
 use crate::checkpoint_log::CheckpointLog;
 use crate::generation::TxnIdCount;
 use crate::marked::{MarkRead, MarkedSink, refused};
+use crate::recovery::replay::plan_replay;
 use crate::txn_mark::{MarkVerdict, MarkView};
 
 /// The version of how a recorded epoch is read, transformed and written. A change that gives an
@@ -25,11 +26,13 @@ const REPLAY_VERSION: u32 = 1;
 
 /// What the records and marks above the newest manifest ask of a start.
 #[derive(Debug, Clone)]
-pub(crate) struct Replay {
+pub(crate) struct MarkReplay {
     /// The newest manifest's epoch, M.
     pub(crate) durable: Option<EpochId>,
-    /// The records above it.
+    /// The records above it that run again.
     pub(crate) recorded: BTreeMap<EpochId, RecordId>,
+    /// The other epochs above it with a file: skipped, or of a run that was rolled back.
+    pub(crate) left_out: BTreeSet<EpochId>,
     /// The facts this run's new records hold; the sink's parallelism is the recorded one while
     /// there are records to replay.
     pub(crate) facts: ReplayFacts,
@@ -108,7 +111,56 @@ fn recorded_parallelism(
     Ok((replay.id, sink.parallelism))
 }
 
-/// Recovery step 1: reads every record above the newest manifest and the marks committed so far.
+/// What the checkpoint says of the start: M, the records to run again, and the epochs above M that
+/// are left out.
+struct Found {
+    durable: Option<EpochId>,
+    records: Vec<EpochRecord>,
+    left_out: BTreeSet<EpochId>,
+}
+
+/// Reads the newest checkpoint and plans the replay after it as [`crate::recovery::start`] will.
+/// `None` when the newest checkpoint does not read: the start itself refuses then, or falls back,
+/// which a run refuses.
+async fn find(log: &CheckpointLog) -> Result<Option<Found>, KrishivError> {
+    let mut view = log.view().await?;
+    while view.candidates().next().is_none() && log.read_next(&mut view).await? {}
+    // Listed before the files are read: a record another run adds meanwhile is then in the chain or
+    // unknown, never one that counts as left out.
+    let names = log.record_epochs().await?;
+    let head = view.head()?;
+    let rollback_slot = head.and_then(|h| h.rollback_slot);
+    let rebuilt_slot = head.and_then(|h| h.rebuilt_slot);
+    let (slot, manifest) = match view.candidates().next() {
+        None => (None, None),
+        Some(newest) => match newest.manifest {
+            Ok(manifest) => (Some(newest.slot), Some(manifest)),
+            Err(_) => return Ok(None),
+        },
+    };
+    let durable = manifest.map(|m| m.epoch);
+    let mut files = log.replay_files(manifest, None, rollback_slot).await?;
+    files.operator_fence = rebuilt_slot.is_some_and(|fence| Some(fence) > slot.max(rollback_slot));
+    let chain = plan_replay(&files)?.chain;
+    let left_out = names
+        .into_iter()
+        .map(EpochId)
+        .filter(|epoch| durable.is_none_or(|m| *epoch > m) && !chain.contains(epoch))
+        .collect();
+    let records = chain
+        .iter()
+        .filter_map(|epoch| files.records.remove(epoch)?.ok())
+        .map(|stored| stored.record)
+        .collect();
+    Ok(Some(Found {
+        durable,
+        records,
+        left_out,
+    }))
+}
+
+/// Recovery step 1: reads the records above the newest manifest that will run again, and the marks
+/// committed so far.
 ///
 /// # Errors
 /// The store's or the sink's error, and a refusal when the records or marks cannot be replayed
@@ -117,21 +169,25 @@ pub(crate) async fn check_replay(
     log: &CheckpointLog,
     sink: &dyn MarkedSink,
     of: &ReplayOf<'_>,
-) -> Result<Replay, KrishivError> {
-    let durable = log.manifest_epochs().await?.last().copied().map(EpochId);
+) -> Result<MarkReplay, KrishivError> {
+    let found = find(log).await?;
+    let readable = found.is_some();
+    let Found {
+        durable,
+        records,
+        left_out,
+    } = found.unwrap_or(Found {
+        durable: None,
+        records: Vec::new(),
+        left_out: BTreeSet::new(),
+    });
     let target = sink.target(&of.query, of.sink).await?;
     let plan = fingerprint(of.plan, &sink.output_identity());
     let mut recorded = BTreeMap::new();
     let mut parallelisms = BTreeSet::new();
-    for (epoch, record) in log.records_above(durable).await? {
-        let record = record.map_err(|unread| {
-            refused(format!(
-                "the record of epoch {}, which has no checkpoint yet, cannot be read: {unread}",
-                epoch.0
-            ))
-        })?;
-        let (id, parallelism) = recorded_parallelism(&record, of, &target, &plan)?;
-        recorded.insert(epoch, id);
+    for record in &records {
+        let (id, parallelism) = recorded_parallelism(record, of, &target, &plan)?;
+        recorded.insert(record.context.epoch, id);
         parallelisms.insert(parallelism);
     }
     if parallelisms.len() > 1 {
@@ -147,13 +203,17 @@ pub(crate) async fn check_replay(
     let view = MarkView {
         restored: durable,
         recorded: &recorded,
+        left_out: &left_out,
         generation: u32::MAX,
         fenced: u32::MAX,
     };
-    for mark in sink
-        .read_marks(&of.query, of.sink, MarkRead::Committed)
-        .await?
-    {
+    let marks = if readable {
+        sink.read_marks(&of.query, of.sink, MarkRead::Committed)
+            .await?
+    } else {
+        Vec::new()
+    };
+    for mark in marks {
         let mut verdict = view.judge(&mark);
         if verdict == MarkVerdict::ListAgain {
             verdict = MarkView::relisted(&mark, log.has_record(mark.epoch).await?);
@@ -169,9 +229,10 @@ pub(crate) async fn check_replay(
         topic: target.topic.to_string(),
         ids: parallelism.max(of.parallelism),
     };
-    Ok(Replay {
+    Ok(MarkReplay {
         durable,
         recorded,
+        left_out,
         facts: ReplayFacts {
             fingerprint: plan,
             stages: vec![parallelism],

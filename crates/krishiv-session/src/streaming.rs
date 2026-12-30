@@ -72,6 +72,10 @@ fn is_file_format(name: &str) -> bool {
     .contains(&name)
 }
 
+/// The settings under which a query keeps its sources' and sinks' names in the checkpoint; this engine cannot yet.
+const SOURCE_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSourceEvolution";
+const SINK_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
+
 /// Whether the session has the boolean `key` set to true (its default when unset).
 fn flag(session: &Session, key: &str) -> bool {
     match session.conf().get_as_spark(key) {
@@ -120,7 +124,7 @@ impl DataFrame {
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// assert!(!s.sql("SELECT 1").is_streaming().await?);
+    /// assert!(!s.sql("SELECT 1").await?.is_streaming().await?);
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();
     /// ```
@@ -143,7 +147,8 @@ impl DataFrame {
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// let e = s.sql("SELECT 1").write_stream().format("noop").start().await.unwrap_err();
+    /// let one = s.sql("SELECT 1").await?;
+    /// let e = one.write_stream().format("noop").start().await.unwrap_err();
     /// assert_eq!(e.error_class().name(), "WRITE_STREAM_NOT_ALLOWED");
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();

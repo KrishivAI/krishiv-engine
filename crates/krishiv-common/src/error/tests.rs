@@ -799,6 +799,7 @@ fn every_internal_error_class_is_operator_only() {
     for c in [
         ErrorClass::PathNotFound,
         ErrorClass::KrishivConcurrentCommit,
+        ErrorClass::KrishivCommittedFileMissing,
     ] {
         assert_eq!(c.audience(), Audience::Operator, "{}", c.name());
     }
@@ -874,6 +875,17 @@ fn iceberg_commit_classes_match_java_exceptions() {
         failed.message().contains("commit.retry.num-retries"),
         "{failed}"
     );
+
+    // A catalog's classed refusal is final: 40000, not the retryable 40001.
+    let refused = KrishivError::from(KrishivIcebergCommitRefused {
+        table: "db.t".to_owned(),
+        catalog_class: "quota_exceeded".to_owned(),
+        status: "403".to_owned(),
+    });
+    assert_eq!(refused.sql_state(), Some("40000"));
+    for part in ["db.t", "quota_exceeded", "HTTP 403"] {
+        assert!(refused.message().contains(part), "{refused}");
+    }
 
     let unknown = KrishivError::from(KrishivIcebergCommitStateUnknown {
         table: "db.t".to_owned(),

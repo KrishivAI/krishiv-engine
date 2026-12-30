@@ -14,7 +14,7 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::StateSnapshot;
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceSplit};
+use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit};
 
 use crate::checkpoint_file::{WriterId, concurrent_update};
 use crate::checkpoint_log::CheckpointLog;
@@ -22,7 +22,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, drive};
-use crate::coordinator::retention::{ManifestState, Retention, min_epochs_to_retain};
+use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
@@ -33,12 +33,14 @@ use crate::manifest::Manifest;
 use crate::marked::{MarkStart, manifest_mark, open_marks};
 use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
-use crate::plan_check::{Matching, check_manifest_operators};
+use crate::plan_check::{Matching, OnDefinitionChange, check_manifest_operators};
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    Replay, ReplayOf, StartChecks, StartConfig, Started, VerifyError, check_replay, start,
+    self, MarkReplay, Replay, ReplayOf, StartChecks, StartConfig, Started, VerifyError,
+    check_replay, check_sources, left_staged_warning, source_warning, start,
 };
-use crate::sink::StreamSink;
+use crate::released::ReleasedThrough;
+use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
 use crate::txn_mark::ProgressMark;
@@ -53,7 +55,22 @@ pub struct Stateless;
 
 impl StartChecks for Stateless {
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError> {
-        check_manifest_operators(&manifest.operators, &[], Matching::Ordinal, true).map(|_| ())
+        check_manifest_operators(
+            &manifest.operators,
+            &[],
+            Matching::Ordinal,
+            true,
+            OnDefinitionChange::Spark,
+        )
+        .map(|_| ())
+    }
+
+    fn check_fall_back(
+        &self,
+        _restored: &Manifest,
+        _cleaned_past: bool,
+    ) -> Result<(), KrishivError> {
+        Err(unsupported("falling back past a damaged checkpoint"))
     }
 
     fn ancestry_depth(&self, _snapshot: &StateSnapshot) -> Option<u16> {
@@ -158,6 +175,14 @@ pub async fn run_query<C: StartChecks + Sync>(
     let replay = match run.sink.marks() {
         None => None,
         Some(sink) => {
+            if run.start.claim.expected_checkpoint.is_some() {
+                // The epochs it gives up can be committed in the output already.
+                return Err(crate::marked::refused(
+                    "the start names a checkpoint to go back to, and the output cannot be taken \
+                     back"
+                        .to_owned(),
+                ));
+            }
             let of = ReplayOf {
                 query: metadata.query_id,
                 sink: &run.sink_id,
@@ -204,7 +229,7 @@ struct Generation<'a> {
     metadata: CheckpointMetadata,
     started: &'a Started,
     /// What the start found to replay, when the sink's tasks commit with marks.
-    replay: Option<Replay>,
+    replay: Option<MarkReplay>,
 }
 
 impl Generation<'_> {
@@ -217,8 +242,10 @@ impl Generation<'_> {
             return Ok(None);
         };
         let restored = self.started.restored.as_ref();
-        if restored.map(|m| m.epoch) != replay.durable {
-            // A manifest came between the two reads: an older run is still going.
+        if restored.map(|m| m.epoch) != replay.durable
+            || !self.started.replay.chain.iter().eq(replay.recorded.keys())
+        {
+            // A manifest or record came between the two reads: an older run is still going.
             return Err(concurrent_update(&GenerationStart::path(
                 self.started.generation,
             )));
@@ -244,6 +271,7 @@ impl Generation<'_> {
             generation: self.started.generation,
             restored: replay.durable,
             recorded: &replay.recorded,
+            left_out: &replay.left_out,
             in_manifest: &in_manifest,
             tasks,
         };
@@ -261,7 +289,7 @@ async fn run_generation(
 ) -> Result<DriveEnd, KrishivError> {
     let started = generation.started;
     let query_id = generation.metadata.query_id;
-    let writer = generation.log.writer();
+    let log = generation.log;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
     }
@@ -275,14 +303,8 @@ async fn run_generation(
             "a source whose id is not its place in the plan",
         ));
     }
-    for removed in &started.removed_sources {
-        env.warn(&format!(
-            "the checkpoint's source {} is no longer in the query; its id is not used again",
-            removed
-                .name
-                .as_deref()
-                .map_or_else(|| removed.id.to_string(), |n| format!("`{n}`"))
-        ));
+    if let Some(manifest) = restored {
+        check_source(run, manifest, env).await?;
     }
     if started.failed_starts.warn() {
         env.warn(&format!(
@@ -296,11 +318,16 @@ async fn run_generation(
             started.depth
         ));
     }
-    let stored = Stored::read(&run.root, restored.map(|m| m.epoch)).await?;
+    let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
     if let Some(replay) = &generation.replay {
         stored.check_recorded(replay, restored)?;
     }
-    let conf = stored.conf(&run.spark_line, &run.settings);
+    let replayed = stored.replayed(restored.map(|m| m.epoch));
+    for removed in &started.removed_sources {
+        env.warn(&removed_source_warning(removed, replayed));
+    }
+    let conf_record = started.conf_record.as_ref().map(|r| &r.record);
+    let conf = stored.conf(conf_record, &run.spark_line, &run.settings);
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -308,16 +335,24 @@ async fn run_generation(
     let start = local_start(restored, &run.sink_id);
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
     // failed run of the same sink object staged, before their epochs are replayed.
-    run.sink
+    let writers = log.start_writers().await?;
+    let left = run
+        .sink
         .recover(
             query_id,
             &run.sink_id,
-            started.generation,
-            start.committed_through,
-            None,
-            &[],
+            StagedCleanup {
+                generation: started.generation,
+                committed_through: start.committed_through,
+                floor: None,
+                keep: &[],
+                writers: &writers,
+            },
         )
         .await?;
+    if let Some(warning) = left_staged_warning(&BTreeMap::from([(run.sink_id.clone(), left)])) {
+        env.warn(&warning);
+    }
 
     let marks = generation.open_marks(run).await?;
     let parallelism = generation
@@ -332,18 +367,21 @@ async fn run_generation(
         ));
     }
 
+    let released = ReleasedThrough::default();
     let tasks = run.lowered.tasks(
         &TaskRun {
             query_id,
             generation: started.generation,
+            writer: log.writer(),
             conf: Arc::new(settings.clone()),
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
+            released: released.clone(),
         },
         parallelism,
     );
     let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
-    let io = LocalQuery {
+    let mut io = LocalQuery {
         source: Arc::clone(run.lowered.source()),
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
@@ -355,7 +393,6 @@ async fn run_generation(
         manifest: ManifestFacts {
             query_id,
             generation: started.generation,
-            writer,
             key_group_hash: run.start.key_group_hash,
             key_groups: run.start.key_groups,
             key_group_ranges: run.key_group_ranges,
@@ -368,48 +405,61 @@ async fn run_generation(
     .start()?;
     on_started(io.canceller());
 
-    let cadence = Cadence::from_conf(
-        &settings,
-        cadence::Profile::EpochBatched {
-            trigger: match profile {
-                Profile::EpochBatched { interval } => interval,
-                _ => Duration::ZERO,
+    let result = async {
+        let cadence = Cadence::from_conf(
+            &settings,
+            cadence::Profile::EpochBatched {
+                trigger: match profile {
+                    Profile::EpochBatched { interval } => interval,
+                    _ => Duration::ZERO,
+                },
             },
-        },
-    )?;
-    let config = LoopConfig {
-        generation: started.generation,
-        writer,
-        sources: started.sources.clone(),
-        tasks: task_ids,
-        limit: run.limit.clone(),
-        conf,
-        commit_every: cadence.commit_every,
-        close_timeout: cadence.close_timeout,
-        aligned_tasks: Vec::new(),
-        previous: None,
-        cancel_grace_period: cadence.cancel_grace_period,
-        replay: generation.replay.map(|replay| replay.facts),
-    };
-    let mut epochs = EpochBatchedLoop::new(
-        &io,
-        &io,
-        config,
-        watermarks(&settings, stored.newest())?,
-        NoDataRule::new(
-            no_data_batches(&settings),
-            profile == Profile::Triggered(TriggeredKind::Once),
-        ),
-        EpochId::FIRST,
-    )
-    .with_profile(profile.kind())
-    .with_retention(retention(run, writer, &settings).await?)
-    .resume(stored.resume(&io, restored)?)?;
+        )?;
+        let config = LoopConfig {
+            generation: started.generation,
+            start_slot: started.start_slot,
+            start_header: started.start_header.clone(),
+            writer: log.writer(),
+            sources: started.sources.clone(),
+            tasks: task_ids,
+            limit: run.limit.clone(),
+            conf,
+            commit_every: cadence.commit_every,
+            close_timeout: cadence.close_timeout,
+            aligned_tasks: Vec::new(),
+            previous: None,
+            destructive_hold_back: true,
+            released,
+            cancel_grace_period: cadence.cancel_grace_period,
+            replay: generation
+                .replay
+                .as_ref()
+                .map(|replay| replay.facts.clone()),
+        };
+        let mut epochs = EpochBatchedLoop::new(
+            &io,
+            &io,
+            config,
+            watermarks(&settings, stored.newest())?,
+            NoDataRule::new(
+                no_data_batches(&settings),
+                profile == Profile::Triggered(TriggeredKind::Once),
+            ),
+            EpochId::FIRST,
+        )
+        .with_profile(profile.kind())
+        .with_retention(retention(log, &settings).await?)
+        .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
-    let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
-    // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
-    // cannot overlap with the call (S0 §2.7).
-    epochs.wait_straggler().await;
+        let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
+        // A cancelled `foreachBatch` call still running keeps the query active, so a new start of it
+        // cannot overlap with the call (S0 §2.7).
+        epochs.wait_straggler().await;
+        result
+    }
+    .await;
+    // On every way out: a task inside the user's `foreach` writer would write next to a new start.
+    io.stop_tasks().await;
     result
 }
 
@@ -429,14 +479,44 @@ async fn run_epochs(
     let driver = DriverConf::from_settings(settings)?;
     let sources = std::slice::from_ref(&run.source);
     let end = drive(profile, driver, sources, epochs, env).await?;
-    if end == DriveEnd::Cancelled || epochs.close_group().await?.is_none() {
+    // A stop has closed the group itself, and its loop takes no more calls.
+    let closed = match end {
+        DriveEnd::Cancelled => false,
+        DriveEnd::Stopped => true,
+        _ => epochs.close_group().await?.is_some(),
+    };
+    if !closed {
         return Ok(DriveEnd::Cancelled);
     }
     io.end_tasks();
     if !epochs.wait_for_close().await {
-        env.warn("a task of the finished query did not close in time and was stopped");
+        env.warn("a task of the finished query did not close in time and is being stopped");
     }
     Ok(end)
+}
+
+/// The log line for a source the query no longer has (D9): its name and id, and the epochs that
+/// are replayed without it, whose rows from it are lost.
+fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, EpochId)>) -> String {
+    let name = removed
+        .name
+        .as_deref()
+        .map_or_else(String::new, |n| format!("`{n}` "));
+    let lost = match replayed {
+        None => String::new(),
+        Some((first, last)) if first == last => {
+            format!("; epoch {} is replayed without its rows", first.0)
+        }
+        Some((first, last)) => format!(
+            "; epochs {} to {} are replayed without its rows",
+            first.0, last.0
+        ),
+    };
+    format!(
+        "the checkpoint's source {name}(id {}) is no longer in the query; its id is not used \
+         again{lost}",
+        removed.id
+    )
 }
 
 /// The checkpoint files a restart continues from.
@@ -453,6 +533,7 @@ impl Stored {
     async fn read(
         store: &dyn CheckpointStore,
         durable: Option<EpochId>,
+        chain: &[EpochId],
     ) -> Result<Self, KrishivError> {
         let (committed, damaged) = newest_marker(store, durable).await?;
         // The durable epoch's record is always needed: the next epoch starts at its ends.
@@ -472,6 +553,8 @@ impl Stored {
                     .ok()
             })
             .filter(|e| from.is_none_or(|from| *e >= from))
+            // A record past the durable epoch that the replay skips is never read.
+            .filter(|e| durable.is_some_and(|d| *e <= d.0) || chain.contains(&EpochId(*e)))
             .collect();
         epochs.sort_unstable();
         let mut records = Vec::with_capacity(epochs.len());
@@ -492,15 +575,31 @@ impl Stored {
         })
     }
 
+    /// The first and last recorded epoch past the `durable` one: the epochs this start replays.
+    fn replayed(&self, durable: Option<EpochId>) -> Option<(EpochId, EpochId)> {
+        let mut epochs = self
+            .records
+            .iter()
+            .map(|(record, _)| record.context.epoch)
+            .filter(|epoch| durable.is_none_or(|d| *epoch > d));
+        let first = epochs.next()?;
+        Some((first, epochs.next_back().unwrap_or(first)))
+    }
+
     fn newest(&self) -> Option<&EpochRecord> {
         self.records.last().map(|(record, _)| record)
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
     /// lacks takes the session's.
-    fn conf(&self, line: &str, settings: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    fn conf(
+        &self,
+        pinned: Option<&EpochRecord>,
+        line: &str,
+        settings: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
         let mut conf = pinned_conf(line, |key| settings.get(key).cloned());
-        if let Some(record) = self.newest() {
+        if let Some(record) = pinned.or(self.newest()) {
             conf.extend(record.conf.clone());
         }
         conf
@@ -510,7 +609,7 @@ impl Stored {
     /// read; only the records the check passed are replayed.
     fn check_recorded(
         &self,
-        replay: &crate::recovery::Replay,
+        replay: &MarkReplay,
         restored: Option<&Manifest>,
     ) -> Result<(), KrishivError> {
         let durable = restored.map(|m| m.epoch);
@@ -531,7 +630,12 @@ impl Stored {
 
     /// What the loop continues from. The records past the manifest are replayed, not written
     /// again, so `io` is told their end offsets here.
-    fn resume(self, io: &LocalIo, restored: Option<&Manifest>) -> Result<Resume, KrishivError> {
+    async fn resume(
+        self,
+        io: &LocalIo,
+        restored: Option<&Manifest>,
+        replay: &Replay,
+    ) -> Result<Resume, KrishivError> {
         let durable = restored.map(|m| m.epoch);
         for group in &self.damaged {
             io.keep_damaged_marker(&marker_path(*group));
@@ -539,7 +643,8 @@ impl Stored {
         for (record, bytes) in &self.records {
             let epoch = record.context.epoch;
             if durable.is_none_or(|d| epoch > d) {
-                io.remember_record(&crate::record::record_path(epoch), bytes)?;
+                io.remember_record(&crate::record::record_path(epoch), bytes)
+                    .await?;
             }
         }
         Ok(Resume {
@@ -547,7 +652,23 @@ impl Stored {
             durable,
             ended_splits: restored.map(ended_splits).unwrap_or_default(),
             cuts: Vec::new(),
+            b_max: None,
+            first_new: Some(replay.first_new),
+            starts: replay.start_offsets.clone(),
             committed: self.committed,
+            manifests: restored
+                .map(|m| (m.epoch, m.source_offsets.clone()))
+                .into_iter()
+                .collect(),
+            late_rows: restored.map(|m| m.late_rows.clone()).unwrap_or_default(),
+            future_rows: restored.map(|m| m.future_rows.clone()).unwrap_or_default(),
+            bad_records: restored.map_or(0, |m| m.bad_records),
+            source_loss: restored.map(|m| m.source_loss.clone()).unwrap_or_default(),
+            // The committed epoch's own: the durable manifest's is a later one while its group
+            // is open, and unknown until that group commits.
+            data_time_us: restored
+                .filter(|m| self.committed == Some(m.epoch))
+                .and_then(|m| m.data_time_us),
         })
     }
 }
@@ -586,7 +707,6 @@ fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> LocalStart {
     };
     LocalStart {
         offsets: manifest.source_offsets.clone(),
-        ended_splits: ended_splits(manifest),
         committed_through: manifest
             .sinks
             .get(sink_id)
@@ -634,21 +754,47 @@ fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
 
 /// The retained manifests, from the ones found in the checkpoint.
 async fn retention(
-    run: &QueryRun,
-    writer: WriterId,
+    log: &CheckpointLog,
     settings: &BTreeMap<String, String>,
 ) -> Result<Retention, KrishivError> {
-    let log = CheckpointLog::new(run.root.clone(), writer);
-    let mut found = Vec::new();
-    for epoch in log.manifest_epochs().await? {
-        let state = match log.manifest(epoch).await? {
-            Some(Ok(_)) => ManifestState::Usable,
-            Some(Err(_)) => ManifestState::Unreadable,
-            None => continue,
-        };
-        found.push((EpochId(epoch), state));
-    }
+    let mut view = log.view().await?;
+    log.extend(&mut view).await?;
+    while log.read_next(&mut view).await? {}
+    let found: Vec<_> = view
+        .candidates()
+        .filter_map(|candidate| {
+            let epoch = candidate.header.and_then(|h| h.epoch)?;
+            let state = match candidate.manifest {
+                Ok(_) => ManifestState::Usable,
+                Err(_) => ManifestState::Unreadable,
+            };
+            let slot = candidate.slot;
+            Some((
+                Checkpoint {
+                    epoch: EpochId(epoch),
+                    slot,
+                },
+                state,
+            ))
+        })
+        .collect();
     Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+}
+
+/// Refuses a restart on a source that holds other data than the checkpoint's; with
+/// `failOnDataLoss=false` it warns instead.
+async fn check_source(
+    run: &QueryRun,
+    manifest: &Manifest,
+    env: &dyn DriverEnv,
+) -> Result<(), KrishivError> {
+    let source = Arc::clone(run.lowered.source());
+    let facts = [recovery::SourceFacts::read(source, run.source.name.clone()).await?];
+    check_sources(&facts, manifest)?;
+    if let Some(warning) = source_warning(&facts, manifest)? {
+        env.warn(&warning);
+    }
+    Ok(())
 }
 
 /// Writes `generations/<g>.end`. A stateless query opened no state, so none is left behind.
@@ -659,10 +805,10 @@ async fn write_end(
 ) -> Result<(), KrishivError> {
     let restored = started.restored.as_ref().map(|m| m.epoch.0);
     let last_manifest = log
-        .manifest_epochs()
+        .view()
         .await?
-        .into_iter()
-        .max()
+        .highest_epoch()?
+        .map(|e| e.0)
         .filter(|e| restored.is_none_or(|r| *e > r));
     log.create_end(
         started.generation,

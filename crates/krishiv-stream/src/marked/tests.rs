@@ -19,7 +19,10 @@ use crate::local::tests::{rows, sink_id, values};
 use crate::lower::tests::{leaf, lowered};
 use crate::query::run_query;
 use crate::query::tests::{Checks, Env, Query};
-use crate::sink::{Delivery, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter};
+use crate::sink::{
+    Delivery, LeftStaged, StagedCleanup, StreamCommit, StreamCommitOutcome, StreamSink,
+    StreamSinkWriter,
+};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
 use crate::sources::memory::MemorySource;
@@ -27,7 +30,7 @@ use crate::trigger::StreamTrigger;
 use arrow_schema::SchemaRef;
 use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a task's commit fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,12 +224,9 @@ impl StreamSink for FakeSink {
         &'a self,
         _: QueryId,
         _: &'a SinkId,
-        _: u32,
-        _: Option<EpochId>,
-        _: Option<(u32, EpochId)>,
-        _: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
+        _: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        Box::pin(async { Ok(LeftStaged::default()) })
     }
 
     fn abort<'a>(
@@ -414,6 +414,7 @@ struct Gate {
     sink: FakeSink,
     log: CheckpointLog,
     recorded: BTreeMap<EpochId, RecordId>,
+    left_out: BTreeSet<EpochId>,
 }
 
 impl Gate {
@@ -426,6 +427,7 @@ impl Gate {
             sink,
             log: CheckpointLog::new(root, WriterId::random()),
             recorded: BTreeMap::from([(EpochId(4), RecordId(104))]),
+            left_out: BTreeSet::new(),
         }
     }
 
@@ -436,6 +438,7 @@ impl Gate {
             generation: 2,
             restored: Some(EpochId(3)),
             recorded: &self.recorded,
+            left_out: &self.left_out,
             in_manifest,
             tasks: 2,
         };
@@ -471,6 +474,15 @@ async fn a_mark_the_checkpoint_does_not_explain_is_refused() {
     assert!(error.contains("`at_least_once`"), "{error}");
     let error = Gate::new(&[mark(0, 4, 999, 1)]).refusal(&[]).await;
     assert!(error.contains("from another record"), "{error}");
+}
+
+#[tokio::test]
+async fn a_mark_of_an_epoch_the_replay_leaves_out_is_refused() {
+    let mut gate = Gate::new(&[mark(0, 5, 105, 1)]);
+    gate.left_out.insert(EpochId(5));
+    let error = gate.refusal(&[]).await;
+    assert!(!error.contains("no record of that epoch"), "{error}");
+    assert!(error.contains("epoch 5"), "{error}");
 }
 
 #[tokio::test]
@@ -746,6 +758,20 @@ async fn epochs_without_a_checkpoint_pin_the_plan_the_output_and_the_topic() {
         .await
         .unwrap();
     assert_eq!(sink.rows(), [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn a_start_from_a_named_checkpoint_is_refused() {
+    let (query, sink) = (Query::new(), FakeSink::new());
+    run_over(&query, &sink, [1, 2]).await.unwrap();
+    let names = query.names("generations/").await;
+    let mut run = query.run(sink.shared(), StreamTrigger::AvailableNow);
+    run.start.claim.expected_checkpoint = Some(0);
+    let end = run_query(run, &Checks, &Env::default(), |_| {}).await;
+    let error = end.unwrap_err().to_string();
+    assert!(error.contains("`at_least_once`"), "{error}");
+    assert_eq!(query.names("generations/").await, names);
+    assert_eq!(sink.rows(), [1, 2]);
 }
 
 #[tokio::test]

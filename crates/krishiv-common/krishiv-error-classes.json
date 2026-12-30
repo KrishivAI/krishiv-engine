@@ -46,6 +46,12 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_BAD_RECORDS_LIMIT" : {
+    "message" : [
+      "The bad records that one task held for the dead-letter table grew past <limit> bytes, so the query stopped before one of them was lost. Check the input: this many bad records often mean a wrong schema or format. To leave the bad records out without a copy, set the option `onBadRecord` to `skip`."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_CATALOG_DELEGATION_UNAVAILABLE" : {
     "message" : [
       "The catalog <catalog> needs a delegated user token: <reason>. The server never uses its own identity for a catalog with \"auth\" = delegated."
@@ -86,6 +92,13 @@
   "KRISHIV_COMMIT_LOG_CORRUPT" : {
     "message" : [
       "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
+    "message" : [
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
@@ -157,6 +170,12 @@
     ],
     "sqlState" : "22003"
   },
+  "KRISHIV_DELTA_VACUUM_PATH_UNREADABLE" : {
+    "message" : [
+      "VACUUM cannot read the path <path> in the Delta log: <reason>. No file was deleted."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_EXPERIMENTAL_FEATURE_DISABLED" : {
     "message" : [
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
@@ -169,6 +188,12 @@
     ],
     "sqlState" : "KD001",
     "audience" : "operator"
+  },
+  "KRISHIV_FILE_NOT_DECODED" : {
+    "message" : [
+      "The file could not be decoded: <reason>. It may be cut short or damaged: write or copy it again, or set \"spark.sql.files.ignoreCorruptFiles\" to true to skip such files."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_FLIGHT_SQL_FETCH_IDLE" : {
     "message" : [
@@ -255,6 +280,12 @@
     ],
     "sqlState" : "40001"
   },
+  "KRISHIV_ICEBERG_COMMIT_REFUSED" : {
+    "message" : [
+      "The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again."
+    ],
+    "sqlState" : "40000"
+  },
   "KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN" : {
     "message" : [
       "The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> may or may not have been applied: <reason>. Look for the snapshot id or the \"krishiv.write-id\" summary value in the table's snapshots before writing the data again.",
@@ -288,6 +319,12 @@
     ],
     "sqlState" : "KD001",
     "audience" : "operator"
+  },
+  "KRISHIV_ICEBERG_METADATA_UNREADABLE" : {
+    "message" : [
+      "The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table."
+    ],
+    "sqlState" : "22000"
   },
   "KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED" : {
     "message" : [
@@ -338,6 +375,24 @@
     "sqlState" : "22023",
     "audience" : "operator"
   },
+  "KRISHIV_IMPERSONATION_DATA_ONLY" : {
+    "message" : [
+      "This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with \"impersonationDataOnly\" (\"krishiv.auth.principals.*.impersonationDataOnly\") for the service that acts for the user."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_INGEST_HISTORY_GAP" : {
+    "message" : [
+      "The stream from <source> cannot go on in the table <table>: <reason>. Changes in between may be lost. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_INGEST_TARGET_NOT_EMPTY" : {
+    "message" : [
+      "The table <table> has rows, but its history has no position of the stream from <source>. A first load would repeat rows that are already there. Copy the table again, which replaces its rows, or use an empty table."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_INSUFFICIENT_PERMISSIONS" : {
     "message" : [
       "The principal <principal> lacks the <privilege> privilege on <securable>."
@@ -376,7 +431,7 @@
   },
   "KRISHIV_INVALID_FORMAT_STRING" : {
     "message" : [
-      "The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class."
+      "The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class."
     ],
     "sqlState" : "22023"
   },
@@ -447,6 +502,12 @@
     ],
     "sqlState" : "53200"
   },
+  "KRISHIV_JDBC_MESSAGE_TOO_LARGE" : {
+    "message" : [
+      "The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_JSON_NUMBER_NOT_DECIMAL" : {
     "message" : [
       "Value <value> can not be deserialized as java.math.BigDecimal: JSON schema inference under \"prefersDecimal\" reads every floating-point number as a decimal, and this number has no decimal form. Set \"prefersDecimal\" to \"false\", or quote the value. Spark raises a Java `NumberFormatException` here without an error class."
@@ -473,9 +534,22 @@
   },
   "KRISHIV_KAFKA_TRANSACTION_TIMEOUT" : {
     "message" : [
-      "The Kafka transaction of epoch <epoch> of sink task <task> was open for <elapsed>, longer than its timeout of <timeout>, and the broker refused it, most likely because it had ended the transaction at that timeout. No row of it is visible to a consumer that reads committed records. Set the sink option `kafka.transaction.timeout.ms` above the time between two checkpoints (the broker allows at most <maximum>, its `transaction.max.timeout.ms`), or run the query once with `krishiv.streaming.delivery` set to `at_least_once`."
+      "The Kafka transaction of epoch <epoch> of sink task <task> was open for <elapsed>, longer than its timeout of <timeout>, and the broker refused it, most likely because it had ended the transaction at that timeout. No row of it is visible to a consumer that reads committed records. Set the sink option `kafka.transaction.timeout.ms` above the time between two checkpoints (the broker allows at most <maximum>, its `transaction.max.timeout.ms`), or run the query once with the sink option `krishiv.delivery` set to `at_least_once`."
     ],
     "sqlState" : "08000"
+  },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_LISTENER_IO_ERROR" : {
+    "message" : [
+      "The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
   },
   "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
     "message" : [
@@ -530,6 +604,25 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_METRIC_VIEW_ALTER_AS" : {
+    "message" : [
+      "<viewName> is a metric view, and ALTER VIEW ... AS cannot change its definition. Use CREATE OR REPLACE VIEW ... WITH METRICS."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_METRIC_VIEW_TOO_LARGE" : {
+    "message" : [
+      "The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_MV_CATALOG_UNREADABLE" : {
+    "message" : [
+      "The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup."
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
+  },
   "KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR" : {
     "message" : [
       "The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again."
@@ -549,12 +642,42 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_MV_TABLE_METADATA_UNSUPPORTED" : {
+    "message" : [
+      "The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_MV_TABLE_STATE_MISMATCH" : {
     "message" : [
       "The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh."
     ],
     "sqlState" : "XX000",
     "audience" : "operator"
+  },
+  "KRISHIV_MYSQL_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from MySQL failed: <reason>. A query that starts again goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_MYSQL_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from MySQL start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the MySQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option \"columnMapping\" which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MYSQL_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The MySQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
@@ -592,6 +715,182 @@
       "Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise \"<limitName>\"."
     ],
     "sqlState" : "53400"
+  },
+  "KRISHIV_PIPELINE_AWAITING_OWNER" : {
+    "message" : [
+      "The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_CONCURRENT_DEPLOY" : {
+    "message" : [
+      "The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_PIPELINE_CONF_NOT_SETTABLE" : {
+    "message" : [
+      "A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_PIPELINE_DATASET_OWNED" : {
+    "message" : [
+      "The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_PIPELINE_DEFINITION_CHANGED" : {
+    "message" : [
+      "The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_FORMAT_CHANGED" : {
+    "message" : [
+      "The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_PIPELINE_GRAPH_INVALID" : {
+    "message" : [
+      "The pipeline cannot be deployed: <reason>. Nothing was changed."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_IDENTITY_CONFLICT" : {
+    "message" : [
+      "The pipeline cannot use this storage location or name: <reason>. Nothing was changed."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE" : {
+    "message" : [
+      "The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_NOT_FOUND" : {
+    "message" : [
+      "The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name."
+    ],
+    "sqlState" : "42704"
+  },
+  "KRISHIV_PIPELINE_PAUSED" : {
+    "message" : [
+      "The pipeline <pipeline> is <state>, so no run starts. Resume it first."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_RECORD_UNREADABLE" : {
+    "message" : [
+      "A stored pipeline deployment cannot be read: <reason>."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
+  "KRISHIV_PIPELINE_RUN_ABANDONED" : {
+    "message" : [
+      "The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept."
+    ],
+    "sqlState" : "57000"
+  },
+  "KRISHIV_PIPELINE_SECRET_LITERAL" : {
+    "message" : [
+      "The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_SELECTION_INVALID" : {
+    "message" : [
+      "The datasets selected for this pipeline run are not valid: <message>"
+    ],
+    "sqlState" : "42K03"
+  },
+  "KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE" : {
+    "message" : [
+      "The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that."
+    ],
+    "sqlState" : "42K0F"
+  },
+  "KRISHIV_PIPELINE_STALE_PARENT" : {
+    "message" : [
+      "The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED" : {
+    "message" : [
+      "The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_PIPELINE_STORAGE_INVALID" : {
+    "message" : [
+      "The storage location of the pipeline is not valid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY" : {
+    "message" : [
+      "The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set \"krishiv.pipeline.adoptStorage\" to true to start a new pipeline there; every dataset is then refreshed from the start."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PIPELINE_STORAGE_REQUIRED" : {
+    "message" : [
+      "A pipeline that stores datasets needs a storage location. Set \"storage\" in the pipeline specification to a directory that the server can write."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_PIPELINE_TARGET_EXISTS" : {
+    "message" : [
+      "The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name."
+    ],
+    "sqlState" : "42P07"
+  },
+  "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER" : {
+    "message" : [
+      "The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_POSTGRES_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from PostgreSQL failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_POSTGRES_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from PostgreSQL start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the PostgreSQL table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_POSTGRES_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The PostgreSQL table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_PREPARED_COMMIT_CORRUPT" : {
+    "message" : [
+      "A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them."
+    ],
+    "sqlState" : "58030",
+    "audience" : "operator"
+  },
+  "KRISHIV_PULSAR_CLIENT_ERROR" : {
+    "message" : [
+      "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
@@ -672,6 +971,18 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_NATS_CLIENT_ERROR" : {
+    "message" : [
+      "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_REDIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [
       "Matching the pattern <pattern> in <functionName> exceeded the backtracking limit of <limit> steps on one input, so the query was stopped. Simplify the pattern (nested or overlapping quantifiers such as `(a+)+` backtrack exponentially). Spark on the JVM has no such limit and would keep running."
@@ -746,6 +1057,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD" : {
+    "message" : [
+      "The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SERVER_DRAINING" : {
     "message" : [
       "The server is shutting down and takes no new work. Reconnect once it is back, or to another server."
@@ -763,6 +1080,13 @@
       "This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_SINK_WRITER_CONFLICT" : {
+    "message" : [
+      "Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
@@ -784,6 +1108,30 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_SQLSERVER_CDC_FAILED" : {
+    "message" : [
+      "Reading changes from SQL Server failed: <reason>. The query can be started again: it goes on from its last commit."
+    ],
+    "sqlState" : "58000"
+  },
+  "KRISHIV_SQLSERVER_CDC_GAP" : {
+    "message" : [
+      "The table <table> was read up to <position>, but the changes from SQL Server start at <start>: those in between are lost to this query. Copy the table again."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED" : {
+    "message" : [
+      "The columns of the SQL Server table <table> changed after <position>: <columns>. Everything before was read. Start the query again with the new columns. For a column that was dropped or renamed, say in the option columnMapping which column has its values now, or null. A column whose type changed needs a new copy of the table."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SQLSERVER_CDC_TABLE_STOPPED" : {
+    "message" : [
+      "The SQL Server table <table> cannot be read after <position>: <reason>. Everything before was read, and other tables go on. Copy the table again."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STATEMENT_ACCESS_DENIED" : {
     "message" : [
@@ -869,11 +1217,47 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STATE_INSTANCE_LIMIT" : {
+    "message" : [
+      "The streaming query needs <needed> state store instances, and this worker does not have that many free: it opens at most <limit> for all its queries together. Stop another query, raise \"krishiv.state.maxInstancesPerWorker\" (read when the process starts), start with a new checkpoint and fewer \"spark.sql.shuffle.partitions\", or run without a checkpoint location. A query restarted from its checkpoint keeps its partition count."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATE_KEY_TOO_LARGE" : {
     "message" : [
       "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STATE_TTL_CHANGELOG_INPUT" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in this query: <source> delivers updates and deletes, and one that arrives after its key expired could not be applied. Say what such a change should do by setting krishiv.ivm.lateRetraction, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_CLOCK_CHANGED" : {
+    "message" : [
+      "The checkpoint's state expires on the <previous> clock, but krishiv.stream.stateTtl.clock is now <current>. Set krishiv.stream.stateTtl.clock back to <previous>, or start the query with a new checkpoint location."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_COMPLETE_MODE" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) cannot be used in the complete output mode, which writes every group in each epoch: an expired group would disappear from the result. Use the update output mode, or unset krishiv.stream.stateTtl."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_TTL_NEEDS_WATERMARK" : {
+    "message" : [
+      "A state time-to-live (krishiv.stream.stateTtl) on the event clock needs an event-time watermark, and this query has none, so its state would never expire. Define one with withWatermark, or set krishiv.stream.stateTtl.clock=processing."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATE_TTL_PROCESSING_NONDETERMINISTIC" : {
+    "message" : [
+      "A state time-to-live on the processing clock expires keys by the time an epoch runs, so its results are not repeatable, which krishiv.deterministicOrder=true requires. Set krishiv.stream.stateTtl.clock=event, or krishiv.deterministicOrder=false."
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
@@ -887,6 +1271,18 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_COLUMNS_ADDED" : {
+    "message" : [
+      "Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_COLUMNS_NOT_ADDABLE" : {
+    "message" : [
+      "Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
     "message" : [
       "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
@@ -898,6 +1294,18 @@
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_NEW_COLUMNS" : {
+    "message" : [
+      "Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With \"cloudFiles.schemaEvolutionMode\" failOnNewColumns the query fails until the schema includes them or the files are removed."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STREAM_QUERY_ID_ACTIVE" : {
     "message" : [
@@ -916,6 +1324,30 @@
       "requirement failed: the batch duration should not be negative"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE" : {
+    "message" : [
+      "Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own \"cloudFiles.schemaLocation\"; a query with a new checkpoint needs a new one too."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_SOURCE_CHANGED" : {
+    "message" : [
+      "The streaming query refused to start: source <source> does not hold the data that checkpoint epoch <epoch> read: <reason>. The checkpoint's offsets belong to the old data, so the query would skip new rows without a sign. Start the query with a new checkpoint location. To continue from the stored offsets anyway, set the source option failOnDataLoss to false; rows may then be missed."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_STREAM_SOURCE_DATA_LOSS" : {
+    "message" : [
+      "Some data of the <format> split <split> may have been lost: the query needs <wanted>, but <available>. To continue with the data that is left, set the option `failOnDataLoss` to `false`."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_STREAM_SOURCE_OPTIONS_CHANGED" : {
+    "message" : [
+      "The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
@@ -946,6 +1378,34 @@
       "Cannot wait for a query state from the same thread that is running the query"
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_WRITER_FENCED" : {
+    "message" : [
+      "The streaming query cannot write to its checkpoint location (log entry <slot>):"
+    ],
+    "subClass" : {
+      "LOWER_TOKEN" : {
+        "message" : [
+          "it has the writer token <token>, and the location has already seen <maxToken>. A newer deployment of the query owns the location. Start with \"krishiv.stream.writerToken\" set to <maxToken> or more only if this deployment is the newest one."
+        ]
+      },
+      "REPLACED" : {
+        "message" : [
+          "a newer start or a fence with the writer token <maxToken> replaced this run, which has the token <token>. Nothing this run did since its last checkpoint counts. Stop this run; the newer one continues from that checkpoint."
+        ]
+      },
+      "SEALED" : {
+        "message" : [
+          "the location is sealed, because the query moved to another one. Start the query on its new checkpoint location."
+        ]
+      },
+      "TOKEN_REQUIRED" : {
+        "message" : [
+          "the location has the writer token <maxToken>, and this start has none. Set \"krishiv.stream.writerToken\" to <maxToken> or more."
+        ]
+      }
+    },
+    "sqlState" : "40001"
   },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [
@@ -998,6 +1458,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_THREAD_START_FAILED" : {
+    "message" : [
+      "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
+    ],
+    "sqlState" : "53000"
+  },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
       "<message>"
@@ -1024,6 +1490,12 @@
     "sqlState" : "0A000",
     "audience" : "operator"
   },
+  "KRISHIV_UNKNOWN_FIELD_IN_RECORD" : {
+    "message" : [
+      "A record has the field <field> that is not in the schema of the read. Add it to the schema, or read without the check for unknown fields to ignore it."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_UNKNOWN_FORMAT_OPTION" : {
     "message" : [
       "The option <option> is not an option of the <format> data source.<suggestion> Remove it, or set \"krishiv.io.strictOptions\" to \"false\" to ignore unknown options with a warning."
@@ -1035,6 +1507,12 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_WRITE_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>."
+    ],
+    "sqlState" : "40003"
   },
   "KRISHIV_XPATH_FAILED" : {
     "message" : [

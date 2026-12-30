@@ -29,6 +29,7 @@ pub struct DataStreamWriter {
     mode: String,
     query_name: Option<String>,
     partition_by: Vec<String>,
+    clustered: bool,
     options: Options,
     trigger: Trigger,
     /// The function of `foreach` or `foreach_batch`, which takes the place of the format.
@@ -43,6 +44,7 @@ impl DataStreamWriter {
             mode: "append".to_owned(),
             query_name: None,
             partition_by: Vec::new(),
+            clustered: false,
             options: Options::new(),
             trigger: Trigger::default(),
             function: None,
@@ -132,6 +134,23 @@ impl DataStreamWriter {
         self
     }
 
+    /// Clusters the output by `columns` (Spark's `clusterBy`). No streaming sink clusters yet:
+    /// starting such a query is refused.
+    ///
+    /// ```
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let s = krishiv_session::Session::new()?;
+    /// let ticks = s.read_stream().format("rate").load()?;
+    /// let e = ticks.write_stream().cluster_by(["value"]).start().await.unwrap_err();
+    /// assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// # }).unwrap();
+    /// ```
+    pub fn cluster_by<S: AsRef<str>>(mut self, columns: impl IntoIterator<Item = S>) -> Self {
+        self.clustered = columns.into_iter().next().is_some();
+        self
+    }
+
     /// When the query runs its batches. The default is `ProcessingTime` with interval 0: the next batch starts as
     /// soon as the last one ended.
     ///
@@ -161,7 +180,9 @@ impl DataStreamWriter {
     ///         println!("{:?}", batch.slice(row, 1));
     ///         Ok(())
     ///     }
-    ///     fn close(&mut self, _error: Option<&str>) {}
+    ///     fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+    ///         Ok(())
+    ///     }
     /// }
     /// # let s = krishiv_session::Session::new()?;
     /// let ticks = s.read_stream().format("rate").load()?;
@@ -266,6 +287,10 @@ impl DataStreamWriter {
     async fn check(mut self, path: Option<&str>) -> Result<StreamingQuery, KrishivError> {
         let df = self.df.clone();
         let session = df.session.clone();
+        // A streaming query writes: its checkpoint, and mostly its sink.
+        if session.state.mode.reads_only() {
+            return Err(session.refuse_read_only(krishiv_sql::StatementClass::Write));
+        }
         let analysis = session
             .on_executor(async move { df.analysis().await })
             .await?;
@@ -274,6 +299,11 @@ impl DataStreamWriter {
             return Err(WriteStreamNotAllowed {}.into());
         }
         let mode = OutputMode::parse(&self.mode)?;
+        if self.clustered {
+            return Err(super::unsupported(
+                "`clusterBy` of a streaming query".to_owned(),
+            ));
+        }
         if let Some(path) = path {
             one_path(&session, &self.options, "start")?;
             set_option(&mut self.options, "path", path);
@@ -351,6 +381,13 @@ impl DataStreamWriter {
                 .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
         };
         check_streaming(root, mode, rules)?;
+        for setting in [super::SOURCE_EVOLUTION, super::SINK_EVOLUTION] {
+            if flag(&session, setting) {
+                return Err(super::unsupported(format!(
+                    "running a streaming query with `{setting}`"
+                )));
+            }
+        }
         let target = match (self.function, sink.as_str()) {
             (Some(Target::Table(name)), _) => {
                 return Err(super::unsupported(format!(
@@ -366,16 +403,19 @@ impl DataStreamWriter {
                 None => return Err(refused(&sink, partitioned)),
             },
         };
+        // The caller's own code, and a view in the session: neither is for a session with limits.
+        if session.state.mode.restricted()
+            && matches!(
+                target,
+                Target::Foreach(_) | Target::ForeachBatch(_) | Target::Memory
+            )
+        {
+            return Err(session.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if partitioned {
             return Err(refused(&sink, partitioned));
         }
-        // Never ignored: a query that seems to have a durable checkpoint and has none loses data.
         let checkpoint = checkpoint(&session, &self.options, self.query_name.as_deref())?;
-        if checkpoint.is_some() && !matches!(target, Target::Connector(_)) {
-            return Err(super::unsupported(
-                "a streaming query with a checkpoint location".to_owned(),
-            ));
-        }
         let request = Request {
             name: self.query_name,
             mode,

@@ -112,7 +112,8 @@ pub(crate) struct KafkaOptions {
     /// `maxTriggerDelay` in milliseconds; a batch always goes when it is not positive.
     pub(crate) max_trigger_delay: i64,
     pub(crate) max_offsets_per_trigger: Option<i64>,
-    /// `minPartitions`: an epoch is read in about this many units, when it has fewer ranges.
+    /// `minPartitions`: an epoch is read in about this many units, when it has fewer ranges. The
+    /// units of one partition stay in the task that owns it (R3); Spark spreads them.
     pub(crate) min_partitions: Option<i32>,
     /// `partition.metadata.cache.ttl.ms` (Spark 4.3): how long a listing of the partitions is used
     /// again; `None` lists them every time.

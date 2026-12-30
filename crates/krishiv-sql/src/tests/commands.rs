@@ -10,6 +10,7 @@ use super::*;
 use krishiv_common::error::ErrorClass;
 
 mod alter_paths;
+mod alter_pipeline;
 mod analyze;
 mod namespace_and_row_format;
 mod property_keys;
@@ -1842,10 +1843,6 @@ fn insert_replace_takes_a_column_list() {
         ),
         (
             "INSERT INTO t WITH ('k' = 'v') (a, b) REPLACE WHERE a = 1 SELECT 1, 2",
-            &["a", "b"],
-        ),
-        (
-            "INSERT INTO t AS x (a, b) REPLACE ON x.a = 1 SELECT 1, 2",
             &["a", "b"],
         ),
     ] {

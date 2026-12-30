@@ -192,8 +192,10 @@ fn context() -> StreamTaskContext {
             partition: 0,
         },
         generation: 1,
+        writer: krishiv_stream::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: krishiv_stream::ReleasedThrough::default(),
         exec: Arc::new(TaskContext::for_stream(
             query,
             executor,

@@ -49,6 +49,10 @@ delta = ["krishiv-session/delta"]
 streaming = ["krishiv-session/streaming"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.
 kafka = ["streaming", "dep:krishiv-connectors-kafka", "krishiv-connectors-kafka/session"]
+# Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.
+vortex = ["krishiv-session/vortex"]
+# `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
+jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
 connect = ["dep:krishiv-connect-server"]
 # Arrow Flight SQL on the Connect port: `krishiv::flight_sql`.

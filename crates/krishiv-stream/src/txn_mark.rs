@@ -4,7 +4,7 @@
 //! says exactly which epochs' rows are committed. This module holds the mark's key and value and
 //! the rules a start applies to the marks it reads; it does no I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_types::stream::{EpochId, QueryId, RecordId, SinkId};
 use serde::{Deserialize, Serialize};
@@ -198,8 +198,12 @@ impl ProgressMark {
 pub struct MarkView<'a> {
     /// The newest manifest's epoch (M), if there is a manifest.
     pub restored: Option<EpochId>,
-    /// The records above M with their ids; the last one is L.
+    /// The records above M that run again, with their ids; the last one is L.
     pub recorded: &'a BTreeMap<EpochId, RecordId>,
+    /// The other epochs above M that have a file: their run was rolled back, or their record is on
+    /// no chain from M. A mark of one is refused, since its rows are committed and its epoch does
+    /// not run again.
+    pub left_out: &'a BTreeSet<EpochId>,
     /// This start's generation.
     pub generation: u32,
     /// How many task numbers this start fenced.
@@ -246,6 +250,18 @@ pub enum MarkRefusal {
         /// The committed epoch.
         epoch: u64,
     },
+    /// The epoch has a record, but this start does not run it again: its run was rolled back, or
+    /// the record is on no chain from the checkpoint.
+    #[error(
+        "task {task} committed epoch {epoch}, which this start does not run again: its rows are in \
+         the output and cannot be taken back"
+    )]
+    NotReplayed {
+        /// The sink task.
+        task: u32,
+        /// The committed epoch.
+        epoch: u64,
+    },
     /// The manifest names a mark that is gone.
     #[error(
         "the progress mark of task {task} is lost or older than checkpoint {checkpoint} (it had \
@@ -270,6 +286,12 @@ impl MarkView<'_> {
         }
         if self.restored.is_some_and(|m| mark.epoch <= m) {
             return MarkVerdict::Covered;
+        }
+        if self.left_out.contains(&mark.epoch) {
+            return MarkVerdict::Refused(MarkRefusal::NotReplayed {
+                task: mark.key.task,
+                epoch: mark.epoch.0,
+            });
         }
         let Some(recorded) = self.recorded.get(&mark.epoch) else {
             return MarkVerdict::ListAgain;

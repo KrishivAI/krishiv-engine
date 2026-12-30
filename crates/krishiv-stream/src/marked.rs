@@ -3,7 +3,7 @@
 //! one transaction per sink task, holding the rows and, last, the task's progress mark. The mark,
 //! not the manifest, says what is committed, so nothing prepared is ever resumed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -266,7 +266,7 @@ pub fn refused(reason: String) -> KrishivError {
         expected: "`exactly_once`".to_owned(),
         reason,
         fix: "To go on and accept that rows may be written twice, set \
-              `krishiv.streaming.delivery` to `at_least_once`."
+              the sink option `krishiv.delivery` to `at_least_once`."
             .to_owned(),
     }
     .into()
@@ -296,8 +296,10 @@ pub struct MarkStart<'a> {
     pub generation: u32,
     /// The restored manifest's epoch, M.
     pub restored: Option<EpochId>,
-    /// Every record above M.
+    /// The records above M that this start runs again.
     pub recorded: &'a BTreeMap<EpochId, RecordId>,
+    /// The other epochs above M with a file, see [`MarkView::left_out`].
+    pub left_out: &'a BTreeSet<EpochId>,
     /// The marks the manifest names.
     pub in_manifest: &'a [ProgressMark],
     /// How many task numbers to fence: every number an earlier run or this one uses.
@@ -331,6 +333,7 @@ pub async fn open_marks(
         let view = MarkView {
             restored: start.restored,
             recorded: start.recorded,
+            left_out: start.left_out,
             generation: start.generation,
             fenced,
         };
@@ -358,6 +361,7 @@ pub async fn open_marks(
     let view = MarkView {
         restored: start.restored,
         recorded: start.recorded,
+        left_out: start.left_out,
         generation: start.generation,
         fenced,
     };

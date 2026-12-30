@@ -1,0 +1,21 @@
+[package]
+name = "krishiv-sql-wasm"
+description = "The SQL parser as a WebAssembly module, for checking SQL in a page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+# The module is the cdylib; the tests link the rlib.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The parser alone: with `lower` the module would carry the plan crate, Parquet and an object store.
+krishiv-sql = { path = "../krishiv-sql", default-features = false }
+serde_json = { workspace = true, features = ["std"] }

@@ -51,8 +51,8 @@ The names, checks and messages are those of Spark's Kafka source.
 | `minOffsetsPerTrigger` | fewest new records that start a batch |
 | `maxTriggerDelay` | longest time `minOffsetsPerTrigger` holds a batch back, `15m` by default |
 | `maxOffsetsPerTrigger` | most records in one batch |
-| `minPartitions` | fewest read tasks a batch is planned for; large partitions are split to reach it |
-| `maxRecordsPerPartition` | most records one read task takes from a partition |
+| `minPartitions` | fewest offset ranges a batch is cut into; large partitions are split to reach it. One task still reads all ranges of a partition, see [Limits](#limits) |
+| `maxRecordsPerPartition` | most records in one offset range of a partition |
 | `failOnDataLoss` | `true` (the default) fails the query when records it has not read are gone; `false` goes on without them |
 | `includeHeaders` | adds the `headers` column |
 | `fetchOffset.numRetries`, `fetchOffset.retryIntervalMs` | retries when offsets are looked up |
@@ -61,7 +61,8 @@ The names, checks and messages are those of Spark's Kafka source.
 
 Give exactly one of `subscribe`, `subscribePattern` and `assign`.
 
-With `Trigger.AvailableNow`, `minOffsetsPerTrigger` still applies, as in Spark: when fewer records than that are left
+`Trigger.Once` reads everything available in one batch: `minOffsetsPerTrigger` and `maxOffsetsPerTrigger` do not hold, as in
+Spark. With `Trigger.AvailableNow`, `minOffsetsPerTrigger` still applies, as in Spark: when fewer records than that are left
 and the last batch was less than `maxTriggerDelay` ago, the run ends and the next run reads them.
 
 ## Write a topic
@@ -84,8 +85,8 @@ and the last batch was less than `maxTriggerDelay` ago, the run ends and the nex
 
 By default the sink is at-least-once, as in Spark: after a crash the last batch can be written again.
 
-Set `krishiv.streaming.delivery` to `exactly_once` in the session to write each batch in Kafka transactions. The transaction also
-holds a progress mark, so a restarted query knows which batches are already in the topic and does not write them again. Consumers must
+Set the sink option `krishiv.delivery` to `exactly_once`, or `krishiv.stream.delivery` in the session, to write each batch in Kafka
+transactions. The sink option wins over the session. The transaction also holds a progress mark, so a restarted query knows which batches are already in the topic and does not write them again. Consumers must
 read with `isolation.level=read_committed`; others also see records of transactions that were aborted.
 
 Exactly-once is refused with `KRISHIV_STREAM_DELIVERY_UNSUPPORTED` when it cannot hold: with the continuous trigger, with a query whose
@@ -94,10 +95,16 @@ topic while the query is in use.
 
 ## Limits
 
-- **Restart only with the Kafka sink.** `checkpointLocation` is refused for the built-in sinks, so such a query that is started again
-  begins at `startingOffsets`, not where it stopped.
+- **A topic that was deleted and created again is not noticed.** With `checkpointLocation`, a query that is started again goes on from
+  the offsets in its checkpoint. It does not compare the topic's id, so give a query over a recreated topic a new checkpoint folder.
+- **Lost records are only logged.** With `failOnDataLoss=false` the source logs a warning when records are gone. They are not in the
+  query's count of lost data.
+- **No data time.** The query does not report up to which time its data is complete.
 - **Not under an egress policy.** The Kafka client connects to the brokers itself and cannot follow `krishiv.io.egress.*`. In a process
   that enforces that policy the source and the sink are refused with `KRISHIV_CONNECTOR_UNAVAILABLE`.
+- **One task per partition.** Spark hands the ranges of a divided partition to several tasks; Krishiv reads them one after the other
+  in the task that owns the partition. `minPartitions` above the number of partitions therefore does not make a batch faster, nor
+  spread a skewed partition. The rows are the same.
 - **No schema of your own.** The source has a fixed schema, as in Spark.
 
 ## What to do instead

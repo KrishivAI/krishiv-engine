@@ -13,6 +13,7 @@ use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, DefaultAnalyzer, MemoryCatalog, OutputMode,
     ResolutionConf, StreamingRules, TableColumn, check_batch, check_streaming,
+    refuse_kept_for_stream,
 };
 use crate::{
     AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, Literal, LogicalPlan, Origin,
@@ -460,6 +461,24 @@ fn output_modes_parse_in_any_case() {
     assert_eq!(OutputMode::Update.to_string(), "Update");
     let e = OutputMode::parse("foo").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::StreamingOutputModeInvalid);
+}
+
+/// `Distinct` and `SetOp` stay as written over a stream, so they are refused by name before the optimizer, which
+/// takes neither.
+#[test]
+fn a_relation_kept_for_a_stream_is_refused_before_the_optimizer() {
+    let distinct = LogicalPlan::new(PlanNode::Distinct {
+        input: Arc::new(rate()),
+    });
+    let except = set_op(rate(), batch(), SetOperation::Except, false);
+    for (plan, name) in [(distinct, "Distinct"), (except, "SetOp")] {
+        let e = refuse_kept_for_stream(&plan.filter(c("value"))).unwrap_err();
+        assert_eq!(e.error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        let message = e.error.message().to_string();
+        let want = format!("{name} in a streaming query");
+        assert!(message.contains(&want), "{name}: {message}");
+    }
+    assert!(refuse_kept_for_stream(&rate()).is_ok());
 }
 
 /// What Spark would start but Krishiv has no streaming form for is refused by name, also when Spark's own checks are

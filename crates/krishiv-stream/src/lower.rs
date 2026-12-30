@@ -20,8 +20,10 @@ use krishiv_exec::{
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId};
 
+use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::local::LocalTask;
+use crate::released::ReleasedThrough;
 use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
 
@@ -56,10 +58,14 @@ impl fmt::Debug for LoweredQuery {
 /// What the tasks of one run share.
 #[derive(Clone)]
 pub struct TaskRun {
+    /// How far the run's epochs are released; every task reads this one cell.
+    pub released: ReleasedThrough,
     /// The query id of the checkpoint.
     pub query_id: QueryId,
     /// The run's restore generation.
     pub generation: u32,
+    /// The writer that holds the run's start entry.
+    pub writer: WriterId,
     /// The confs fixed for the run.
     pub conf: Arc<BTreeMap<String, String>>,
     /// Memory, cancellation and metrics of the run.
@@ -154,10 +160,12 @@ impl LoweredQuery {
                 query: run.query_id,
                 task,
                 generation: run.generation,
+                writer: run.writer,
                 conf: Arc::clone(&run.conf),
                 // No stage keeps state, so the task owns no key group.
                 key_groups: 0..0,
                 exec: Arc::new(context(0, "StreamTask")),
+                released: run.released.clone(),
             },
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))

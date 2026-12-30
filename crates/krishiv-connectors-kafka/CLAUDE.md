@@ -23,6 +23,7 @@ transactions (design `P4-kafka-transactions`).
   with Spark's error classes. Patterns are Java regexes on `krishiv-functions`' `Find`. Tests in `src/options/tests.rs`.
 - `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
+  The cuts of one partition all go to the task that owns it (S2 R3), so they add no parallelism; Spark spreads them.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
   resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the

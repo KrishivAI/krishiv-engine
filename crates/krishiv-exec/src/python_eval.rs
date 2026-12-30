@@ -54,7 +54,7 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use futures::task::noop_waker_ref;
-use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
+use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable, KrishivUnsupportedFeature};
 use krishiv_memory::{Reservation, SpillScope};
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
@@ -109,6 +109,25 @@ pub struct UdfCallSpec {
     pub return_arrow: ArrowType,
 }
 
+/// Refuses a VARIANT, at any depth, as the input of a Python function that
+/// does not convert it to a `VariantVal`: the function would get its raw
+/// bytes and give a wrong result with no error. Scalar UDFs convert it and do
+/// not call this, the iterator kinds included; a [`UdfRuntime`] calls it for
+/// each column of a map, grouped, cogrouped or table function and of an
+/// `analyze`.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that is or holds a variant.
+pub fn refuse_variant_input(input: &ArrowType) -> std::result::Result<(), KrishivError> {
+    if krishiv_types::arrow::holds_variant(input) {
+        return Err(KrishivUnsupportedFeature {
+            feature: "a VARIANT input to a Python function (pass `to_json(v)` instead)".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Resolves the Python UDFs a plan names on the worker that runs it.
 pub trait UdfRuntime: Send + Sync + fmt::Debug {
     /// The callable of `spec`.
@@ -134,6 +153,16 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
             version: spec.version.to_string(),
         }
         .into())
+    }
+
+    /// Prepares several grouped-aggregate calls over one grouping as one call, so
+    /// they run on one worker. The result has one column per spec, in order.
+    /// `None` when this runtime keeps one call per aggregate.
+    fn prepare_grouped_aggs(
+        &self,
+        _specs: &[crate::python_relation::RelationCallSpec],
+    ) -> Result<Option<Arc<dyn crate::python_relation::PreparedRelationUdf>>> {
+        Ok(None)
     }
 
     /// Runs a Python table function's static `analyze` for one call

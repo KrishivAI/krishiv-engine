@@ -23,6 +23,11 @@ pub trait StreamSinkFactory: fmt::Debug + Send + Sync {
     /// The name `writeStream.format` finds the sink by; compared without case.
     fn name(&self) -> &str;
 
+    /// The sink's name in progress reports; Spark prints its table class.
+    fn description(&self) -> &str {
+        self.name()
+    }
+
     /// Checks the options and the query's columns without connecting to anything.
     ///
     /// # Errors

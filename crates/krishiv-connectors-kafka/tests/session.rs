@@ -179,7 +179,7 @@ async fn an_enforced_egress_policy_refuses_the_start_and_not_load() {
     assert!(s.streams().active().is_empty());
 }
 
-const EXACTLY_ONCE: (&str, &str) = ("krishiv.streaming.delivery", "exactly_once");
+const EXACTLY_ONCE: (&str, &str) = ("krishiv.stream.delivery", "exactly_once");
 
 /// Copies the values of `t` to `out`, at most four records in a batch.
 fn copy(s: &Session, broker: &FakeBroker, checkpoint: &Path) -> DataStreamWriter {
@@ -273,7 +273,12 @@ fn forget_the_last_epoch(checkpoint: &Path) {
 }
 
 /// Ten values are copied, the end of the last epoch is lost, and ten more come before the restart.
-async fn copied_over_a_crash(config: &[(&str, &str)]) -> Vec<i32> {
+async fn copied_over_a_crash(config: &[(&str, &str)], options: &[(&str, &str)]) -> Vec<i32> {
+    let copy = |s: &Session, broker: &FakeBroker, checkpoint: &Path| {
+        options
+            .iter()
+            .fold(copy(s, broker, checkpoint), |w, (k, v)| w.option(k, v))
+    };
     let broker = FakeBroker::start().await.expect("broker");
     broker.create_topic("t", 2);
     broker.create_topic("out", 1);
@@ -290,13 +295,20 @@ async fn copied_over_a_crash(config: &[(&str, &str)]) -> Vec<i32> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn exactly_once_writes_a_replayed_epoch_once() {
-    let values = copied_over_a_crash(&[EXACTLY_ONCE]).await;
+    let values = copied_over_a_crash(&[EXACTLY_ONCE], &[]).await;
+    assert_eq!(values, (0..20).collect::<Vec<_>>());
+    // The sink option wins over the session.
+    let values = copied_over_a_crash(
+        &[("krishiv.stream.delivery", "at_least_once")],
+        &[("Krishiv.Delivery", "exactly_once")],
+    )
+    .await;
     assert_eq!(values, (0..20).collect::<Vec<_>>());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn at_least_once_is_the_default_and_writes_a_replayed_epoch_again() {
-    let values = copied_over_a_crash(&[]).await;
+    let values = copied_over_a_crash(&[], &[]).await;
     // How the first ten values fall into epochs is up to timing, so how many are replayed is too.
     let count = |n| values.iter().filter(|v| **v == n).count();
     assert!((0..10).all(|n| (1..=2).contains(&count(n))), "{values:?}");
@@ -353,6 +365,18 @@ async fn exactly_once_is_refused_where_it_cannot_hold() {
             "KRISHIV_STREAM_DELIVERY_UNSUPPORTED",
             "{what}: {e}"
         );
+        assert!(
+            e.to_string().contains("`krishiv.stream.delivery` asks"),
+            "{e}"
+        );
     }
+    let e = read(&session(&[]), &broker, &[])
+        .write_stream()
+        .format("console")
+        .option("krishiv.delivery", "exactly_once")
+        .start()
+        .await
+        .expect_err("the option asks");
+    assert!(e.to_string().contains("`krishiv.delivery` asks"), "{e}");
     assert!(s.streams().active().is_empty());
 }

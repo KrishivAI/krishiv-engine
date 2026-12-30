@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
+pub use krishiv_state::VerifyDepth;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
@@ -28,16 +29,6 @@ pub enum OnCorruptCheckpoint {
     Fail,
     /// A corrupt newest manifest falls back to the previous readable one.
     Previous,
-}
-
-/// How much of each restored state snapshot a start verifies (S0 §5.4 step 3a, design D4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifyDepth {
-    /// Every file the handle names exists with its size; footers and indexes pass their checksums.
-    Structure,
-    /// Every block.
-    Full,
 }
 
 /// `generations/<g>`: created at S0 §5.4 step 2 with what is known then (r30).
@@ -103,12 +94,14 @@ pub fn merge_txn_ids(earlier: &[TxnIdCount], own: &[TxnIdCount]) -> Vec<TxnIdCou
         .collect()
 }
 
-/// A manifest skipped by a fall-back, and why.
+/// A checkpoint entry skipped by a fall-back, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkippedManifest {
-    /// The manifest's checkpoint epoch.
-    pub epoch: u64,
+    /// The entry's log slot.
+    pub slot: u64,
+    /// The checkpoint's epoch; `None` when the entry's header cannot be read.
+    pub epoch: Option<u64>,
     /// Why it could not be used.
     pub reason: String,
 }
@@ -119,7 +112,7 @@ pub struct SkippedManifest {
 pub struct FallBack {
     /// The manifests above A that were skipped, highest first.
     pub skipped: Vec<SkippedManifest>,
-    /// The highest epoch among `manifests/` at step 3.
+    /// The newest checkpoint epoch of the log, readable or not.
     pub b_max: u64,
     /// The staged-cleanup floor.
     pub cleanup_floor: u64,

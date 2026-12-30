@@ -54,6 +54,19 @@ impl CheckpointRoot {
     /// `CONCURRENT_STREAM_LOG_UPDATE` when the file exists with other bytes; the store's error
     /// (after its retries) for a failed write or read-back.
     pub async fn create(&self, rel: &str, bytes: Vec<u8>) -> Result<(), KrishivError> {
+        if self.create_if_free(rel, bytes).await? {
+            Ok(())
+        } else {
+            Err(concurrent_update(rel))
+        }
+    }
+
+    /// As [`create`](Self::create), with `false` when the file exists with other bytes: for a
+    /// caller that may take another name.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back.
+    pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
         let path = self.path(rel);
         let mine = Bytes::from(bytes);
         let opts = PutOptions {
@@ -61,7 +74,7 @@ impl CheckpointRoot {
             ..PutOptions::default()
         };
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
                     .store
@@ -71,13 +84,20 @@ impl CheckpointRoot {
                     .bytes()
                     .await
                     .map_err(|e| store_error("read back", rel, &e))?;
-                if is_own_create(&mine, &found) {
-                    Ok(())
-                } else {
-                    Err(concurrent_update(rel))
-                }
+                Ok(is_own_create(&mine, &found))
             }
             Err(e) => Err(store_error("create", rel, &e)),
+        }
+    }
+
+    /// Deletes `rel`; a file that is already gone is no error.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
+        match self.store.delete(&self.path(rel)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(store_error("delete", rel, &e)),
         }
     }
 
@@ -97,7 +117,7 @@ impl CheckpointRoot {
         }
     }
 
-    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
+    /// The names of the files directly in the directory `rel` (`epochs`), in no order.
     /// Subdirectories are not listed; [`CheckpointStore::list`] does.
     ///
     /// # Errors
@@ -113,6 +133,25 @@ impl CheckpointRoot {
             .into_iter()
             .filter_map(|m| m.location.filename().map(str::to_owned))
             .collect())
+    }
+
+    /// The names in the directory `rel` that sort after `after`, in no order: a store that lists
+    /// in key order skips the earlier ones.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_after(&self, rel: &str, after: &str) -> Result<Vec<String>, KrishivError> {
+        let dir = self.path(rel);
+        let after = dir.clone().join(after);
+        self.store
+            .list_with_offset(Some(&dir), &after)
+            .try_filter_map(|m| {
+                let name = m.location.filename().map(str::to_owned);
+                std::future::ready(Ok(name))
+            })
+            .try_collect()
+            .await
+            .map_err(|e| store_error("list", rel, &e))
     }
 }
 

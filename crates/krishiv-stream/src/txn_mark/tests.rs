@@ -79,9 +79,11 @@ fn damaged_and_newer_marks_are_refused() {
 #[test]
 fn each_mark_is_judged_against_the_checkpoint_and_the_records() {
     let recorded = BTreeMap::from([(EpochId(6), RecordId(60)), (EpochId(7), RecordId(70))]);
+    let left_out = BTreeSet::from([EpochId(9)]);
     let view = MarkView {
         restored: Some(EpochId(5)),
         recorded: &recorded,
+        left_out: &left_out,
         generation: 3,
         fenced: 2,
     };
@@ -107,6 +109,11 @@ fn each_mark_is_judged_against_the_checkpoint_and_the_records() {
     );
     assert_eq!(view.judge(&mark(0, 7, 70, 4)), MarkVerdict::Superseded);
     assert_eq!(view.judge(&mark(0, 8, 80, 2)), MarkVerdict::ListAgain);
+    // An epoch the replay leaves out would be lost, whichever record wrote the mark.
+    assert_eq!(
+        view.judge(&mark(0, 9, 90, 2)),
+        MarkVerdict::Refused(MarkRefusal::NotReplayed { task: 0, epoch: 9 })
+    );
     // An unfenced writer may still commit, so its mark is not judged yet.
     assert_eq!(
         view.judge(&mark(2, 6, 60, 2)),
@@ -129,9 +136,11 @@ fn a_lost_mark_is_refused_only_with_a_record_above_the_checkpoint() {
     let named = mark(0, 5, 50, 1);
     let some = BTreeMap::from([(EpochId(6), RecordId(60))]);
     let none = BTreeMap::new();
+    let left_out = BTreeSet::new();
     let view = |recorded| MarkView {
         restored: Some(EpochId(5)),
         recorded,
+        left_out: &left_out,
         generation: 2,
         fenced: 1,
     };

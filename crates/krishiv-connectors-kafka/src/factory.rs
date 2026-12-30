@@ -83,6 +83,10 @@ impl StreamSinkFactory for KafkaSinkFactory {
         FORMAT
     }
 
+    fn description(&self) -> &str {
+        "KafkaTable"
+    }
+
     fn check(
         &self,
         options: &BTreeMap<String, OptionValue>,
