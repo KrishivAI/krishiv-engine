@@ -510,6 +510,8 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("ui", cfg!(feature = "ui")),
         ("iceberg", cfg!(feature = "iceberg")),
         ("delta", cfg!(feature = "delta")),
+        ("streaming", cfg!(feature = "streaming")),
+        ("vortex", cfg!(feature = "vortex")),
         ("jdbc", cfg!(feature = "jdbc")),
         ("connect", cfg!(feature = "connect")),
         ("flight-sql", cfg!(feature = "flight-sql")),

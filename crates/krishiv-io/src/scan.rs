@@ -397,7 +397,8 @@ impl ScanStream {
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
         self.whole = meta.whole_file().cloned();
-        let file_schema = if format.capabilities(o).self_describing {
+        let capabilities = format.capabilities(o);
+        let file_schema = if capabilities.self_describing {
             meta.schema()
         } else {
             std::sync::Arc::clone(&req.table_schema)
@@ -411,7 +412,13 @@ impl ScanStream {
             crate::unknown_columns::check(req, &file_schema)?;
         }
         let long_as_int = format.name() == "orc";
-        let mapper = SchemaMapper::with_long_as_int(req, file_schema, &path, long_as_int)?;
+        let mapper = SchemaMapper::with_file_rules(
+            req,
+            file_schema,
+            &path,
+            capabilities.dates_as_numbers,
+            long_as_int,
+        )?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;

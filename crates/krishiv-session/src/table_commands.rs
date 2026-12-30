@@ -56,7 +56,7 @@ use crate::store::{
 use crate::table_commands::namespace_names::written_namespace;
 use crate::table_commands::view_query::ViewQuery;
 
-pub(crate) use provider::PROVIDERS;
+pub(crate) use provider::is_file_provider;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -1820,7 +1820,7 @@ use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};

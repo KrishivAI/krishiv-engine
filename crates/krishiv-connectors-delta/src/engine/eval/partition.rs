@@ -45,7 +45,7 @@ use chrono::{FixedOffset, TimeZone, Utc};
 use delta_kernel::expressions::MapToStructOptions;
 use delta_kernel::schema::{DataType, PrimitiveType, StructType};
 use delta_kernel::{KernelError, KernelResult};
-use jiff::tz::{AmbiguousOffset, TimeZone as Zone};
+use jiff::tz::{AmbiguousOffset, TimeZone as Zone, TimeZoneDatabase};
 
 use super::arrow_err;
 use crate::engine::schema::{append_scalar, to_arrow_schema};
@@ -93,8 +93,16 @@ impl ReaderZone {
 
 /// The zone database's zone `name`, matched exactly (chrono-tz's `Tz::from_str`; jiff's own
 /// lookup ignores case).
+///
+/// Always the bundled database, as krishiv-kernels' `datetime::bundled_db`: `Zone::get` reads
+/// `jiff`'s global database, which prefers the host's tzdata once any crate in the build turns
+/// on `jiff`'s `tzdb-zoneinfo` (Vortex does).
 fn named(name: &str) -> Option<Zone> {
-    Zone::get(name).ok().filter(|z| z.iana_name() == Some(name))
+    static DB: std::sync::OnceLock<TimeZoneDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(TimeZoneDatabase::bundled)
+        .get(name)
+        .ok()
+        .filter(|z| z.iana_name() == Some(name))
 }
 
 /// `raw` read in the named reader zone `zone`: a value with its own offset is that instant; an
@@ -128,7 +136,7 @@ fn in_named_reader_zone(raw: &str, zone: &Zone) -> Option<i64> {
 fn offset_at(zone: &Zone, wall: i64) -> Option<AmbiguousOffset> {
     let civil = jiff::Timestamp::from_microsecond(wall)
         .ok()?
-        .to_zoned(Zone::UTC)
+        .to_zoned_datetime(Zone::UTC)
         .datetime();
     Some(zone.to_ambiguous_timestamp(civil).offset())
 }

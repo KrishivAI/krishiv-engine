@@ -11,7 +11,7 @@ use iceberg::spec::{FormatVersion, TableMetadata, Transform};
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 use serde_json::Value;
 
-use super::new_table::{NewTable, new_metadata};
+use super::new_table::{TableDefinition, new_metadata};
 use super::replace::{Replacement, locally_named};
 
 const NAME: &str = "r.db.t";
@@ -38,8 +38,8 @@ fn definition<'a>(
     columns: &'a StructType,
     partition: &'a [String],
     properties: &[(&str, &str)],
-) -> NewTable<'a> {
-    NewTable::new(location, columns)
+) -> TableDefinition<'a> {
+    TableDefinition::new(location, columns)
         .partitioned_by(partition)
         .with_properties(
             properties

@@ -12,7 +12,7 @@ use krishiv_common::error::{
     KrishivError, SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
     TableOrViewNotFound,
 };
-use krishiv_connectors_iceberg::{IcebergMetadata, NewTable, Replacement, replace_table};
+use krishiv_connectors_iceberg::{IcebergMetadata, Replacement, TableDefinition, replace_table};
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NamespaceChange, NamespaceInfo, TableIdent, TableInfo,
 };
@@ -129,7 +129,7 @@ impl RestCatalog {
                 .map(|c| StructField::new(c.name.clone(), c.data_type.clone(), c.nullable)),
         );
         let location = info.location.as_deref().unwrap_or(&found.location);
-        let table = NewTable::new(location, &columns)
+        let table = TableDefinition::new(location, &columns)
             .partitioned_by(&info.partition_columns)
             .with_properties(create::properties(info)?);
         let relation = self.relation(&id.namespace, &id.name);

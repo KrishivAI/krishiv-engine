@@ -600,6 +600,8 @@ mod path_objects_tests;
 #[cfg(unix)]
 mod path_tables_tests;
 #[cfg(test)]
+mod pipeline_tests;
+#[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod replace_tests;

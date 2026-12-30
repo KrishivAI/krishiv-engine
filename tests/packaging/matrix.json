@@ -9,7 +9,7 @@
     },
     {
       "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
-      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp",
+      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp,streaming",
       "key": "wheel-cp314t",
       "package": "krishiv-python",
       "title": "Free-threaded wheel (cp314t)"
@@ -103,6 +103,52 @@
       ],
       "key": "delta",
       "name": "Delta Lake tables (read, write, DML, MERGE)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "`vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "`vortex` is not in the image's `KRISHIV_FEATURES` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `vortex`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `vortex` yet"
+        }
+      ],
+      "key": "vortex",
+      "name": "Vortex files (read and write)"
     },
     {
       "cells": [
@@ -379,6 +425,190 @@
       ],
       "key": "kafka",
       "name": "Kafka sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)"
+        }
+      ],
+      "key": "kinesis",
+      "name": "Amazon Kinesis sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "pulsar",
+      "name": "Apache Pulsar sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)"
+        }
+      ],
+      "key": "nats",
+      "name": "NATS JetStream sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)"
+        }
+      ],
+      "key": "redis",
+      "name": "Redis Streams sources and sinks"
     },
     {
       "cells": [
