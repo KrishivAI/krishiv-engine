@@ -7,7 +7,7 @@
 //! nothing when one fails, so a refused deploy leaves no trace and a crash cannot leave half of
 //! one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::DatasetName;
@@ -46,6 +46,8 @@ pub(crate) struct CarriedDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineRow {
     pub(crate) current_version: u64,
+    /// When the first version was deployed, in milliseconds since the Unix epoch.
+    pub(crate) created_at: i64,
     pub(crate) owner: OwnerIdentity,
     pub(crate) state: PipelineState,
     /// Set by a transfer until the new owner starts or resumes the pipeline.
@@ -119,6 +121,9 @@ pub(crate) enum DeployRefused {
     },
 }
 
+/// How many deploy ids of unchanged deploys a pipeline keeps.
+const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
+
 /// The pipelines of one catalog.
 #[derive(Debug, Default)]
 pub(crate) struct PipelineCatalog {
@@ -147,6 +152,8 @@ pub(crate) struct PipelineCatalog {
     removed_at: BTreeMap<String, BTreeMap<DatasetName, u64>>,
     /// The running runs a stop asked to end. A later resume does not take the stop back.
     stopping: BTreeSet<String>,
+    /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
+    unchanged_deploys: BTreeMap<String, VecDeque<(String, u64)>>,
 }
 
 impl PipelineCatalog {
@@ -169,18 +176,59 @@ impl PipelineCatalog {
         self.rows.iter().map(|(id, row)| (id.as_str(), row))
     }
 
+    /// The version that the deploy `deploy_id` returned: the retained one it made, or the one it
+    /// found unchanged.
+    pub(crate) fn version_of_deploy(&self, pipeline_id: &str, deploy_id: &str) -> Option<u64> {
+        let versions = self.deployments.get(pipeline_id)?;
+        let made = versions
+            .values()
+            .find(|d| d.deploy_id.as_deref() == Some(deploy_id))
+            .map(|d| d.version);
+        made.or_else(|| {
+            let unchanged = self.unchanged_deploys.get(pipeline_id)?;
+            unchanged
+                .iter()
+                .find(|(id, _)| id == deploy_id)
+                .map(|(_, version)| *version)
+        })
+    }
+
+    /// Registers `alias` for a pipeline that has no name, unless another pipeline holds it.
+    pub(crate) fn offer_alias(&mut self, pipeline_id: &str, alias: String) {
+        if self.rows.contains_key(pipeline_id) && self.name_of(pipeline_id).is_none() {
+            self.aliases
+                .entry(alias)
+                .or_insert_with(|| pipeline_id.to_owned());
+        }
+    }
+
+    /// Records that the deploy `deploy_id` changed nothing and returned `version`, so that sending
+    /// it again after a later deploy does not apply its graph.
+    ///
+    /// Returns the version recorded for the id: another send of it may have been recorded first.
+    pub(crate) fn record_unchanged_deploy(
+        &mut self,
+        pipeline_id: &str,
+        deploy_id: &str,
+        version: u64,
+    ) -> u64 {
+        if let Some(recorded) = self.version_of_deploy(pipeline_id, deploy_id) {
+            return recorded;
+        }
+        let unchanged = self
+            .unchanged_deploys
+            .entry(pipeline_id.to_owned())
+            .or_default();
+        unchanged.push_back((deploy_id.to_owned(), version));
+        if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
+            unchanged.pop_front();
+        }
+        version
+    }
+
     /// The recorded runs of a pipeline, oldest first.
     pub(crate) fn runs_of(&self, pipeline_id: &str) -> &[RunRecord] {
         self.runs.get(pipeline_id).map_or(&[], Vec::as_slice)
-    }
-
-    /// What an owner transfer writes.
-    #[cfg(test)]
-    pub(crate) fn transfer_for_test(&mut self, pipeline_id: &str, to: &str) {
-        let row = self.rows.get_mut(pipeline_id).unwrap();
-        row.owner.name = to.into();
-        row.awaiting_owner = Some(row.owner.clone());
-        row.state = PipelineState::Stopped;
     }
 
     /// Drops one version, as the cap on kept versions does.
@@ -307,6 +355,7 @@ impl PipelineCatalog {
         self.forget_removed(&id, &deployment);
         let row = self.rows.entry(id.clone()).or_insert_with(|| PipelineRow {
             current_version: version,
+            created_at: deployment.deployed_at,
             owner: deployment.owner.clone(),
             state: PipelineState::default(),
             awaiting_owner: None,

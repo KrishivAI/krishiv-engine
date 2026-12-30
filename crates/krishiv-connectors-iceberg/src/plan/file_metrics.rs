@@ -30,6 +30,9 @@ use super::types::{IcebergType, SchemaField};
 /// A data file's column metrics, by field id (Iceberg's `Metrics`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileMetrics {
+    /// Compressed bytes per column, of an imported file (`add_files`); a
+    /// file Krishiv wrote records none.
+    pub(crate) column_sizes: BTreeMap<i32, u64>,
     /// Values per column, nulls and NaNs included.
     pub(crate) value_counts: BTreeMap<i32, u64>,
     /// Nulls per column.
@@ -92,7 +95,7 @@ pub(crate) fn file_metrics(
         let (Some(min), Some(max)) = (col.min.exact(), col.max.exact()) else {
             continue;
         };
-        if is_nan(min) || is_nan(max) || matches!(field.ty, IcebergType::Uuid) {
+        if is_nan(min) || is_nan(max) {
             continue;
         }
         if let Some(lower) =

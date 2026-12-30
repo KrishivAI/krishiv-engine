@@ -42,6 +42,7 @@ pub mod io;
 pub mod json;
 mod libsvm;
 mod local_path;
+pub mod mcap;
 mod name_mapping;
 mod options;
 #[expect(
@@ -113,6 +114,7 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
 pub use libsvm::LibSvmFormat;
 pub use local_path::local_object_path;
+pub use mcap::McapFormat;
 pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
@@ -120,7 +122,10 @@ pub use options::{
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
-pub use constants::{FileConstants, scalar_column};
+pub use constants::{
+    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
+    initial_default, scalar_column,
+};
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{

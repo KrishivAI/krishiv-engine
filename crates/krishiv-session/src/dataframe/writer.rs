@@ -26,6 +26,8 @@ pub struct DataFrameWriter {
     /// path has no name check for csv). `df.write.csv` still refuses them here, which differs from
     /// Spark (it writes them too); the check moves onto the csv format when that is fixed.
     pub(crate) skip_duplicate_check: bool,
+    /// Set by [`Self::save`]: a schema without columns is refused.
+    pub(crate) refuse_empty_schema: bool,
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
@@ -157,11 +159,15 @@ impl DataFrameWriter {
     /// Analysis and planning errors; `INVALID_SAVE_MODE` (checked before
     /// partitioning, so a bad mode wins over a partitioned write);
     /// `PATH_ALREADY_EXISTS` (`errorifexists` on an existing path, or an
-    /// append to a file); the format's option errors; write failures;
+    /// append to a file); `EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE` (no
+    /// columns, or a struct column without fields); the format's option errors; write failures;
     /// `PARTITION_COLUMN_NOT_FOUND_IN_SCHEMA` for a `partition_by` column
     /// the output has not; `ALL_PARTITION_COLUMNS_NOT_ALLOWED` when every
     /// output column is a partition column.
-    pub async fn save(self, path: &str) -> Result<(), KrishivError> {
+    pub async fn save(mut self, path: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
+        self.refuse_empty_schema = true;
         self.save_reporting(path, None).await.map(drop)
     }
 
@@ -277,6 +283,7 @@ impl DataFrameWriter {
             table_options: self.table_options,
             partition_by: self.partition_by,
             skip_duplicate_check: self.skip_duplicate_check,
+            refuse_empty_schema: self.refuse_empty_schema,
             replace_under: self.replace_under,
             overwrite_dynamic: self.overwrite_dynamic,
             bad_records: self.bad_records,
@@ -456,6 +463,8 @@ impl DataFrameWriter {
     /// `UNSUPPORTED_OVERWRITE.TABLE`;
     /// `TABLE_OR_VIEW_ALREADY_EXISTS`; analysis and write errors.
     pub async fn save_as_table(self, table: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         if let (None, Some(_)) = (&self.bucket_by, &self.sort_by) {
             return Err(krishiv_common::error::SortByWithoutBucketing {}.into());
@@ -506,6 +515,8 @@ impl DataFrameWriter {
     /// `PARTITION_BY_NOT_ALLOWED_WITH_INSERT_INTO` after `partition_by`;
     /// `TABLE_OR_VIEW_NOT_FOUND`; the arity and write errors of `INSERT INTO`.
     pub async fn insert_into(self, table: &str) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("write").await?;
         let mode = krishiv_io::SaveMode::parse(&self.mode)?;
         self.assert_not_bucketed("insertInto")?;
         if !self.partition_by.is_empty() {
@@ -781,6 +792,8 @@ impl DataFrameWriterV2 {
 
     /// Runs the request with `mode` on the session's executor.
     async fn run(self, mode: crate::table_commands::V2Mode) -> Result<(), KrishivError> {
+        #[cfg(feature = "streaming")]
+        self.df.refuse_batch_write("writeTo").await?;
         let spec = self.spec();
         let df = self.df;
         let session = df.session.clone();

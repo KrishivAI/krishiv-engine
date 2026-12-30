@@ -124,7 +124,7 @@ jobs:
       # runner is shut down during the link.
       - name: Add swap for the release link
         run: |
-          sudo fallocate -l 8G /swap-link
+          sudo fallocate -l 16G /swap-link
           sudo chmod 600 /swap-link
           sudo mkswap /swap-link
           sudo swapon /swap-link
