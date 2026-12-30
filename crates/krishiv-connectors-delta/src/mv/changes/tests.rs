@@ -168,7 +168,9 @@ fn removed(add: &Value, data_change: bool) -> Value {
 fn compacted() -> Env {
     let env = fixture("basic");
     for v in 3..=6 {
-        std::fs::remove_file(log(&env).join(format!("{v:020}.json"))).unwrap();
+        for kind in ["json", "crc"] {
+            std::fs::remove_file(log(&env).join(format!("{v:020}.{kind}"))).unwrap();
+        }
     }
     let (first, second) = (added(&env, 1), added(&env, 2));
     let commit = [
