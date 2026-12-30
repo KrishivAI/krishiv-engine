@@ -96,11 +96,7 @@ fn first(files: &Files, names: &Names) -> Result<Decision, LogError> {
         .transpose()?
         .map(|v| v.0);
     if files.raft {
-        // A newer version of a file is named as such, not as a lost mark.
-        unfinished(files, names, volume_id).map_err(|what| LogError::MarkLost {
-            dir: names.dir.clone(),
-            what,
-        })?;
+        unfinished(files, names, volume_id)?;
     } else if volume_id.is_none()
         && let Some(name) = &files.foreign
     {
@@ -115,30 +111,34 @@ fn first(files: &Files, names: &Names) -> Result<Decision, LogError> {
 /// Whether `raft` without `mark` can be what a crash of a first start left.
 /// Nobody has seen that cluster's id, so the folder may be deleted. The
 /// error says why not.
-fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Result<(), String> {
+fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Result<(), LogError> {
+    no_newer(files, names)?;
+    let lost = |what: String| {
+        Err(LogError::MarkLost {
+            dir: names.dir.clone(),
+            what,
+        })
+    };
     let Some(volume_id) = volume_id else {
-        return Err("there is no `volume-id` either".to_owned());
+        return lost("there is no `volume-id` either".to_owned());
     };
     if let Some(name) = &files.unknown {
-        return Err(format!("`raft` holds `{name}`"));
+        return lost(format!("`raft` holds `{name}`"));
     }
     match files.segments.as_slice() {
         [] => {}
         [only] => {
             if only.first_index != 0 {
-                return Err(format!("the log begins at index {}", only.first_index));
+                return lost(format!("the log begins at index {}", only.first_index));
             }
             if only.bytes.len() > FIRST_START_MAX {
-                return Err("the log is longer than one start".to_owned());
+                return lost("the log is longer than one start".to_owned());
             }
             match SegmentHeader::decode(&only.bytes) {
                 Ok(h) if h.volume_id != volume_id => {
-                    return Err("the log is of another volume".to_owned());
+                    return lost("the log is of another volume".to_owned());
                 }
-                Err(Bad::Newer(version)) => {
-                    return Err(format!("the log has format version {version}"));
-                }
-                Ok(_) | Err(Bad::Damaged(_)) => {}
+                Ok(_) | Err(_) => {}
             }
             // The bytes from the first frame that does not check are not
             // entries. The length above is what stops a log of many starts
@@ -146,7 +146,7 @@ fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Resu
             let mut rest = only.bytes.get(SEGMENT_HEADER_LEN..).unwrap_or_default();
             while let Some(frame) = read_frame(rest) {
                 if frame.index > 2 || frame.term > 1 {
-                    return Err(format!(
+                    return lost(format!(
                         "it has entry {} of term {}",
                         frame.index, frame.term
                     ));
@@ -154,7 +154,7 @@ fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Resu
                 rest = rest.get(frame.size()..).unwrap_or_default();
             }
         }
-        _ => return Err("it has more than one segment".to_owned()),
+        _ => return lost("it has more than one segment".to_owned()),
     }
     if let Some(bytes) = &files.vote {
         let first = Vote {
@@ -164,24 +164,47 @@ fn unfinished(files: &Files, names: &Names, volume_id: Option<[u8; 16]>) -> Resu
             committed: true,
         };
         if Vote::decode_file(bytes) != Ok(first) {
-            return Err("its vote is not that of a first start".to_owned());
+            return lost("its vote is not that of a first start".to_owned());
         }
     }
     if let Some(bytes) = &files.last {
         let [one, two] = LAST_SLOTS.map(|offset| last_slot(bytes, offset));
         if two != SlotState::Absent {
-            return Err(format!("{} was written twice", names.last().display()));
+            return lost(format!("{} was written twice", names.last().display()));
         }
         match one {
             SlotState::Good(last)
                 if last.index > 2 || last.term > 1 || last.volume_id != volume_id =>
             {
-                return Err("its last entry is not that of a first start".to_owned());
-            }
-            SlotState::Bad(Bad::Newer(version)) => {
-                return Err(format!("`last` has format version {version}"));
+                return lost("its last entry is not that of a first start".to_owned());
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A file of a newer version is named as such, whatever else is wrong: the
+/// release that wrote it can say what the folder is.
+fn no_newer(files: &Files, names: &Names) -> Result<(), LogError> {
+    let newer = |bad: Option<Bad>, path: &Path| match bad {
+        Some(bad @ Bad::Newer(_)) => Err(refusal(&bad, path)),
+        _ => Ok(()),
+    };
+    for segment in &files.segments {
+        newer(
+            SegmentHeader::decode(&segment.bytes).err(),
+            &names.segment(segment.first_index),
+        )?;
+    }
+    if let Some(bytes) = &files.vote {
+        newer(Vote::decode_file(bytes).err(), &names.vote())?;
+    }
+    if let Some(bytes) = &files.last {
+        for offset in LAST_SLOTS {
+            if let SlotState::Bad(bad) = last_slot(bytes, offset) {
+                newer(Some(bad), &names.last())?;
+            }
         }
     }
     Ok(())
