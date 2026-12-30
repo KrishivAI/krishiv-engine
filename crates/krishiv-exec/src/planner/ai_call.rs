@@ -33,6 +33,20 @@ pub(crate) fn in_mode(expr: &Arc<Expr>, ansi: Option<bool>, data_type: &DataType
     })))
 }
 
+/// The type of a condition that is not deterministic: a function, a cast or a read over one, each of
+/// which names its type.
+fn condition_type(e: &Expr) -> Result<DataType> {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Function(f)) => Ok(f.data_type.clone()),
+        ExprNode::Resolved(
+            ResolvedExpr::Field { data_type, .. } | ResolvedExpr::EvalMode { data_type, .. },
+        ) => Ok(data_type.clone()),
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => Ok(output.data_type.clone()),
+        ExprNode::Cast { to, .. } => Ok(to.clone()),
+        _ => Err(internal("a computed condition names no type")),
+    }
+}
+
 /// The attributes a step reads, its guard included.
 fn step_reads(step: &Step) -> HashSet<AttrId> {
     let mut ids = HashSet::new();
@@ -111,12 +125,17 @@ impl Planner<'_> {
                 steps.into_iter().partition(|s| ai_call(&s.expr).is_some());
             let mut columns = Vec::new();
             if !conditions.is_empty() {
+                let types = conditions
+                    .iter()
+                    .map(|s| condition_type(&s.expr))
+                    .collect::<Result<Vec<_>>>()?;
                 let computed: Vec<Arc<Expr>> = conditions
                     .iter()
-                    .map(|s| s.where_reached(in_mode(&s.expr, s.ansi, &DataType::Boolean)))
+                    .zip(&types)
+                    .map(|(s, t)| s.where_reached(in_mode(&s.expr, s.ansi, t), t.clone()))
                     .collect();
                 let (with, indices) = self.with_columns(input, &computed)?;
-                for (step, index) in conditions.into_iter().zip(indices) {
+                for ((step, data_type), index) in conditions.into_iter().zip(types).zip(indices) {
                     let id = *with
                         .layout
                         .get(index)
@@ -124,7 +143,7 @@ impl Planner<'_> {
                     let column = BoundColumn {
                         id,
                         name: "aiCondition".to_owned(),
-                        data_type: DataType::Boolean,
+                        data_type,
                         nullable: true,
                     };
                     columns.push((step.expr, column));

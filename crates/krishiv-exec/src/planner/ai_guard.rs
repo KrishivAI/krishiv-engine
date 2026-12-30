@@ -56,12 +56,18 @@ pub(crate) struct Step {
 }
 
 impl Step {
-    /// `condition`, this step's boolean expression, evaluated only on the rows that reach it and
-    /// NULL on the others: an outer condition can be what keeps it from raising.
-    pub(crate) fn where_reached(&self, condition: Arc<Expr>) -> Arc<Expr> {
+    /// `condition`, this step's expression of `data_type` (the first argument of `coalesce` is a
+    /// condition of any type), evaluated only on the rows that reach it and NULL on the others: an
+    /// outer condition can be what keeps it from raising.
+    pub(crate) fn where_reached(&self, condition: Arc<Expr>, data_type: DataType) -> Arc<Expr> {
         match &self.guard {
             None => condition,
-            Some(guard) => boolean_call(Builtin::When, vec![Arc::clone(guard), condition], true),
+            Some(guard) => call(
+                Builtin::When,
+                vec![Arc::clone(guard), condition],
+                data_type,
+                true,
+            ),
         }
     }
 }
@@ -462,6 +468,10 @@ fn predicate(op: Builtin, args: Vec<Arc<Expr>>) -> Arc<Expr> {
 }
 
 pub(super) fn boolean_call(op: Builtin, args: Vec<Arc<Expr>>, nullable: bool) -> Arc<Expr> {
+    call(op, args, DataType::Boolean, nullable)
+}
+
+fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType, nullable: bool) -> Arc<Expr> {
     let deterministic = args.iter().all(|e| is_deterministic(e));
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
@@ -471,7 +481,7 @@ pub(super) fn boolean_call(op: Builtin, args: Vec<Arc<Expr>>, nullable: bool) ->
             distinct: false,
             filter: None,
             within_group: Vec::new(),
-            data_type: DataType::Boolean,
+            data_type,
             nullable,
             deterministic,
         },

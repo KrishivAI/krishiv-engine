@@ -133,6 +133,21 @@ fn a_call_in_a_branch_carries_its_condition() {
     }
 }
 
+/// `coalesce` puts its first argument in the guard of the next one, whatever its type.
+#[test]
+fn a_random_first_argument_of_coalesce_keeps_its_type() {
+    // `rand() > 2.0` is never true, so the first argument is NULL on every row.
+    let first = "coalesce(if(rand() > 2.0, s, NULL), upper(s))";
+    for (sql, rows) in [
+        (first.to_owned(), 0..10),
+        (format!("CASE WHEN b > 50 THEN {first} END"), 6..10),
+    ] {
+        let sql = format!("SELECT {sql} FROM t");
+        let expected: Vec<String> = rows.map(|row| format!("s{row}")).collect();
+        assert_eq!(sent(&sql), expected, "{sql}");
+    }
+}
+
 #[test]
 fn a_random_condition_is_computed_once_below_the_call() {
     let lines = explained("SELECT CASE WHEN rand() > 0.5 THEN upper(s) END AS r FROM t");
