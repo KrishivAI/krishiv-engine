@@ -130,10 +130,14 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
     }
 }
 
+mod commit_retry;
+
 struct FakeWriter {
     commits: AtomicUsize,
     /// Sends `Cancel` on the commit, once.
     cancel_on_commit: Mutex<Option<mpsc::UnboundedSender<CoordinatorEvent>>>,
+    /// The errors of the next commits, the last one first.
+    failures: Mutex<Vec<KrishivError>>,
 }
 
 impl CheckpointWriter for FakeWriter {
@@ -156,7 +160,8 @@ impl CheckpointWriter for FakeWriter {
         if let Some(tx) = self.cancel_on_commit.lock().ok().and_then(|mut c| c.take()) {
             let _sent = tx.send(CoordinatorEvent::Cancel);
         }
-        Box::pin(async { Ok(()) })
+        let failure = self.failures.lock().ok().and_then(|mut f| f.pop());
+        Box::pin(async { failure.map_or(Ok(()), Err) })
     }
 }
 
@@ -342,6 +347,7 @@ impl FakeIo {
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
                 cancel_on_commit: Mutex::new(None),
+                failures: Mutex::default(),
             },
             hook: None,
             limits: Mutex::new(Vec::new()),
@@ -664,11 +670,13 @@ fn config(writer: WriterId) -> LoopConfig {
             name: None,
         }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,

@@ -6,7 +6,10 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
-use krishiv_exec::physical::{ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan};
+use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
+use krishiv_exec::physical::{
+    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan,
+};
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal, ReadSource,
@@ -18,6 +21,7 @@ use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkView};
 use super::*;
 use crate::coordinator::run::EpochOutcome;
 use crate::local::tests::{Setup, new_loop, runtime, sink_id};
+use crate::recovery::StateAssignment;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
@@ -124,7 +128,7 @@ pub(crate) fn lowered(
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, |leaf| {
+    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding { source, columns })
     })
@@ -150,12 +154,14 @@ fn task_run() -> TaskRun {
 /// What the first stage makes of one row `1, 2, 3` of the source `a, b, c`.
 fn selected(columns: Vec<usize>) -> Batch {
     let query = lowered(leaf(), abc(), columns).unwrap();
-    assert_eq!(query.operators.len(), 1);
+    assert_eq!(query.stages.len(), 1);
     let row = [1, 2, 3].map(|v| Arc::new(Int64Array::from(vec![v])) as _);
     let row = RecordBatch::try_new(ints(&["a", "b", "c"]), row.to_vec()).unwrap();
     let run = task_run();
     let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(1), "StreamSource");
-    let select = &query.operators[0];
+    let StagePlan::Stateless(select) = &query.stages[0] else {
+        panic!("the source stage keeps no state");
+    };
     let mut local = select.local_state(&ctx).unwrap();
     let out = match select.execute(&Batch::new(row), &mut local).unwrap() {
         OperatorOutput::NeedMoreInput(Some(out)) => out,
@@ -192,7 +198,7 @@ fn a_column_the_source_lacks_is_an_internal_error() {
 #[test]
 fn the_refusal_of_a_leaf_is_the_callers() {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    let refused = lower(&plan(leaf()), &worker, |_| {
+    let refused = lower(&plan(leaf()), &worker, OutputMode::Append, |_| {
         Err(InternalError {
             message: "not this leaf".to_owned(),
         }
@@ -222,7 +228,9 @@ fn another_node_is_refused_by_name() {
 async fn every_task_runs_the_chain_on_the_epochs_clock() {
     let setup = Setup::new();
     let query = lowered(filter_and_project(), setup.source, vec![0]).unwrap();
-    let tasks = query.tasks(&task_run(), 2);
+    let tasks = query
+        .tasks(&task_run(), 2, &StateAssignment::stateless())
+        .unwrap();
     assert_eq!(tasks.len(), 2);
     for (partition, task) in (0..).zip(&tasks) {
         let id = TaskId {
@@ -261,7 +269,7 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
     let run = task_run();
-    let tasks = query.tasks(&run, 2);
+    let tasks = query.tasks(&run, 2, &StateAssignment::stateless()).unwrap();
     let io = (setup.start_tasks(Arc::new(sink), tasks, run.query, run.executor)).unwrap();
     let mut epochs = new_loop(&io);
     for (epoch, micros, values) in [(0, 10, [0, 1, 2, 3]), (1, 20, [4, 1, 0, 5])] {
@@ -282,4 +290,36 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     assert_eq!(out, [(2, 10), (3, 10), (4, 20), (5, 20)]);
     io.end_tasks();
     assert!(epochs.wait_for_close().await);
+}
+
+/// The descriptor a checkpoint stores holds the hashes of the operator's definition.
+#[test]
+fn an_aggregate_stage_says_what_it_computes() {
+    let sum_over = |input: PhysNode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        let query = lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: abc(),
+                columns: vec![0],
+            })
+        });
+        query.unwrap().stateful().remove(0)
+    };
+    let (all, some) = (sum_over(leaf()), sum_over(filter_and_project()));
+    assert!(all.lineage != 0 && all.detail != 0);
+    assert_ne!(all.lineage, some.lineage, "the filter is part of the input");
+    assert_eq!(all.detail, some.detail);
 }

@@ -265,6 +265,8 @@ async fn run(lowered: &LoweredRefresh, number: u64, count: u32) -> (Rows, Restor
             key_groups: KEY_GROUPS,
             key_group_ranges: count,
             next_operator_id: 5,
+            // The test reads the acks itself: no manifest is written.
+            operators: BTreeMap::new(),
             plan_features: Default::default(),
         },
         start: LocalStart::default(),

@@ -11,6 +11,7 @@ use krishiv_exec::{
     TokioExecutor, WorkloadClass,
 };
 use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
+use krishiv_state::StateNamespace;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::SourceEntry;
 
@@ -175,6 +176,7 @@ impl Setup {
                 key_groups: 128,
                 key_group_ranges: 2,
                 next_operator_id: 0,
+                operators: BTreeMap::new(),
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),
@@ -212,6 +214,17 @@ fn loop_over<'a>(
     tasks: Vec<TaskId>,
     aligned_tasks: Vec<TaskId>,
 ) -> EpochBatchedLoop<'a> {
+    loop_reading(io, sources, tasks, aligned_tasks, BTreeMap::new())
+}
+
+/// [`loop_over`] with the source each task reads; a task that is not named takes any split.
+fn loop_reading<'a>(
+    io: &'a LocalIo,
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+    task_sources: BTreeMap<TaskId, SourceId>,
+) -> EpochBatchedLoop<'a> {
     EpochBatchedLoop::new(
         io,
         io,
@@ -229,11 +242,13 @@ fn loop_over<'a>(
                 })
                 .collect(),
             tasks,
+            task_sources,
             limit: ReadLimit::SourceDefault,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
             aligned_tasks,
+            commit_retry: Duration::from_secs(60),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
         },
@@ -353,6 +368,29 @@ async fn a_split_given_to_a_task_of_another_source_fails_the_epoch() {
     let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();
     assert!(error.contains("was given a split of source"), "{error}");
     assert_eq!(tables.rows("t").len(), 0);
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+/// The tasks are listed in the other order than their sources, so a round-robin alone would cross them.
+#[tokio::test]
+async fn a_split_goes_to_the_task_that_reads_its_source() {
+    let (mut setup, second) = two_sources();
+    setup.reads.reverse();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = loop_reading(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+        BTreeMap::from([(task_id(0), SourceId(1)), (task_id(1), SourceId(0))]),
+    );
+    setup.source.add(rows(&[1])).unwrap();
+    second.add(rows(&[10])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+    assert_eq!(values(&tables.rows("t")), vec![1, 10]);
     io.end_tasks();
     assert!(run.wait_for_close().await);
 }
@@ -644,9 +682,8 @@ async fn another_source_or_an_unknown_task_is_refused() {
     assert!(bad.is_err());
 }
 
-#[test]
-fn an_ack_with_state_the_manifest_would_lose_is_refused() {
-    let mut ack = BarrierAck {
+fn empty_ack() -> BarrierAck {
+    BarrierAck {
         epoch: EpochId(0),
         generation: 1,
         task: task_id(0),
@@ -665,7 +702,12 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn an_ack_with_watermarks_the_manifest_would_lose_is_refused() {
+    let mut ack = empty_ack();
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
@@ -677,4 +719,25 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
     });
     let error = check_ack(&ack).unwrap_err().to_string();
     assert!(error.contains("staged sink transaction"), "{error}");
+}
+
+#[test]
+fn an_ack_with_state_of_an_operator_the_plan_lacks_is_refused() {
+    let setup = Setup::new();
+    let sink = ForeachBatchSink::new(sink_id(), Arc::new(|_, _| Ok(())));
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut ack = empty_ack();
+    let namespace = StateNamespace {
+        query: QueryId(7),
+        operator: StateOperatorId(3),
+        name: "default".into(),
+    };
+    ack.state
+        .push(StateSnapshot::new(namespace, 0..128, "memory", 1, b"h"));
+    let error = io
+        .writer
+        .manifest(EpochId(0), &[&ack], &BTreeSet::new())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("which the plan does not have"), "{error}");
 }

@@ -178,6 +178,12 @@ impl Task {
     }
 }
 
+/// The name of the aggregate's only state: in its namespace, and in the operator descriptor a plan
+/// declares for it, since a restart finds the snapshots by the declared name.
+pub(crate) fn aggregate_state_name(encoder: &NormKeyEncoder) -> String {
+    encoder.state_name("agg")
+}
+
 impl StreamAggregate {
     /// Checks `spec` and makes the operator.
     ///
@@ -210,7 +216,7 @@ impl StreamAggregate {
     }
 
     fn state_name(&self) -> String {
-        self.encoder.state_name("agg")
+        aggregate_state_name(&self.encoder)
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {

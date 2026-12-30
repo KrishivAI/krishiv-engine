@@ -20,6 +20,7 @@ use krishiv_types::batch::Batch;
 use super::compile::{Values, filter_op, project_op};
 use super::finalize::finalize_state;
 use super::{EvalEnv, WorkerContext};
+use crate::aggregate::{MomentRules, UdafEnv};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
@@ -43,6 +44,21 @@ impl fmt::Debug for StreamOperators<'_> {
             .field("operators", &names)
             .finish()
     }
+}
+
+/// What the aggregates of `plan` read of its session: the moment rules and the
+/// environment of its user-defined aggregates, as a batch aggregate gets them.
+#[must_use]
+pub fn stream_aggregate_rules(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+) -> (MomentRules, Option<UdafEnv>) {
+    let mut env = EvalEnv::from_plan(plan.env());
+    env.udfs.clone_from(&worker.udfs);
+    (
+        MomentRules::of(&env),
+        UdafEnv::of(env.udfs.as_ref(), env.zone),
+    )
 }
 
 /// The filters and projections of `plan`, from its root down to the first

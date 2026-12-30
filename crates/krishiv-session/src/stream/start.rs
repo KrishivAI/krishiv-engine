@@ -94,11 +94,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
-    let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found, description) = source(&session, scan)?;
-        facts = Some((found, description));
-        Ok(binding)
-    })?;
+    let lowered = lower(
+        &plan,
+        &session.stream_worker(&analysis.env),
+        sink_mode(request.mode),
+        |scan| {
+            let (binding, found, description) = source(&session, scan)?;
+            facts = Some((found, description));
+            Ok(binding)
+        },
+    )?;
     let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
@@ -112,12 +117,12 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let mut restoring = None;
     let checkpoint = match &request.checkpoint {
         Some(text) => {
-            let (root, location) = session.checkpoint_root(text, &analysis.env).await?;
+            let (root, location, place) = session.checkpoint_root(text, &analysis.env).await?;
             uses.extend(location_uses(&location));
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
-            Checkpoint::At(root)
+            Checkpoint::At(root, place)
         }
         None => Checkpoint::Temporary,
     };
@@ -355,6 +360,15 @@ fn described_sink(target: &Target) -> (&'static str, bool) {
     }
 }
 
+/// The output mode as the runtime names it.
+fn sink_mode(mode: OutputMode) -> MemoryMode {
+    match mode {
+        OutputMode::Append => MemoryMode::Append,
+        OutputMode::Update => MemoryMode::Update,
+        OutputMode::Complete => MemoryMode::Complete,
+    }
+}
+
 /// The sink of a request, made when the query has its id: a fresh memory sink replaces the table of its name.
 fn sink(
     session: &Session,
@@ -367,11 +381,7 @@ fn sink(
         Target::Memory => {
             let tables = Arc::clone(&session.state.streams.tables);
             let name = request.name.clone().unwrap_or_default();
-            let mode = match request.mode {
-                OutputMode::Append => MemoryMode::Append,
-                OutputMode::Update => MemoryMode::Update,
-                OutputMode::Complete => MemoryMode::Complete,
-            };
+            let mode = sink_mode(request.mode);
             Box::new(move |_| {
                 let sink = MemorySink::open(&tables, &name, id, mode, restoring.as_deref())?;
                 Ok(Arc::new(sink) as Arc<dyn StreamSink>)

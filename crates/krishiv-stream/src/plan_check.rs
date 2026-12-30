@@ -168,6 +168,16 @@ impl OperatorDescriptor {
         }
     }
 
+    /// This operator with its [`Self::DEFAULT_STATE`] named `name`, the name the operator opens it
+    /// under and puts in its snapshots.
+    #[must_use]
+    pub fn with_state_name(mut self, name: String) -> Self {
+        if let Some(schemas) = self.states.remove(Self::DEFAULT_STATE) {
+            self.states.insert(name, schemas);
+        }
+        self
+    }
+
     /// This operator with `lineage`.
     #[must_use]
     pub fn with_lineage(mut self, lineage: u64) -> Self {
@@ -583,12 +593,20 @@ fn not_match(stored: &[OperatorDescriptor], plan: &[OperatorDescriptor]) -> Kris
 /// States pair by name within an operator, under both matchings (Fable r1 nit 4): a stored state
 /// the plan no longer declares is not compared (its data is left unread), and a plan state with
 /// no stored one is new and starts empty (tested, `states_pair_by_name_within_an_operator`).
+/// The name of a normalized key's state also holds the key format and whether the key is collated
+/// (`krishiv_exec::rows::norm_key::state_name`), so a key column whose collation changed gives
+/// another name: such a state is compared with the stored one of the same base name.
 fn check_schemas(
     stored: &OperatorDescriptor,
     plan: &OperatorDescriptor,
 ) -> Result<(), KrishivError> {
     for (name, new) in &plan.states {
-        let Some(old) = stored.states.get(name) else {
+        let same_base = || {
+            let base = keyed_base(name)?;
+            let mut states = stored.states.iter();
+            states.find_map(|(n, old)| (keyed_base(n) == Some(base)).then_some(old))
+        };
+        let Some(old) = stored.states.get(name).or_else(same_base) else {
             continue;
         };
         if !fields_compatible(&new.key, &old.key) {
@@ -607,6 +625,14 @@ fn check_schemas(
         }
     }
     Ok(())
+}
+
+/// `agg` of `agg.k1` and `agg.k1.c1`; `None` for a name without a key format.
+fn keyed_base(name: &str) -> Option<&str> {
+    let (base, format) = name.split_once(".k")?;
+    format
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then_some(base)
 }
 
 /// D5: a stored state whose value encoding is newer than the plan's operator reads is a hard

@@ -62,12 +62,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `trigger.rs` Spark's triggers and the profile each one runs
 - `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
   the session's only entry
+- `definition.rs` the definition hashes of the lowered operators, which a checkpoint stores
 - `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
-  a source is told, `sweep.rs` the state sweeper
+  a source is told, `commit_retry.rs` repeats of a failed sink commit, `sweep.rs` the state sweeper
 - `watermark.rs` Spark's `WatermarkTracker`
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks

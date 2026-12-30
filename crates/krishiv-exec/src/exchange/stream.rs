@@ -57,7 +57,7 @@ mod reader;
 mod route;
 mod writer;
 
-pub use align::{EpochAligner, Step};
+pub use align::{AlignmentSpan, EpochAligner, Step};
 pub use bridge::{BridgedInput, Grant};
 pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
