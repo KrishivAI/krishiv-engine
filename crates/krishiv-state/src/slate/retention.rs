@@ -25,7 +25,7 @@ use object_store::ObjectStoreExt as _;
 use object_store::path::Path;
 use uuid::Uuid;
 
-use super::handle_bytes::{SLATEDB_FORMAT_VERSION, SlateHandle};
+use super::handle_bytes::{SlateHandle, reads_format};
 use super::{SLATEDB_BACKEND, SlateDbBackend, load_err};
 use crate::backend::{Result, SweepReport};
 use crate::snapshot::StateSnapshot;
@@ -70,7 +70,7 @@ fn named(retained: &[StateSnapshot]) -> Result<HashSet<String>> {
         .iter()
         .filter(|s| &*s.backend == SLATEDB_BACKEND)
         .map(|s| {
-            let readable = s.checksum_ok() && s.format_version <= SLATEDB_FORMAT_VERSION;
+            let readable = s.checksum_ok() && reads_format(s.format_version);
             readable
                 .then(|| SlateHandle::decode(&s.handle))
                 .flatten()

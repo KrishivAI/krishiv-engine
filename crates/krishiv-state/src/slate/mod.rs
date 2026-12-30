@@ -61,8 +61,8 @@ use object_store::path::Path;
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
-pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
-use self::handle_bytes::SlateHandle;
+pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
+use self::handle_bytes::{SlateHandle, reads_format};
 pub use self::store::StateStore;
 use crate::backend::{
     InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
@@ -505,21 +505,13 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
             s.backend
         ));
     }
-    // Format 1 is the first: an older version with a good checksum came from no real build, so it
-    // is damage (a load error, may fall back) until an N-1 reader exists. Only a newer one is the
-    // hard version error (D5).
-    if s.format_version < SLATEDB_FORMAT_VERSION {
-        return fail(&format!(
-            "SlateDB snapshot format {} is older than any this build wrote ({SLATEDB_FORMAT_VERSION})",
-            s.format_version
-        ));
-    }
-    if s.format_version > SLATEDB_FORMAT_VERSION {
+    if !reads_format(s.format_version) {
         return Err(KrishivError::from(CannotLoadStateStoreUnexpectedVersion {
             version: s.format_version.to_string(),
         })
         .with_cause(internal(format!(
-            "restore of {ns:?}: SlateDB snapshot format {} is newer than {SLATEDB_FORMAT_VERSION}",
+            "restore of {ns:?}: SlateDB snapshot format {}; this build reads \
+             {MIN_SLATEDB_FORMAT_VERSION} to {SLATEDB_FORMAT_VERSION}",
             s.format_version
         ))));
     }
