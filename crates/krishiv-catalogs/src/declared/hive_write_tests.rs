@@ -5,7 +5,7 @@
 //! the rows read back by SQL; a foreign commit rebased over; a lost answer to the alter found by the probe; the
 //! catalog's cached answer dropped once a commit landed.
 
-#![expect(clippy::unwrap_used, reason = "test helpers")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
 use std::sync::Arc;
 use std::time::Duration;

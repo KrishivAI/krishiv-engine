@@ -78,7 +78,7 @@ pub(super) fn confined(dir: &Path) -> Arc<dyn CallerCatalog> {
             ("krishiv.catalog.lake.uri", u.as_str()),
         ],
         DeclMode::Server,
-        &deps(DeclMode::Server, PrivateAddresses::Allow).with_local_roots(vec![dir.clone()]),
+        &deps(DeclMode::Server, PrivateAddresses::Allow).with_local_roots(vec![dir]),
     )
     .unwrap()
 }
