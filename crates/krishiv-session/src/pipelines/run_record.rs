@@ -10,7 +10,7 @@ use krishiv_common::error::{KrishivError, KrishivPipelineRecordUnreadable};
 use serde::{Deserialize, Serialize};
 
 use super::record::OwnerIdentity;
-use super::{DatasetName, RunStatus, RunTrigger};
+use super::{DatasetName, RefreshKind, RunStatus, RunTrigger};
 
 /// The version of a run document this build writes.
 #[cfg_attr(
@@ -56,6 +56,13 @@ pub(crate) struct MemberOutcome {
     /// The id of the member's entry in its own refresh history, when it has one.
     pub(crate) refresh_id: Option<String>,
     pub(crate) error: Option<RunError>,
+    /// How the member was brought up to its definition. `None` in a record
+    /// written before the kind was kept.
+    #[serde(default)]
+    pub(crate) kind: Option<RefreshKind>,
+    /// Why, when it was not its first or an ordinary refresh.
+    #[serde(default)]
+    pub(crate) reasons: Vec<String>,
 }
 
 /// What a run was asked to refresh.
