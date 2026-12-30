@@ -358,7 +358,7 @@ async fn a_result_larger_than_a_batch_comes_in_parts() {
             assert_eq!(found.len(), keys.len());
             assert!(found.iter().all(|row| row["c"] == count));
             let names: BTreeSet<&str> = found.iter().filter_map(|r| r["k"].as_str()).collect();
-            assert_eq!(names.len(), keys.len());
+            assert_eq!(names, keys.iter().map(String::as_str).collect());
         }
     }
 }
@@ -399,6 +399,8 @@ async fn two_smaller_tasks_go_on_from_the_state_of_one() {
             assert!(run.try_push(rows(&input)).await.is_err());
         }
         assert_eq!(found.len(), 200);
+        let names: BTreeSet<&str> = found.iter().filter_map(|r| r["k"].as_str()).collect();
+        assert_eq!(names, keys.iter().map(String::as_str).collect());
         assert!(found.iter().all(|row| row["c"] == 2 && row["s"] == 6));
     }
 }

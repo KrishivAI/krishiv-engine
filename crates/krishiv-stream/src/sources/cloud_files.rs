@@ -16,7 +16,8 @@ use krishiv_common::error::KrishivError;
 use krishiv_exec::Result;
 
 use super::clean_policy::CleanPolicy;
-use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
+use super::file::{CleanSource, FileSourceOptions, invalid_for};
+use super::time_string_ms;
 
 const FORMAT: &str = "cloudFiles";
 const PREFIX: &str = "cloudfiles.";
@@ -179,7 +180,10 @@ impl CloudFilesOptions {
                 })?);
             }
             "maxfileage" => {
-                let age = parse_duration_ms(value).or_else(|| parse_interval_ms(value));
+                let age = time_string_ms(value)
+                    .ok()
+                    .filter(|ms| *ms >= 0)
+                    .or_else(|| parse_interval_ms(value));
                 self.source.max_file_age_ms = Some(age.ok_or_else(|| {
                     invalid(
                         name,

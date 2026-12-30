@@ -523,6 +523,27 @@ async fn the_timeout_covers_every_attempt_and_fails_the_query() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_timeout_runs_on_through_a_second_attempt() {
+    let mut fake = Fake::new(table());
+    fake.delay.insert(3, Duration::from_millis(600));
+    fake.fail_first.store(1, Ordering::Relaxed);
+    let fake = Arc::new(fake);
+    let mut cfg = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+    cfg.max_attempts = 2;
+    let (mut j, _) = join(
+        vec![left(&[1], &[Some(3)]), StreamFrame::End],
+        Arc::clone(&fake),
+        cfg,
+    );
+    let start = tokio::time::Instant::now();
+    let err = drain(&mut j).await.unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
+    assert!(err.to_string().contains("timed out"), "{err}");
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn retries_wait_the_delay_within_the_timeout() {
     for (delay_ms, retries, elapsed_ms) in [(300, 2, 600), (600, 1, 1000)] {
         let fake = Fake::new(table());

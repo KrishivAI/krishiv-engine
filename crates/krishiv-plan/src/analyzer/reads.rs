@@ -202,14 +202,13 @@ impl Walk {
                 stack.push((s, off));
             }
             match &p.node {
-                PlanNode::Scan(s) => match &s.source {
+                PlanNode::Scan(crate::Scan { source, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source, output }) => match source {
                     ReadSource::Table { name, .. } => {
-                        let columns = s
-                            .output
+                        let columns = output
                             .iter()
                             .filter_map(|c| Some((c.id.0.checked_add(off)?, c.name.clone())))
                             .collect::<Vec<_>>();
-                        if columns.len() != s.output.len() {
+                        if columns.len() != output.len() {
                             self.unproven = true;
                         }
                         self.scans.push(Scan {
@@ -311,6 +310,12 @@ impl Walk {
                         None => self.unproven = true,
                     }
                 }
+                // Kept over a stream only: rows are compared whole.
+                PlanNode::Distinct { input } => self.all_of(input, off),
+                PlanNode::SetOp { left, right, .. } => {
+                    self.all_of(left, off);
+                    self.all_of(right, off);
+                }
                 // Unresolved forms: nothing proves what they read. A Python UDF over a relation
                 // (map, grouped and cogrouped map, table function) sees every column of it, and so
                 // does a metric-view read no aggregate rewrote (its expressions are unresolved).
@@ -325,8 +330,6 @@ impl Walk {
                 | PlanNode::Hint { .. }
                 | PlanNode::ColumnNames { .. }
                 | PlanNode::PipeOperator { .. }
-                | PlanNode::Distinct { .. }
-                | PlanNode::SetOp { .. }
                 | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }

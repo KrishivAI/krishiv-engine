@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use arrow_array::StringArray;
 use arrow_array::cast::AsArray;
 use arrow_schema::{Field, Schema};
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
@@ -178,9 +179,12 @@ async fn a_retraction_before_its_insertion_in_one_epoch_is_not_late() {
 async fn a_late_retraction_follows_the_policy() {
     let backend = Arc::new(MemoryBackend::default());
     let mut run = Run::new(spec(&backend)).await;
-    run.epoch(&[&[NOT_X]], BarrierKind::EpochOnly, &mut Sink::new())
+    let refused = run
+        .epoch(&[&[NOT_X]], BarrierKind::EpochOnly, &mut Sink::new())
         .await
         .expect_err("`error` refuses it");
+    assert_eq!(refused.error_class(), ErrorClass::KrishivIvmLateRetraction);
+    assert_eq!(refused.sql_state(), Some("22000"));
 
     let mut run = Run::new(StreamDistinctSpec {
         late: LateRetraction::WarnDrop,
