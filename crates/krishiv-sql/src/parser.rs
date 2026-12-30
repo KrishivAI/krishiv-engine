@@ -12,10 +12,11 @@
 //! build left-deep trees (operator chains, set operations, postfix chains)
 //! account for the height they add with [`Parser::measured`] and
 //! [`Parser::grow`], so no tree nests deeper than [`MAX_DEPTH`]. A statement
-//! nested deeper than [`INLINE_NESTING`] brackets parses on a thread whose
+//! nested deeper than [`INLINE_NESTING`] levels parses on a thread whose
 //! stack fits that depth.
 
 mod access;
+mod auto_cdc;
 mod case;
 mod ddl;
 mod expr;
@@ -24,6 +25,7 @@ mod interval;
 pub(crate) mod jvm_udf;
 mod metric_view;
 mod names;
+mod optimize;
 mod script;
 mod types;
 mod undrop;
@@ -52,7 +54,9 @@ use crate::ast::{
     UnpivotColumns, Use, UsingArgument, Values, ViewColumn, ViewMaintenance, With,
 };
 use crate::error::{self, ParseError};
-use crate::keywords::{CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw};
+use crate::keywords::{
+    CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw, keyword_ends_operand,
+};
 use crate::lexer::{Sym, Token, TokenKind, tokenize, unescape_string, unquote_ident};
 use crate::{MAX_DEPTH, ParserOptions, validate};
 use krishiv_common::sql_path::PathElement as PathEl;
@@ -126,6 +130,10 @@ pub(crate) enum Close {
     /// After a comma list of this many elements: dropping, and at the end of
     /// the input (which Spark drops as well) once the list has two elements.
     List(usize),
+    /// After the second or a later argument of a call or `IN` list: the token
+    /// in the way, whatever follows it, and the end of the input are extra
+    /// (ANTLR's sync at the loop back of `(',' argument)*`; Spark 4.2.0 run).
+    Extra,
 }
 
 pub(crate) type PR<T> = Result<T, Fail>;
@@ -191,6 +199,9 @@ pub(crate) struct Parser<'s> {
     /// The `CASE` token a simple `CASE`'s operand must read as a column,
     /// set while that operand is read again (`CASE case - 1 WHEN 0 ...`).
     case_column_at: Option<usize>,
+    /// Inside the condition of `INSERT ... REPLACE ON`, which the rows follow with nothing between:
+    /// a name before `(SELECT ...)` may be the condition's last column.
+    in_replace_on: bool,
     /// How many script statements enclose the cursor (compounds, branches and loop bodies).
     script_depth: usize,
     /// The first error Spark raises after parsing (in `AstBuilder`) that
@@ -286,15 +297,18 @@ pub(crate) fn parse_query(src: &str, opts: ParserOptions) -> Result<Query, Parse
 /// Parses one query statement without Spark's post-parse checks: the tree
 /// the checks see (parser tests of tree shapes).
 #[cfg(test)]
+#[cfg(feature = "lower")]
 pub(crate) fn parse_query_unchecked(src: &str, opts: ParserOptions) -> Result<Query, ParseError> {
     parse_with::<UncheckedQueryRule>(src, opts)
 }
 
 /// [`QueryRule`] without its checks.
 #[cfg(test)]
+#[cfg(feature = "lower")]
 struct UncheckedQueryRule;
 
 #[cfg(test)]
+#[cfg(feature = "lower")]
 impl TopRule for UncheckedQueryRule {
     type Out = Query;
 
@@ -359,6 +373,7 @@ impl TopRule for StatementRule {
 /// Parses one statement without the builder's checks, for tests of the
 /// tree of a statement Spark parses and then rejects.
 #[cfg(test)]
+#[cfg(feature = "lower")]
 pub(crate) fn parse_statement_unchecked(
     src: &str,
     opts: ParserOptions,
@@ -368,9 +383,11 @@ pub(crate) fn parse_statement_unchecked(
 
 /// [`Parser::explainable`], without [`validate::statement`].
 #[cfg(test)]
+#[cfg(feature = "lower")]
 struct UncheckedStatementRule;
 
 #[cfg(test)]
+#[cfg(feature = "lower")]
 impl TopRule for UncheckedStatementRule {
     type Out = Statement;
     fn parse(p: &mut Parser<'_>) -> PR<Statement> {
@@ -493,6 +510,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.spark_3_5_grammar {
+        toks = split_pipe_operators(toks);
+    }
     let parsed = parse_tokens::<R>(src, toks, opts);
     // Spark raises its post-parse (`AstBuilder`) errors only after the
     // unclosed-comment check, so that error wins over them.
@@ -504,6 +524,27 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         (Ok(_), Some(span)) => Err(error::unclosed_comment(span)),
         (Ok(parsed), None) => Ok(parsed),
     }
+}
+
+/// Each `|>` as the two symbols `|` and `>`: the Spark 3.5 lexer has no pipe operator.
+fn split_pipe_operators(toks: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        if t.kind == TokenKind::Sym(Sym::PipeGt) {
+            let middle = t.span.start + 1;
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Pipe),
+                span: Span::new(t.span.start, middle),
+            });
+            out.push(Token {
+                kind: TokenKind::Sym(Sym::Gt),
+                span: Span::new(middle, t.span.end),
+            });
+        } else {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// A failed parse, and whether Spark raises it after parsing.
@@ -531,26 +572,44 @@ fn parse_tokens<R: TopRule>(
     if nesting_bound(src, &toks) <= INLINE_NESTING {
         return run::<R>(src, toks, opts);
     }
-    // A deeply nested statement parses on its own thread, whose stack fits
-    // `MAX_DEPTH` levels whatever the caller's stack is.
-    let stack = BIG_STACK;
     let at = statement_span(src, &toks);
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("krishiv-sql-parse".to_owned())
-            .stack_size(stack)
-            .spawn_scoped(scope, || (run::<R>(src, toks, opts), work::take()))
-            .map_or_else(
-                |_| Err(error::too_complex(at).into()),
-                |h| {
-                    let (out, work) = h
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                    work::add(work);
-                    out
-                },
-            )
+    let (out, work) = on_big_stack("krishiv-sql-parse", || {
+        (run::<R>(src, toks, opts), work::take())
     })
+    .ok_or_else(|| error::too_complex(at))?;
+    work::add(work);
+    out
+}
+
+/// Runs `f` on a stack that fits [`MAX_DEPTH`] levels whatever the caller's
+/// stack is: a thread of its own, named `name`. `None` when the thread does
+/// not start.
+#[cfg(not(target_family = "wasm"))]
+fn on_big_stack<T: Send>(name: &str, f: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name(name.to_owned())
+            .stack_size(BIG_STACK)
+            .spawn_scoped(scope, f)
+            .ok()?;
+        Some(
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        )
+    })
+}
+
+/// Runs `f` on the caller's stack: WebAssembly has no threads. The host's own
+/// call stack is the limit there, so `krishiv-sql-wasm` refuses a statement
+/// that nests too deep (`deepest_nesting`) before it is parsed.
+#[cfg(target_family = "wasm")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature of the threaded form"
+)]
+fn on_big_stack<T>(_name: &str, f: impl FnOnce() -> T) -> Option<T> {
+    Some(f())
 }
 
 /// The work of the parses on this thread, in tokens: each look at a token
@@ -582,6 +641,7 @@ pub(crate) mod work {
 
 /// The stack of the threads that parse and check deep statements: it fits
 /// [`MAX_DEPTH`] levels.
+#[cfg(not(target_family = "wasm"))]
 const BIG_STACK: usize = if cfg!(debug_assertions) {
     64 << 20
 } else {
@@ -598,37 +658,105 @@ fn statement_span(src: &str, toks: &[Token]) -> Span {
     }
 }
 
-/// Bracket nesting (`(`, `[`, `CASE`, `<` of a complex type) parsed on the
-/// caller's stack; each level takes a few recursion levels.
+/// Nesting (by [`nesting_bound`]) parsed on the caller's stack; each level takes a few
+/// recursion levels.
 const INLINE_NESTING: usize = 16;
 
-/// An upper bound of the bracket nesting of `toks`, plus one per lambda
-/// arrow: every recursion of the parser is inside one of them.
+/// What a token closes, in [`nesting_bound`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nest {
+    /// `(` or `[`.
+    Bracket,
+    /// `<` of a complex type.
+    Angle,
+    /// `CASE`.
+    Case,
+    /// A lambda's `->`: its body ends at a comma or with the bracket around it.
+    Arrow,
+}
+
+/// Set operations that use at most the stack of one bracket level: a chain of them is a tree as
+/// deep as the chain, whose nodes are small. Measured in a Chromium worker with the module of
+/// `krishiv-sql-wasm`: below 240 nested scalar subqueries 495 fit and 600 do not.
+const SET_OPERATIONS_PER_LEVEL: usize = 8;
+
+/// An upper bound of the nesting of `toks`: brackets, `CASE`, the `<` of complex types and
+/// lambda bodies, and a level for every [`SET_OPERATIONS_PER_LEVEL`] set operations around the
+/// same place. Other chains (`NOT NOT a`, `- - a`, `a AND b AND c`) are not counted: up to
+/// [`MAX_DEPTH`] they fit below the deepest brackets. `case` and `end` are names too, so an `END`
+/// closes a `CASE` only where an operand ended: counting a level too many is harmless, one too few
+/// runs a deep statement on a small stack.
 pub(crate) fn nesting_bound(src: &str, toks: &[Token]) -> usize {
-    let (mut depth, mut angles, mut max, mut arrows) = (0_usize, 0_usize, 0_usize, 0_usize);
-    let mut prev_complex = false;
-    for t in toks {
-        let word = |kw: &str| t.kind == TokenKind::Word && is_kw(t.span.text(src), kw);
+    // Each open level with the set operations before it.
+    let mut open: Vec<(Nest, usize)> = Vec::new();
+    // Where the brackets are in `open`, so that a bracket too many costs nothing.
+    let mut brackets: Vec<usize> = Vec::new();
+    // The set operations of the open levels, and of the statement itself.
+    let mut sets = 0;
+    let mut max = 0;
+    let mut prev: Option<&Token> = None;
+    for t in toks.iter().filter(|t| !t.kind.is_trivia()) {
+        let is = |t: &Token, kw: &str| t.kind == TokenKind::Word && is_kw(t.span.text(src), kw);
+        let after = |kw: &str| prev.is_some_and(|p| is(p, kw));
         match t.kind {
-            TokenKind::Sym(Sym::LParen | Sym::LBracket) => depth += 1,
-            TokenKind::Sym(Sym::Lt) if prev_complex => {
-                depth += 1;
-                angles += 1;
+            TokenKind::Sym(Sym::LParen | Sym::LBracket) => {
+                brackets.push(open.len());
+                open.push((Nest::Bracket, sets));
             }
-            TokenKind::Sym(Sym::RParen | Sym::RBracket) => depth = depth.saturating_sub(1),
-            TokenKind::Sym(Sym::Gt) if angles > 0 => {
-                angles -= 1;
-                depth = depth.saturating_sub(1);
+            TokenKind::Sym(Sym::Lt) if after("ARRAY") || after("MAP") || after("STRUCT") => {
+                open.push((Nest::Angle, sets));
             }
-            TokenKind::Sym(Sym::Arrow) => arrows += 1,
-            _ if word("CASE") => depth += 1,
-            _ if word("END") => depth = depth.saturating_sub(1),
+            TokenKind::Sym(Sym::Arrow) => open.push((Nest::Arrow, sets)),
+            TokenKind::Sym(Sym::RParen | Sym::RBracket) => {
+                if let Some(at) = brackets.pop() {
+                    sets = open.get(at).map_or(sets, |(_, before)| *before);
+                    open.truncate(at);
+                }
+            }
+            TokenKind::Sym(Sym::Comma) => {
+                while let Some((_, before)) = open.pop_if(|(n, _)| *n == Nest::Arrow) {
+                    sets = before;
+                }
+            }
+            // The next statement of a script.
+            TokenKind::Sym(Sym::Semi) => sets = open.last().map_or(0, |(_, before)| *before),
+            TokenKind::Sym(Sym::Gt) => {
+                open.pop_if(|(n, _)| *n == Nest::Angle);
+            }
+            // `END CASE` closes a script's `CASE` statement.
+            _ if is(t, "CASE") && !after("END") => open.push((Nest::Case, sets)),
+            _ if is(t, "END") && prev.is_some_and(|p| ends_operand(src, p)) => {
+                if let Some((_, before)) = open.pop_if(|(n, _)| *n == Nest::Case) {
+                    sets = before;
+                }
+            }
+            _ if ["UNION", "EXCEPT", "INTERSECT", "MINUS"]
+                .iter()
+                .any(|kw| is(t, kw)) =>
+            {
+                sets += 1;
+            }
             _ => {}
         }
-        max = max.max(depth);
-        prev_complex = word("ARRAY") || word("MAP") || word("STRUCT");
+        max = max.max(open.len() + sets / SET_OPERATIONS_PER_LEVEL);
+        prev = Some(t);
     }
-    max + arrows
+    max
+}
+
+/// Whether an `END` after `t` closes a `CASE`: `t` ends an operand, or a statement of a script.
+/// When it is not certain, no.
+pub(crate) fn ends_operand(src: &str, t: &Token) -> bool {
+    match t.kind {
+        TokenKind::Sym(Sym::RParen | Sym::RBracket | Sym::Question | Sym::Semi)
+        | TokenKind::QuotedIdent
+        | TokenKind::String
+        | TokenKind::DoubleQuoted
+        | TokenKind::DollarString
+        | TokenKind::Number(_) => true,
+        TokenKind::Word => keyword_ends_operand(t.span.text(src)),
+        _ => false,
+    }
 }
 
 /// Parses `toks` with the top rule `R` on the current thread.
@@ -871,19 +999,8 @@ fn checked<R: TopRule>(
     deep: bool,
 ) -> Result<R::Out, Failed> {
     let result = if deep {
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("krishiv-sql-check".to_owned())
-                .stack_size(BIG_STACK)
-                .spawn_scoped(scope, || R::validate(&out, src, opts))
-                .map_or_else(
-                    |_| Err(error::too_complex(Span::new(0, src.len()))),
-                    |h| {
-                        h.join()
-                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    },
-                )
-        })
+        on_big_stack("krishiv-sql-check", || R::validate(&out, src, opts))
+            .unwrap_or_else(|| Err(error::too_complex(Span::new(0, src.len()))))
     } else {
         R::validate(&out, src, opts)
     };
@@ -1036,6 +1153,7 @@ impl<'s> Parser<'s> {
             case_part: None,
             case_memo: HashMap::new(),
             case_column_at: None,
+            in_replace_on: false,
             script_depth: 0,
             deferred: None,
             cast_types: vec![],
@@ -1495,24 +1613,28 @@ impl<'s> Parser<'s> {
         self.paren_list(Self::any_ident)
     }
 
+    /// The index just past `( ident [, ident]* )` when tokens `n..` are that.
+    fn ident_list_end_at(&self, n: usize) -> Option<usize> {
+        if !self.sym_at(n, Sym::LParen) {
+            return None;
+        }
+        let mut k = n + 1;
+        while self.is_ident_at(k, true) {
+            k += 1;
+            if !self.sym_at(k, Sym::Comma) {
+                return self.sym_at(k, Sym::RParen).then_some(k + 1);
+            }
+            k += 1;
+        }
+        None
+    }
+
     /// Whether tokens `n..` are `( ident [, ident]* )` followed by the end of a select item (a
     /// list end or a clause keyword such as `FROM`).
     fn ident_list_ends_item_at(&self, n: usize) -> bool {
-        if !self.sym_at(n, Sym::LParen) {
+        let Some(k) = self.ident_list_end_at(n) else {
             return false;
-        }
-        let mut k = n + 1;
-        loop {
-            if !self.is_ident_at(k, true) {
-                return false;
-            }
-            k += 1;
-            if self.sym_at(k, Sym::Comma) {
-                k += 1;
-            } else {
-                break;
-            }
-        }
+        };
         // The reserved words that may follow a select item (they have no `CLAUSE_WORD` bit).
         const FOLLOWERS: &[&str] = &[
             "FROM",
@@ -1524,11 +1646,9 @@ impl<'s> Parser<'s> {
             "EXCEPT",
             "INTERSECT",
         ];
-        self.sym_at(k, Sym::RParen)
-            && (self.item_end_at(k + 1)
-                || self.any_kw_at(k + 1, FOLLOWERS)
-                || (self.kind(k + 1) == Some(TokenKind::Word)
-                    && self.class(k + 1) & CLAUSE_WORD != 0))
+        self.item_end_at(k)
+            || self.any_kw_at(k, FOLLOWERS)
+            || (self.kind(k) == Some(TokenKind::Word) && self.class(k) & CLAUSE_WORD != 0)
     }
 
     /// Whether token `n` ends a list item: end of input, `,`, `)` or `;`.

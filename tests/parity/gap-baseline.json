@@ -65,7 +65,6 @@
   "DataFrame.transpose",
   "DataFrame.withMetadata",
   "DataFrame.withWatermark",
-  "DataFrame.writeStream",
   "DataFrame.zip",
   "DataFrame.zipWithIndex",
   "DataFrameReader.changes",
@@ -75,10 +74,8 @@
   "SparkSession.clearProgressHandlers",
   "SparkSession.client",
   "SparkSession.copyFromLocalToFs",
-  "SparkSession.readStream",
   "SparkSession.registerProgressHandler",
   "SparkSession.removeProgressHandler",
-  "SparkSession.streams",
   "SparkSession.tvf"
  ],
  "rust.functions": [

@@ -130,6 +130,36 @@ impl Env {
         o: &FormatOptions,
         split: ByteRange,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
+        self.scan_counted(file, req, o, split).map(|(out, _)| out)
+    }
+
+    /// The batches and how many bad records the scan dropped.
+    fn scan_counted(
+        &self,
+        file: &FileRef,
+        req: &ScanRequest,
+        o: &FormatOptions,
+        split: ByteRange,
+    ) -> Result<(Vec<RecordBatch>, u64), KrishivError> {
+        let (out, bad, _) = self.scan_kept(file, req, o, split)?;
+        Ok((out, bad))
+    }
+
+    /// [`Self::scan_counted`] and the records `dead_letter` keeps.
+    fn scan_kept(
+        &self,
+        file: &FileRef,
+        req: &ScanRequest,
+        o: &FormatOptions,
+        split: ByteRange,
+    ) -> Result<
+        (
+            Vec<RecordBatch>,
+            u64,
+            Vec<krishiv_types::bad_record::BadRecord>,
+        ),
+        KrishivError,
+    > {
         self.rt.block_on(async {
             let pool: Arc<dyn krishiv_memory::MemoryPool> =
                 krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
@@ -149,7 +179,8 @@ impl Env {
             while let Some(b) = s.next_batch().await? {
                 out.push(b);
             }
-            Ok(out)
+            let kept = s.take_bad_records();
+            Ok((out, s.metrics().bad_records, kept))
         })
     }
 
@@ -444,6 +475,61 @@ fn splice_header_value(bytes: &[u8], key: &[u8], new_value: &[u8]) -> Vec<u8> {
 /// error class (and the logs), so scans assert the class.
 fn scan_err(env: &Env, file: &FileRef, req: &ScanRequest, o: &FormatOptions) -> KrishivError {
     env.scan(file, req, o).unwrap_err()
+}
+
+#[test]
+fn a_recursive_file_schema_is_refused_with_avro_schema_too() {
+    use apache_avro::types::Value;
+    let env = Env::new();
+    let file_schema = r#"{"type":"record","name":"R","namespace":"n","fields":[
+        {"name":"v","type":"int"},{"name":"next","type":["null","R"]}]}"#;
+    let row = Value::Record(vec![
+        ("v".to_owned(), Value::Int(1)),
+        ("next".to_owned(), Value::Union(0, Box::new(Value::Null))),
+    ]);
+    let file = env.put("r.avro", apache_write(file_schema, &[row]));
+    let o = env.options(&[(
+        "avroSchema",
+        r#"{"type":"record","name":"R","namespace":"n","fields":[{"name":"v","type":"int"}]}"#,
+    )]);
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
+    let e = scan_err(
+        &env,
+        &file,
+        &ScanRequest::new(schema, vec![crate::ColumnPath::new("v")]),
+        &o,
+    );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert_eq!(e.sql_state(), Some("0A000"), "{e}");
+    assert!(
+        e.to_string().contains("the recursive Avro schema n.R "),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_named_type_used_twice_is_not_recursion() {
+    let json = r#"{"type":"record","name":"R","namespace":"n","fields":[
+        {"name":"a","type":{"type":"record","name":"P","fields":[{"name":"x","type":"int"}]}},
+        {"name":"b","type":"P"},{"name":"c","type":{"type":"array","items":"P"}}]}"#;
+    super::schema::refuse_recursive(&AvroSchema::parse_str(json).unwrap()).unwrap();
+    let nested = r#"{"type":"record","name":"R","fields":[{"name":"m","type":{"type":"map",
+        "values":{"type":"record","name":"Q","fields":[{"name":"up","type":["null","R"]}]}}}]}"#;
+    let e = super::schema::refuse_recursive(&AvroSchema::parse_str(nested).unwrap()).unwrap_err();
+    assert!(
+        e.to_string().contains("the recursive Avro schema R "),
+        "{e}"
+    );
+    // `.P` names the `P` of no namespace, not the `n.P` around it.
+    let other_namespace = r#"{"type":"record","name":"R","fields":[
+        {"name":"a","type":{"type":"record","name":"P","fields":[{"name":"x","type":"int"}]}},
+        {"name":"b","type":{"type":"record","name":"P","namespace":"n","fields":[
+            {"name":"y","type":".P"}]}}]}"#;
+    super::schema::refuse_recursive(&AvroSchema::parse_str(other_namespace).unwrap()).unwrap();
 }
 
 mod part1;

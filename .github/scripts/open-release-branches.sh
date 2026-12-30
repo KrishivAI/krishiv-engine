@@ -27,7 +27,8 @@ tags=$(printf '%s\n' "$refs" | sed -e 's#\^{}$##' | sed -n 's#^refs/tags/\(v.*\)
 open=$(printf '%s\n' "$refs" |
   sed -n 's#^refs/heads/release/\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' |
   while read -r version; do
-    printf '%s\n' "$tags" | grep -qxF "v$version" || echo "$version"
+    # A here-string, not `printf | grep -q`: under pipefail the writer's SIGPIPE would list a released version as open.
+    grep -qxF "v$version" <<<"$tags" || echo "$version"
   done | sort -t. -k1,1nr -k2,2nr -k3,3nr)
 
 json=""

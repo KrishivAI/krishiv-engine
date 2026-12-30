@@ -50,6 +50,7 @@ pub(crate) mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
+mod pipeline_command;
 mod pivot_values;
 pub mod schema;
 mod show_string;
@@ -239,12 +240,7 @@ fn request_digest(
     if !request.is_deep() {
         return Ok(digest());
     }
-    krishiv_common::stack::on_big_stack(digest).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
-    })
+    deep(digest)
 }
 
 /// `prepare`, unless the operation is cancelled first: then
@@ -381,6 +377,14 @@ pub async fn execute_plan(
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
                 let command = sql_command::statement(&wrapped)?;
+                // Inside a pipeline's query function the text is answered unanalyzed: its tables
+                // may be datasets of a graph that is still being defined.
+                if pipeline_command::in_query_function(request) {
+                    return Ok(Prepared::Command(sql_command::Answer {
+                        relation: krishiv_connect::translate::sql_command_relation(command)?,
+                        is_command: false,
+                    }));
+                }
                 // `spark.sql(.., t=df)`: a command runs with its DataFrames bound as views; a
                 // query is analyzed through the whole pre-pass, as its DataFrames may hold
                 // local relations or UDFs, and answered as it is.
@@ -491,9 +495,11 @@ pub async fn execute_plan(
                 ));
             }
             // A root `spark.sql` relation: Spark runs a command in it once, as `session.sql`
-            // does, and answers its rows; a query goes on as a relation, analyzed again below. The
-            // check carries no operation id: a query's frame below takes it, a command's rows frame
-            // has none (the id would be taken twice).
+            // does, and answers its rows; a query goes on as a relation, analyzed again below. An
+            // operation id can be taken once, so one handle holds it for the check and for a
+            // query's frame, and a statement is recorded under the request's id. A command's rows
+            // are read without it (it named the command's own statement).
+            let mut held = None;
             let root_plan = unpacked.as_ref().unwrap_or(plan);
             let command_rows = match sql_command::of_root(root_plan) {
                 Some(command) => {
@@ -501,7 +507,7 @@ pub async fn execute_plan(
                     // `SqlCommand` path and in `execution_plan`: load them before it is analyzed.
                     load_persisted_udfs(entry).await;
                     let answer = sql_command::run(
-                        session,
+                        held.insert(session.for_request(query_options.clone())?),
                         &command,
                         helper_options.clone(),
                         limits.max_batch_size,
@@ -513,11 +519,12 @@ pub async fn execute_plan(
                 }
                 None => None,
             };
-            // The operation id named the command's own statement: its rows are read without it.
-            let frame_options = if command_rows.is_some() {
-                helper_options.clone()
-            } else {
-                query_options.clone()
+            // The id named the command's own statement: its rows are read without it. A query
+            // checked above is framed on the handle that already holds the id.
+            let (frame_session, frame_options) = match (&command_rows, &held) {
+                (Some(_), _) => (session, helper_options.clone()),
+                (None, Some(held)) => (held, helper_options.clone()),
+                (None, None) => (session, query_options.clone()),
             };
             // Decompression (up to `maxPlanSize`) runs off the async workers.
             match Box::pin(execution_plan(
@@ -530,7 +537,7 @@ pub async fn execute_plan(
             .await?
             {
                 Executed::Relation(requested) => {
-                    let df = requested.frame(session, frame_options).await?;
+                    let df = requested.frame(frame_session, frame_options).await?;
                     let schema = df.schema_boxed().await?;
                     let schema_response = schema::proto_schema(&schema)?;
                     Ok(Prepared::Rows(
@@ -541,6 +548,7 @@ pub async fn execute_plan(
                     ))
                 }
                 Executed::Checkpointed(id) => Ok(Prepared::Checkpoint(id)),
+                Executed::Pipeline(answer) => Ok(Prepared::Pipeline(answer)),
                 // A command that ran (`register_function`): no response but the end.
                 Executed::Command => Ok(Prepared::Done),
             }
@@ -561,6 +569,7 @@ pub async fn execute_plan(
                 (Work::Command(Box::new(answer)), registered)
             }
             (Prepared::Checkpoint(id), registered) => (Work::Checkpoint(id), registered),
+            (Prepared::Pipeline(answer), registered) => (Work::Pipeline(answer), registered),
             (Prepared::Text(html, text), registered) => {
                 let schema = show_string::answer_schema(html);
                 let work = Work::Text(Box::new(Shown {
@@ -645,6 +654,8 @@ enum Prepared {
     Rows(DataFrame, SchemaRef, pb::DataType, BTreeMap<String, i64>),
     /// A `sql_command`: the relation it answers.
     Command(sql_command::Answer),
+    /// A `pipeline_command` that ran: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`): no response but the end.
     Done,
     /// A `checkpoint_command`: the id the result frame is held under.
@@ -736,6 +747,8 @@ struct TranslatedCommand {
     refusal: KrishivError,
     /// The relation a `checkpoint_command` checkpoints, translated with the plan's host.
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
+    /// The parts of a `pipeline_command` its decoded form does not hold.
+    pipeline: Option<pipeline_command::Wire>,
 }
 
 impl Translated {
@@ -749,7 +762,7 @@ impl Translated {
             Some(pb::command::CommandType::CreateDataframeView(v)) => Some(v.input.as_ref()),
             Some(pb::command::CommandType::WriteOperation(w)) => Some(w.input.as_ref()),
             Some(pb::command::CommandType::WriteOperationV2(w)) => Some(w.input.as_ref()),
-            _ => None,
+            _ => pipeline_command::relation(command),
         };
         let empty = pb::Relation::default();
         // The error waits for the command's class check: a viewer is refused first.
@@ -760,6 +773,7 @@ impl Translated {
             run: translate_command(command, &conf.parser),
             refusal: command_not_supported(command),
             input,
+            pipeline: pipeline_command::Wire::of(command)?,
         })))
     }
 }
@@ -770,6 +784,8 @@ enum Executed {
     Relation(Requested),
     /// A `checkpoint_command` that ran: the id its result is held under.
     Checkpointed(String),
+    /// A `pipeline_command` that ran: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A command that ran (`register_function`, `remove_cached_remote_relation_command`).
     Command,
 }
@@ -840,9 +856,18 @@ async fn execution_plan(
         }
         Translated::Command(command) => {
             let TranslatedCommand {
-                check, run, input, ..
+                check,
+                run,
+                refusal,
+                input,
+                pipeline,
             } = *command;
             crate::auth::enforce(&check, session).await?;
+            if let Some(wire) = pipeline {
+                let seen = udfs.seen();
+                let answer = pipeline_command::run(entry, run, wire, input, seen, refusal).await?;
+                return Ok(Executed::Pipeline(answer));
+            }
             match run? {
                 RunCommand::RegisterPythonUdf(udf) => {
                     entry.python().register(session, udf)?;
@@ -878,6 +903,8 @@ async fn execution_plan(
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
                     Box::pin(write_command::create_view(&source, spec)).await?;
                 }
+                // Answered above: every command that decodes has its wire parts.
+                RunCommand::Pipeline(_) => return Err(refusal),
                 RunCommand::WriteV2(spec) => {
                     let source =
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
@@ -1111,14 +1138,19 @@ async fn decompressed(
 /// Runs `f` on a big-stack thread (a deeply nested proto is built, encoded or dropped there).
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the thread cannot be started.
+/// `KRISHIV_THREAD_START_FAILED` when the thread cannot be started.
 fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
-    krishiv_common::stack::on_big_stack(f).ok_or_else(|| {
-        krishiv_common::error::InternalError {
-            message: "cannot start a thread for a deeply nested plan".to_owned(),
-        }
-        .into()
+    krishiv_common::stack::try_on_big_stack(f).map_err(|e| thread_refused(&e))
+}
+
+fn thread_refused(e: &std::io::Error) -> KrishivError {
+    let cause = krishiv_common::error::InternalError {
+        message: e.to_string(),
+    };
+    KrishivError::from(krishiv_common::error::KrishivThreadStartFailed {
+        purpose: "a deeply nested plan".to_owned(),
     })
+    .with_cause(cause.into())
 }
 
 /// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
@@ -1588,6 +1620,8 @@ enum Work {
     Query(Box<Query>),
     /// A `sql_command`: the `sql_command_result` relation it answers.
     Command(Box<sql_command::Answer>),
+    /// A `pipeline_command`: the result it answers, when it has one.
+    Pipeline(pipeline_command::Answer),
     /// A `checkpoint_command`: the id its result is held under.
     Checkpoint(String),
     /// A `show_string` / `html_string`: one batch of one string row.
@@ -1633,6 +1667,7 @@ impl Work {
             }
             Self::Command(answer) => sql_command::produce(sender, *answer).await,
             Self::Checkpoint(id) => cache_command::produce(sender, id).await,
+            Self::Pipeline(answer) => pipeline_command::produce(sender, answer).await,
             Self::Text(shown) => {
                 // A show action sends no observed metrics (Spark's show_string answers one text row and an
                 // empty `Metrics`): the show frame is built without an `ObservedSink`, unlike `produce`.
