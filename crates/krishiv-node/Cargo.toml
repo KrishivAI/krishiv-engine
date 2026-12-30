@@ -41,9 +41,9 @@ napi = { workspace = true, features = ["napi4", "async"] }
 napi-derive = { workspace = true, features = ["type-def", "strict"] }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["sync"] }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [build-dependencies]
 napi-build.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }

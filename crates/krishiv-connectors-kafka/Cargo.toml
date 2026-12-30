@@ -27,9 +27,9 @@ krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krafka = { workspace = true, features = ["test-broker"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 

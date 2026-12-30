@@ -32,7 +32,6 @@ bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
 # Single-flight credential fetches (`Mutex`).
 tokio = { workspace = true, features = ["sync"] }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # The S3, GCS, Azure and web builders (reqwest over rustls). Opt-in so the default build stays inside the
@@ -52,5 +51,6 @@ cloud = [
 remote-signing = ["cloud"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 async-trait.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "process", "rt-multi-thread", "sync", "test-util", "time"] }

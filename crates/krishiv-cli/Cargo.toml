@@ -52,9 +52,9 @@ getrandom = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["blocking", "rustls"], optional = true }
 jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 # Signs the OIDC token of `tests/server.rs`.
 aws-lc-rs.workspace = true

@@ -37,7 +37,6 @@ serde_json = { workspace = true, features = ["std", "float_roundtrip"] }
 thiserror.workspace = true
 # Paused time and a current-thread runtime for the file-format suite.
 tokio = { workspace = true, features = ["rt", "time", "test-util"] }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # ICU collations are default-on in the product (ADR 0043 D5), so the harness runs with them: the
@@ -46,6 +45,7 @@ default = ["collations-icu"]
 collations-icu = ["krishiv-session/collations-icu"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The batch == stream check runs a real streaming query.
 arrow-cast.workspace = true
 futures = { workspace = true, features = ["executor"] }

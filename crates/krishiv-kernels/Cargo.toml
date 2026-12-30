@@ -35,13 +35,13 @@ thiserror.workspace = true
 icu_collator = { workspace = true, optional = true }
 icu_locale_core = { workspace = true, optional = true }
 icu_casemap = { workspace = true, optional = true }
-krishiv-workspace-hack = { version = "0.3", path = "../krishiv-workspace-hack" }
 
 [features]
 # ICU collations (UNICODE, en, sv, ..., with _CI/_AI): ICU4X data compiled in (ADR 0043). Additive; without it ICU names are unsupported.
 collations-icu = ["dep:icu_collator", "dep:icu_locale_core", "dep:icu_casemap", "icu_collator/compiled_data", "icu_casemap/compiled_data"]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 # Benchmarks run under the shipped allocator (design note: relative, mimalloc).
 mimalloc.workspace = true
