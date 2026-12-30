@@ -7,3 +7,6 @@ mod planning;
 
 pub(crate) use history::history_floors;
 pub(super) use planning::planning_failed;
+
+#[cfg(test)]
+mod source_schema_tests;

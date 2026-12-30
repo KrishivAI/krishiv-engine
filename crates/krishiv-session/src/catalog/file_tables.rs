@@ -4,7 +4,7 @@
 //! executor's I/O runtime, and the plan-time distinct-value samples that
 //! follow ([`super::ndv_sampling`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -407,6 +407,53 @@ impl QueryCatalog {
             versions.insert(table, at);
         }
         Ok(Some(versions))
+    }
+
+    /// The top-level columns `plan` reads of each Delta table it reads at its latest version, by the root that
+    /// [`Self::delta_versions`] gives; `None` stands for every column.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "called by the incremental refresh, which is not built yet"
+        )
+    )]
+    pub(crate) async fn delta_columns_read(
+        &self,
+        plan: &krishiv_plan::Plan,
+    ) -> Result<BTreeMap<String, Option<BTreeSet<String>>>, KrishivError> {
+        let read = krishiv_plan::scan_columns_read(plan);
+        let mut scans = Vec::new();
+        collect_scans(plan.root(), &mut scans);
+        let mut tables = BTreeMap::new();
+        for scan in scans {
+            if is_pinned(scan) {
+                continue;
+            }
+            let Some((key, source, _, ids, _)) = self.file_scan(scan) else {
+                continue;
+            };
+            if !crate::delta::is_delta(&source) {
+                continue;
+            }
+            let (root, _) = self
+                .delta
+                .root_version(&source, self.delta_name(&key))
+                .await?;
+            // A table read twice is read for the columns of both.
+            let columns = tables
+                .entry(root)
+                .or_insert_with(|| read.is_some().then(BTreeSet::new));
+            if let (Some(columns), Some(read)) = (columns, &read) {
+                let named = ids.into_iter().filter(|(id, _)| read.contains(id));
+                columns.extend(named.map(|(_, name)| name));
+            }
+        }
+        Ok(tables)
     }
 
     /// Every Delta table `plan` reads at its latest version: its root, and when that version was
