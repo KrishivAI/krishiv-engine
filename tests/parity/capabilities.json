@@ -989,6 +989,7 @@
  {"name":"DataFrame.fmt","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.input_tables","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.join_using","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"DataFrame.keeping","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.map_in_python","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.schema_boxed","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrame.schema_for_metadata","kind":"method","python":"no","rust":"yes","js":"no"},
