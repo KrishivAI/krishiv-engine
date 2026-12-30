@@ -10,10 +10,9 @@
 //!   and `write.avro.compression-level` (gzip 9, zstd 1; the others have
 //!   none).
 //! - **Position delete files:** `write.delete.format.default`, else the data
-//!   files' format. Each `write.delete.parquet.*` key overrides its data key;
-//!   for Avro `write.delete.avro.compression-codec` does, and only with it
-//!   `write.delete.avro.compression-level` (Java's `deleteContext` takes the
-//!   data files' codec whole when the delete codec is not set).
+//!   files' format. Each `write.delete.parquet.*` and `write.delete.avro.*` key
+//!   overrides its data key, one by one as `SparkWriteConf` does (Java's
+//!   `Avro.deleteContext` alone would ignore a level without a codec).
 //!
 //! ORC is refused: Krishiv has no ORC writer yet.
 
@@ -167,10 +166,12 @@ impl WriteFormat {
 /// The properties an Avro delete file's codec is read from.
 fn avro_delete_properties(props: &HashMap<String, String>) -> HashMap<String, String> {
     let mut own = props.clone();
-    if let Some(codec) = props.get(DELETE_AVRO_CODEC) {
-        own.insert(AVRO_CODEC.to_owned(), codec.clone());
-        if let Some(level) = props.get(DELETE_AVRO_LEVEL) {
-            own.insert(AVRO_LEVEL.to_owned(), level.clone());
+    for (delete, data) in [
+        (DELETE_AVRO_CODEC, AVRO_CODEC),
+        (DELETE_AVRO_LEVEL, AVRO_LEVEL),
+    ] {
+        if let Some(value) = props.get(delete) {
+            own.insert(data.to_owned(), value.clone());
         }
     }
     own
@@ -276,9 +277,11 @@ mod tests {
         let avro = (DELETE_FILE_FORMAT, "avro");
         let data = [avro, (AVRO_CODEC, "zstd"), (AVRO_LEVEL, "5")];
         assert_eq!(codec(&of(&data)), Zstd(5));
-        // Without a codec of its own, a delete level says nothing.
+        // The codec and the level fall back to the data files' one by one.
         let level = [&data[..], &[(DELETE_AVRO_LEVEL, "2")]].concat();
-        assert_eq!(codec(&of(&level)), Zstd(5));
+        assert_eq!(codec(&of(&level)), Zstd(2));
+        let own_codec = [&data[..], &[(DELETE_AVRO_CODEC, "gzip")]].concat();
+        assert_eq!(codec(&of(&own_codec)), Gzip(5));
         let both = [&level[..], &[(DELETE_AVRO_CODEC, "gzip")]].concat();
         assert_eq!(codec(&of(&both)), Gzip(2));
         let snappy = [&data[..], &[(DELETE_AVRO_CODEC, "snappy")]].concat();
