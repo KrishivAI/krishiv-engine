@@ -20,6 +20,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &ROLLUP_FINALIZE_PER_SET,
     &SHARE_LITERAL_INSTANCES,
     &DERIVED_KEYS_ABOVE,
+    &TOPN_BELOW_PROJECT,
     &LATE_PAYLOAD_JOIN,
     &PAYLOAD_ABOVE_AGGREGATE,
     &METADATA_ANSWERS,
@@ -239,6 +240,24 @@ pub static DERIVED_KEYS_ABOVE: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// A small top-N runs below the projection that computes its columns
+/// (`krishiv.optimizer.topNBelowProject`).
+pub static TOPN_BELOW_PROJECT: ConfigEntry = ConfigEntry {
+    key: "krishiv.optimizer.topNBelowProject",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Internal. Let `ORDER BY .. LIMIT n` over computed columns (a view that decodes a file's \
+          raw timestamps) sort by the raw columns and compute the others for the `n` rows kept, so \
+          the scan can skip data by the top-N's bound and fetch its other columns late. Applies \
+          only to deterministic expressions that cannot raise, over a scan, for `n` up to \
+          `krishiv.exec.lateFetch.maxRows`. Results are the same either way.",
+    scope: Scope::Session,
+    group: ConfigGroup::General,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

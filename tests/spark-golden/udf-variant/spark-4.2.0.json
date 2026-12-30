@@ -1,0 +1,498 @@
+{
+ "in/arrow/array": {
+  "rows": [
+   [
+    1,
+    "list<element: struct<value: binary not null, metadata: binary not null>>|[{'value': b'\\x0c\\x01', 'metadata': b'\\x01\\x00\\x00'}, {'value': b'\\x00', 'metadata': b'\\x01\\x00\\x00'}, None]"
+   ],
+   [
+    2,
+    "list<element: struct<value: binary not null, metadata: binary not null>>|None"
+   ]
+  ]
+ },
+ "in/arrow/deep": {
+  "rows": [
+   [
+    1,
+    "list<element: struct<m: map<string, struct<value: binary not null, metadata: binary not null>> not null> not null>|[{'m': [('k', {'value': b'\\x0c\\x03', 'metadata': b'\\x01\\x00\\x00'})]}]"
+   ]
+  ]
+ },
+ "in/arrow/map": {
+  "rows": [
+   [
+    1,
+    "map<string, struct<value: binary not null, metadata: binary not null>>|[('k', {'value': b'\\x03\\x01\\x00\\x06 \\x01\\x0f\\x00\\x00\\x00', 'metadata': b'\\x01\\x00\\x00'}), ('z', None)]"
+   ]
+  ]
+ },
+ "in/arrow/scalar": {
+  "rows": [
+   [
+    1,
+    "struct<value: binary not null, metadata: binary not null>|{'value': b'\\x02\\x02\\x00\\x01\\x00\\x02\\t\\x0c\\x01\\x03\\x02\\x00\\x01\\x02\\x04\\x00', 'metadata': b'\\x01\\x02\\x00\\x01\\x02ab'}"
+   ],
+   [
+    2,
+    "struct<value: binary not null, metadata: binary not null>|{'value': b'\\x00', 'metadata': b'\\x01\\x00\\x00'}"
+   ],
+   [
+    3,
+    "struct<value: binary not null, metadata: binary not null>|None"
+   ],
+   [
+    4,
+    "struct<value: binary not null, metadata: binary not null>|{'value': b'\\x05x', 'metadata': b'\\x01\\x00\\x00'}"
+   ]
+  ]
+ },
+ "in/arrow/struct": {
+  "rows": [
+   [
+    1,
+    "struct<v: struct<value: binary not null, metadata: binary not null> not null, n: int32 not null>|{'v': {'value': b'\\x02\\x01\\x00\\x00\\x02\\x0c\\x02', 'metadata': b'\\x01\\x01\\x00\\x01k'}, 'n': 5}"
+   ]
+  ]
+ },
+ "in/arrow_opt/array": {
+  "rows": [
+   [
+    1,
+    "[VariantVal(1), VariantVal(null), NoneType(None)]"
+   ],
+   [
+    2,
+    "NoneType(None)"
+   ]
+  ]
+ },
+ "in/arrow_opt/deep": {
+  "rows": [
+   [
+    1,
+    "[Row(m={k: VariantVal(3)})]"
+   ]
+  ]
+ },
+ "in/arrow_opt/map": {
+  "rows": [
+   [
+    1,
+    "{k: VariantVal([1.5]), z: NoneType(None)}"
+   ]
+  ]
+ },
+ "in/arrow_opt/scalar": {
+  "rows": [
+   [
+    1,
+    "VariantVal({\"a\":1,\"b\":[true,null]})"
+   ],
+   [
+    2,
+    "VariantVal(null)"
+   ],
+   [
+    3,
+    "NoneType(None)"
+   ],
+   [
+    4,
+    "VariantVal(\"x\")"
+   ]
+  ]
+ },
+ "in/arrow_opt/struct": {
+  "rows": [
+   [
+    1,
+    "Row(v=VariantVal({\"k\":2}), n=int(5))"
+   ]
+  ]
+ },
+ "in/pandas/array": {
+  "rows": [
+   [
+    1,
+    "ndarray(array([VariantVal(b'\\x0c\\x01', b'\\x01\\x00\\x00'),\n       VariantVal(b'\\x00', b'\\x01\\x00\\x00'), None], dtype=object))"
+   ],
+   [
+    2,
+    "NoneType(None)"
+   ]
+  ]
+ },
+ "in/pandas/deep": {
+  "rows": [
+   [
+    1,
+    "ndarray(array([{'m': {'k': VariantVal(b'\\x0c\\x03', b'\\x01\\x00\\x00')}}],\n      dtype=object))"
+   ]
+  ]
+ },
+ "in/pandas/map": {
+  "rows": [
+   [
+    1,
+    "{k: VariantVal([1.5]), z: NoneType(None)}"
+   ]
+  ]
+ },
+ "in/pandas/scalar": {
+  "rows": [
+   [
+    1,
+    "VariantVal({\"a\":1,\"b\":[true,null]})"
+   ],
+   [
+    2,
+    "VariantVal(null)"
+   ],
+   [
+    3,
+    "NoneType(None)"
+   ],
+   [
+    4,
+    "VariantVal(\"x\")"
+   ]
+  ]
+ },
+ "in/pandas/struct": {
+  "rows": [
+   [
+    1,
+    "v=VariantVal({\"k\":2}), n=int(5)"
+   ]
+  ]
+ },
+ "in/pickled/array": {
+  "rows": [
+   [
+    1,
+    "[VariantVal(1), VariantVal(null), NoneType(None)]"
+   ],
+   [
+    2,
+    "NoneType(None)"
+   ]
+  ]
+ },
+ "in/pickled/deep": {
+  "rows": [
+   [
+    1,
+    "[Row(m={k: VariantVal(3)})]"
+   ]
+  ]
+ },
+ "in/pickled/map": {
+  "rows": [
+   [
+    1,
+    "{z: NoneType(None), k: VariantVal([1.5])}"
+   ]
+  ]
+ },
+ "in/pickled/scalar": {
+  "rows": [
+   [
+    1,
+    "VariantVal({\"a\":1,\"b\":[true,null]})"
+   ],
+   [
+    2,
+    "VariantVal(null)"
+   ],
+   [
+    3,
+    "NoneType(None)"
+   ],
+   [
+    4,
+    "VariantVal(\"x\")"
+   ]
+  ]
+ },
+ "in/pickled/struct": {
+  "rows": [
+   [
+    1,
+    "Row(v=VariantVal({\"k\":2}), n=int(5))"
+   ]
+  ]
+ },
+ "out/arrow/identity": {
+  "rows": [
+   [
+    1,
+    "{\"a\":1,\"b\":[true,null]}",
+    false
+   ],
+   [
+    2,
+    "null",
+    false
+   ],
+   [
+    3,
+    null,
+    true
+   ],
+   [
+    4,
+    "\"x\"",
+    false
+   ]
+  ]
+ },
+ "out/arrow_opt/array": {
+  "rows": [
+   [
+    1,
+    "[{\"a\":[1,\"b\"]},null]",
+    false,
+    "array<variant>"
+   ],
+   [
+    2,
+    "[null,null]",
+    false,
+    "array<variant>"
+   ],
+   [
+    3,
+    "[null,null]",
+    false,
+    "array<variant>"
+   ]
+  ]
+ },
+ "out/arrow_opt/dict_for_variant": {
+  "error": "PYTHON_EXCEPTION",
+  "raised": [
+   "pyspark.errors.exceptions.base.PySparkValueError: [MALFORMED_VARIANT] Variant binary is malformed. Please check the data source is valid."
+  ]
+ },
+ "out/arrow_opt/map": {
+  "rows": [
+   [
+    1,
+    "{\"k\":{\"a\":[1,\"b\"]}}",
+    false,
+    "map<string,variant>"
+   ],
+   [
+    2,
+    "{\"k\":null}",
+    false,
+    "map<string,variant>"
+   ],
+   [
+    3,
+    "{\"k\":null}",
+    false,
+    "map<string,variant>"
+   ]
+  ]
+ },
+ "out/arrow_opt/str_for_variant": {
+  "error": "PYTHON_EXCEPTION",
+  "raised": [
+   "pyspark.errors.exceptions.base.PySparkValueError: [MALFORMED_VARIANT] Variant binary is malformed. Please check the data source is valid."
+  ]
+ },
+ "out/arrow_opt/struct": {
+  "rows": [
+   [
+    1,
+    "{\"v\":{\"a\":[1,\"b\"]},\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ],
+   [
+    2,
+    "{\"v\":null,\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ],
+   [
+    3,
+    "{\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ]
+  ]
+ },
+ "out/arrow_opt/variant": {
+  "rows": [
+   [
+    1,
+    "{\"a\":[1,\"b\"]}",
+    false,
+    "variant"
+   ],
+   [
+    2,
+    "null",
+    false,
+    "variant"
+   ],
+   [
+    3,
+    null,
+    true,
+    "variant"
+   ]
+  ]
+ },
+ "out/pandas/identity": {
+  "rows": [
+   [
+    1,
+    "{\"a\":1,\"b\":[true,null]}",
+    false
+   ],
+   [
+    2,
+    "null",
+    false
+   ],
+   [
+    3,
+    null,
+    true
+   ],
+   [
+    4,
+    "\"x\"",
+    false
+   ]
+  ]
+ },
+ "out/pickled/array": {
+  "rows": [
+   [
+    1,
+    "[{\"a\":[1,\"b\"]},null]",
+    false,
+    "array<variant>"
+   ],
+   [
+    2,
+    "[null,null]",
+    false,
+    "array<variant>"
+   ],
+   [
+    3,
+    "[null,null]",
+    false,
+    "array<variant>"
+   ]
+  ]
+ },
+ "out/pickled/dict_for_variant": {
+  "error": "PYTHON_EXCEPTION",
+  "raised": [
+   "AssertionError"
+  ]
+ },
+ "out/pickled/map": {
+  "rows": [
+   [
+    1,
+    "{\"k\":{\"a\":[1,\"b\"]}}",
+    false,
+    "map<string,variant>"
+   ],
+   [
+    2,
+    "{\"k\":null}",
+    false,
+    "map<string,variant>"
+   ],
+   [
+    3,
+    "{\"k\":null}",
+    false,
+    "map<string,variant>"
+   ]
+  ]
+ },
+ "out/pickled/str_for_variant": {
+  "error": "PYTHON_EXCEPTION",
+  "raised": [
+   "AssertionError"
+  ]
+ },
+ "out/pickled/struct": {
+  "rows": [
+   [
+    1,
+    "{\"v\":{\"a\":[1,\"b\"]},\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ],
+   [
+    2,
+    "{\"v\":null,\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ],
+   [
+    3,
+    "{\"n\":1}",
+    false,
+    "struct<v:variant,n:int>"
+   ]
+  ]
+ },
+ "out/pickled/variant": {
+  "rows": [
+   [
+    1,
+    "{\"a\":[1,\"b\"]}",
+    false,
+    "variant"
+   ],
+   [
+    2,
+    "null",
+    false,
+    "variant"
+   ],
+   [
+    3,
+    null,
+    true,
+    "variant"
+   ]
+  ]
+ },
+ "udtf/scalar": {
+  "rows": [
+   [
+    1,
+    "VariantVal({\"a\":1,\"b\":[true,null]})",
+    "{\"a\":1,\"b\":[true,null]}"
+   ],
+   [
+    2,
+    "VariantVal(null)",
+    "null"
+   ],
+   [
+    3,
+    "NoneType(None)",
+    null
+   ],
+   [
+    4,
+    "VariantVal(\"x\")",
+    "\"x\""
+   ]
+  ]
+ }
+}
