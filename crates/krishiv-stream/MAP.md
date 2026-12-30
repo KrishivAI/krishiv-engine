@@ -287,6 +287,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
   the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
   `BarrierStep` over two refreshes, and the nodes it refuses.
+- `refresh.rs`: the refresh of a materialized view as a query of one epoch. `refresh/lower.rs`: `lower_refresh`, a change
+  plan (`krishiv_exec::planner::plan_incremental`) to a `LoweredRefresh`: cut below every stateful operator, one edge per
+  input, rows routed by the hash of the operator's keys, fragments numbered by position with the root last (`Sink`).
+  `ChangeBinding` gives each scan its `ChangeSource` and `SourceRange` (`from: None` reads the whole table at `to`);
+  `RefreshState` the backend and the snapshots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
+  range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
+  keys over several refreshes and task counts, against the rows' summed weights.
 - `ivm_state.rs`: what these share: `Table` (a namespace and its overlay, entries whose value is a weight; its commit
   releases departed snapshots through `ReleasedThrough`), and the changes of an epoch as one set of columns (`concat`).
   `sources`: the snapshots a task opens a namespace from, several after a rescale; every operator with one namespace

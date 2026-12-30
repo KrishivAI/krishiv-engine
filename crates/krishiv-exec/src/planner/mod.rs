@@ -36,6 +36,7 @@ mod explain;
 mod file_table;
 mod finalize;
 mod footer_summary;
+mod incremental;
 mod join;
 mod key_count;
 mod late_fetch;
@@ -77,6 +78,7 @@ pub(crate) use build::concat_schemas;
 pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
+pub use incremental::plan_incremental;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget, operator_total};
 pub use metadata_answer::{
