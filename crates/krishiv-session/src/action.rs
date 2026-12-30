@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::{Either, select};
 use krishiv_common::error::KrishivError;
+use krishiv_exec::{Kept, keeping};
 use tokio::sync::watch;
 
 use crate::cancel::CancelReason;
@@ -224,13 +225,18 @@ impl Actions {
             reason,
         });
         let key = self.next.fetch_add(1, Ordering::Relaxed);
+        // An action inside another keeps that one registered too.
+        let outer = krishiv_exec::kept();
         self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, Arc::clone(&action));
         ActionGuard {
-            actions: Arc::clone(self),
-            key,
+            registration: Arc::new(Registration {
+                actions: Arc::clone(self),
+                key,
+                _outer: outer,
+            }),
             action,
             _work: self.clock.begin(),
         }
@@ -248,6 +254,28 @@ impl Actions {
         self.cancel_matching(reason, &|a: &Action| {
             pick(a.session, a.operation.as_deref().unwrap_or(""))
         })
+    }
+
+    /// The actions `pick` selects whose work has not returned, each with its
+    /// statement's row id where it has one. An action that returned stays
+    /// among them while work it started keeps its registration. Like [`Self::cancel_tagged`], it
+    /// never holds the registry's lock while it takes an action's.
+    pub(crate) fn unfinished(&self, pick: impl Fn(u64, &Tagging) -> bool) -> Vec<Option<Arc<str>>> {
+        let picked: Vec<Arc<Action>> = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|a| pick(a.session, &a.tagging))
+            .map(Arc::clone)
+            .collect();
+        picked
+            .iter()
+            .map(|action| {
+                let noted = || action.lock().noted_row.clone();
+                action.operation.clone().or_else(noted)
+            })
+            .collect()
     }
 
     /// As [`Self::cancel_where`], picking by the action's session number and tagging.
@@ -297,13 +325,28 @@ impl Actions {
     }
 }
 
-/// An action's registration; it leaves the registry on drop.
-#[derive(Debug)]
-pub(crate) struct ActionGuard {
+/// An action's entry in the registry; it leaves when the last holder drops it.
+struct Registration {
     actions: Arc<Actions>,
     key: u64,
+    _outer: Option<Kept>,
+}
+
+/// An action's registration. The action stays listed after the guard drops while
+/// blocking work it started still runs ([`krishiv_exec::kept`]).
+pub(crate) struct ActionGuard {
+    registration: Arc<Registration>,
     action: Arc<Action>,
     _work: crate::WorkGuard,
+}
+
+impl std::fmt::Debug for ActionGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionGuard")
+            .field("key", &self.registration.key)
+            .field("action", &self.action)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ActionGuard {
@@ -320,7 +363,8 @@ impl ActionGuard {
     ) -> Result<T, KrishivError> {
         let action = Arc::clone(&self.action);
         let mut reason = action.reason.subscribe();
-        let mut work = pin!(CURRENT.scope(Arc::clone(&action), work));
+        let keep: Kept = Arc::<Registration>::clone(&self.registration);
+        let mut work = pin!(CURRENT.scope(Arc::clone(&action), keeping(keep, work)));
         loop {
             // A reason set before the first poll is seen as a change too.
             if let Some(r) = *reason.borrow_and_update()
@@ -365,7 +409,7 @@ impl ActionReason {
     }
 }
 
-impl Drop for ActionGuard {
+impl Drop for Registration {
     fn drop(&mut self) {
         self.actions
             .live
@@ -593,6 +637,43 @@ mod tests {
         let out = out.unwrap();
         assert!(out.ids.is_empty());
         assert_eq!(out.rows, vec![(1, Arc::<str>::from("row"))]);
+    }
+
+    #[test]
+    fn a_dropped_action_stays_unfinished_while_work_it_started_runs() {
+        use futures::FutureExt as _;
+
+        let actions = Arc::new(Actions::default());
+        let outer = actions.begin(1, Some("outer"));
+        let a = Arc::clone(&actions);
+        // What a blocking closure takes before its waiter goes away.
+        let held = block(outer.run(async move {
+            let inner = a.begin(1, Some("inner"));
+            inner
+                .run(async { Ok::<_, KrishivError>(krishiv_exec::kept()) })
+                .await
+        }))
+        .unwrap();
+        assert!(held.is_some());
+        let any = |_: u64, _: &Tagging| true;
+        // Both returned, but what `held` keeps may still be running.
+        assert_eq!(actions.live_count(), 2);
+        assert_eq!(actions.unfinished(any).len(), 2);
+        drop(held);
+        assert_eq!(actions.live_count(), 0);
+
+        let guard = actions.begin(1, Some("op"));
+        let mut held = None;
+        let slot = &mut held;
+        let mut run = Box::pin(guard.run(async move {
+            *slot = krishiv_exec::kept();
+            std::future::pending::<Result<(), KrishivError>>().await
+        }));
+        assert!(run.as_mut().now_or_never().is_none());
+        drop(run);
+        assert_eq!(actions.unfinished(any), vec![Some(Arc::<str>::from("op"))]);
+        drop(held);
+        assert!(actions.unfinished(any).is_empty());
     }
 
     #[test]
