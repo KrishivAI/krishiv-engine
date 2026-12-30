@@ -64,8 +64,8 @@ pub(crate) fn sample() -> Manifest {
         state: BTreeMap::from([(
             StateOperatorId(4),
             vec![
-                StateSnapshot::new(ns.clone(), 0..2048, "memory", 1, b"h0"),
-                StateSnapshot::new(ns, 2048..4096, "memory", 1, b"h1"),
+                StateSnapshot::new(ns.clone(), 0..2048, EpochId(12), "memory", 1, b"h0"),
+                StateSnapshot::new(ns, 2048..4096, EpochId(9), "memory", 1, b"h1"),
             ],
         )]),
         watermarks: BTreeMap::from([(WatermarkId(0), -5_000_000)]),
@@ -539,6 +539,20 @@ fn a_repeated_entry_in_any_list_is_refused() {
             splits.push(first);
         },
         "duplicate split",
+    );
+}
+
+/// A snapshot of an idle range is older than its checkpoint, as one of `sample`'s is; none is newer.
+#[test]
+fn a_snapshot_newer_than_its_checkpoint_is_refused() {
+    let decoded = Manifest::decode(&sample().encode(W).unwrap()).unwrap();
+    let epochs: Vec<_> = (decoded.state[&StateOperatorId(4)].iter())
+        .map(|s| s.epoch.0)
+        .collect();
+    assert_eq!(epochs, [12, 9]);
+    assert_refused(
+        |v| v["state"][0]["snapshots"][1]["epoch"] = 13.into(),
+        "has epoch 13, after the checkpoint's epoch 12",
     );
 }
 

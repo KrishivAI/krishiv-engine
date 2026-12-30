@@ -200,7 +200,14 @@ fn made_up(partitions: u32) -> Vec<StateSnapshot> {
                 query: sample().query_id,
                 operator: StateOperatorId(0),
             };
-            StateSnapshot::new(ns, key_group_range(p, partitions), "memory", 1, b"h")
+            StateSnapshot::new(
+                ns,
+                key_group_range(p, partitions),
+                EpochId(1),
+                "memory",
+                1,
+                b"h",
+            )
         })
         .collect()
 }
@@ -867,6 +874,7 @@ mod durable {
                 StateSnapshot::new(
                     s.namespace,
                     s.groups,
+                    s.epoch,
                     krishiv_state::SLATEDB_BACKEND,
                     1,
                     b"h",

@@ -20,8 +20,8 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, StateBackend, StateHandle, StateNamespace,
-    StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateHandle,
+    StateNamespace, StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
 };
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
@@ -517,7 +517,10 @@ impl StateStart {
                         started.generation,
                         o.groups.clone(),
                         slots.get(&o.ns.operator).unwrap_or(&no_slots),
-                        o.from.map_or(&[], std::slice::from_ref),
+                        manifest.map(|m| Restore {
+                            epoch: m.epoch,
+                            snapshots: o.from.map_or(&[], std::slice::from_ref),
+                        }),
                     )
                 })
                 .buffered(OPEN_AT_ONCE);

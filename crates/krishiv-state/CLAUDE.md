@@ -15,13 +15,19 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
   serde: the manifest's JSON form is krishiv-stream's).
-- `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: &[StateSnapshot])`, the only
-  restore path; one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
+- `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: Option<Restore>)`, the only
+  restore path (`Restore` = the checkpoint's epoch and the snapshots it names; `None` for a new query);
+  one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
   names the live ones and the retired ones, whose rows the first commit after the open deletes;
-  several snapshots = a rescale: one epoch, disjoint, together covering `groups`, checked by `snapshot::check_sources`;
+  several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
+  idle range is older), checked by `snapshot::check_sources`;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
+  Idle epochs: a `commit_epoch` with no write since the last one stores nothing and returns the last snapshot this handle
+  stored, under that snapshot's own epoch; the first commit after an open always stores one. A put or delete is a write, a
+  `delete_range` that found no key is not. So `release(through)` keeps the newest snapshot at or below `through + 1`: a
+  later checkpoint may still name it. The readable epochs are the last four committed, idle or not.
 - `key.rs`: `KeyRef`, `StateSlot` and the key layout `(key_group u16 BE, slot u16 BE, key)`, window-first
   `(key_group, slot, window_end_us, key)`; the operator writes the slot when it encodes a key;
   signed parts order-preserving (`ordered_i64`: BE, sign bit flipped). `MAX_KEY_BYTES` = 65,535 for the whole encoded

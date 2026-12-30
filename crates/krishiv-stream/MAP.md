@@ -128,13 +128,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `state_layout.rs`: where an operator's states are in its one handle. `OperatorLayout::assign` keeps the slots the
   manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
   `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their
-  rows in the first commit). `open_state` opens the handle; every stateful operator uses it.
+  rows in the first commit). `open_state` opens the handle, from the `RestoreFrom` of its spec (the checkpoint's epoch
+  and snapshots); every stateful operator uses it.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
   lives only in the private `wire` module. An operator's `states` hold `slot`, `value_schemas` and the
   `value_schema_id` new values have; the decoder refuses as damage a missing slot, one used twice or not below
-  `next_state_slot`, an unlisted schema id, and two snapshots of an operator that share key groups.
+  `next_state_slot`, an unlisted schema id, two snapshots of an operator that share key groups, and a snapshot whose
+  `epoch` is above the manifest's (one of an idle range is below it).
   `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
   run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read

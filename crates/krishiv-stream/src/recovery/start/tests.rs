@@ -208,6 +208,7 @@ fn manifest(epoch: u64, generation: u32) -> Manifest {
             *s = StateSnapshot::new(
                 s.namespace.clone(),
                 s.groups.clone(),
+                EpochId(epoch),
                 "memory",
                 1,
                 handle.as_bytes(),
@@ -1121,6 +1122,7 @@ fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
     *s = StateSnapshot::new(
         s.namespace.clone(),
         s.groups.clone(),
+        s.epoch,
         backend,
         format_version,
         &Arc::clone(&s.handle),

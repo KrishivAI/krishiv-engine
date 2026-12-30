@@ -34,7 +34,7 @@ use super::{
 };
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
-use crate::state_layout::{OperatorLayout, open_state};
+use crate::state_layout::{OperatorLayout, RestoreFrom, open_state};
 
 /// The input port of the initial state.
 const INITIAL_STATE: u32 = 1;
@@ -60,8 +60,8 @@ pub struct StatefulOperatorSpec {
     pub event_time: Option<usize>,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots to restore; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    /// The checkpoint to restore; `None` for a new query.
+    pub restore: Option<RestoreFrom>,
     /// The state variables the restored state holds.
     pub restored_variables: Vec<VariableDefinition>,
     /// Makes the callers of the user's code.
@@ -135,9 +135,16 @@ impl StatefulOperator {
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
         let place = spec.layout.place(&encoder.state_name(STATE_NAME))?;
         let groups = ctx.key_groups.clone();
-        let restores = !spec.restore.is_empty();
+        let restores = (spec.restore.as_ref()).is_some_and(|r| !r.snapshots.is_empty());
         let backend = spec.backend.as_ref();
-        let handle = open_state(backend, ctx, spec.operator, &spec.layout, &spec.restore).await?;
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         let store = Store::new(
             handle,
             ctx.exec.consumer().reservation(),

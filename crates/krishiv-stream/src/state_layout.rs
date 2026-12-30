@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::{InternalError, KrishivError, KrishivStateSlotsExhausted};
 use krishiv_state::{
-    StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots,
+    Restore, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots,
     StateSnapshot, ValueSchemaId,
 };
+use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 
@@ -90,8 +91,18 @@ impl OperatorLayout {
     }
 }
 
+/// What a stateful operator restores from a checkpoint.
+#[derive(Debug, Clone)]
+pub struct RestoreFrom {
+    /// The epoch of the checkpoint; a snapshot of a range that was idle at it is older.
+    pub epoch: EpochId,
+    /// The snapshots the checkpoint names, of this operator and perhaps of others; empty when the
+    /// checkpoint has no state for the operator, which then starts empty.
+    pub snapshots: Vec<StateSnapshot>,
+}
+
 /// Opens the one state instance of a task of `operator`, which holds every state of `layout` for the
-/// task's key groups: empty when `restore` is empty, else from the snapshots of the operator in it,
+/// task's key groups: empty without a checkpoint or without snapshots in it, else from the snapshots of the operator in it,
 /// which the backend checks to cover the key groups.
 ///
 /// # Errors
@@ -102,17 +113,18 @@ pub async fn open_state(
     ctx: &StreamTaskContext,
     operator: StateOperatorId,
     layout: &OperatorLayout,
-    restore: &[StateSnapshot],
+    restore: Option<&RestoreFrom>,
 ) -> Result<Box<dyn StateHandle>, KrishivError> {
     let namespace = StateNamespace {
         query: ctx.query,
         operator,
     };
-    let from: Vec<StateSnapshot> = (restore.iter())
+    let all = restore.map_or(&[][..], |r| r.snapshots.as_slice());
+    let from: Vec<StateSnapshot> = (all.iter())
         .filter(|snapshot| snapshot.namespace == namespace)
         .cloned()
         .collect();
-    if from.is_empty() && !restore.is_empty() {
+    if from.is_empty() && !all.is_empty() {
         return Err(InternalError {
             message: format!(
                 "no snapshot of the state of operator {} to restore",
@@ -123,8 +135,12 @@ pub async fn open_state(
     }
     let groups = ctx.key_groups.clone();
     let slots = layout.slots();
+    let from = restore.map(|r| Restore {
+        epoch: r.epoch,
+        snapshots: &from,
+    });
     backend
-        .open(&namespace, ctx.generation, groups, &slots, &from)
+        .open(&namespace, ctx.generation, groups, &slots, from)
         .await
 }
 

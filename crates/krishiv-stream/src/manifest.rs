@@ -410,6 +410,7 @@ mod wire {
         operator: u32,
         groups_start: u32,
         groups_end: u32,
+        epoch: u64,
         backend: String,
         format_version: u16,
         handle: String,
@@ -755,6 +756,17 @@ mod wire {
         }
     }
 
+    /// No snapshot is newer than the checkpoint; one of an idle range is older.
+    fn check_epochs(id: StateOperatorId, snapshots: &[StateSnapshot], epoch: EpochId) -> Parse<()> {
+        match snapshots.iter().find(|s| s.epoch > epoch) {
+            Some(s) => Err(format!(
+                "a snapshot of operator {} has epoch {}, after the checkpoint's epoch {}",
+                id.0, s.epoch.0, epoch.0
+            )),
+            None => Ok(()),
+        }
+    }
+
     impl From<&StateSnapshot> for SnapshotJson {
         fn from(s: &StateSnapshot) -> Self {
             Self {
@@ -762,6 +774,7 @@ mod wire {
                 operator: s.namespace.operator.0,
                 groups_start: s.groups.start,
                 groups_end: s.groups.end,
+                epoch: s.epoch.0,
                 backend: s.backend.to_string(),
                 format_version: s.format_version,
                 handle: hex(&s.handle),
@@ -785,6 +798,7 @@ mod wire {
                     operator: StateOperatorId(self.operator),
                 },
                 groups,
+                epoch: EpochId(self.epoch),
                 backend: Arc::from(self.backend),
                 format_version: self.format_version,
                 handle: unhex(&self.handle)?,
@@ -1010,6 +1024,7 @@ mod wire {
                         .collect::<Parse<Vec<_>>>()?;
                     let id = StateOperatorId(op.operator);
                     check_ranges(id, &snaps)?;
+                    check_epochs(id, &snaps, epoch)?;
                     Ok((id, snaps))
                 }),
             )?;

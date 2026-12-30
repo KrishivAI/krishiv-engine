@@ -8,7 +8,7 @@ use std::time::Instant;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::InternalError;
-use krishiv_state::{StateHandle, StateNamespace, StateSlots, VerifyDepth, VerifyError};
+use krishiv_state::{Restore, StateHandle, StateNamespace, StateSlots, VerifyDepth, VerifyError};
 
 use super::super::store::MemoryCheckpointStore;
 use super::*;
@@ -38,7 +38,7 @@ impl StateBackend for Recorder {
         _generation: u32,
         _groups: Range<u32>,
         _slots: &'a StateSlots,
-        _from: &'a [StateSnapshot],
+        _from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>, KrishivError>> {
         async { Err(refused()) }.boxed()
     }
@@ -103,7 +103,14 @@ async fn land(store: &MemoryCheckpointStore, epoch: u64, generation: u32, names:
             .zip(names)
             .map(|(i, h)| {
                 let groups = 4096 * i / parts..4096 * (i + 1) / parts;
-                StateSnapshot::new(first.namespace.clone(), groups, "memory", 1, h)
+                StateSnapshot::new(
+                    first.namespace.clone(),
+                    groups,
+                    EpochId(epoch),
+                    "memory",
+                    1,
+                    h,
+                )
             })
             .collect();
     }

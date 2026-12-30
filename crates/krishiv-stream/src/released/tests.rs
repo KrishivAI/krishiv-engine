@@ -78,7 +78,7 @@ impl StateHandle for Calls {
                 query: QueryId(1),
                 operator: StateOperatorId(0),
             };
-            Ok(StateSnapshot::new(ns, 0..1, "memory", 1, b"h"))
+            Ok(StateSnapshot::new(ns, 0..1, epoch, "memory", 1, b"h"))
         })
     }
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
