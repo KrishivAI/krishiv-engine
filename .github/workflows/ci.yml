@@ -950,6 +950,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
+      # The generated feature list of krishiv-workspace-hack matches Cargo.lock; fix with `cargo hakari generate`.
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-hakari@0.9.39
+      - run: cargo hakari generate --diff
       - run: cargo xtask quarantine
       - run: cargo xtask check-format-neutral
 

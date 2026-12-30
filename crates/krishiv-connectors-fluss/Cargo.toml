@@ -37,4 +37,5 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 tokio = { workspace = true, features = ["macros"] }
