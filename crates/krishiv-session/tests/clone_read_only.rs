@@ -263,7 +263,10 @@ fn the_copy_substitutes_nothing_from_the_environment_or_the_settings() {
             &c,
             "EXECUTE IMMEDIATE 'SELECT \\'${env:CARGO_PKG_NAME}\\' AS e'",
         );
-        assert!(!nested.is_ok_and(|r| r.contains("krishiv-session")));
+        match nested {
+            Ok(rows) => assert!(rows.contains("${env:CARGO_PKG_NAME}"), "{rows}"),
+            Err(e) => assert_eq!(e.error_class().name(), REFUSED, "{e}"),
+        }
     }
     // The user's session keeps substituting.
     assert_eq!(rows(&s, sql).unwrap(), users);

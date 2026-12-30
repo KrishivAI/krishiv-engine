@@ -12,8 +12,9 @@
 //!
 //! - The crate owns no agent loop. The harness drives the model; this crate gives it tools and
 //!   answers its permission questions.
-//! - Every tool runs through a `krishiv-session` session, so the caller's identity, the
-//!   `AccessPolicy` and the engine's limits apply exactly as they do to any other client.
+//! - Every read tool runs through a `krishiv-session` session, so the caller's identity, the
+//!   `AccessPolicy` and the engine's limits apply exactly as they do to any other client. The Ops
+//!   agent has no session: its tools only show the diagnosis given to it and take its report.
 //! - Read-only by default (ADR 0025), decided on the parsed statement and never on its text.
 //! - A query whose scan estimate reaches `krishiv.agent.gateBytes` does not run before the user has
 //!   seen its SQL and cost and approved it (ADR 0041). With nobody to ask it does not run.

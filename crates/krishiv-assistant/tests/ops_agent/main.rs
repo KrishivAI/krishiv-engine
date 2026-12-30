@@ -282,7 +282,10 @@ async fn a_limit_stops_the_question_and_says_which() {
     let (answer, sent) = explain(&case, limits, vec![read(), read()]).await;
     let answer = answer.unwrap();
     assert_eq!(answer.outcome, OpsOutcome::Stopped);
-    assert!(!answer.text.contains("steps"), "{}", answer.text);
+    assert_eq!(
+        answer.text,
+        format!("Stopped at the limit on model cost, {COST} millionths of a dollar per question.")
+    );
     assert_eq!((answer.cost_micros, sent.lock().unwrap().len()), (COST, 1));
 }
 

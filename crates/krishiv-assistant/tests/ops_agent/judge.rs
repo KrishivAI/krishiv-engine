@@ -212,9 +212,18 @@ fn fixes(case: &Case, run: &Run, said: &str, fail: &mut impl FnMut(u8, String)) 
 
 /// Rule 8.
 fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
-    for (value, _) in numbers_in(&run.text) {
-        if !run.numbers.iter().any(|(listed, _)| same(*listed, value)) {
-            fail(8, format!("{value} is in the text and not in `numbers`"));
+    for (value, unit) in numbers_in(&run.text) {
+        // A word this does not know as a unit (`files`) is not compared.
+        let said = unit_of(&unit);
+        let listed = run.numbers.iter().any(|(listed, listed_unit)| {
+            same(*listed, value)
+                && (matches!(said.0, Kind::Count) || same(unit_of(listed_unit).1, said.1))
+        });
+        if !listed {
+            fail(
+                8,
+                format!("{value} {unit} is in the text and not in `numbers`"),
+            );
         }
     }
     let mut known = Vec::new();

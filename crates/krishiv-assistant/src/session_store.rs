@@ -103,13 +103,20 @@ impl SessionStore {
         &self,
         session: SessionId,
         mut facts: Map<String, Value>,
-    ) -> Result<(), LogError> {
+    ) -> Result<(), KrishivError> {
         facts.insert("krishiv".to_owned(), NOTE_VERSION.into());
-        let data = RawJson::render(&facts).map_err(|e| LogError::Io(std::io::Error::other(e)))?;
-        let log = self.load(session).await?.log;
+        let at = match &self.kind {
+            Kind::Memory(_) => std::path::Path::new("memory"),
+            Kind::Disk { root, .. } => root,
+        };
+        let unnoted = |e: LogError| failed(at, e.to_string());
+        let data =
+            RawJson::render(&facts).map_err(|e| unnoted(LogError::Io(std::io::Error::other(e))))?;
+        let log = self.load(session).await.map_err(unnoted)?.log;
         let note = Entry::new(log.next_seq(), log.segment(), now_ms(), Body::Note { data });
         self.append(session, note.seq, vec![note], Durability::Durable)
-            .await?;
+            .await
+            .map_err(unnoted)?;
         Ok(())
     }
 

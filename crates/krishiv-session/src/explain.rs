@@ -630,14 +630,33 @@ impl DataFrame {
         refusal: KrishivError,
     ) -> Result<String, KrishivError> {
         let parsed = self.plan.to_string();
+        // A check below that fails for another reason than a refusal (a column that does not
+        // exist) logs nothing, so the refusal's record is written here.
+        let record = |e: &KrishivError| {
+            if self.session.state.hides_history
+                && !matches!(
+                    e.error_class(),
+                    ErrorClass::KrishivInsufficientPermissions
+                        | ErrorClass::KrishivUnsupportedFeature
+                        | ErrorClass::KrishivMcpStatementNotAllowed
+                )
+            {
+                crate::access::log_denial(&self.session.state, StatementClass::Read, &refusal);
+            }
+        };
         let analysis = match self.metadata_analysis().await {
             Ok(a) => a,
-            Err(e) if lenient && !self.session.refused_user_code(&e) => {
-                return Ok(failed(mode, &parsed, None, &e, None));
+            Err(e) => {
+                record(&e);
+                return if lenient && !self.session.refused_user_code(&e) {
+                    Ok(failed(mode, &parsed, None, &e, None))
+                } else {
+                    Err(e)
+                };
             }
-            Err(e) => return Err(e),
         };
         if let Err(e) = self.session.authorize_bodies(&analysis).await {
+            record(&e);
             return if lenient {
                 Ok(failed(mode, &parsed, None, &e, None))
             } else {
@@ -650,6 +669,7 @@ impl DataFrame {
             .authorize_shown_definer_reads(&analysis.analyzed)
             .await
         {
+            record(&e);
             return if lenient {
                 Ok(failed(mode, &parsed, None, &e, None))
             } else {
