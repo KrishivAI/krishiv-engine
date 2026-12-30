@@ -119,6 +119,9 @@ pub struct Session {
     pub(crate) query_start: Option<i64>,
     /// The statement is work accepted before a drain ([`crate::QueryOptions::admitted_before_drain`]).
     pub(crate) drain_exempt: bool,
+    /// Analysis on this handle never stores an evolved view schema: set for a deploy that writes
+    /// nothing (a dry run).
+    pub(crate) keep_stored_views: bool,
     /// The queries this handle runs open declared tables as write targets: only the handle a
     /// table rewrite reads through (`CALL ... rewrite_data_files`).
     pub(crate) write_open: bool,
@@ -150,6 +153,9 @@ pub(crate) struct SessionState {
     pub(crate) policy: Arc<dyn AccessPolicy>,
     /// How the session is restricted (read-only, no-paths): `policy` is a [`crate::ReadOnlyPolicy`] of that kind.
     pub(crate) mode: SessionMode,
+    /// Whether the session is data-only ([`Session::is_data_only`]): `policy` holds that wrapper, under
+    /// the mode's own.
+    pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
@@ -192,7 +198,7 @@ pub(crate) struct SessionState {
     /// batches as Arrow IPC, so workers resolve a batch range through it
     /// instead of reading rows from the plan.
     pub(crate) relations: Arc<RelationStore>,
-    cwd: String,
+    pub(crate) cwd: String,
     planner: Arc<dyn PhysicalPlanner>,
     plan_ids: AtomicI64,
     /// The queries `system.queries` lists.
@@ -441,6 +447,7 @@ impl SessionBuilder {
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
+            data_only: false,
             managed: None,
         };
         // With declared catalogs an unknown default already stopped the runtime.
@@ -473,6 +480,7 @@ struct SessionParts {
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
+    data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
@@ -643,6 +651,7 @@ impl Session {
             Statement::CreateNamespace(n) => self.exec_create_namespace(&n, query).await,
             Statement::DropNamespace(n) => self.exec_drop_namespace(&n).await,
             Statement::AlterNamespace(a) => self.exec_alter_namespace(&a, query).await,
+            Statement::AlterPipeline(a) => self.exec_alter_pipeline(&a).await,
             Statement::Repair(r) => self.exec_repair(&r).await,
             Statement::Use(u) => self.exec_use(&u).await,
             Statement::Show(s) => Box::pin(self.exec_show(&s, query)).await,
@@ -1116,7 +1125,7 @@ impl Session {
     }
 
     /// A store registry reading with this session's credential scope (E15).
-    fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
+    pub(crate) fn scoped_stores(&self, config: &Arc<Config>) -> Arc<StoreRegistry> {
         Arc::new(
             krishiv_io::query_registry(Arc::clone(config), &self.state.io)
                 .with_cache_scope(self.credential_scope()),
@@ -1622,8 +1631,11 @@ impl Session {
         // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
         // role, admins too) never stores it. Spark syncs in the analysis of every Dataset, `.schema` included;
         // here an `AnalyzePlan` must not write the catalog (a viewer has `Browse` only and no side effects).
-        // It returns the evolved schema all the same, and the next ordinary query stores it.
-        if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute {
+        // It returns the evolved schema all the same, and the next ordinary query stores it. A dry-run deploy
+        // analyses in `Execute` mode, for that mode's privileges, and does not store it either.
+        if env.analysis.mode == krishiv_plan::analyzer::AnalysisMode::Execute
+            && !self.keep_stored_views
+        {
             for (found, changed) in synced.into_iter().chain(env.sql_functions.take_evolved()) {
                 crate::store::CatalogStore::replace_table(
                     &*self.state.catalog.store,
@@ -1862,7 +1874,7 @@ impl Session {
                 drop(
                     self.state.runtime.executor.spawn(
                         WorkloadClass::Interactive,
-                        Box::pin(
+                        krishiv_exec::inherit(Box::pin(
                             async move {
                                 let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
@@ -1873,7 +1885,7 @@ impl Session {
                                 let _ = done_tx.send(started);
                             }
                             .instrument(tracing::Span::current()),
-                        ),
+                        )),
                     ),
                 );
                 stream_rx
@@ -1907,23 +1919,6 @@ impl Session {
                 Ok((stream, query, row_id))
             }
         }
-    }
-
-    /// The engine's metrics snapshot: the folded series of ended queries
-    /// plus the gauges read now. Query series appear only when
-    /// `krishiv.metrics.enabled` was true as the queries ran. Only queries
-    /// that reached execution are counted: statements that fail in parsing,
-    /// analysis or an access check are not.
-    ///
-    /// ```
-    /// let session = krishiv_session::Session::new()?;
-    /// let snapshot = session.metrics();
-    /// assert!(snapshot.gauges.iter().any(|g| g.name == "krishiv.build.info"));
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    #[must_use]
-    pub fn metrics(&self) -> MetricsSnapshot {
-        self.state.runtime.metrics.snapshot()
     }
 }
 

@@ -215,7 +215,11 @@ impl ConnectService {
             (caller, Check::OwnSession | Check::Plan) => Ok(caller),
             (
                 _,
-                Check::Privilege { .. } | Check::Write | Check::SideEffect | Check::Unsupported(_),
+                Check::Privilege { .. }
+                | Check::Write
+                | Check::SideEffect
+                | Check::PipelineRun
+                | Check::Unsupported(_),
             ) => Err(Status::unimplemented(format!(
                 "{rpc:?} is not supported by this server yet"
             ))),
@@ -352,7 +356,7 @@ impl SparkConnectService for ConnectService {
         // Held until the response is built; before the session is touched, so that a waiting
         // request neither creates a session nor keeps one from being released.
         let tenant = caller.principal.tenant.as_deref();
-        let _slot = self.analyses.admit(tenant, principal_id(&caller)).await;
+        let _slot = self.analyses.admit(tenant, principal_id(&caller)).await?;
         let entry = self
             .session_for_work(
                 &caller,
@@ -437,7 +441,11 @@ impl SparkConnectService for ConnectService {
                 .await
                 .map_err(|e| entry.errors().status(&e))?,
             Check::OwnSession => {}
-            Check::Plan | Check::Write | Check::SideEffect | Check::Unsupported(_) => {
+            Check::Plan
+            | Check::Write
+            | Check::SideEffect
+            | Check::PipelineRun
+            | Check::Unsupported(_) => {
                 return Err(Status::unimplemented(
                     "AddArtifacts is not supported by this server yet",
                 ));
