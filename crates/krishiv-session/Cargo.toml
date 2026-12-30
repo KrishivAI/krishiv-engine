@@ -194,6 +194,10 @@ name = "streaming_queries"
 required-features = ["streaming"]
 
 [[test]]
+name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
 name = "vortex_goldens"
 required-features = ["vortex"]
 
