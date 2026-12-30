@@ -31,6 +31,7 @@ use bytes::{Buf, Bytes};
 use futures::future::BoxFuture;
 
 use super::array_decoder::NaiveStripeDecoder;
+use super::footer_columns;
 use super::projection::ProjectionMask;
 use super::proto::PostScript;
 use super::proto::wire::Decode;
@@ -46,8 +47,8 @@ use crate::format::{
 };
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema, OptionSpec};
-use crate::request::{Projector, ROW_INDEX_COLUMN, ScanRequest};
-use crate::stats::{FileStatistics, Precision};
+use crate::request::{ColumnPath, Projector, ROW_INDEX_COLUMN, ScanRequest};
+use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// Rows per emitted batch.
 const BATCH_ROWS: usize = 4096;
@@ -93,7 +94,24 @@ fn decode_error(e: super::error::OrcError) -> FormatError {
             }
             .into(),
         ),
+        // Krishiv: a stripe's dictionaries or a footer past their limit are resource limits
+        // too, not a corrupt file (reviews of d53ccab35 and c9dac0d71).
+        super::error::OrcError::RowTooLarge { limit, .. }
+        | super::error::OrcError::DictionaryTooLarge { limit, .. }
+        | super::error::OrcError::FooterTooLarge { limit, .. } => FormatError::RowTooLarge {
+            format: "ORC",
+            limit,
+        },
         e => corrupt(e.to_string()),
+    }
+}
+
+/// A footer past a limit is a resource limit (`ignoreCorruptFiles` does not skip the
+/// file); any other failure to read it is a corrupt footer.
+fn footer_error(e: super::error::OrcError) -> FormatError {
+    match e {
+        super::error::OrcError::FooterTooLarge { .. } => decode_error(e),
+        e => corrupt_footer(e.to_string()),
     }
 }
 
@@ -184,6 +202,21 @@ impl FileMetadata for OrcMetadata {
     fn unit_count(&self) -> Option<u64> {
         u64::try_from(self.stripes.len()).ok()
     }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        footer_columns::column_sizes(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+        )
+    }
+
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        footer_columns::footer_columns(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+            self.file.number_of_rows(),
+        )
+    }
 }
 
 /// The Arrow schema the reader decodes `root` into (microsecond timestamps).
@@ -220,7 +253,8 @@ fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
     let Some(attr) = metadata.remove(CATALYST_TYPE) else {
         return Ok(Arc::new(f.as_ref().clone().with_data_type(ty)));
     };
-    let spark = krishiv_types::parse_data_type(&attr).map_err(FormatError::Other)?;
+    let spark = krishiv_types::parse_data_type(&attr)
+        .map_err(|e| corrupt(format!("an unreadable {CATALYST_TYPE} attribute: {e}")))?;
     let tagged = spark.to_arrow_field(f.name(), f.is_nullable());
     let fits = tagged.data_type() == &ty
         || matches!(
@@ -452,10 +486,16 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             len: file.size,
         }
     };
-    let meta = read_metadata(&mut window).map_err(|e| corrupt_footer(e.to_string()))?;
+    let meta = read_metadata(&mut window).map_err(footer_error)?;
     let mut stripes = Vec::with_capacity(meta.stripe_metadatas().len());
     let mut first_row = 0_u64;
+    // Krishiv: stripes hold bytes and follow each other, so there are at most as many as the
+    // file has bytes (review of b59ea8cc3, P1).
+    let mut previous_end = 0_u64;
     for s in meta.stripe_metadatas() {
+        if s.offset() < previous_end {
+            return Err(corrupt_footer("stripes overlap or go backwards"));
+        }
         let end = s
             .offset()
             .checked_add(s.index_length())
@@ -463,6 +503,10 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             .and_then(|e| e.checked_add(s.footer_length()))
             .filter(|&e| e <= file.size)
             .ok_or_else(|| corrupt_footer("a stripe lies outside the file"))?;
+        if end == s.offset() {
+            return Err(corrupt_footer("a stripe holds no bytes"));
+        }
+        previous_end = end;
         stripes.push(StripeUnit {
             bytes: s.offset()..end,
             first_row,
@@ -599,6 +643,21 @@ const STREAMS_PER_COLUMN: usize = 3;
 
 /// The widest fixed Arrow slot a column's value takes in a batch: a string view or a decimal.
 const ARROW_SLOT_BYTES: usize = 16;
+
+/// How many times its stored bytes a row is guessed to take decoded, for a stripe's first batch:
+/// a compressed row inflates, and an Arrow value is wider than its encoding.
+const FIRST_BATCH_INFLATION: u64 = 8;
+
+/// The rows of a stripe's first batch: as many as fit the decoder's target at the stripe's
+/// stored bytes per row times [`FIRST_BATCH_INFLATION`] plus a slot per column, so a stripe of
+/// large rows starts with a small batch; later batches follow what they measure.
+fn first_rows(unit: &ScanUnit, leaves: usize) -> usize {
+    let stored = (unit.bytes.end - unit.bytes.start).div_ceil(unit.rows.max(1));
+    let per_row = stored
+        .saturating_mul(FIRST_BATCH_INFLATION)
+        .saturating_add((ARROW_SLOT_BYTES as u64).saturating_mul(leaves as u64));
+    crate::orc::array_decoder::next_rows(usize::try_from(per_row).unwrap_or(usize::MAX), BATCH_ROWS)
+}
 
 /// The decoder of one split's stripes.
 struct OrcDecoder {
@@ -751,7 +810,8 @@ impl OrcDecoder {
             BATCH_ROWS,
             selection,
         )
-        .map_err(|e| corrupt(e.to_string()))?;
+        .map_err(decode_error)?
+        .with_first_rows(first_rows(unit, self.leaves));
         let decode = self.decode_bytes(unit);
         self.open = Some(Open {
             decoder: Some(decoder),
@@ -920,7 +980,13 @@ impl Decoder for OrcDecoder {
     }
 
     fn working_bytes(&self) -> usize {
-        self.open.as_ref().map_or(0, |o| o.decode)
+        // Krishiv: what the last batch and the stripe's dictionaries took, when more than the
+        // estimate, so the share follows a stripe of large rows (review of b59ea8cc3, finding 2).
+        self.open.as_ref().map_or(0, |o| {
+            o.decoder
+                .as_ref()
+                .map_or(o.decode, |d| o.decode.max(d.decoded_bytes()))
+        })
     }
 
     fn next_decode_bytes(&self) -> usize {

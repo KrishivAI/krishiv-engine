@@ -75,6 +75,27 @@ const RESERVED: &[&str] = &[
 /// (design D4).
 const HAND_WRITTEN: &[&str] = &["avg", "count", "max", "min", "sum"];
 
+/// Registry functions `js/src/functions/lambda.ts` writes by hand: the higher-order functions take an
+/// arrow function, which the generator has no parameter kind for, and `stack`, `log` and
+/// `unix_timestamp` have forms a signature row cannot say (the same cases Python writes by hand).
+pub(super) const HAND_WRITTEN_REGISTRY: &[&str] = &[
+    "aggregate",
+    "array_sort",
+    "exists",
+    "filter",
+    "forall",
+    "log",
+    "map_filter",
+    "map_zip_with",
+    "reduce",
+    "stack",
+    "transform",
+    "transform_keys",
+    "transform_values",
+    "unix_timestamp",
+    "zip_with",
+];
+
 /// The exported name of a PySpark snake-case name.
 pub(super) fn function_name(py: &str) -> String {
     let mut out = String::new();
@@ -109,7 +130,7 @@ fn conv(kind: &Kind) -> Result<(&'static str, &'static str), String> {
         Kind::ColumnOrLiteral(Ty::Int) => ("Column | number | bigint", "s.int"),
         Kind::ColumnOrLiteral(Ty::Float) => ("Column | number", "s.double"),
         Kind::ColumnOrLiteral(Ty::Bool) => ("Column | boolean", "s.lit"),
-        Kind::ColumnOrLiteral(Ty::Str) => ("Column | string", "s.lit"),
+        Kind::ColumnOrLiteral(Ty::Str) | Kind::Schema { .. } => ("Column | string", "s.lit"),
         Kind::ColumnOrLiteral(Ty::Any) | Kind::Literal(Ty::Any) => ("Operand", "s.lit"),
         Kind::Literal(Ty::Int) => ("number | bigint", "s.int"),
         Kind::Literal(Ty::Str) => ("string", "s.lit"),
@@ -252,7 +273,8 @@ pub(crate) fn generate_with(
 ) -> Result<Vec<(String, String)>, String> {
     let rows = table::rows();
     let covering: Vec<Row> = rows.iter().filter(|r| is_rust_row(r)).cloned().collect();
-    let missing = unaccounted(registered, &covering, table::EXCLUSIONS, Surface::Js);
+    let mut missing = unaccounted(registered, &covering, table::EXCLUSIONS, Surface::Js);
+    missing.retain(|n| !HAND_WRITTEN_REGISTRY.contains(n));
     if !missing.is_empty() {
         return Err(format!(
             "registered functions without a JS builder: {}; add a snake-case row to \

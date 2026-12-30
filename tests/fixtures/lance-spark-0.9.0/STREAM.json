@@ -1,0 +1,76 @@
+{
+ "streaming": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.st (id INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.st SELECT * FROM VALUES (1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+    "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `<id>_db$st` does not support either micro-batch or continuous scan. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000;",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "step": "readStream.table"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "_LEGACY_ERROR_TEMP_2049",
+    "message": "Data source lance does not support streamed reading.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "step": "readStream.format(lance).load(path)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "_LEGACY_ERROR_TEMP_1193",
+    "message": "Table lance.db.st doesn't support streaming write - org.lance.spark.LancePositionDeltaDataset@<address>.",
+    "sqlstate": null,
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "writeStream.toTable"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "_LEGACY_ERROR_TEMP_2049",
+    "message": "Data source lance does not support streamed writing.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "step": "writeStream.start(path)"
+  }
+ ]
+}

@@ -12,6 +12,10 @@
 //! - [`OperatorAnnotation`] is the operator level (`recompute_touched_groups(..)`): an operator that stays
 //!   incremental, never a fallback.
 
+mod text;
+
+pub use text::OTHER_OPERATORS;
+
 use std::borrow::Cow;
 use std::fmt;
 
@@ -93,7 +97,8 @@ pub enum NonIncrementalOp {
     AsOfJoin,
     /// `NEAREST BY` join.
     NearestByJoin,
-    /// A recursive CTE.
+    /// A recursive CTE with a limit, or whose recursive term reads the previous round other than
+    /// row by row and through inner or cross joins.
     RecursiveCte,
     /// A Python table function.
     PythonUdtf,
@@ -376,6 +381,8 @@ pub enum RecomputeCause {
     OrderDependentAggregate,
     /// An aggregate with no retractable accumulator.
     NonLinearAggregate,
+    /// A window function: a changed row can move the value of every row of its partition.
+    WindowPartition,
 }
 
 impl RecomputeCause {
@@ -386,6 +393,7 @@ impl RecomputeCause {
             Self::FloatAggregate => "float_aggregate",
             Self::OrderDependentAggregate => "order_dependent_aggregate",
             Self::NonLinearAggregate => "non_linear_aggregate",
+            Self::WindowPartition => "window_partition",
         }
     }
 }

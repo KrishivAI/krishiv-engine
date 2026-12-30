@@ -10,10 +10,12 @@ Paths: engine repo = this repo (or a worktree of it); `INTERNAL` = `../krishiv-i
 Nothing lives in chat memory: if it is not in the repos, the next session does not know it.
 
 ## Start checklist
-1. Read `CLAUDE.md` (engine root). The SessionStart hook already printed `INTERNAL/STATUS.md` and the newest
-   handoff head; if it did not, run `.claude/hooks/session-start.sh`.
-2. Read in full: `INTERNAL/STATUS.md` → the active plan it links (`INTERNAL/plans/P<n>-*.md`) → the newest
-   `INTERNAL/handoffs/YYYY-MM-DD-*.md`.
+1. Read `CLAUDE.md` (engine root). The SessionStart hook printed the paths of `INTERNAL/STATUS.md` and
+   of the newest handoff (your lane's, when it knows the lane), not their text; if it did not, run
+   `.claude/hooks/session-start.sh`.
+2. Read those files: `INTERNAL/STATUS.md` → the active plan it links (`INTERNAL/plans/P<n>-*.md`) → the newest
+   handoff. A lane with its own status file reads that file and its handoff first, and of STATUS.md and the plan
+   the parts its task needs.
 3. Repo state, both repos:
    - `git -C <engine> status --short && git -C <engine> log --oneline -10 && git -C <engine> worktree list`
    - `git -C INTERNAL status --short && git -C INTERNAL log --oneline -5`
@@ -43,10 +45,15 @@ Nothing lives in chat memory: if it is not in the repos, the next session does n
    ## Decisions/questions for the user
    ## Next            (ordered; task ids)
    ```
-5. Commit in INTERNAL directly (`git -C INTERNAL add STATUS.md plans handoffs && git -C INTERNAL commit`); docs repo
-   changes do not need a PR. Use the commit trailer given in the session.
+5. Do steps 2–4 in a detached worktree of INTERNAL, not in the shared checkout (a hook refuses commits there):
+   `W=~/krishiv-data/tmp/wt-<lane>-<topic>` (an absolute path), then
+   `git -C INTERNAL fetch origin && git -C INTERNAL worktree add --detach "$W" origin/main`. Edit the files in `$W`,
+   then `git -C "$W" add <files>`, `git -C "$W" commit -s -- <files>` and
+   `~/krishiv-data/keeper/bin/push-internal "$W"`. Once it reports the push, `git -C INTERNAL worktree remove "$W"`.
+   Docs repo changes do not need a PR. Sign off (`git commit -s`), with no AI attribution lines, even when the
+   session suggests one.
 6. The Stop hook warns if engine code changed but STATUS.md did not — treat that as a missed step 3.
 
 ## Rules
-- Hard stops (ask the user): publishing; pushing/merging `main`; deleting data/containers; touching other projects.
+- Hard stops (ask the user): publishing; pushing to `main` directly or force-pushing; deleting data/containers; touching other projects. Merges go through the merge queue after review of the exact head.
 - Never put secrets, tokens or machine credentials in STATUS.md or handoffs.

@@ -10,7 +10,9 @@
 
 mod as_of;
 mod barrier;
+mod cartesian;
 mod cse;
+mod dependent_keys;
 mod derived_keys;
 mod dpp;
 mod eager_correlated;
@@ -18,6 +20,7 @@ mod eager_null_filter;
 mod group_code;
 mod ivm_classify;
 mod ivm_rewrite;
+mod ivm_temporal;
 mod join_cost;
 mod join_enumerator;
 mod join_order;
@@ -41,6 +44,7 @@ mod share_scan;
 mod share_subtree;
 mod sum_rewrite;
 mod support;
+mod topn_below_project;
 mod tpcds;
 mod tpch;
 mod udf;

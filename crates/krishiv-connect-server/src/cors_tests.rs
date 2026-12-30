@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 
 use tonic::codegen::http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
-    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE, VARY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE, VARY,
 };
 use tonic::codegen::http::{Method, Request, Response, StatusCode};
 use tower::{Layer, Service};
@@ -105,7 +105,10 @@ async fn a_listed_origins_preflight_is_answered_without_a_token() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(calls, 0, "the preflight never reaches the routes");
     assert_eq!(header(&r, ACCESS_CONTROL_ALLOW_ORIGIN), Some(CONSOLE));
-    assert_eq!(header(&r, ACCESS_CONTROL_ALLOW_METHODS), Some("GET, POST"));
+    assert_eq!(
+        header(&r, ACCESS_CONTROL_ALLOW_METHODS),
+        Some("GET, POST, DELETE")
+    );
     assert_eq!(
         header(&r, ACCESS_CONTROL_ALLOW_HEADERS),
         Some("authorization, content-type")
@@ -160,6 +163,10 @@ async fn an_actual_response_names_the_origin_only_with_a_token() {
     .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(header(&r, ACCESS_CONTROL_ALLOW_ORIGIN), Some(CONSOLE));
+    assert_eq!(
+        header(&r, ACCESS_CONTROL_EXPOSE_HEADERS),
+        Some("krishiv-statement-id, krishiv-server-side-session-id, idempotent-replayed")
+    );
     assert_eq!(header(&r, ACCESS_CONTROL_ALLOW_CREDENTIALS), None);
     assert_eq!(header(&r, VARY), Some("origin"));
 

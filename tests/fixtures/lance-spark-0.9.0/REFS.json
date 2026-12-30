@@ -1,0 +1,1514 @@
+{
+ "branches": [
+  {
+   "rows": [
+    {
+     "name": "b1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH b1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Encountered internal error. Please file a bug report at https://github.com/lance-format/lance/issues. Clone operation should not enter build_manifest., /workspace/rust/lance-table/src/transaction/manifest_build.rs:768:28",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH b1"
+  },
+  {
+   "rows": [
+    {
+     "name": "b1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH IF NOT EXISTS b1"
+  },
+  {
+   "rows": [
+    {
+     "name": "b2"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH b2 AS OF VERSION 2"
+  },
+  {
+   "rows": [
+    {
+     "name": "b3"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH b3 AS OF BRANCH b2"
+  },
+  {
+   "rows": [
+    {
+     "name": "b4"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH b4 AS OF TAG latest"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref is invalid: \"main\" is reserved for the default branch; use a different branch name",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH main"
+  },
+  {
+   "rows": [
+    {
+     "name": "x/y"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE BRANCH `x/y`"
+  },
+  {
+   "rows": [
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b1",
+     "parent_branch": null,
+     "parent_version": 4
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b2",
+     "parent_branch": null,
+     "parent_version": 2
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b3",
+     "parent_branch": "b2",
+     "parent_version": 2
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b4",
+     "parent_branch": null,
+     "parent_version": 4
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "x/y",
+     "parent_branch": null,
+     "parent_version": 4
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "parent_branch",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "parent_version",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "created_at",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "manifest_size",
+     "nullable": false,
+     "type": "integer"
+    }
+   ],
+   "step": "SHOW BRANCHES FROM lance.db.r"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read with branch=b2"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref not found error: tag b2 does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 'b2'"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r.branch_b2"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+    "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `lance`.`db`.`r`.`branch_b2` does not support append in batch mode. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000;",
+    "sqlstate": "0A000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.r.branch_b2 VALUES (9)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "The branch option is read-only",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "append with branch=b2"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read with branch=b2"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref conflict error: Branch b2 is referenced by [(\"b3\", 2)] versions, can not delete",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "ALTER TABLE lance.db.r DROP BRANCH b2"
+  },
+  {
+   "rows": [
+    {
+     "name": "b3"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r DROP BRANCH b3"
+  },
+  {
+   "rows": [
+    {
+     "name": "b2"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r DROP BRANCH b2"
+  },
+  {
+   "rows": [
+    {
+     "name": "nope"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r DROP BRANCH IF EXISTS nope"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Can't drop missing branch: main",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "ALTER TABLE lance.db.r DROP BRANCH main"
+  },
+  {
+   "rows": [
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b1",
+     "parent_branch": null,
+     "parent_version": 4
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "b4",
+     "parent_branch": null,
+     "parent_version": 4
+    },
+    {
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "x/y",
+     "parent_branch": null,
+     "parent_version": 4
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "parent_branch",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "parent_version",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "created_at",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "manifest_size",
+     "nullable": false,
+     "type": "integer"
+    }
+   ],
+   "step": "SHOW BRANCHES FROM lance.db.r"
+  }
+ ],
+ "other names for the history": [
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`history` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.history"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`versions` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.versions"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.snapshots"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`files` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.files"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`fragments` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.fragments"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`tags` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.tags"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`branches` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.branches"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `HISTORY` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "DESCRIBE HISTORY lance.db.r"
+  }
+ ],
+ "tags": [
+  {
+   "rows": [
+    {
+     "name": "latest"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r CREATE TAG latest"
+  },
+  {
+   "rows": [
+    {
+     "name": "one"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG one AS OF VERSION 2"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref conflict error: tag one already exists",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG one AS OF VERSION 3"
+  },
+  {
+   "rows": [
+    {
+     "name": "one"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG IF NOT EXISTS one AS OF VERSION 3"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Version not found error: version main:99 does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG none AS OF VERSION 99"
+  },
+  {
+   "rows": [
+    {
+     "name": "copy"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG copy AS OF TAG one"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref is invalid: Ref characters must be either alphanumeric, '.', '-' or '_'",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG `a b`"
+  },
+  {
+   "rows": [
+    {
+     "name": "123"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.r CREATE TAG `123`"
+  },
+  {
+   "rows": [
+    {
+     "branch": null,
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "123",
+     "updated_at": "<volatile>",
+     "version": 4
+    },
+    {
+     "branch": null,
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "copy",
+     "updated_at": "<volatile>",
+     "version": 2
+    },
+    {
+     "branch": null,
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "latest",
+     "updated_at": "<volatile>",
+     "version": 4
+    },
+    {
+     "branch": null,
+     "created_at": "<volatile>",
+     "manifest_size": "<volatile>",
+     "name": "one",
+     "updated_at": "<volatile>",
+     "version": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "branch",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "version",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "created_at",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "updated_at",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "manifest_size",
+     "nullable": false,
+     "type": "integer"
+    }
+   ],
+   "step": "SHOW TAGS FROM lance.db.r"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 'one'"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref not found error: tag nope does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 'nope'"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `lance`.`db`.`r`.`tag_one` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "SELECT * FROM lance.db.r.tag_one"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF '123'"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read with tag=one"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling collectToPython: java.lang.RuntimeException: Ref not found error: tag nope does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "read with tag=nope"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Specify only one of branch, tag, or version",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "read with tag=one and version=3"
+  },
+  {
+   "rows": [
+    {
+     "name": "one"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r DROP TAG one"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref not found error: tag one does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "ALTER TABLE lance.db.r DROP TAG one"
+  },
+  {
+   "rows": [
+    {
+     "name": "one"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.r DROP TAG IF EXISTS one"
+  }
+ ],
+ "versions": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.r (id INT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.r SELECT * FROM VALUES (1)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.r VALUES (2)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.r WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "versionNumber must be greater than 0",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 0 ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 3 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 5 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r VERSION AS OF '3' ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref not found error: tag x does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF 'x' ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.NullPointerException: Cannot invoke \"org.apache.spark.sql.catalyst.plans.logical.LogicalPlan.exists(scala.Function1)\" because the return value of \"org.apache.spark.sql.execution.QueryExecution.logical()\" is null",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.r VERSION AS OF -1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "No version found with timestamp: 631152000000000",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.r TIMESTAMP AS OF '1990-01-01'"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.r TIMESTAMP AS OF '2990-01-01' ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.r ORDER BY id"
+  }
+ ],
+ "versions, stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.rs (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.rs SELECT * FROM VALUES (1)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.rs VALUES (2)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.rs WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "versionNumber must be greater than 0",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 0 ORDER BY id"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 3 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 5 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF '3' ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Ref not found error: tag x does not exist",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF 'x' ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.NullPointerException: Cannot invoke \"org.apache.spark.sql.catalyst.plans.logical.LogicalPlan.exists(scala.Function1)\" because the return value of \"org.apache.spark.sql.execution.QueryExecution.logical()\" is null",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "step": "SELECT * FROM lance.db.rs VERSION AS OF -1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "No version found with timestamp: 631152000000000",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.rs TIMESTAMP AS OF '1990-01-01'"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.rs TIMESTAMP AS OF '2990-01-01' ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 4294967296,
+     "_rowid": 1,
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.rs ORDER BY id"
+  }
+ ]
+}

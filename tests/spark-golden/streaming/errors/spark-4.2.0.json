@@ -1,0 +1,315 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_errors_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "trigger-two-kinds",
+   "what": "Two trigger kinds in one call.",
+   "observed": {
+    "kind": "error",
+    "python_type": "PySparkValueError",
+    "condition": "ONLY_ALLOW_SINGLE_TRIGGER",
+    "sqlstate": null,
+    "parameters": {},
+    "message": "[ONLY_ALLOW_SINGLE_TRIGGER] Only a single trigger is allowed."
+   }
+  },
+  {
+   "id": "trigger-processing-time-negative",
+   "what": "A negative processing-time interval.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "requirement failed: the interval of trigger should not be negative"
+   }
+  },
+  {
+   "id": "trigger-processing-time-unparsable",
+   "what": "A processing-time interval that is not an interval.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "INVALID_INTERVAL_FORMAT.UNRECOGNIZED_NUMBER",
+    "sqlstate": "22006",
+    "parameters": {
+     "input": "abc",
+     "number": "abc"
+    },
+    "message": "[INVALID_INTERVAL_FORMAT.UNRECOGNIZED_NUMBER] Error parsing 'abc' to interval. Please ensure that the value provided is in a valid format for defining an interval. You can reference the documentation for the correct format. Unrecognized number abc. SQLSTATE: 22006"
+   }
+  },
+  {
+   "id": "trigger-processing-time-month",
+   "what": "A processing-time interval with a month part.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "_LEGACY_ERROR_TEMP_3262",
+    "sqlstate": null,
+    "parameters": {
+     "interval": "1 month"
+    },
+    "message": "Doesn't support month or year interval: 1 month"
+   }
+  },
+  {
+   "id": "trigger-processing-time-empty",
+   "what": "An empty processing-time interval.",
+   "observed": {
+    "kind": "error",
+    "python_type": "PySparkValueError",
+    "condition": "VALUE_NOT_NON_EMPTY_STR",
+    "sqlstate": null,
+    "parameters": {
+     "arg_name": "processingTime",
+     "arg_value": " "
+    },
+    "message": "[VALUE_NOT_NON_EMPTY_STR] Value for `processingTime` must be a non-empty string, got ' '."
+   }
+  },
+  {
+   "id": "trigger-available-now-false",
+   "what": "availableNow=False.",
+   "observed": {
+    "kind": "error",
+    "python_type": "PySparkValueError",
+    "condition": "VALUE_NOT_TRUE",
+    "sqlstate": null,
+    "parameters": {
+     "arg_name": "availableNow",
+     "arg_value": "False"
+    },
+    "message": "[VALUE_NOT_TRUE] Value for `availableNow` must be True, got 'False'."
+   }
+  },
+  {
+   "id": "trigger-once-false",
+   "what": "once=False.",
+   "observed": {
+    "kind": "error",
+    "python_type": "PySparkValueError",
+    "condition": "VALUE_NOT_TRUE",
+    "sqlstate": null,
+    "parameters": {
+     "arg_name": "once",
+     "arg_value": "False"
+    },
+    "message": "[VALUE_NOT_TRUE] Value for `once` must be True, got 'False'."
+   }
+  },
+  {
+   "id": "trigger-continuous-file-source",
+   "what": "A continuous trigger over the file source.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Continuous processing does not support StreamingRelation operations."
+    },
+    "message": "Continuous processing does not support StreamingRelation operations.;"
+   }
+  },
+  {
+   "id": "parquet-sink-without-checkpoint",
+   "what": "A file sink with no checkpointLocation and no default location.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_1298",
+    "sqlstate": null,
+    "parameters": {
+     "config": "spark.sql.streaming.checkpointLocation"
+    },
+    "message": "checkpointLocation must be specified either through option(\"checkpointLocation\", ...) or SparkSession.conf.set(\"spark.sql.streaming.checkpointLocation\", ...)."
+   }
+  },
+  {
+   "id": "parquet-sink-update",
+   "what": "A file sink in update mode.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "className": "parquet",
+     "outputMode": "update"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: update. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "id": "parquet-sink-complete-aggregate",
+   "what": "A file sink in complete mode over an aggregation.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "className": "parquet",
+     "outputMode": "complete"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_DATASOURCE] Invalid streaming output mode: complete. This output mode is not supported in Data Source parquet. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "id": "memory-sink-without-query-name",
+   "what": "The memory sink with no queryName.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_1194",
+    "sqlstate": null,
+    "parameters": {},
+    "message": "queryName must be specified for memory sink."
+   }
+  },
+  {
+   "id": "output-mode-unknown",
+   "what": "An output mode name Spark does not know.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "STREAMING_OUTPUT_MODE.INVALID",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "foo"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.INVALID] Invalid streaming output mode: foo. Accepted output modes are 'Append', 'Complete', 'Update'. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "id": "sink-format-unknown",
+   "what": "A sink format that does not exist.",
+   "observed": {
+    "kind": "error",
+    "python_type": "Py4JJavaError",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "org.apache.spark.SparkClassNotFoundException: [DATA_SOURCE_NOT_FOUND] Failed to find the data source: no_such_format. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+   }
+  },
+  {
+   "id": "file-source-without-schema",
+   "what": "A JSON stream with no schema and schema inference off.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": "_LEGACY_ERROR_TEMP_2048",
+    "sqlstate": null,
+    "parameters": {},
+    "message": "Schema must be specified when creating a streaming source DataFrame. If some files already exist in the directory, then depending on the file format you may be able to create a static DataFrame on that directory with 'spark.read.load(directory)' and infer schema from it."
+   }
+  },
+  {
+   "id": "max-files-per-trigger-zero",
+   "what": "maxFilesPerTrigger = 0.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": "STREAM_FAILED",
+    "sqlstate": "XXKST",
+    "parameters": {
+     "id": "<uuid>",
+     "message": "Invalid value '0' for option 'maxFilesPerTrigger', must be a positive integer",
+     "runId": "<uuid>"
+    },
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value '0' for option 'maxFilesPerTrigger', must be a positive integer SQLSTATE: XXKST"
+   }
+  },
+  {
+   "id": "max-files-per-trigger-negative",
+   "what": "maxFilesPerTrigger = -1.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": "STREAM_FAILED",
+    "sqlstate": "XXKST",
+    "parameters": {
+     "id": "<uuid>",
+     "message": "Invalid value '-1' for option 'maxFilesPerTrigger', must be a positive integer",
+     "runId": "<uuid>"
+    },
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value '-1' for option 'maxFilesPerTrigger', must be a positive integer SQLSTATE: XXKST"
+   }
+  },
+  {
+   "id": "max-files-per-trigger-text",
+   "what": "maxFilesPerTrigger = abc.",
+   "observed": {
+    "kind": "error",
+    "python_type": "StreamingQueryException",
+    "condition": "STREAM_FAILED",
+    "sqlstate": "XXKST",
+    "parameters": {
+     "id": "<uuid>",
+     "message": "Invalid value 'abc' for option 'maxFilesPerTrigger', must be a positive integer",
+     "runId": "<uuid>"
+    },
+    "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value 'abc' for option 'maxFilesPerTrigger', must be a positive integer SQLSTATE: XXKST"
+   }
+  },
+  {
+   "id": "write-stream-on-batch",
+   "what": "writeStream on a batch DataFrame.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "WRITE_STREAM_NOT_ALLOWED",
+    "sqlstate": "42601",
+    "parameters": {},
+    "message": "[WRITE_STREAM_NOT_ALLOWED] `writeStream` can be called only on streaming Dataset/DataFrame. SQLSTATE: 42601"
+   }
+  },
+  {
+   "id": "batch-write-on-stream",
+   "what": "A batch write of a streaming DataFrame.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "CALL_ON_STREAMING_DATASET_UNSUPPORTED",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "methodName": "`write`"
+    },
+    "message": "[CALL_ON_STREAMING_DATASET_UNSUPPORTED] The method `write` can not be called on streaming Dataset/DataFrame. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "id": "collect-on-stream",
+   "what": "collect() on a streaming DataFrame that was never started.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline."
+    },
+    "message": "Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow definition within a Spark Declarative Pipeline.;"
+   }
+  },
+  {
+   "id": "duplicate-active-query-name",
+   "what": "A second query with the name of a query that is still active.",
+   "observed": {
+    "kind": "error",
+    "python_type": "IllegalArgumentException",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "Cannot start query with name dup as a query with that name is already active in this SparkSession"
+   }
+  }
+ ]
+}

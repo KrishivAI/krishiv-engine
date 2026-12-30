@@ -4,10 +4,11 @@
 use super::*;
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
-pub(super) const PARSER_KEYS: [&str; 23] = [
+pub(super) const PARSER_KEYS: [&str; 26] = [
     "spark.sql.ansi.enabled",
     "spark.sql.ansi.enforceReservedKeywords",
     "spark.sql.ansi.doubleQuotedIdentifiers",
+    "spark.sql.ansi.relationPrecedence",
     "spark.sql.legacy.setopsPrecedence.enabled",
     "spark.sql.parser.escapedStringLiterals",
     "spark.sql.legacy.bangEqualsNot",
@@ -26,6 +27,8 @@ pub(super) const PARSER_KEYS: [&str; 23] = [
     "spark.sql.join.asofJoin.enabled",
     "spark.sql.timeTravel.atSyntax.enabled",
     "spark.sql.crossJoin.enabled",
+    "spark.sql.operatorPipeSyntaxEnabled",
+    "spark.sql.allowNamedFunctionArguments",
     "krishiv.experimental.streaming.temporalJoin.enabled",
     "krishiv.experimental.streaming.lookupJoin.enabled",
 ];
@@ -74,17 +77,14 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
     }
 }
 
-/// The parser options `config` sets, with the grammar of `profile`: from Spark 4.3 on, its type grammar
-/// ([`ParserOptions::spark_4_3`]) and its query and command grammar ([`ParserOptions::spark_4_3_grammar`]).
+/// The parser options `config` sets, with the grammar of `profile`
+/// ([`ParserOptions::for_release`]).
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
-    let spark_4_3 = profile >= SparkProfile::V4_3;
     ParserOptions {
-        spark_4_3,
-        spark_4_3_grammar: spark_4_3,
-        spark_3_5_grammar: profile < SparkProfile::V4_0,
-        qualified_temp_functions: profile >= SparkProfile::V4_2,
+        stream_relations: profile >= SparkProfile::V4_1,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
+            .for_release(profile.code())
     }
 }
 
@@ -99,8 +99,12 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 #[derive(Clone)]
 pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
+    /// What an estimate asked its memory totals for (MEM-EST, design 4.3); `None`: this session.
+    pub(crate) memory_target: Option<krishiv_exec::planner::MemoryTarget>,
     /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
     pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
+    /// Where a write into a table keeps the records `onBadRecord=dead_letter` skips: see [`crate::dead_letters`].
+    pub(crate) bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
     /// The query's I/O context: every read, scan and write of the query goes
     /// through it, so its counters are the query's own.
     pub(crate) io: krishiv_io::IoContext,
@@ -137,6 +141,9 @@ pub(crate) struct QueryEnv {
     /// when a step after its run fails. Statement-local, so another statement of the same
     /// session cannot set or clear it.
     pub(crate) row: Arc<std::sync::Mutex<Option<String>>>,
+    /// What the statement's checks asked (its reads and write targets), shared with its frame's later
+    /// analyses: the `finished` event's `reads` and `writes` (SN3).
+    pub(crate) used: Arc<crate::events::StatementUses>,
     /// The spans of the names substituted for `IDENTIFIER(..)` clauses (`lower_identified`).
     pub(crate) identifier_spans: Arc<[krishiv_sql::ast::Span]>,
     /// The `IDENTIFIER(..)` text each of `identifier_spans` replaced (empty for `CACHE TABLE`).
@@ -164,6 +171,8 @@ pub(crate) struct QueryEnv {
     /// policy ([`Self::set_quiet_denials`]), so a trial's `Usage` check before a Python UDTF's `analyze`
     /// tells the policy nothing either.
     pub(crate) udtfs: Arc<crate::python_udfs::SessionTableFunctions>,
+    /// In a session limited to built-in functions, the first other function the query named.
+    pub(crate) refused: Option<Arc<super::builtins_only::RefusedFunction>>,
     /// Why this query's spill directory could not be set up, if it could not (PY-078): the query
     /// then reports its memory error as that failure. Shared by the clones of one statement's env.
     pub(crate) spill_failure: Arc<std::sync::Mutex<Option<KrishivError>>>,
@@ -174,6 +183,8 @@ pub(crate) struct QueryEnv {
     /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
     /// find query): its rows never reach a caller, so no result cap applies to it.
     pub(crate) internal: bool,
+    /// The plan only reads the rows a command already made: it has no plan shape.
+    pub(crate) command_rows: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for
@@ -190,6 +201,10 @@ pub(crate) struct PlanningClock {
     /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
     /// count, and a later run of the same analysis does not count them again.
     bytes_counted: std::sync::atomic::AtomicU64,
+    /// The shape fingerprint of the last plan made to run (`krishiv_plan::plan_shape_hash`).
+    shape: std::sync::Mutex<Option<u128>>,
+    /// The same counts per storage location.
+    locations_counted: std::sync::Mutex<Vec<krishiv_io::LocationBytes>>,
 }
 
 impl PlanningClock {
@@ -206,10 +221,44 @@ impl PlanningClock {
         self.add(from.elapsed());
     }
 
+    /// Keeps the shape of a plan made to run, for its finished event.
+    pub(crate) fn set_shape(&self, shape: u128) {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shape);
+    }
+
+    /// The shape of the last plan made to run; a later action on the same frame reads it again.
+    pub(crate) fn shape(&self) -> Option<u128> {
+        *self
+            .shape
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The bytes of the env's I/O context no run has counted yet start after this value.
     pub(crate) fn bytes_counted(&self) -> u64 {
         self.bytes_counted
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The per-location counts at [`Self::bytes_counted`].
+    pub(crate) fn locations_counted(&self) -> Vec<krishiv_io::LocationBytes> {
+        self.locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A run counted the env's reads per location up to `counted`.
+    pub(crate) fn count_locations(&self, counted: &[krishiv_io::LocationBytes]) {
+        let mut all = self
+            .locations_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // As `count_bytes`: two runs of one analysis may report out of order.
+        krishiv_io::LocationBytes::keep_larger(&mut all, counted);
     }
 
     /// A run counted the env's reads up to `read` bytes.
@@ -271,7 +320,8 @@ impl QueryEnv {
             Arc::clone(policy)
         };
         let udtfs = Arc::new(self.udtfs.with_policy(&self.analysis.policy));
-        self.analysis.table_functions = Arc::clone(&udtfs) as _;
+        self.analysis.table_functions =
+            super::builtins_only::table_functions(self.refused.as_ref(), Arc::clone(&udtfs) as _);
         self.udtfs = udtfs;
     }
 }
@@ -329,12 +379,19 @@ pub(crate) fn read_files(
 }
 
 impl Session {
+    /// The version of the access policy this session runs under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn access_policy_version(&self) -> u64 {
+        self.state.policy.version().0
+    }
+
     /// What a query's plans are instantiated with in this process: the
     /// query's tables, its UDFs, and its spill scope under the session's
     /// spill directory (created at instantiation). Writes build their sink
     /// from the plan with the query's I/O context, formats and configuration;
     /// batch splits resolve through the session's relation store.
-    pub(super) fn worker(&self, env: &QueryEnv) -> WorkerContext {
+    pub(crate) fn worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         )
@@ -348,6 +405,21 @@ impl Session {
         .with_formats(Arc::clone(&self.state.runtime.formats))
         .with_config(Arc::clone(&env.config))
         .with_execution_reads(Arc::default());
+        self.with_python_runtime(worker)
+    }
+
+    /// What a streaming query's operators are instantiated with. It holds no reference to the
+    /// session, whose last handle going away must stop the query, so there is no spill scope here:
+    /// the operators a streaming plan is lowered to (projections and filters) never spill.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn stream_worker(&self, env: &QueryEnv) -> WorkerContext {
+        let worker = WorkerContext::new(
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        )
+        .with_udfs(Arc::clone(&self.state.udfs))
+        .with_io(env.io.clone())
+        .with_formats(Arc::clone(&self.state.runtime.formats))
+        .with_config(Arc::clone(&env.config));
         self.with_python_runtime(worker)
     }
 }

@@ -49,6 +49,10 @@ pub struct Principal {
     /// itself; the audit and `system.queries` / `system.sessions` show both. It never enters
     /// [`Self::id`]: what a query may read is the end user's, whoever asked for it.
     pub delegated_by: Option<String>,
+    /// The agent or client that the person uses through [`Self::delegated_by`], as the platform
+    /// named it when it allowed the session (MCP-E3 F3). It is shown beside `delegated_by` in the
+    /// audit and the system tables, decides nothing, and never enters [`Self::id`].
+    pub actor: Option<String>,
     /// The reader this principal acts for while it reads the query of a `SQL SECURITY DEFINER`
     /// view as the view's definer (P3-T062 §2.4), or `scheduler` for a materialized view refresh
     /// run as its owner. `None` for a principal that acts for itself. Such a principal holds
@@ -78,6 +82,7 @@ impl Principal {
             tenant: None,
             kind,
             delegated_by: None,
+            actor: None,
             definer_for: None,
         }
     }
@@ -98,6 +103,13 @@ impl Principal {
     #[must_use]
     pub fn with_delegator(mut self, delegator: impl Into<String>) -> Self {
         self.delegated_by = Some(delegator.into());
+        self
+    }
+
+    /// This principal, using the agent or client `actor` (see [`Self::actor`]).
+    #[must_use]
+    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
+        self.actor = Some(actor.into());
         self
     }
 
@@ -269,6 +281,9 @@ mod tests {
         assert_eq!(alice.delegated_by, None);
         assert_eq!(via.id(), alice.id());
         assert_ne!(via, alice);
+        let agent = via.clone().with_actor("assistant");
+        assert_eq!(agent.actor.as_deref(), Some("assistant"));
+        assert_eq!((via.actor.as_deref(), agent.id()), (None, alice.id()));
     }
 
     #[test]

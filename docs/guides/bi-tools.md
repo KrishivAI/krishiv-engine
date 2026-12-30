@@ -1,15 +1,16 @@
 ---
-description: "Browse and query Krishiv from DBeaver and Apache Superset over Arrow Flight SQL: driver set-up, connection strings and what each tool can do."
+description: "Browse and query Krishiv from DBeaver, Apache Superset, ADBC, Tableau and Power BI over Arrow Flight SQL: driver set-up, connection strings and which set-ups were tested."
 ---
 
-# BI and SQL tools: DBeaver and Apache Superset
+# BI and SQL tools: DBeaver, Apache Superset, ADBC, Tableau and Power BI
 
 `krishiv server` serves [Arrow Flight SQL](flight-sql.md) on its Spark Connect port, so any tool with a Flight SQL
-driver can browse its catalog and run SQL. This page sets up two of them: DBeaver, through the Apache Arrow Flight SQL
-JDBC driver, and Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect. Both were run against a
-`krishiv server` built with the `flight-sql` feature; the harnesses are named under each tool.
+driver can browse its catalog and run SQL. This page sets up DBeaver, through the Apache Arrow Flight SQL JDBC driver,
+Apache Superset, through the `flightsql-dbapi` SQLAlchemy dialect, and programs that use the ADBC Flight SQL driver.
+DBeaver, Superset and ADBC were run against a `krishiv server` built with the `flight-sql` feature; the harnesses are
+named under each. [Tableau](#tableau) and [Power BI](#power-bi-and-odbc) have **not** been run against Krishiv.
 
-Start the server with a token (see [Securing a single-node server](single-node-server-security.md)); the examples use
+Start the server with a token (see [Securing a single-node server](../deploy/single-node-server-security.md)); the examples use
 `localhost:15002` and a token `<token>`.
 
 ## DBeaver
@@ -84,7 +85,99 @@ Harness: `superset_flight_sql_dataset_and_chart` in `crates/krishiv-cli/tests/fl
 `tests/scripts/flight_sql_superset.py`, which drives Superset 6.1.0's own code in process: the connection test, the
 dataset picker's listings, a SQL Lab query and a chart query.
 
+## ADBC
+
+[ADBC](https://arrow.apache.org/adbc/) returns results as Arrow data, with no row conversion on the way. The Python
+packages of the Flight SQL driver:
+
+```text
+pip install adbc-driver-flightsql==1.13.0 adbc-driver-manager==1.13.0 pyarrow
+```
+
+<!-- no-run: needs adbc-driver-flightsql and a running Flight SQL server -->
+```python
+from adbc_driver_flightsql import dbapi
+
+options = {
+    "adbc.flight.sql.authorization_header": "Bearer <token>",
+    "adbc.flight.sql.rpc.with_cookie_middleware": "true",
+}
+with dbapi.connect("grpc+tls://localhost:15002", db_kwargs=options, autocommit=True) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM range(3)")
+        print(cur.fetch_arrow_table())
+```
+
+Use `grpc://` for a server without TLS; the token then travels in plaintext. The cookie option keeps the statements of
+one connection in one session, so a temporary view or a `SET` lasts until the connection closes. Keep `autocommit=True`:
+there are no transactions.
+
+What works: queries, DML and DDL; `execute_update` reports the rows an `INSERT` wrote into a file-format table;
+`adbc_get_objects`, `adbc_get_table_schema` and `adbc_get_table_types`; `adbc_ingest` into temporary and permanent
+tables in the `create`, `append`, `create_append` and `replace` modes. Temporary views of the connection's session are
+listed under the empty catalog and schema.
+
+Result types are Arrow types. A `TIMESTAMP` carries the session time zone, a `TIMESTAMP_NTZ` carries none, and a
+year-month interval is an Arrow month interval.
+
+Harness: `adbc_flight_sql_tpch_q1` and `adbc_flight_sql_tpch_q1_tls` in `crates/krishiv-cli/tests/flight_sql.rs` run
+`tests/scripts/flight_sql_adbc.py`.
+
+## Tableau
+
+**Not tested with Tableau.** The steps follow Tableau's and the driver's documentation.
+
+Tableau reaches Krishiv through the same Arrow Flight SQL JDBC driver as DBeaver. Download
+`flight-sql-jdbc-driver-19.0.0.jar` (Maven Central, `org.apache.arrow:flight-sql-jdbc-driver:19.0.0`), put it in
+Tableau's driver folder and restart Tableau:
+
+| System | Folder |
+| --- | --- |
+| Windows | `C:\Program Files\Tableau\Drivers` |
+| macOS | `~/Library/Tableau/Drivers` |
+| Linux (Tableau Server) | `/opt/tableau/tableau_driver/jdbc` |
+
+The driver needs `--add-opens=java.base/java.nio=ALL-UNNAMED` on current Java versions (see the DBeaver step above).
+If the connection fails with a `java.nio` access error, set it in the environment variable `JAVA_TOOL_OPTIONS` before
+starting Tableau.
+
+**Without a connector:** choose **Other Databases (JDBC)**, enter the URL
+`jdbc:arrow-flight-sql://localhost:15002?useEncryption=true`, dialect **SQL-92**, the token's principal as user and the
+token as password. Tableau then writes generic SQL, which may not all run on Krishiv.
+
+**With the Krishiv connector:**
+[`integrations/tableau-krishiv`](https://github.com/KrishivAI/krishiv-engine/tree/main/integrations/tableau-krishiv)
+holds a connector that gives Tableau a connection dialog and a Spark SQL dialect. It is a plain
+folder, not a packaged and signed `.taco` file, so Tableau loads it only from a directory you name at the start. Leave
+Tableau's signature check on. Copy the folder into a directory of its own and start Tableau with:
+
+```text
+tableau -DConnectPluginsPath=<directory holding tableau-krishiv>
+```
+
+Then choose **Krishiv** in the connector list. **Require SSL** is checked by default; uncheck it only for a local server without TLS.
+
+## Power BI and ODBC
+
+**Not tested with Power BI or any ODBC driver.**
+
+ODBC tools can reach Krishiv through an Arrow Flight SQL ODBC driver, for example the Apache Arrow Flight SQL ODBC
+driver that [Dremio distributes](https://www.dremio.com/drivers/odbc/) for Windows, macOS and Linux. Dremio documents
+it for its own server. Create a data source (DSN) with:
+
+| Key | Value |
+| --- | --- |
+| `Host` | `localhost` |
+| `Port` | `15002` |
+| `Token` | `<token>` |
+| `useEncryption` | `true` (`false` only for a local server without TLS) |
+
+In Power BI Desktop choose **Get Data > ODBC** and pick the DSN. This imports data; DirectQuery over ODBC needs a custom
+connector, and Krishiv does not ship one.
+
 ## Trademarks
 
-DBeaver is a trademark of DBeaver Corporation. Apache Superset, Apache Arrow and Superset are trademarks of the Apache
-Software Foundation. Krishiv is not affiliated with or endorsed by DBeaver Corporation or the ASF.
+DBeaver is a trademark of DBeaver Corporation. Apache, Apache Arrow and Apache Superset are trademarks of the Apache
+Software Foundation. Tableau is a trademark of Salesforce, Inc. Power BI and Windows are trademarks of the Microsoft
+group of companies. Dremio is a trademark of Dremio Corporation. Krishiv is not affiliated with or endorsed by any of
+these companies or the ASF.

@@ -9,8 +9,11 @@ use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
+use krishiv_common::secret::OptionValue;
+use krishiv_exec::files::{FileListing, KnownPartitions};
 use krishiv_exec::planner::FileTable;
-use krishiv_plan::{LogicalPlan, ReadSource};
+use krishiv_plan::{LogicalPlan, ReadSource, Scan};
+use krishiv_types::StructType;
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
@@ -27,6 +30,23 @@ pub(super) type FileScanOf = (
 );
 
 impl QueryCatalog {
+    /// The files of a read of `paths`, its columns those of `schema` when given (nothing is
+    /// inferred then, and an empty folder is no error).
+    ///
+    /// # Errors
+    /// Listing errors (`PATH_NOT_FOUND`, ...).
+    pub(crate) async fn view_listing(
+        &self,
+        format: &str,
+        paths: &[OptionValue],
+        options: &BTreeMap<String, OptionValue>,
+        schema: Option<&StructType>,
+    ) -> Result<Arc<krishiv_exec::files::FileListing>, KrishivError> {
+        self.files
+            .listing_with_schema(format, paths, options, schema)
+            .await
+    }
+
     /// Lists the files of every read by path and file view that the
     /// analyzed `plan` scans (subqueries included), and opens them as file
     /// tables for the planner. A read the analyzer listed keeps that
@@ -85,6 +105,12 @@ impl QueryCatalog {
             else {
                 continue;
             };
+            #[cfg(feature = "jdbc")]
+            if crate::jdbc_write::handles(format) {
+                // A table of a server, never listed as files. The analysis described it
+                // after asking the access policy.
+                continue;
+            }
             let listing = match key {
                 FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
                     let Some(partitions) = partitions else {
@@ -95,9 +121,20 @@ impl QueryCatalog {
                         }
                         .into());
                     };
-                    self.files
-                        .listing_known(format, paths, options, Arc::clone(table), partitions)
-                        .await?
+                    match self.listed(key) {
+                        Some(listing) => listing,
+                        None => {
+                            self.files
+                                .listing_known(
+                                    format,
+                                    paths,
+                                    options,
+                                    Arc::clone(table),
+                                    partitions,
+                                )
+                                .await?
+                        }
+                    }
                 }
                 // A user schema: its columns, then the partition columns under
                 // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
@@ -123,7 +160,7 @@ impl QueryCatalog {
                                 paths,
                                 options,
                                 Arc::clone(table),
-                                &krishiv_exec::files::KnownPartitions::default(),
+                                &KnownPartitions::default(),
                             )
                             .await?
                     }
@@ -139,7 +176,8 @@ impl QueryCatalog {
             )
             .await?
             .with_partition_columns(listing.partition_columns.to_vec())
-            .with_path_roots(listing.path_roots.clone());
+            .with_path_roots(listing.path_roots.clone())
+            .with_column_widths(self.stored_widths(key));
             self.opened
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -153,6 +191,59 @@ impl QueryCatalog {
             Box::pin(self.sample_distinct(plan, &scans, hold)).await;
         }
         Ok(())
+    }
+
+    /// The listing [`Self::list_known_files`] kept for `key`.
+    fn listed(&self, key: &FilesKey) -> Option<Arc<FileListing>> {
+        self.listed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, listing)| Arc::clone(listing))
+    }
+
+    /// Lists the files of every permanent file table `plan` reads and returns a digest of their
+    /// names, sizes and versions: the part of a result-cache key that sees a change made outside
+    /// the engine. The listings are kept for [`Self::open_files`], so the rows a run stores under
+    /// the key are those of the files the key names. `None`: a table's files cannot be listed as
+    /// one listing, or listing failed; the run itself reports why.
+    pub(crate) async fn list_known_files(&self, plan: &LogicalPlan) -> Option<u128> {
+        let mut digest = FilesDigest::default();
+        for (key, source, table, _, partitions) in self.file_scans(plan) {
+            if !matches!(
+                key,
+                FilesKey::Table(_) | FilesKey::Reference { known: true, .. }
+            ) {
+                continue;
+            }
+            let ReadSource::Files {
+                format,
+                paths,
+                options,
+                ..
+            } = &source
+            else {
+                continue;
+            };
+            let listing = match self.listed(&key) {
+                Some(listing) => listing,
+                None => {
+                    let listing = self
+                        .files
+                        .listing_known(format, paths, options, table, partitions.as_ref()?)
+                        .await
+                        .ok()?;
+                    self.listed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((key, Arc::clone(&listing)));
+                    listing
+                }
+            };
+            digest.table(&listing);
+        }
+        Some(digest.finish())
     }
 
     /// Refuses a reference whose option has the key (any case) of one the catalog table stores
@@ -175,30 +266,41 @@ impl QueryCatalog {
             if self.is_declared_scan(name, scan.version) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            if time_travel.is_some() {
+            let travel = time_travel.is_some()
+                || super::declared::option_travel_refusal(options, String::new).is_some();
+            if travel {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
-                if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
-                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                        relation_id: super::declared::relation_id(name),
-                    }
-                    .into());
-                }
-                let (namespace, table) = match &name[..] {
-                    [table] => (
-                        self.namespace()
-                            .first()
-                            .map_or_else(|| "default".to_owned(), |n| n.to_lowercase()),
-                        table.to_lowercase(),
+                let relation_id =
+                    if name.len() >= 3 && !name[0].eq_ignore_ascii_case("spark_catalog") {
+                        super::declared::relation_id(name)
+                    } else {
+                        let (namespace, table) = match &name[..] {
+                            [table] => (
+                                self.namespace().first().map_or_else(
+                                    || "default".to_owned(),
+                                    |n| krishiv_types::fold_name(n),
+                                ),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [.., namespace, table] => (
+                                krishiv_types::fold_name(namespace),
+                                krishiv_types::fold_name(table),
+                            ),
+                            [] => continue,
+                        };
+                        format!("`spark_catalog`.`{namespace}`.`{table}`")
+                    };
+                let error = match time_travel {
+                    Some(_) => Some(
+                        krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into(),
                     ),
-                    [.., namespace, table] => (namespace.to_lowercase(), table.to_lowercase()),
-                    [] => continue,
+                    None => super::declared::option_travel_refusal(options, || relation_id),
                 };
-                return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                    relation_id: format!("`spark_catalog`.`{namespace}`.`{table}`"),
+                if let Some(error) = error {
+                    return Err(error);
                 }
-                .into());
             }
             let Some((_, table)) = self.entry_of(name) else {
                 continue;
@@ -238,6 +340,20 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// The `avgLen` of each analyzed column of the permanent table `key` reads (none for any
+    /// other read).
+    fn stored_widths(&self, key: &FilesKey) -> Vec<(String, f64)> {
+        let (FilesKey::Table(k) | FilesKey::Reference { key: k, .. }) = key else {
+            return Vec::new();
+        };
+        self.widths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(k)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// How Delta errors name the table a scan of `key` reads: a permanent table by its
     /// `namespace.table` (delta-spark's catalog form); a path or a temporary view by the path,
     /// a back-quoted view name holding a `.` included. Decided by the entry's kind, never by
@@ -261,6 +377,66 @@ impl QueryCatalog {
             .then(|| k.clone())
     }
 
+    /// The current version of every table `plan` scans, by its store and root; `None` when the
+    /// plan reads anything whose version does not say whether it changed: a source that is not
+    /// Delta, or time travel.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_versions(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        let time_travel = scans.iter().any(|s| is_pinned(s));
+        let files = self.file_scans(plan);
+        if time_travel || files.len() != scans.len() {
+            return Ok(None);
+        }
+        let mut versions = BTreeMap::new();
+        for (key, source, ..) in &files {
+            if !crate::delta::is_delta(source) {
+                return Ok(None);
+            }
+            let (table, at) = self
+                .delta
+                .root_version(source, self.delta_name(key))
+                .await?;
+            versions.insert(table, at);
+        }
+        Ok(Some(versions))
+    }
+
+    /// Every Delta table `plan` reads at its latest version: its root, and when that version was
+    /// committed, `None` when that cannot be read.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_sources(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Vec<(String, Option<i64>)>, KrishivError> {
+        let mut scans = Vec::new();
+        collect_scans(plan, &mut scans);
+        let mut sources = Vec::new();
+        for scan in scans {
+            if is_pinned(scan) {
+                continue;
+            }
+            let Some((key, source, ..)) = self.file_scan(scan) else {
+                continue;
+            };
+            if crate::delta::is_delta(&source) {
+                let name = self.delta_name(&key);
+                sources.push(self.delta.root_commit_time(&source, name).await?);
+            }
+        }
+        Ok(sources)
+    }
+
     /// The scans of files in `plan`: what each reads, and the columns the
     /// analyzer bound (the view's, for a view), which the files map to by
     /// name.
@@ -269,49 +445,100 @@ impl QueryCatalog {
         collect_scans(plan, &mut scans);
         scans
             .into_iter()
-            .filter_map(|scan| {
-                let (key, source, partitions) = match &scan.source {
-                    ReadSource::Table {
-                        time_travel: _,
-                        name,
-                        options,
-                    } => {
-                        let (key, table) = self.entry_of(name)?;
-                        let TempTable::Files {
-                            source,
-                            known,
-                            permanent,
-                            partitions,
-                            ..
-                        } = &*table
-                        else {
-                            return None;
-                        };
-                        let (key, source) = reference_key(key, *known, *permanent, source, options);
-                        (key, source, partitions.clone())
-                    }
-                    source @ ReadSource::Files { .. } => {
-                        (FilesKey::Read(source.clone()), source.clone(), None)
-                    }
-                    _ => return None,
-                };
-                // The hidden `_metadata` column is the scan's, not the table's.
-                let columns = scan.output.len() - usize::from(scan.metadata_column().is_some());
-                let table = Arc::new(Schema::new(
-                    scan.output[..columns]
-                        .iter()
-                        .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
-                        .collect::<Vec<_>>(),
-                ));
-                let ids = scan.output[..columns]
-                    .iter()
-                    .map(|c| (c.id, c.name.clone()))
-                    .collect();
-                Some((key, source, table, ids, partitions))
-            })
+            .filter_map(|scan| self.file_scan(scan))
             .collect()
     }
+
+    fn file_scan(&self, scan: &Scan) -> Option<FileScanOf> {
+        let (key, source, partitions) = match &scan.source {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
+                let (key, table) = self.entry_of(name)?;
+                let TempTable::Files {
+                    source,
+                    known,
+                    permanent,
+                    partitions,
+                    ..
+                } = &*table
+                else {
+                    return None;
+                };
+                let (key, source) = reference_key(key, *known, *permanent, source, options);
+                (key, source, partitions.clone())
+            }
+            source @ ReadSource::Files { .. } => {
+                (FilesKey::Read(source.clone()), source.clone(), None)
+            }
+            _ => return None,
+        };
+        // The hidden `_metadata` column is the scan's, not the table's.
+        let columns = scan.output.len() - usize::from(scan.metadata_column().is_some());
+        let table = Arc::new(Schema::new(
+            scan.output[..columns]
+                .iter()
+                .map(|c| c.data_type.to_arrow_field(c.name.clone(), c.nullable))
+                .collect::<Vec<_>>(),
+        ));
+        let ids = scan.output[..columns]
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        Some((key, source, table, ids, partitions))
+    }
 }
+
+/// Whether `scan` reads a version named by time travel.
+#[cfg(feature = "delta")]
+fn is_pinned(scan: &Scan) -> bool {
+    matches!(
+        &scan.source,
+        ReadSource::Table {
+            time_travel: Some(_),
+            ..
+        }
+    )
+}
+
+/// Digests file listings. Every field is written with its length, so two different listings
+/// never write the same bytes.
+#[derive(Default)]
+struct FilesDigest(Vec<u8>);
+
+impl FilesDigest {
+    fn field(&mut self, bytes: &[u8]) {
+        self.0
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn table(&mut self, listing: &FileListing) {
+        self.0
+            .extend_from_slice(&(listing.files.len() as u64).to_le_bytes());
+        for file in listing.files.iter() {
+            self.field(format!("{:?}", file.store).as_bytes());
+            self.field(file.path.as_ref().as_bytes());
+            self.0.extend_from_slice(&file.size.to_le_bytes());
+            self.field(file.version.to_string().as_bytes());
+            self.field(format!("{:?}", file.modified_micros).as_bytes());
+        }
+    }
+
+    fn finish(&self) -> u128 {
+        twox_hash::XxHash3_128::oneshot(&self.0)
+    }
+}
+
+/// The read options that filter the files a path read lists.
+const LISTING_OPTIONS: &[&str] = &[
+    "pathGlobFilter",
+    "recursiveFileLookup",
+    "modifiedBefore",
+    "modifiedAfter",
+];
 
 /// The key a reference to a file table scans under, and what it reads. A reference that carries
 /// read options (`FROM t WITH ('k' = 'v')`) is a read of the table's files with those options over
@@ -327,10 +554,26 @@ pub(super) fn reference_key(
     // Spark applies a reference's options to a catalog table's scan only (`resolveTempView`
     // drops them for a temporary view), and a key the table already stores keeps the table's
     // spelling and value: a different value is an error (`check_reference_options`).
+    // Listing options choose the files of a path read; Spark ignores them on a catalog table's scan.
+    let options: BTreeMap<_, _> = options
+        .iter()
+        .filter(|(k, _)| !LISTING_OPTIONS.iter().any(|l| l.eq_ignore_ascii_case(k)))
+        .collect();
+    // Spark ignores `readChangeFeed` on a table that is not Delta's.
+    #[cfg(feature = "delta")]
+    let options = {
+        let mut options = options;
+        if !crate::delta::is_delta(source)
+            && !crate::delta::names_change_range(options.keys().copied())
+        {
+            options.retain(|k, _| !crate::delta::is_change_feed_key(k));
+        }
+        options
+    };
     if let (false, true, ReadSource::Files { .. }) = (options.is_empty(), permanent, source) {
         let mut merged = source.clone();
         if let ReadSource::Files { options: base, .. } = &mut merged {
-            for (k, v) in options {
+            for (&k, &v) in &options {
                 if !base.keys().any(|b| b.eq_ignore_ascii_case(k)) {
                     base.insert(k.clone(), v.clone());
                 }

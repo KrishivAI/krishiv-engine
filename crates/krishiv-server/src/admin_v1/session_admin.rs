@@ -12,14 +12,18 @@
 //!   principals' with `Admin`, so `admin` in `system.queries.cancel_reason` always means someone
 //!   else acted.
 
+use krishiv_session::log_levels;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::{BoxFuture, FutureExt};
-use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, Surface};
+use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, ServerAuth, Surface};
+
+use crate::session_source::CallerSessions;
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
-    QueryInfo, Securable, SessionInfo,
+    QueryInfo, RunningStatements, Securable, SessionInfo,
 };
 use prost_types::Timestamp;
 
@@ -30,17 +34,22 @@ use super::{
     CancelQueriesByTagResponse, CancelQueryRequest, CancelQueryResponse, Capability, ErrorKind,
     GetCapabilitiesResponse, GetVersionResponse, KillSessionRequest, KillSessionResponse,
     ListQueriesRequest, ListQueriesResponse, ListSessionsRequest, ListSessionsResponse, PREVIEW,
-    Query, Session,
+    PausePipelineRequest, PipelineStateResponse, Query, RefreshPipelineRequest,
+    RefreshPipelineResponse, ResumePipelineRequest, Session,
 };
 use super::{
     DrainRequest, DrainResponse, DrainStatus, GetConfigRequest, GetConfigResponse,
-    GetDrainStatusResponse, GetReadinessResponse, GetResourceGroupConfigRequest,
-    GetResourceGroupConfigResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
+    ListRevocationsRequest, ListRevocationsResponse, ListStreamsRequest, ListStreamsResponse,
     ReadinessCheck, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResumeServingRequest,
-    ResumeServingResponse, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
+    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
     ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
+use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
 
@@ -59,6 +68,9 @@ pub struct DrainOps {
     pub resume: Box<dyn Fn() -> Result<(), Exiting> + Send + Sync>,
     /// `(queries held, sessions open)`.
     pub load: Box<dyn Fn() -> (i64, i64) + Send + Sync>,
+    /// The work the drain waits for: running and queued queries, active operations, unfetched
+    /// Flight SQL tickets and running fetches. `GetLoad` reports the same number.
+    pub held: Box<dyn Fn() -> usize + Send + Sync>,
     /// The grace period a `Drain` without one gets (`krishiv.server.shutdownTimeout`).
     pub default_grace: std::time::Duration,
 }
@@ -79,6 +91,34 @@ pub struct SessionAdmin {
     ops: Option<Arc<DrainOps>>,
     /// The `krishiv.auth.*` settings as the operator wrote them (references, never resolved).
     pub(super) startup_auth: Arc<[(String, String)]>,
+    /// Builds the session an authenticated caller's pipeline operations run in.
+    pub(super) caller_sessions: Option<Arc<CallerSessions>>,
+    /// `krishiv.server.memberId`; empty when none was given.
+    member_id: Arc<str>,
+    /// The authentication whose revocation list the revocation RPCs change.
+    pub(super) auth: Option<Arc<ServerAuth>>,
+    /// Names this process in answers that hold for it alone.
+    instance: String,
+    /// Bounds the calls that wait for statements to end.
+    waiting: Arc<tokio::sync::Semaphore>,
+}
+
+/// The longest a cancel waits for statements to end; the listener's request timeout allows it.
+const MAX_WAIT_MS: u32 = crate::admin::MAX_CANCEL_WAIT_MS;
+/// The calls that may wait at once; further ones answer at once.
+const MAX_WAITING: usize = 64;
+/// The most ids `running_ids` lists.
+const MAX_RUNNING_IDS: usize = 1000;
+/// How often a waiting cancel looks again.
+const WAIT_POLL: Duration = Duration::from_millis(50);
+
+/// The process id and the start time.
+fn process_instance() -> String {
+    let started = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{started}", std::process::id())
 }
 
 impl std::fmt::Debug for SessionAdmin {
@@ -88,6 +128,11 @@ impl std::fmt::Debug for SessionAdmin {
 }
 
 impl SessionAdmin {
+    /// The runtime, to build a session over.
+    pub(super) fn shared_runtime(&self) -> Arc<EngineRuntime> {
+        Arc::clone(&self.runtime)
+    }
+
     pub(super) fn runtime(&self) -> &EngineRuntime {
         &self.runtime
     }
@@ -105,7 +150,31 @@ impl SessionAdmin {
             denials: None,
             ops: None,
             startup_auth: Arc::from([]),
+            instance: process_instance(),
+            waiting: Arc::new(tokio::sync::Semaphore::new(MAX_WAITING)),
+            caller_sessions: None,
+            member_id: Arc::from(""),
+            auth: None,
         }
+    }
+
+    /// The matched statements still running, looking again until none is or `wait` passes.
+    async fn wait_ended(&self, selector: &str, who: &Who, wait: Duration) -> RunningStatements {
+        let look = || {
+            self.runtime
+                .running_by_tag(selector, &who.principal, who.operate_queries)
+        };
+        let mut running = look();
+        let Ok(_slot) = self.waiting.try_acquire() else {
+            return running;
+        };
+        let deadline = tokio::time::Instant::now() + wait;
+        while !running.ended && tokio::time::Instant::now() < deadline {
+            let next = tokio::time::Instant::now() + WAIT_POLL;
+            tokio::time::sleep_until(next.min(deadline)).await;
+            running = look();
+        }
+        running
     }
 
     /// The same, listing the `krishiv.auth.*` startup settings (as written, so a secret reference
@@ -116,10 +185,24 @@ impl SessionAdmin {
         self
     }
 
+    /// The same, answering `member_id` in `GetVersion`.
+    #[must_use]
+    pub fn with_member_id(mut self, member_id: &str) -> Self {
+        self.member_id = member_id.into();
+        self
+    }
+
     /// The same, serving the drain and readiness RPCs over `ops`.
     #[must_use]
     pub fn with_ops(mut self, ops: Arc<DrainOps>) -> Self {
         self.ops = Some(ops);
+        self
+    }
+
+    /// The same, serving the revocation RPCs over the list of `auth`.
+    #[must_use]
+    pub fn with_auth(mut self, auth: Arc<ServerAuth>) -> Self {
+        self.auth = Some(auth);
         self
     }
 
@@ -132,7 +215,7 @@ impl SessionAdmin {
 }
 
 /// Runs `work` on the blocking pool; a panicked or cancelled task is an internal error.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> AdminResult<T> + Send + 'static,
 ) -> AdminResult<T> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
@@ -250,7 +333,7 @@ fn tag_matches(selector: &str, tags: &[(String, String)]) -> bool {
         .any(|(k, v)| krishiv_session::resource_groups::tag_matches(selector, k, v))
 }
 
-fn not_found(class: &str, what: &str, id: &str) -> AdminError {
+pub(super) fn not_found(class: &str, what: &str, id: &str) -> AdminError {
     // The SQLSTATE comes from the registry (default profile): `OPERATION_NOT_FOUND` has none of its
     // own (`HY000`), `SESSION_NOT_FOUND` is `08003` only from Spark 4.3.
     let state = if class.ends_with("SESSION_NOT_FOUND") {
@@ -269,7 +352,7 @@ fn not_found(class: &str, what: &str, id: &str) -> AdminError {
 
 impl SessionAdmin {
     /// A refusal that looks like a missing id, written as the denial it is.
-    fn denied(
+    pub(super) fn denied(
         &self,
         call: &Call,
         privilege: Privilege,
@@ -317,6 +400,20 @@ impl SessionAdmin {
             error_class: class,
             replay: false,
         });
+        // The same action as an audit event on the runtime's bus (SN3). A request refused before it
+        // reached this API (it did not decode) and a replay of a stored answer make none: neither acted.
+        self.runtime
+            .events()
+            .audit(krishiv_session::events::AuditEventKind::AdminOperation {
+                principal: call.caller.principal.clone(),
+                operation: rpc.to_owned(),
+                target: (!target.is_empty()).then(|| target.to_owned()),
+                outcome: match result {
+                    "ok" => "allowed",
+                    other => other,
+                }
+                .to_owned(),
+            });
     }
 }
 
@@ -382,6 +479,17 @@ impl AdminApi for SessionAdmin {
         async move { self.do_get_config(&call, &request) }.boxed()
     }
 
+    fn get_diagnostic_bundle(
+        &self,
+        call: &Call,
+        request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // Reads the history store: off the async workers.
+        async move { blocking(move || me.do_get_diagnostic_bundle(&call, &request)).await }.boxed()
+    }
+
     fn set_config_defaults(
         &self,
         call: &Call,
@@ -391,11 +499,71 @@ impl AdminApi for SessionAdmin {
         async move { self.do_set_config_defaults(&call, &request) }.boxed()
     }
 
+    fn set_log_level(
+        &self,
+        call: &Call,
+        request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        let call = call.clone();
+        async move { self.do_set_log_level(&call, &request, log_levels::table()) }.boxed()
+    }
+
+    fn revoke_credentials(
+        &self,
+        call: &Call,
+        request: RevokeCredentialsRequest,
+    ) -> BoxFuture<'_, AdminResult<RevokeCredentialsResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // It writes and syncs the file of the list: off the async workers.
+        async move { blocking(move || me.do_revoke_credentials(&call, &request)).await }.boxed()
+    }
+
+    fn lift_revocation(
+        &self,
+        call: &Call,
+        request: LiftRevocationRequest,
+    ) -> BoxFuture<'_, AdminResult<LiftRevocationResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // It writes and syncs the file of the list: off the async workers.
+        async move { blocking(move || me.do_lift_revocation(&call, &request)).await }.boxed()
+    }
+
+    fn list_revocations(
+        &self,
+        call: &Call,
+        request: ListRevocationsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListRevocationsResponse>> {
+        let call = call.clone();
+        let me = self.clone();
+        // A copy of a list that can be large: off the async workers.
+        async move { blocking(move || me.do_list_revocations(&call, &request)).await }.boxed()
+    }
+
+    fn get_load(
+        &self,
+        call: &Call,
+        _request: GetLoadRequest,
+    ) -> BoxFuture<'_, AdminResult<GetLoadResponse>> {
+        let call = call.clone();
+        async move { self.do_get_load(&call) }.boxed()
+    }
+
+    fn list_streams(
+        &self,
+        call: &Call,
+        request: ListStreamsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_streams(&call, &request) }.boxed()
+    }
+
     fn idempotency_scope(&self, call: &Call) -> String {
         let p = Who::of(call).principal;
         format!(
-            "{:?}|{:?}|{}|{:?}",
-            p.kind, p.tenant, p.name, p.delegated_by
+            "{:?}|{:?}|{}|{:?}|{:?}",
+            p.kind, p.tenant, p.name, p.delegated_by, p.actor
         )
     }
 
@@ -405,6 +573,7 @@ impl AdminApi for SessionAdmin {
                 version: crate::VERSION.to_owned(),
                 admin_v1_revision: ADMIN_V1_REVISION,
                 preview: PREVIEW,
+                member_id: self.member_id.to_string(),
             })
         }
         .boxed()
@@ -549,6 +718,41 @@ impl AdminApi for SessionAdmin {
         .boxed()
     }
 
+    fn pause_pipeline(
+        &self,
+        call: &Call,
+        request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "PausePipeline", request.pipeline, false)
+                .await
+        }
+        .boxed()
+    }
+
+    fn resume_pipeline(
+        &self,
+        call: &Call,
+        request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PipelineStateResponse>> {
+        let call = call.clone();
+        async move {
+            self.change_pipeline(&call, "ResumePipeline", request.pipeline, true)
+                .await
+        }
+        .boxed()
+    }
+
+    fn refresh_pipeline(
+        &self,
+        call: &Call,
+        request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        let call = call.clone();
+        async move { self.run_pipeline(&call, request).await }.boxed()
+    }
+
     fn cancel_query(
         &self,
         call: &Call,
@@ -639,6 +843,19 @@ impl AdminApi for SessionAdmin {
                 );
                 return Err(error);
             }
+            if request.wait_ms > MAX_WAIT_MS {
+                let error =
+                    AdminError::invalid_argument(format!("waitMs must be at most {MAX_WAIT_MS}"));
+                self.log(
+                    &call,
+                    "CancelQueriesByTag",
+                    &request.selector,
+                    !who.operate_queries,
+                    "failed",
+                    &error.error_class,
+                );
+                return Err(error);
+            }
             // Without `Operate` only the caller's own queries match, so the answer never depends
             // on other principals' queries.
             let ids =
@@ -655,7 +872,25 @@ impl AdminApi for SessionAdmin {
                 "ok",
                 "",
             );
-            Ok(CancelQueriesByTagResponse { query_ids: ids })
+            let running = self
+                .wait_ended(
+                    &request.selector,
+                    &who,
+                    Duration::from_millis(request.wait_ms.into()),
+                )
+                .await;
+            Ok(CancelQueriesByTagResponse {
+                query_ids: ids,
+                ended: running.ended,
+                running_ids: running
+                    .query_ids
+                    .iter()
+                    .take(MAX_RUNNING_IDS)
+                    .map(ToString::to_string)
+                    .collect(),
+                scope: if who.operate_queries { "all" } else { "own" }.to_owned(),
+                server_instance: self.instance.clone(),
+            })
         }
         .boxed()
     }
@@ -802,7 +1037,7 @@ impl AdminApi for SessionAdmin {
 }
 
 impl SessionAdmin {
-    fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
+    pub(super) fn ops_for(&self, rpc: &str) -> AdminResult<&DrainOps> {
         self.ops.as_deref().ok_or_else(|| {
             AdminError::new(
                 ErrorKind::FailedPrecondition,

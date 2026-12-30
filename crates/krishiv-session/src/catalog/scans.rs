@@ -18,6 +18,13 @@ pub(crate) fn scans_more_than_once(plan: &LogicalPlan) -> bool {
     scans.len() > 1
 }
 
+/// What each scan of the analyzed `plan`, its subqueries and views included, reads.
+pub(crate) fn scan_sources(plan: &LogicalPlan) -> Vec<&ReadSource> {
+    let mut scans = Vec::new();
+    collect_scans(plan, &mut scans);
+    scans.into_iter().map(|scan| &scan.source).collect()
+}
+
 /// Whether the analyzed `plan` reads the permanent table `namespace.name` (directly, or through a view or a
 /// subquery): `INSERT OVERWRITE` of a table that is also read would delete what it reads.
 pub(crate) fn reads_stored_table(
@@ -159,7 +166,7 @@ impl super::Expander<'_> {
                 let (n_key, t_key) = if self.case_sensitive {
                     (n.clone(), table.to_owned())
                 } else {
-                    (n.to_lowercase(), table.to_lowercase())
+                    (krishiv_types::fold_name(n), krishiv_types::fold_name(table))
                 };
                 self.catalog.store.table(&n_key, &t_key).map(|_| n.clone())
             }
@@ -281,7 +288,7 @@ impl super::Expander<'_> {
             Some(at)
                 if crate::system::is_system_table(&[
                     crate::system::SYSTEM.to_owned(),
-                    table.to_lowercase(),
+                    krishiv_types::fold_name(table),
                 ]) =>
             {
                 &path[..at]
@@ -310,7 +317,10 @@ impl super::Expander<'_> {
         let system = path
             .iter()
             .position(|e| matches!(e.as_slice(), [c] if crate::system::is_system(c)));
-        let qualified = vec![crate::system::SYSTEM.to_owned(), bare.to_lowercase()];
+        let qualified = vec![
+            crate::system::SYSTEM.to_owned(),
+            krishiv_types::fold_name(bare),
+        ];
         let system = system?;
         if !(crate::system::is_system_table(&qualified)
             && self.path_schema_of(&path[..system], bare).is_none())

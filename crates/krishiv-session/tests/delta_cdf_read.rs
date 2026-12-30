@@ -617,6 +617,37 @@ fn delta_cdf_views_over_table_changes() {
     }
 }
 
+/// A feed read with a range over a view or a `WITH` definition is refused, never answered with
+/// the view's own rows; without a range a view drops the option, as Spark does.
+#[test]
+fn delta_cdf_over_a_view_is_refused() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    run(&s, "CREATE VIEW pv AS SELECT * FROM t");
+    run(&s, "CREATE TEMPORARY VIEW tv AS SELECT * FROM t");
+    run(&s, "CREATE GLOBAL TEMPORARY VIEW gv AS SELECT * FROM t");
+    for text in [
+        "SELECT * FROM table_changes('pv', 0)",
+        "SELECT * FROM table_changes('tv', 0)",
+        "SELECT * FROM table_changes('global_temp.gv', 0)",
+        "SELECT * FROM tv WITH ('readChangeFeed' = 'true', 'startingVersion' = '0')",
+        "WITH c AS (SELECT * FROM t) SELECT * FROM table_changes('c', 0)",
+    ] {
+        let error = sql_error(&s, text).to_string();
+        assert!(
+            error.contains("a change data feed read of a view"),
+            "{text}: {error}"
+        );
+    }
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM tv WITH ('readChangeFeed' = 'true')"
+        ),
+        count(&s, "SELECT count(*) FROM t")
+    );
+}
+
 /// A call or a feed read inside a subquery expression (`IN`, `EXISTS`, scalar) is the read it
 /// stands for; a table read both ways across the query is the documented refusal.
 #[test]
@@ -803,4 +834,58 @@ fn delta_cdf_cte_shadowing_follows_case_sensitivity() {
     );
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
     assert!(e.to_string().contains("as a change feed and again"), "{e}");
+}
+
+/// `spark.read.option(..).table(name)` reads a catalog table with the option, as `load(path)`
+/// reads the same log with it: none is dropped (SC-13).
+#[test]
+fn delta_reader_options_reach_a_table_read_by_name() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let rows = |frame: DataFrame| {
+        let batches = block_on(frame.collect())?;
+        Ok::<_, KrishivError>(batches.iter().map(RecordBatch::num_rows).sum::<usize>())
+    };
+    let latest = rows(s.read().table("t")).unwrap();
+    // Time travel is refused both ways, whether or not the version exists; the change feed reads.
+    for (key, value, refused) in [
+        ("versionAsOf", "1", true),
+        ("VERSIONASOF", "1", true),
+        ("timestampAsOf", "2020-01-01 00:00:00", true),
+        ("versionAsOf", "99", true),
+        ("readChangeFeed", "true", false),
+    ] {
+        let feed = key == "readChangeFeed";
+        let both = |r: krishiv_session::DataFrameReader| {
+            let r = r.option(key, value);
+            if feed {
+                r.option("startingVersion", "0")
+            } else {
+                r
+            }
+        };
+        let by_name = rows(both(s.read()).table("t"));
+        let by_path = rows(both(s.read().format("delta")).load([t.path()]));
+        match (by_name, by_path) {
+            (Ok(name), Ok(path)) if !refused => {
+                assert_eq!(name, path, "{key}={value}");
+                assert_ne!(name, latest, "{key}={value} must not read the latest rows");
+            }
+            (Err(name), Err(path)) if refused => {
+                // By name the catalog table is refused as the SQL clause on it is; by path the
+                // Delta reader says it does not travel yet.
+                assert_eq!(
+                    name.error_class().name(),
+                    "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+                    "{key}={value}: {name}"
+                );
+                assert_eq!(
+                    path.error_class().name(),
+                    "KRISHIV_UNSUPPORTED_FEATURE",
+                    "{key}={value}: {path}"
+                );
+            }
+            (name, path) => panic!("{key}={value}: by name {name:?}, by path {path:?}"),
+        }
+    }
 }

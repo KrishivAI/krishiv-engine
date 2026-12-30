@@ -1,0 +1,1461 @@
+{
+ "columns": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.a (id INT NOT NULL, s STRING, st STRUCT<x:INT>, f FLOAT) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.a SELECT * FROM VALUES (1,'a',named_struct('x',1),1f)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN n BIGINT"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMNS (n1 INT COMMENT 'c', n2 STRING)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN nn INT NOT NULL"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN d INT DEFAULT 5"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN first INT FIRST"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN after INT AFTER id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: AddColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN st.y INT"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "FIELD_ALREADY_EXISTS",
+    "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `s` already exists in \"STRUCT<id: INT NOT NULL, s: STRING, st: STRUCT<x: INT>, f: FLOAT>\". SQLSTATE: 42710; line 1 pos 0;",
+    "sqlstate": "42710",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN s INT"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "FIELD_ALREADY_EXISTS",
+    "message": "[FIELD_ALREADY_EXISTS] Cannot add column, because `S` already exists in \"STRUCT<id: INT NOT NULL, s: STRING, st: STRUCT<x: INT>, f: FLOAT>\". SQLSTATE: 42710; line 1 pos 0;",
+    "sqlstate": "42710",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ADD COLUMN S INT"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: RenameColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a RENAME COLUMN s TO s2"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: RenameColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a RENAME COLUMN st.x TO x2"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "FIELD_ALREADY_EXISTS",
+    "message": "[FIELD_ALREADY_EXISTS] Cannot rename column, because `id` already exists in \"STRUCT<id: INT NOT NULL, s: STRING, st: STRUCT<x: INT>, f: FLOAT>\". SQLSTATE: 42710; line 1 pos 0;",
+    "sqlstate": "42710",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a RENAME COLUMN s TO id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnType. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN id TYPE BIGINT"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnType. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN id TYPE STRING"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnType. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN f TYPE DOUBLE"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnComment. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN id COMMENT 'key'"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnNullability. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN id DROP NOT NULL"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "_LEGACY_ERROR_TEMP_2330",
+    "message": "Cannot change nullable column to non-nullable: s.; line 1 pos 0;",
+    "sqlstate": null,
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN s SET NOT NULL"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: UpdateColumnPosition. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a ALTER COLUMN s FIRST"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: DeleteColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a DROP COLUMN f"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+    "message": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `nope` cannot be resolved. Did you mean one of the following? [`id`, `s`, `st`, `f`]. SQLSTATE: 42703; line 1 pos 0",
+    "sqlstate": "42703",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a DROP COLUMN nope"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a DROP COLUMN IF EXISTS nope"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: DeleteColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a DROP COLUMN st.x"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported table change type: DeleteColumn. Only SET/UNSET TBLPROPERTIES is supported.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a DROP COLUMNS (s, f)"
+  },
+  {
+   "rows": [
+    {
+     "col_name": "id",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "s",
+     "comment": null,
+     "data_type": "string"
+    },
+    {
+     "col_name": "st",
+     "comment": null,
+     "data_type": "struct<x:int>"
+    },
+    {
+     "col_name": "f",
+     "comment": null,
+     "data_type": "float"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "name of the column"
+     },
+     "name": "col_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "data type of the column"
+     },
+     "name": "data_type",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "comment of the column"
+     },
+     "name": "comment",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "DESCRIBE lance.db.a"
+  },
+  {
+   "rows": [
+    {
+     "f": 1.0,
+     "id": 1,
+     "s": "a",
+     "st": {
+      "x": 1
+     }
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "st",
+     "nullable": true,
+     "type": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "x",
+        "nullable": true,
+        "type": "integer"
+       }
+      ],
+      "type": "struct"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "f",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.a SELECT * FROM lance.db.a"
+  },
+  {
+   "rows": [
+    {
+     "f": 1.0,
+     "id": 1,
+     "s": "a",
+     "st": {
+      "x": 1
+     }
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "st",
+     "nullable": true,
+     "type": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "x",
+        "nullable": true,
+        "type": "integer"
+       }
+      ],
+      "type": "struct"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "f",
+     "nullable": true,
+     "type": "float"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.a VERSION AS OF 2"
+  }
+ ],
+ "columns from a view": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.bf (id INT, s STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.bf SELECT * FROM VALUES (1,'a'),(2,'b'),(3,'c')"
+  },
+  {
+   "step": "CREATE OR REPLACE TEMP VIEW v AS SELECT _rowaddr, _fragid, id * 10 AS x FROM lance.db.bf WHERE id < 3"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.bf ADD COLUMNS x FROM v"
+  },
+  {
+   "step": "CREATE OR REPLACE TEMP VIEW u AS SELECT _rowaddr, _fragid, 'new' AS s FROM lance.db.bf WHERE id = 2"
+  },
+  {
+   "state": {
+    "data": 5,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.bf UPDATE COLUMNS s FROM u"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 1,
+     "s": "a",
+     "x": 10
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 2,
+     "s": "new",
+     "x": 20
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967297,
+     "_rowid": 4294967297,
+     "id": 3,
+     "s": "c",
+     "x": null
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "x",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT *, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.bf ORDER BY id"
+  }
+ ],
+ "primary key": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.pk (id INT NOT NULL, b INT, s STRUCT<x:INT> NOT NULL) USING lance"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.pk SELECT * FROM VALUES (1,1,named_struct('x',1))"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Column 'b' is nullable. Unenforced primary key columns must be non-nullable.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (b)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Column 's' is not a leaf field. Unenforced primary key columns must be primitive types.",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (s)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Column 'nope' not found in table schema. Available columns: id, b, s",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (nope)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Duplicate columns in primary key: id",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (id, id)"
+  },
+  {
+   "rows": [
+    {
+     "primary_key_columns": "id",
+     "status": "OK"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "status",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "primary_key_columns",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (id)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.IllegalStateException: Table already has unenforced primary key defined on columns: id. Unenforced primary key cannot be changed once set.",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.pk SET UNENFORCED PRIMARY KEY (id)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.pk VALUES (1,2,named_struct('x',1))"
+  },
+  {
+   "rows": [
+    {
+     "b": 1,
+     "id": 1,
+     "s": {
+      "x": 1
+     }
+    },
+    {
+     "b": 2,
+     "id": 1,
+     "s": {
+      "x": 1
+     }
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "lance-schema:unenforced-primary-key": "true",
+      "lance-schema:unenforced-primary-key:position": "1"
+     },
+     "name": "id",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "b",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "s",
+     "nullable": false,
+     "type": {
+      "fields": [
+       {
+        "metadata": {},
+        "name": "x",
+        "nullable": true,
+        "type": "integer"
+       }
+      ],
+      "type": "struct"
+     }
+    }
+   ],
+   "step": "SELECT * FROM lance.db.pk ORDER BY b"
+  },
+  {
+   "rows": [
+    {
+     "col_name": "id",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "b",
+     "comment": null,
+     "data_type": "int"
+    },
+    {
+     "col_name": "s",
+     "comment": null,
+     "data_type": "struct<x:int>"
+    },
+    {
+     "col_name": "",
+     "comment": "",
+     "data_type": ""
+    },
+    {
+     "col_name": "# Metadata Columns",
+     "comment": "",
+     "data_type": ""
+    },
+    {
+     "col_name": "_rowid",
+     "comment": "",
+     "data_type": "bigint"
+    },
+    {
+     "col_name": "_rowaddr",
+     "comment": "",
+     "data_type": "bigint"
+    },
+    {
+     "col_name": "_row_last_updated_at_version",
+     "comment": "",
+     "data_type": "bigint"
+    },
+    {
+     "col_name": "_row_created_at_version",
+     "comment": "",
+     "data_type": "bigint"
+    },
+    {
+     "col_name": "_fragid",
+     "comment": "",
+     "data_type": "int"
+    },
+    {
+     "col_name": "_score",
+     "comment": "",
+     "data_type": "float"
+    },
+    {
+     "col_name": "",
+     "comment": "",
+     "data_type": ""
+    },
+    {
+     "col_name": "# Detailed Table Information",
+     "comment": "",
+     "data_type": ""
+    },
+    {
+     "col_name": "Catalog",
+     "comment": "",
+     "data_type": "lance"
+    },
+    {
+     "col_name": "Namespace",
+     "comment": "",
+     "data_type": "db"
+    },
+    {
+     "col_name": "Database",
+     "comment": "",
+     "data_type": "db"
+    },
+    {
+     "col_name": "Table",
+     "comment": "",
+     "data_type": "pk"
+    },
+    {
+     "col_name": "Type",
+     "comment": "",
+     "data_type": "MANAGED"
+    },
+    {
+     "col_name": "Location",
+     "comment": "",
+     "data_type": "file:///out/wh/<id>_db$pk"
+    },
+    {
+     "col_name": "Table Properties",
+     "comment": "",
+     "data_type": "[]"
+    },
+    {
+     "col_name": "Statistics",
+     "comment": null,
+     "data_type": "1103 bytes, 2 rows"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "name of the column"
+     },
+     "name": "col_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "data type of the column"
+     },
+     "name": "data_type",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {
+      "comment": "comment of the column"
+     },
+     "name": "comment",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "DESCRIBE EXTENDED lance.db.pk"
+  }
+ ],
+ "properties and names": [
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a SET TBLPROPERTIES ('k'='v','env'='x')"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    },
+    {
+     "key": "k",
+     "value": "v"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a UNSET TBLPROPERTIES ('k')"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a UNSET TBLPROPERTIES ('nope')"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a UNSET TBLPROPERTIES IF EXISTS ('nope')"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "enable_stable_row_ids can only be set at table creation.",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a SET TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Not supported: rename_table not implemented, /workspace/rust/lance-namespace/src/namespace.rs:292:13",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a RENAME TO lance.db.a2"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "ALTER TABLE lance.db.a SET LOCATION '/tmp/x'"
+  },
+  {
+   "rows": [
+    {
+     "key": "env",
+     "value": "x"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "key",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "value",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "SHOW TBLPROPERTIES lance.db.a"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ]
+   },
+   "step": "COMMENT ON TABLE lance.db.a IS 'c'"
+  }
+ ]
+}

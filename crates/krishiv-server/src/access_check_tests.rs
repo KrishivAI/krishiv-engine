@@ -13,7 +13,7 @@ use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
 use krishiv_connect_server::auth::SessionOpenCheck;
 use krishiv_connect_server::auth::session_open::{
-    AccessCheckAnswer, AccessCheckRequest, CheckSubject, DenyReason,
+    AccessCheckAnswer, AccessCheckRequest, CheckKind, CheckSubject, DenyReason, ProgramIdentity,
 };
 use serde_json::{Value, json};
 
@@ -111,6 +111,8 @@ fn request() -> AccessCheckRequest {
         CheckSubject {
             name: "alice".to_owned(),
             tenant: Some("acme".to_owned()),
+            method: Some("token"),
+            delegated_by: None,
         },
     )
 }
@@ -178,7 +180,41 @@ async fn an_allowed_answer_and_what_the_request_carries() {
         seen.bodies[0],
         json!({"kind": "token", "compute_id": "cmp-1", "verb": "RUN",
             "session_id": "00000000-0000-4000-8000-000000000001",
-            "subject": {"name": "alice", "tenant": "acme"}})
+            "subject": {"name": "alice", "tenant": "acme", "method": "token"}})
+    );
+}
+
+#[test]
+fn a_certificates_delegate_is_in_the_body() {
+    let mut r = request();
+    r.subject.method = Some("certificate");
+    r.subject.delegated_by = Some("spiffe://inst/platformd/statements".to_owned());
+    assert_eq!(
+        request_body(&r),
+        json!({"kind": "token", "compute_id": "cmp-1", "verb": "RUN",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "subject": {"name": "alice", "tenant": "acme", "method": "certificate"},
+            "delegated_by": "spiffe://inst/platformd/statements"})
+    );
+}
+
+#[test]
+fn a_programs_body_names_the_token_and_the_certificate_and_no_tenant() {
+    let mut r = request();
+    r.kind = CheckKind::Program;
+    r.subject.method = None;
+    r.actor = Some("agent-7".to_owned());
+    r.jti = Some("jti-1".to_owned());
+    r.program = Some(ProgramIdentity {
+        name: "krishiv-dataplane/platform-mcp".to_owned(),
+        sha256: "ab".repeat(32),
+    });
+    assert_eq!(
+        request_body(&r),
+        json!({"kind": "program", "compute_id": "cmp-1", "verb": "RUN",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "subject": {"name": "alice"}, "actor": "agent-7", "jti": "jti-1",
+            "program": {"name": "krishiv-dataplane/platform-mcp", "sha256": "ab".repeat(32)}})
     );
 }
 
@@ -194,15 +230,19 @@ async fn a_denial_carries_its_reason() {
 #[tokio::test]
 async fn a_refusal_without_a_known_reason_is_still_a_denial() {
     let f = Fixture::new(ok("{}")).await;
-    for body in [
-        r#"{"allowed": false}"#,
-        r#"{"allowed": false, "reason": "nope"}"#,
-        r#"{"allowed": false, "reason": 7}"#,
+    let long = format!(r#"{{"allowed": false, "reason": "{}"}}"#, "é".repeat(100));
+    let cut = "é".repeat(64);
+    for (body, sent) in [
+        (r#"{"allowed": false}"#, None),
+        (r#"{"allowed": false, "reason": null}"#, None),
+        (r#"{"allowed": false, "reason": "nope"}"#, Some("nope")),
+        (r#"{"allowed": false, "reason": 7}"#, Some("7")),
+        (long.as_str(), Some(cut.as_str())),
     ] {
         f.platform.set(StatusCode::OK, body);
         assert_eq!(
             f.check().await.unwrap(),
-            AccessCheckAnswer::Denied(DenyReason::Unrecognized),
+            AccessCheckAnswer::Denied(DenyReason::Unrecognized(sent.map(str::to_owned))),
             "{body}"
         );
     }
@@ -310,7 +350,18 @@ async fn a_rewritten_ca_file_is_read_again_and_a_bad_one_keeps_the_last() {
     again.extend_from_slice(b"\n");
     std::fs::write(&ca, &again).unwrap();
     client.check(&request()).await.unwrap();
-    assert_ne!(client.built_stamp(), bad);
+    let rebuilt = client.built_stamp();
+    assert_ne!(rebuilt, bad);
+    // A file that is gone keeps the last good client too (the cleared stamp is what makes the
+    // warning one per change), and is read again once it is back.
+    std::fs::remove_file(&ca).unwrap();
+    for _ in 0..2 {
+        client.check(&request()).await.unwrap();
+        assert_eq!(client.built_stamp(), None);
+    }
+    std::fs::write(&ca, &good).unwrap();
+    client.check(&request()).await.unwrap();
+    assert!(client.built_stamp().is_some());
 }
 
 #[tokio::test]

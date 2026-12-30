@@ -65,9 +65,8 @@ impl Checker<'_> {
         if let PlanNode::Read(ReadSource::Table {
             time_travel: _,
             name,
-            options,
+            options: _,
         }) = &plan.node
-            && options.is_empty()
             && let Some(view) = match name.as_slice() {
                 // A `WITH` definition does not shadow a qualified name.
                 _ if self.session_qualifier && session_view_name(name).is_some() => {

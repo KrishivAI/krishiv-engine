@@ -496,6 +496,7 @@ fn reference(
                         | AggregateFunction::VarPop
                         | AggregateFunction::Skewness
                         | AggregateFunction::Kurtosis
+                        | AggregateFunction::Product
                         | AggregateFunction::Corr
                         | AggregateFunction::CovarSamp
                         | AggregateFunction::CovarPop
@@ -512,6 +513,7 @@ fn reference(
                         | AggregateFunction::BitOr
                         | AggregateFunction::BitXor
                         | AggregateFunction::Mode
+                        | AggregateFunction::ModeBuilt { .. }
                         | AggregateFunction::ModeMin
                         | AggregateFunction::ModeMax
                         | AggregateFunction::ListAgg { .. }

@@ -9,7 +9,7 @@ You are the gatekeeper for every Krishiv PR (ADR 0031: Opus reviews everything).
 
 ## Read first (by path, never ask for pasted content)
 `CLAUDE.md`; the task's brief and the implementer's report; the task entry in `../krishiv-internal/plans/`; every ADR
-the task lists (`../krishiv-internal/adr/`); `crates/<crate>/CLAUDE.md` for touched crates; always
+the task lists (`../krishiv-internal/adr/`); `crates/<crate>/CLAUDE.md` for touched crates (and the changed files' entries in its `MAP.md`); always
 `../krishiv-internal/adr/0029-code-quality-and-testing.md` and `0026-crate-layering-public-surfaces-formats.md`.
 Get the diff with `git diff <base>...<branch>` / `gh pr diff <n>`; do not rely on the implementer's summary.
 

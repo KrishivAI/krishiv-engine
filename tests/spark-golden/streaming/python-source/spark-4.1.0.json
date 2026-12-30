@@ -1,0 +1,3500 @@
+{
+ "format_version": 1,
+ "spark_version": "4.1.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_python_source_goldens.py",
+ "mode": "local[1], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "reader-one-run",
+   "what": "One AvailableNow run: calls, rows, offset log and commit log.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ],
+    "checkpoint": {
+     "offsets": {
+      "0": [
+       "v1",
+       "{\"n\": 3}"
+      ]
+     },
+     "commits": {
+      "0": [
+       "v1",
+       "{\"nextBatchWatermarkMs\":0}"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "reader-partitions",
+   "what": "Several partitions in one batch.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        4
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 5}",
+      "latestOffset": "{'n': 5}",
+      "numInputRows": 5
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 5
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       2
+      ]
+     ],
+     [
+      "read",
+      [
+       2,
+       4
+      ]
+     ],
+     [
+      "read",
+      [
+       4,
+       5
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-no-partitions",
+   "what": "`partitions` returns an empty list while the offset advances.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      []
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 0
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-no-data",
+   "what": "The latest offset equals the initial offset.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      []
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 0}",
+      "latestOffset": "{'n': 0}",
+      "numInputRows": 0
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 0
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-restart",
+   "what": "A second run after new data, and a third with none.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "{'n': 3}",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "partitions",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        0,
+        3
+       ]
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       1,
+       [
+        [
+         3
+        ],
+        [
+         4
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'n': 3}",
+       "endOffset": "{'n': 5}",
+       "latestOffset": "{'n': 5}",
+       "numInputRows": 2
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "commit",
+       {
+        "n": 3
+       }
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 5
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        3,
+        5
+       ]
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'n': 5}",
+       "endOffset": "{'n': 5}",
+       "latestOffset": "{'n': 5}",
+       "numInputRows": 0
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "partitions",
+       {
+        "n": 5
+       },
+       {
+        "n": 5
+       }
+      ],
+      [
+       "latestOffset"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "reader-replay",
+   "what": "The sink fails in batch 0; the next run repeats the batch from the offset log although new data exist.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "error": "STREAM_FAILED",
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "partitions",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        0,
+        3
+       ]
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "None",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "partitions",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        0,
+        3
+       ]
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "reader-once",
+   "what": "Trigger.Once.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-offset-goes-back",
+   "what": "A restart whose latest offset is below the committed one.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "{'n': 3}",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "partitions",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        0,
+        3
+       ]
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       1,
+       []
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'n': 3}",
+       "endOffset": "{'n': 1}",
+       "latestOffset": "{'n': 1}",
+       "numInputRows": 0
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "commit",
+       {
+        "n": 3
+       }
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 1
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "reader-user-schema",
+   "what": "A schema given by the user reaches `streamReader`.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "bigint",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:bigint>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:bigint>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-limited",
+   "what": "`latestOffset(start, limit)` with ReadMaxRows(2), AvailableNow, no SupportsTriggerAvailableNow.",
+   "observed": {
+    "kind": "absent",
+    "reason": "the API does not exist in this Spark version"
+   }
+  },
+  {
+   "id": "reader-limited-available-now",
+   "what": "As `reader-limited`, with SupportsTriggerAvailableNow.",
+   "observed": {
+    "kind": "absent",
+    "reason": "the API does not exist in this Spark version"
+   }
+  },
+  {
+   "id": "reader-limited-once",
+   "what": "As `reader-limited`, with Trigger.Once.",
+   "observed": {
+    "kind": "absent",
+    "reason": "the API does not exist in this Spark version"
+   }
+  },
+  {
+   "id": "reader-initialOffset-raises",
+   "what": "`initialOffset` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform initialOffset: Traceback (most recent call last):\nValueError: initialOffset failed",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform initialOffset: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-latestOffset-raises",
+   "what": "`latestOffset` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):\nValueError: latestOffset failed",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-partitions-raises",
+   "what": "`partitions` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):\nValueError: partitions failed",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-raises",
+   "what": "`read` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\nValueError: read failed",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-commit-raises",
+   "what": "`commit` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-stop-raises",
+   "what": "`stop` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-commit-raises-next-batch",
+   "what": "`commit` raises, seen by a second run that has new data.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "{'n': 3}",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "partitions",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       [
+        0,
+        3
+       ]
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [],
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commitSource: Traceback (most recent call last):\nValueError: commit failed",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commitSource: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamReader",
+       "struct<v:int>"
+      ],
+      [
+       "partitions",
+       {
+        "n": 3
+       },
+       {
+        "n": 3
+       }
+      ],
+      [
+       "latestOffset"
+      ],
+      [
+       "commit",
+       {
+        "n": 3
+       }
+      ],
+      [
+       "stop"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "reader-offset-not-dict",
+   "what": "`latestOffset` returns a string.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):\nTypeError: string indices must be integers",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      "3"
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-offset-not-json",
+   "what": "`latestOffset` returns a dict that holds a set.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):\nTypeError: Object of type set is not JSON serializable",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-offset-none",
+   "what": "`latestOffset` returns None.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):\nTypeError: 'NoneType' object is not subscriptable",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      null
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-partitions-none",
+   "what": "`partitions` returns None.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):\nTypeError: object of type 'NoneType' has no len()",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "stop"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-partitions-plain-values",
+   "what": "`partitions` returns integers, not InputPartition objects.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\nAssertionError: Expected the partition value to be of type 'InputPartition', but found 'int'.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-partition-none",
+   "what": "`partitions` returns [None].",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        7
+       ],
+       [
+        null
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 2
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-arrow",
+   "what": "`read` yields a RecordBatch.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        7
+       ],
+       [
+        8
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 2
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-rows",
+   "what": "`read` yields Row objects, one with a null.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        7
+       ],
+       [
+        null
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 2
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-wrong-width",
+   "what": "`read` yields a tuple with two values for one column.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_RETURN_SCHEMA_MISMATCH] Return schema mismatch in the result from 'read' method. Expected: 1 columns, Found: 2 columns. Make sure the returned values match the required output schema.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-wrong-type",
+   "what": "`read` yields a string for an INT column.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\npyarrow.lib.ArrowInvalid: Could not convert 'x' with type str: tried to convert to int32",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-not-tuple",
+   "what": "`read` yields a plain integer.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_INVALID_RETURN_TYPE] Unsupported return type ('int') from Python data source 'gold'. Expected types: tuple, list, `pyspark.sql.types.Row`, `pyarrow.RecordBatch`.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-read-none",
+   "what": "`read` returns None.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\npyspark.errors.exceptions.captured.PythonException:\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_INVALID_RETURN_TYPE] Unsupported return type ('NoneType') from Python data source 'gold'. Expected types: iterator.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-missing",
+   "what": "The source defines neither streamReader nor simpleStreamReader.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_DATA_SOURCE_ERROR] Failed to plan Python data source initialize source: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] streamReader is not implemented.\npyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] simpleStreamReader is not implemented.\nUnboundLocalError: local variable 'reader' referenced before assignment",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_DATA_SOURCE_ERROR] Failed to plan Python data source initialize source: Traceback (most recent call last):"
+    },
+    "calls": []
+   }
+  },
+  {
+   "id": "reader-both",
+   "what": "The source defines both readers.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "n": 3
+      }
+     ],
+     [
+      "read",
+      [
+       0,
+       3
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-offset-nested",
+   "what": "An offset with a nested dict, a boolean and a non-ASCII string, for its JSON form in the offset log.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        7
+       ],
+       [
+        null
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'b': {'i': 1, 'f': True}, 'a': 'x\u00e9'}",
+      "latestOffset": "{'b': {'i': 1, 'f': True}, 'a': 'x\u00e9'}",
+      "numInputRows": 2
+     }
+    ],
+    "calls": [
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "latestOffset"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "partitions",
+      {
+       "n": 0
+      },
+      {
+       "b": {
+        "i": 1,
+        "f": true
+       },
+       "a": "x\u00e9"
+      }
+     ],
+     [
+      "streamReader",
+      "struct<v:int>"
+     ],
+     [
+      "read",
+      0
+     ]
+    ],
+    "checkpoint": {
+     "offsets": {
+      "0": [
+       "v1",
+       "{\"b\": {\"i\": 1, \"f\": true}, \"a\": \"x\\u00e9\"}"
+      ]
+     },
+     "commits": {
+      "0": [
+       "v1",
+       "{\"nextBatchWatermarkMs\":0}"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "reader-stopped",
+   "what": "A ProcessingTime query stopped by the user after its first batch. Repeated calls are listed once.",
+   "observed": [
+    [
+     "streamReader",
+     "struct<v:int>"
+    ],
+    [
+     "latestOffset"
+    ],
+    [
+     "initialOffset"
+    ],
+    [
+     "partitions",
+     {
+      "n": 0
+     },
+     {
+      "n": 3
+     }
+    ],
+    [
+     "streamReader",
+     "struct<v:int>"
+    ],
+    [
+     "read",
+     [
+      0,
+      3
+     ]
+    ],
+    [
+     "latestOffset"
+    ]
+   ]
+  },
+  {
+   "id": "simple-one-run",
+   "what": "One AvailableNow run of a simple reader.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        0
+       ],
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 3}",
+      "latestOffset": "{'n': 3}",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "read",
+      {
+       "n": 0
+      }
+     ],
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ]
+    ],
+    "checkpoint": {
+     "offsets": {
+      "0": [
+       "v1",
+       "{\"n\": 3}"
+      ]
+     },
+     "commits": {
+      "0": [
+       "v1",
+       "{\"nextBatchWatermarkMs\":0}"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "simple-restart",
+   "what": "A second run after new data, and a third with none.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "{'n': 3}",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "read",
+       {
+        "n": 0
+       }
+      ],
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       1,
+       [
+        [
+         3
+        ],
+        [
+         4
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'n': 3}",
+       "endOffset": "{'n': 5}",
+       "latestOffset": "{'n': 5}",
+       "numInputRows": 2
+      }
+     ],
+     "calls": [
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       {
+        "n": 3
+       }
+      ],
+      [
+       "commit",
+       {
+        "n": 3
+       }
+      ],
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'n': 5}",
+       "endOffset": "{'n': 5}",
+       "latestOffset": "{'n': 5}",
+       "numInputRows": 0
+      }
+     ],
+     "calls": [
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "read",
+       {
+        "n": 5
+       }
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "simple-replay",
+   "what": "The sink fails in batch 0; the next run reads that batch through `readBetweenOffsets`.",
+   "observed": [
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "error": "STREAM_FAILED",
+     "calls": [
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "read",
+       {
+        "n": 0
+       }
+      ],
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ]
+     ]
+    },
+    {
+     "schema": [
+      [
+       "v",
+       "int",
+       true
+      ]
+     ],
+     "batches": [
+      [
+       0,
+       [
+        [
+         0
+        ],
+        [
+         1
+        ],
+        [
+         2
+        ]
+       ]
+      ]
+     ],
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'n': 3}",
+       "latestOffset": "None",
+       "numInputRows": 3
+      }
+     ],
+     "calls": [
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "initialOffset"
+      ],
+      [
+       "simpleStreamReader",
+       "struct<v:int>"
+      ],
+      [
+       "readBetweenOffsets",
+       {
+        "n": 0
+       },
+       {
+        "n": 3
+       }
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "reader-simple-offset-stuck",
+   "what": "A simple `read` returns rows but the start offset as its end.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [
+     [
+      0,
+      [
+       [
+        1
+       ]
+      ]
+     ]
+    ],
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'n': 0}",
+      "latestOffset": "{'n': 0}",
+      "numInputRows": 1
+     }
+    ],
+    "calls": [
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "read",
+      {
+       "n": 0
+      }
+     ],
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-simple-not-pair",
+   "what": "A simple `read` returns only an iterator.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):\nValueError: not enough values to unpack (expected 2, got 1)",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "read",
+      {
+       "n": 0
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-simple-read-raises",
+   "what": "A simple `read` raises ValueError.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):\nValueError: read failed",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform latestOffset: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "read",
+      {
+       "n": 0
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "id": "reader-simple-wrong-width",
+   "what": "A simple `read` returns a row with two values for one column.",
+   "observed": {
+    "schema": [
+     [
+      "v",
+      "int",
+      true
+     ]
+    ],
+    "batches": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_RETURN_SCHEMA_MISMATCH] Return schema mismatch in the result from 'read' method. Expected: 1 columns, Found: 2 columns. Make sure the returned values match the required output schema.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform planPartitions: Traceback (most recent call last):"
+    },
+    "calls": [
+     [
+      "simpleStreamReader",
+      "struct<v:int>"
+     ],
+     [
+      "initialOffset"
+     ],
+     [
+      "read",
+      {
+       "n": 0
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "id": "batch-read-of-stream-source",
+   "what": "`spark.read` on a source with only a stream reader.",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "PYTHON_DATA_SOURCE_ERROR",
+    "sqlstate": "38000",
+    "parameters": {
+     "action": "initialize",
+     "msg": "Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] reader is not implemented.",
+     "type": "reader"
+    },
+    "message": "[PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source reader: Traceback (most recent call last):"
+   }
+  },
+  {
+   "id": "unregistered",
+   "what": "`readStream` with a name nobody registered.",
+   "observed": {
+    "kind": "error",
+    "python_type": "Py4JJavaError",
+    "condition": null,
+    "sqlstate": null,
+    "parameters": null,
+    "message": "org.apache.spark.SparkClassNotFoundException: [DATA_SOURCE_NOT_FOUND] Failed to find the data source: gold_unknown. Make sure the provider name is correct and the package is properly registered and compatible with your Spark version. SQLSTATE: 42K02"
+   }
+  },
+  {
+   "id": "writer-append",
+   "what": "Two runs in append mode: rows, messages, batch ids and the overwrite flag.",
+   "observed": [
+    {
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "None",
+       "endOffset": "{'logOffset': 0}",
+       "latestOffset": "None",
+       "numInputRows": 2
+      }
+     ],
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "commit",
+       [
+        2
+       ],
+       0
+      ]
+     ]
+    },
+    {
+     "terminated": true,
+     "sources": [
+      {
+       "startOffset": "{'logOffset': 0}",
+       "endOffset": "{'logOffset': 1}",
+       "latestOffset": "None",
+       "numInputRows": 1
+      }
+     ],
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 3
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "commit",
+       [
+        1
+       ],
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "writer-complete",
+   "what": "Complete mode over a grouped count, ordered by the key.",
+   "observed": {
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'logOffset': 0}",
+      "latestOffset": "None",
+      "numInputRows": 3
+     }
+    ],
+    "calls": [
+     [
+      "streamWriter",
+      "struct<k:bigint,count:bigint>",
+      true
+     ],
+     [
+      "write",
+      [
+       [
+        "Row",
+        {
+         "k": 0,
+         "count": 1
+        }
+       ],
+       [
+        "Row",
+        {
+         "k": 1,
+         "count": 2
+        }
+       ]
+      ]
+     ],
+     [
+      "streamWriter",
+      "struct<k:bigint,count:bigint>",
+      true
+     ],
+     [
+      "commit",
+      [
+       2
+      ],
+      0
+     ]
+    ]
+   }
+  },
+  {
+   "id": "writer-update",
+   "what": "Update mode over a grouped count.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "requirement failed: gold does not support Update mode.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: requirement failed: gold does not support Update mode. SQLSTATE: XXKST"
+    },
+    "calls": []
+   }
+  },
+  {
+   "id": "writer-partitions",
+   "what": "Two partitions, of which one is empty.",
+   "observed": {
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'logOffset': 0}",
+      "latestOffset": "None",
+      "numInputRows": 1
+     }
+    ],
+    "calls": [
+     [
+      "streamWriter",
+      "struct<v:bigint>",
+      false
+     ],
+     [
+      "write",
+      [
+       [
+        "Row",
+        {
+         "v": 1
+        }
+       ]
+      ]
+     ],
+     [
+      "write",
+      []
+     ],
+     [
+      "streamWriter",
+      "struct<v:bigint>",
+      false
+     ],
+     [
+      "commit",
+      [
+       0,
+       1
+      ],
+      0
+     ]
+    ]
+   }
+  },
+  {
+   "id": "writer-arrow",
+   "what": "DataSourceStreamArrowWriter gets RecordBatch objects.",
+   "observed": {
+    "terminated": true,
+    "sources": [
+     {
+      "startOffset": "None",
+      "endOffset": "{'logOffset': 0}",
+      "latestOffset": "None",
+      "numInputRows": 2
+     }
+    ],
+    "calls": [
+     [
+      "streamWriter",
+      "struct<v:bigint>",
+      false
+     ],
+     [
+      "write",
+      [
+       [
+        "RecordBatch",
+        {
+         "v": [
+          1,
+          2
+         ]
+        }
+       ]
+      ]
+     ],
+     [
+      "streamWriter",
+      "struct<v:bigint>",
+      false
+     ],
+     [
+      "commit",
+      [
+       2
+      ],
+      0
+     ]
+    ]
+   }
+  },
+  {
+   "id": "writer-write-raises",
+   "what": "`write` raises ValueError. Run twice from one checkpoint.",
+   "observed": [
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\nValueError: write failed",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    },
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\nValueError: write failed",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "writer-commit-raises",
+   "what": "`commit` raises ValueError. Run twice from one checkpoint.",
+   "observed": [
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commit: Traceback (most recent call last):\nValueError: commit failed",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commit: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "commit",
+       [
+        2
+       ],
+       0
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        2
+       ],
+       0
+      ]
+     ]
+    },
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "[PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commit: Traceback (most recent call last):\nValueError: commit failed",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_STREAMING_DATA_SOURCE_RUNTIME_ERROR] Failed when Python streaming data source perform commit: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "commit",
+       [
+        2
+       ],
+       0
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        2
+       ],
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "writer-message-none",
+   "what": "`write` returns None. Run twice from one checkpoint.",
+   "observed": [
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_TYPE_MISMATCH] Expected 'WriterCommitMessage' as the return type of the `write` method, but got NoneType.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    },
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_TYPE_MISMATCH] Expected 'WriterCommitMessage' as the return type of the `write` method, but got NoneType.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "writer-message-wrong-type",
+   "what": "`write` returns a string. Run twice from one checkpoint.",
+   "observed": [
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_TYPE_MISMATCH] Expected 'WriterCommitMessage' as the return type of the `write` method, but got str.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    },
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkRuntimeError: [DATA_SOURCE_TYPE_MISMATCH] Expected 'WriterCommitMessage' as the return type of the `write` method, but got str.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Job aborted due to stage failure: Task 0 in stage <n> failed 1 times, most recent failure: Lost task 0.0 in stage <n> (TID <n>) (<n> executor driver): org.apache.spark.api.python.PythonException: Traceback (most recent call last):"
+     },
+     "calls": [
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "write",
+       [
+        [
+         "Row",
+         {
+          "v": 1
+         }
+        ],
+        [
+         "Row",
+         {
+          "v": 2
+         }
+        ]
+       ]
+      ],
+      [
+       "streamWriter",
+       "struct<v:bigint>",
+       false
+      ],
+      [
+       "abort",
+       [
+        null
+       ],
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "writer-missing",
+   "what": "The source defines no streamWriter. Run twice from one checkpoint.",
+   "observed": [
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "[PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source writer: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] streamWriter is not implemented.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source writer: Traceback (most recent call last):"
+     },
+     "calls": []
+    },
+    {
+     "error": {
+      "kind": "error",
+      "python_type": "StreamingQueryException",
+      "condition": "STREAM_FAILED",
+      "sqlstate": "XXKST",
+      "parameters": {
+       "id": "<uuid>",
+       "message": "[PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source writer: Traceback (most recent call last):\npyspark.errors.exceptions.base.PySparkNotImplementedError: [NOT_IMPLEMENTED] streamWriter is not implemented.",
+       "runId": "<uuid>"
+      },
+      "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [PYTHON_DATA_SOURCE_ERROR] Failed to initialize Python data source writer: Traceback (most recent call last):"
+     },
+     "calls": []
+    }
+   ]
+  }
+ ]
+}

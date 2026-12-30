@@ -25,18 +25,18 @@ use krishiv_common::error::{
     ExceptNestedColumnInvalidType, ExceptOverlappingColumns, FailedFunctionCall,
     FailedToParseTooComplex, FieldNotFound, GroupByPosOutOfRange, InternalError,
     InvalidAggregateFilterNotBoolean, InvalidExtractBaseFieldType, InvalidExtractFieldType,
-    InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
+    InvalidOptionsNonMapFunction, InvalidSqlSyntaxFunctionWithUnsupportedSyntax,
     InvalidSubqueryExpressionScalarSubqueryReturnMoreThanOneOutputColumn,
-    InvalidUsageOfStarOrRegex, InvalidUsageOfStarWithTableIdentifierInCount,
-    InvalidWithinGroupExpressionDistinctUnsupported,
+    InvalidSubqueryExpressionStreamingQuery, InvalidUsageOfStarOrRegex,
+    InvalidUsageOfStarWithTableIdentifierInCount, InvalidWithinGroupExpressionDistinctUnsupported,
     InvalidWithinGroupExpressionMismatchWithDistinctInput,
     InvalidWithinGroupExpressionMismatchWithDistinctInputUnsafeCast,
     InvalidWithinGroupExpressionWithinGroupMissing, InvalidWithinGroupExpressionWrongNumOrderings,
     KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp1104, NamedParametersNotSupported,
-    NestedAggregateFunction, NonFoldableArgument, RequiredParameterNotFound, UnexpectedInputType,
-    UnexpectedPositionalArgument, UnrecognizedParameterName, UnresolvedColumnWithSuggestion,
-    UnresolvedColumnWithoutSuggestion, UnresolvedRoutine, UnsupportedGroupingExpression,
-    WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
+    NestedAggregateFunction, NonFoldableArgument, NullMapKey, RequiredParameterNotFound,
+    UnexpectedInputType, UnexpectedPositionalArgument, UnrecognizedParameterName,
+    UnresolvedColumnWithSuggestion, UnresolvedColumnWithoutSuggestion, UnresolvedRoutine,
+    UnsupportedGroupingExpression, WrongNumArgsWithSuggestion, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::stack::on_big_stack;
 use krishiv_types::{ArrayType, DataType, DecimalType, StructField, StructType};
@@ -49,7 +49,7 @@ use super::catalog::quoted;
 use super::coerce::{self, Arg, BadCast, Mismatch, list_types, ordinal, quoted_type};
 use super::fold;
 use super::resolve::{Attr, Env, RESOLVE_STEP, Rel, Resolver};
-use super::suggest::closest;
+use super::suggest::{closest, strip_shared_qualifiers};
 use super::{
     AnalysisError, ArgType, CallTypes, Constant, FunctionEntry, FunctionLookup, InputType, Inputs,
 };
@@ -64,7 +64,7 @@ mod aggregates;
 mod by_k;
 mod calls;
 mod collation;
-pub(in crate::analyzer) use calls::check_argument_order;
+pub(in crate::analyzer) use calls::{check_argument_order, passes_names};
 pub(in crate::analyzer) use collation::has_key;
 mod columns;
 mod conditionals;
@@ -80,6 +80,7 @@ pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
 pub(in crate::analyzer) mod star;
+mod subquery_node;
 mod time;
 
 use calls::*;
@@ -270,12 +271,12 @@ fn with_children(e: &Expr, kids: Vec<Arc<Expr>>) -> Arc<Expr> {
 
 /// The `TIMESTAMP_NTZ` function a timestamp-producing call runs as under
 /// `spark.sql.timestampType = TIMESTAMP_NTZ`, with how many of `kids` it
-/// takes: `to_timestamp` over a string, date or timestamp, and the numeric
+/// takes: `to_timestamp` and `try_to_timestamp` over a string, date or timestamp, and the numeric
 /// forms of `make_timestamp` / `try_make_timestamp` (the optional zone is
 /// ignored). `None` for any other call.
 fn ntz_variant(name: &str, kids: &[Bound]) -> Option<(&'static str, usize)> {
     let is = |n: &str| name.eq_ignore_ascii_case(n);
-    if is("to_timestamp") && (1..=2).contains(&kids.len()) {
+    if (is("to_timestamp") || is("try_to_timestamp")) && (1..=2).contains(&kids.len()) {
         // A numeric argument (integral, floating or decimal) is cast to a string first, as Spark's implicit casts
         // do (Spark 4.2.0: `to_timestamp(1.5D)` is `CAST_INVALID_INPUT` of '1.5' under ANSI); an untyped NULL is a NULL.
         let ok = matches!(
@@ -295,7 +296,12 @@ fn ntz_variant(name: &str, kids: &[Bound]) -> Option<(&'static str, usize)> {
                     | DataType::Decimal(_)
             )
         );
-        return ok.then_some(("to_timestamp_ntz", kids.len()));
+        let ntz = if is("try_to_timestamp") {
+            "__try_to_timestamp_ntz"
+        } else {
+            "to_timestamp_ntz"
+        };
+        return ok.then_some((ntz, kids.len()));
     }
     if (6..=7).contains(&kids.len()) {
         if is("make_timestamp") {

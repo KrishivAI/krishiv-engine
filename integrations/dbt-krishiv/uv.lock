@@ -366,7 +366,7 @@ provides-extras = ["python"]
 [package.metadata.requires-dev]
 dev = [
     { name = "dbt-krishiv", extras = ["python"] },
-    { name = "dbt-tests-adapter", specifier = ">=1.20,<1.21" },
+    { name = "dbt-tests-adapter", specifier = ">=1.21,<1.22" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3.8" },
     { name = "ruff", specifier = "==0.17.1" },
@@ -403,7 +403,7 @@ wheels = [
 
 [[package]]
 name = "dbt-tests-adapter"
-version = "1.20.0"
+version = "1.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbt-adapters" },
@@ -411,9 +411,9 @@ dependencies = [
     { name = "freezegun" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/58/83/ede118214addb99e8c45338d8b18e30a22872fc8c3043f429a538232e529/dbt_tests_adapter-1.20.0.tar.gz", hash = "sha256:91562371852790a647c59270136a4461bfda7e7484f349fcd3473f0a1d6059c6", size = 175324, upload-time = "2026-05-22T09:23:56.379Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3a/6e/af2d1c837619ae96946dbad36e9242d3e10655558fd641a316d156425f5b/dbt_tests_adapter-1.21.0.tar.gz", hash = "sha256:ebb71bf6d3a5abd4e0174ddb7e3dc9ac871d269d04a25c96f24eb60a45a72488", size = 177464, upload-time = "2026-12-03T03:46:40.454Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/53/860853817edbc50168af0e4520f6c203270e92e20f9edb2ca82c62116f3d/dbt_tests_adapter-1.20.0-py3-none-any.whl", hash = "sha256:333d0d08c1690278a8cf681989f6359a7a8a5b3da464f14430c3ea3ea32fa5ff", size = 250410, upload-time = "2026-05-22T09:23:54.353Z" },
+    { url = "https://files.pythonhosted.org/packages/01/63/72f3217a2c8bda0ffb9737490c0ec5787e3c58d523b5c8f7b07a56cb91d5/dbt_tests_adapter-1.21.0-py3-none-any.whl", hash = "sha256:5deb7945971f037c361c890ee7925e3d4b9f2e6d28bdde1db5e4cd5f5a3f3b41", size = 254062, upload-time = "2026-12-03T03:46:38.847Z" },
 ]
 
 [[package]]

@@ -11,7 +11,7 @@
 //! one fails); `FOLDED_ONLY` those that differ from the
 //! folded path alone.
 //!
-//! Who runs it: nothing in CI sets `KRISHIV_SVERIFY_DIR`, so the test is a no-op there. Run it after a change
+//! Who runs it: nothing in CI has the clone, so the tests are `#[ignore]` (`-- --ignored`). Run it after a change
 //! to the analyzer, casts, decimals or aggregates, and from the SV-1 cross-check (qa-1). The clone must be at
 //! the fixture's `sverify_rev`: `git clone https://github.com/AlexanderNenninger/substrait-lean "$DIR" &&
 //! git -C "$DIR" checkout <sverify_rev>`; a newer clone fails with the probes to regenerate (see the script).
@@ -61,25 +61,13 @@ const FOLDED_ONLY: &[&str] = &[
 /// Cases that differ from Spark under both profiles (`<construct>|ansi=<bool>`) on both of its paths: each is
 /// a bug (the issue number) or a documented divergence. The list must match the real mismatches exactly.
 const GAPS: &[&str] = &[
-    // #1269: decimal(38) negate / subtract overflow, Spark raises WITHOUT_SUGGESTION in both ANSI modes.
-    "decimal-overflow-subtract|ansi=true",
-    "decimal-overflow-subtract|ansi=false",
-    "decimal-negate-max|ansi=true",
-    "decimal-negate-max|ansi=false",
-    // #1270: Spark's unary minus / abs on a 38-digit decimal keeps 34 digits.
-    "decimal-negate-34-digits|ansi=true",
-    "decimal-negate-34-digits|ansi=false",
     // #1271: last digit of variance / covar_samp / corr over decimals.
     "decimal-aggregates|ansi=true",
     "decimal-aggregates|ansi=false",
     "var-types|ansi=true",
     "var-types|ansi=false",
-    // #1273: try_to_timestamp ignores spark.sql.timestampType=TIMESTAMP_NTZ.
-    "try-variants|ansi=true",
-    "try-variants|ansi=false",
-    // #1274: TRY_CAST(array) column name (ANSI off); `try_divide(1, 0) + (1 div 0)` (ANSI on).
+    // #1274: Spark folds `try_divide(1, 0) + (1 div 0)` to NULL; Krishiv raises.
     "try-still-raises|ansi=true",
-    "try-still-raises|ansi=false",
     // #1275: Spark has no SQLSTATE for a timestamp overflow.
     "timestamp-overflow|ansi=true",
     "timestamp-overflow|ansi=false",
@@ -105,30 +93,6 @@ const GAPS_4_2: &[&str] = &[
 /// into another failure (a new error class, other digits) fails the test and is looked at, not silently kept.
 const PINNED: &[(&str, &str)] = &[
     (
-        "decimal-overflow-subtract|ansi=true",
-        "error class NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION, Spark NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
-    ),
-    (
-        "decimal-overflow-subtract|ansi=false",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-max|ansi=true",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-max|ansi=false",
-        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
-    ),
-    (
-        "decimal-negate-34-digits|ansi=true",
-        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
-    ),
-    (
-        "decimal-negate-34-digits|ansi=false",
-        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
-    ),
-    (
         "decimal-aggregates|ansi=true",
         "String(\"0.5208333333333333\")",
     ),
@@ -144,19 +108,7 @@ const PINNED: &[(&str, &str)] = &[
         "var-types|ansi=false",
         "String(\"1.083333333333333\"), String(\"0.9285714285714284\")",
     ),
-    (
-        "try-variants|ansi=true",
-        "try_to_timestamp(nope):timestamp:true",
-    ),
-    (
-        "try-variants|ansi=false",
-        "try_to_timestamp(nope):timestamp:true",
-    ),
     ("try-still-raises|ansi=true", "failed with DIVIDE_BY_ZERO"),
-    (
-        "try-still-raises|ansi=false",
-        "TRY_CAST(array(a) AS ARRAY<INT>):array<int>:true",
-    ),
     (
         "timestamp-overflow|ansi=true",
         "SQLSTATE Some(\"22008\"), Spark None",
@@ -465,12 +417,14 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
 }
 
 #[test]
+#[ignore = "run by hand: needs the sverify clone in KRISHIV_SVERIFY_DIR"]
 fn sverify_probes_match_spark_4_2() {
     let gaps: Vec<&str> = GAPS.iter().chain(GAPS_4_2).copied().collect();
     run("4.2.0", SparkProfile::V4_2, &gaps);
 }
 
 #[test]
+#[ignore = "run by hand: needs the sverify clone in KRISHIV_SVERIFY_DIR"]
 fn sverify_probes_match_spark_4_3() {
     run("4.3.0", SparkProfile::V4_3, GAPS);
 }

@@ -34,6 +34,18 @@ def _plus_one(x: pa.Array) -> pa.Array:
     return pc.call_function("add", [x, 1])
 
 
+def _spin(seconds: float) -> None:
+    """Run Python bytecode for `seconds`, for a caller that records an interrupt.
+
+    The caller's `try` holds a call of this, never the loop itself: CPython 3.13 leaves a loop's backward jump out of
+    the exception table of the `try` around it, so an asynchronous exception raised at that jump skips the `except` in
+    the same function. Raised in this frame, it always reaches the caller's `except`.
+    """
+    started = time.monotonic()
+    while time.monotonic() - started < seconds:
+        pass
+
+
 def _ids(rows) -> list:
     return [r[0] for r in rows]
 
@@ -216,21 +228,23 @@ def test_a_running_call_of_a_failed_query_is_interrupted() -> None:
     # Design §2.5 "Cancel" (T098b I2): when the query fails, another call still running in Python gets
     # an asynchronous KeyboardInterrupt instead of holding its pool thread until it ends. Two one-row
     # batches on two pool threads: one loops (pure Python, so the interrupt is raised at its next
-    # bytecode), the other fails after 0.5 s.
+    # bytecode), the other fails 0.5 s after the loop began.
     seen: dict = {}
+    looping = threading.Event()
 
     def stuck_or_boom(x: pa.Array) -> pa.Array:
         if x[0].as_py() == 1:
             seen["boom_thread"] = threading.get_ident()
             seen["boom_at"] = time.monotonic()
+            looping.wait(30)
             time.sleep(0.5)
             raise ValueError("boom")
         started = time.monotonic()
         seen["looping"] = started
         seen["loop_thread"] = threading.get_ident()
+        looping.set()
         try:
-            while time.monotonic() - started < 60:
-                pass
+            _spin(60)
         except KeyboardInterrupt:
             seen["interrupted"] = time.monotonic() - started
             raise
@@ -273,20 +287,21 @@ def test_a_failed_query_interrupts_a_call_only_after_the_import_it_is_in(tmp_pat
     # module whose body runs 1.5 s) is interrupted only once the import is done, then as before.
     (tmp_path / "krishiv_test_slow_module.py").write_text(SLOW_MODULE)
     monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop("krishiv_test_slow_module", None)
     seen: dict = {}
 
     def import_or_boom(x: pa.Array) -> pa.Array:
         if x[0].as_py() == 1:
-            time.sleep(0.3)
+            # The module is in `sys.modules` from just before its body runs.
+            deadline = time.monotonic() + 30
+            while "krishiv_test_slow_module" not in sys.modules and time.monotonic() < deadline:
+                time.sleep(0.01)
             raise ValueError("boom")
-        sys.modules.pop("krishiv_test_slow_module", None)
         try:
             importlib.import_module("krishiv_test_slow_module")
 
             seen["imported"] = True
-            started = time.monotonic()
-            while time.monotonic() - started < 60:
-                pass
+            _spin(60)
         except KeyboardInterrupt:
             seen["interrupted"] = True
             raise

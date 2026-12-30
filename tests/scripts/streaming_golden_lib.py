@@ -4,7 +4,8 @@
 A topic generator defines `CASES`: case id -> function `(env) -> observed value`, and calls `main(topic, CASES)`.
 Every case runs on a real local-mode Spark in its own temp directory. An exception that escapes a case is recorded
 as an error observation (class, condition, SQLSTATE, parameters, first message line), with the temp directory and
-query and run ids replaced by placeholders so the files are deterministic.
+query and run ids, and the paths and line numbers of Python traceback frames, replaced by placeholders so the files are
+deterministic and name no host path.
 """
 
 from __future__ import annotations
@@ -22,11 +23,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 FORMAT_VERSION = 1
 SCHEMA = "v BIGINT"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+FRAME = re.compile(r'File "(?:[^"\n]*/)?([^"/\n]+)", line \d+')
+# Python 3.11+ underlines the failing part of a frame's source line; the goldens do not depend on the Python version.
+CARETS = re.compile(r'(File "[^"\n]+", line <n>[^\n]*\n[^\n]*)\n[ ~^]*\^[ ~^]*(?=\n|$)')
 
 
 def scrub(value, work: str):
     if isinstance(value, str):
-        return UUID.sub("<uuid>", value.replace(work, "<dir>"))
+        value = UUID.sub("<uuid>", value.replace(work, "<dir>"))
+        return CARETS.sub(r"\1", FRAME.sub(r'File "\1", line <n>', value))
     if isinstance(value, dict):
         return {k: scrub(v, work) for k, v in sorted(value.items())}
     return value
@@ -105,7 +110,12 @@ def main(topic: str, cases: dict, conf=None, master: str = "local[2]") -> None:
     """Runs `cases` and writes the topic's file. `conf` maps the Spark version to extra session settings."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
+    ap.add_argument(
+        "--case", action="append", help="run only this case and print it on one line; the file is not written"
+    )
     args = ap.parse_args()
+    if args.case:
+        cases = {case_id: cases[case_id] for case_id in args.case}
     os.environ["TZ"] = "UTC"
     time.tzset()
 
@@ -140,10 +150,14 @@ def main(topic: str, cases: dict, conf=None, master: str = "local[2]") -> None:
                 for q in spark.streams.active:
                     q.stop()
             out_cases.append({"id": case_id, "what": " ".join((fn.__doc__ or "").split()), "observed": observed})
+            if args.case:
+                print(json.dumps(out_cases[-1]), flush=True)
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)
 
+    if args.case:
+        return
     out_dir = ROOT / "tests" / "spark-golden" / "streaming" / topic
     out_dir.mkdir(parents=True, exist_ok=True)
     doc = {

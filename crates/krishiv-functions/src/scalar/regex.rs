@@ -387,6 +387,38 @@ impl FullMatch {
     }
 }
 
+/// A Java regular expression that may match anywhere in a text (`Matcher.find`), as Spark matches
+/// the Kafka source's `subscribePattern` against topic names.
+pub struct Find(Compiled);
+
+impl std::fmt::Debug for Find {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Find").field(&self.0.source).finish()
+    }
+}
+
+impl Find {
+    /// Compiles the Java regex `pattern`; `function` names its user in errors.
+    ///
+    /// # Errors
+    /// `INVALID_PARAMETER_VALUE.PATTERN` for a pattern Java would refuse (or this engine cannot
+    /// translate).
+    pub fn new(pattern: &str, function: &'static str) -> Result<Self, KrishivError> {
+        Compiled::new(pattern, function).map(Self)
+    }
+
+    /// Whether the pattern matches some part of `text`.
+    ///
+    /// # Errors
+    /// `KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED` for a pattern that backtracks past the cap.
+    pub fn is_match(&self, text: &str) -> Result<bool, KrishivError> {
+        self.0
+            .for_input(text)
+            .is_match(text)
+            .map_err(|e| self.0.backtrack(e))
+    }
+}
+
 /// Java `Matcher.find` from byte `from`: the whole-match span and where the
 /// next search resumes (`None` resumes nowhere: stop after this match).
 /// An empty match advances past one character, as Java does.
@@ -853,6 +885,10 @@ impl Splitter {
 ///
 /// The list holds non-nullable `Utf8` items under the field `item`, as
 /// Spark's `array<string>` reads here.
+///
+/// # Errors
+/// `limit` differs in length from the input, the pattern is invalid, or splitting
+/// hits the regex backtrack limit.
 pub fn split_regex(
     input: &StringArray,
     pattern: &str,
@@ -932,6 +968,10 @@ fn split(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
 /// `regexp_extract_all(str, regexp[, idx])` over one row: group `idx`
 /// (default 1) of every match, `""` for groups that took no part (as in
 /// Spark). The index is validated once the pattern matched at least once.
+///
+/// # Errors
+/// The pattern is invalid, `idx` is not one of its groups, or matching hits the
+/// regex backtrack limit.
 pub fn extract_all_pieces(
     pattern: &str,
     source: &str,

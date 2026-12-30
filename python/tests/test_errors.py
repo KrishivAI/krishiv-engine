@@ -93,7 +93,10 @@ def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: st
         ("INVALID_CONF_VALUE.REQUIREMENT", "22022", {}, errors.IllegalArgumentException),
         ("STAR_GROUP_BY_POS", "0A000", {}, errors.AnalysisException),
         ("UNSUPPORTED_TIME_TYPE", "0A000", {}, errors.AnalysisException),
+        ("UNSUPPORTED_FEATURE.TIME_TRAVEL", "0A000", {}, errors.AnalysisException),
+        ("UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX", "0A000", {}, errors.ParseException),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", "42601", {}, errors.AnalysisException),
+        ("WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE", "42601", {}, errors.AnalysisException),
     ],
 )
 def test_native_errors_with_their_own_spark_exception(
@@ -120,3 +123,22 @@ def test_client_errors_render_templates() -> None:
     assert str(errors.PySparkValueError(errorClass="UNKNOWN_CLASS")) == "[UNKNOWN_CLASS] UNKNOWN_CLASS"
     with pytest.raises(ValueError, match="message or errorClass"):
         errors.PySparkException()
+
+
+@pytest.mark.parametrize(
+    ("error_class", "reason"),
+    [
+        ("KRISHIV_INVALID_FORMAT_STRING", "Flags = '+ '"),
+        ("KRISHIV_INVALID_BASE64_INPUT", "Last unit does not have enough valid bits"),
+    ],
+)
+def test_java_exceptions_spark_raises_without_a_class(error_class: str, reason: str) -> None:
+    # PySpark 4.2.0's Connect client: the class from the Java ``classes`` chain, the Java
+    # message alone, no condition or SQLSTATE.
+    e = errors._from_native(error_class, "22023", f"[{error_class}] m", {"reason": reason, "exception": "x"})
+    assert type(e) is errors.IllegalArgumentException
+    assert str(e) == reason
+    assert e.getMessage() == reason
+    assert e.getCondition() is None
+    assert e.getSqlState() is None
+    assert e.getMessageParameters() == {}

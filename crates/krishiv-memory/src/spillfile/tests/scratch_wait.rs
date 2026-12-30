@@ -244,7 +244,8 @@ fn view_batch() -> Batch {
 }
 
 /// A view frame's copy and scratch come in one grant: two writers never
-/// each hold a copy and refuse each other's scratch.
+/// each hold a copy and refuse each other's scratch, and a floor of just the
+/// measured memory (`write_bytes`) is enough for all of them.
 #[test]
 fn view_writers_all_write_under_a_floor_of_one_or_two_writers() {
     let b = view_batch();
@@ -304,4 +305,49 @@ fn a_wait_kept_up_by_another_query_ends_at_the_spill_wait_timeout() {
     });
     manager.inner().frame_end();
     held.shrink(FLOOR);
+}
+
+/// A view batch is asked for by its measured memory, not by a bound on the
+/// copy not made yet: a limit that holds exactly that still writes.
+#[test]
+fn a_limit_of_the_measured_memory_writes_a_view_batch() {
+    let text: StringViewArray = (0..4000).map(|i| Some(format!("{i:0>64}"))).collect();
+    let mut columns: Vec<(String, ArrayRef)> = vec![("s".into(), Arc::new(text.slice(0, 1000)))];
+    for i in 0..8 {
+        columns.push((format!("c{i}"), Arc::new(Int64Array::from(vec![i; 1000]))));
+    }
+    let record = RecordBatch::try_from_iter(columns).unwrap();
+    let schema = record.schema();
+    let batch = Batch::with_weights(record, Weights::Const(1)).unwrap();
+    let (_dir, _manager, scope, pool) = env(SpillCodec::Lz4);
+    let measured = scope
+        .writer(Arc::clone(&schema), pool.reservation())
+        .unwrap()
+        .write_bytes(&batch);
+    for (limit, fits) in [(measured, true), (measured - 1, false)] {
+        let (_dir, _manager, scope, _) = env(SpillCodec::Lz4);
+        let root = TreePool::new(&MemoryConfig {
+            limit: Some(LIMIT),
+            quantum: 1,
+            ..MemoryConfig::default()
+        });
+        let id = root.register("writer", None);
+        let pool: Arc<dyn MemoryPool> = Arc::clone(&root) as _;
+        let mut w = scope
+            .writer(
+                Arc::clone(&schema),
+                Reservation::new(pool, id).for_spill_scratch(),
+            )
+            .unwrap();
+        // Another consumer leaves `limit` bytes beyond what the open writer
+        // already holds.
+        let filler = root.register("filler", None);
+        let taken = LIMIT - root.reserved() - limit;
+        root.try_reserve(filler, taken).unwrap();
+        let written = w.write(&batch);
+        assert_eq!(written.is_ok(), fits, "{limit}: {written:?}");
+        drop(w);
+        root.release(filler, taken);
+        assert_eq!(root.reserved(), 0);
+    }
 }

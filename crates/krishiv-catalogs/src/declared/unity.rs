@@ -21,8 +21,7 @@ use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey,
-    LoadedDeclared,
+    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
-use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
+use super::vended::{Instance, VendedCache, VendedOp, VendedRead, cache_identity};
 use super::{
     key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
 };
@@ -165,11 +164,7 @@ impl UnityDeclared {
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
-            let identity = if self.delegated {
-                caller.identity.clone()
-            } else {
-                IdentityKey::server(self.name.clone())
-            };
+            let identity = cache_identity(&caller.identity, &self.name, self.delegated);
             VendedRead {
                 cache: Arc::clone(&self.vended),
                 key: (
@@ -247,8 +242,13 @@ impl UnityDeclared {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return call(catalog);
         };
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         handle
-            .spawn_blocking(move || call(catalog))
+            .spawn_blocking(move || {
+                let _kept = kept;
+                call(catalog)
+            })
             .await
             .map_err(|_| -> KrishivError {
                 // The panic text stays out of the user's error.
@@ -267,7 +267,7 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         part.to_owned()
     } else {
-        part.to_lowercase()
+        krishiv_types::fold_name(part)
     }
 }
 

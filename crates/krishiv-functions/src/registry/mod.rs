@@ -64,7 +64,7 @@ pub use defs::legacy_day_count;
 pub use defs::{approx_percentile_result, exact_percentile_result};
 pub use describe::spark_function_description;
 pub use groups::{FunctionGroup, spark_function_groups};
-pub(crate) use json::parse_json_schema_in;
+pub(crate) use json::{json_schema, parse_json_schema_in};
 pub use time_window::is_window_column_name;
 pub use variant::variant_castable;
 
@@ -133,6 +133,8 @@ pub enum Aggregate {
     Skewness,
     /// `kurtosis`.
     Kurtosis,
+    /// The DataFrame `product` (registered as `__product`: SQL has no such function).
+    Product,
     /// `corr`.
     Corr,
     /// `covar_samp`.
@@ -373,6 +375,11 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         // `window_time(w)`: the catalog row is an aggregate (Spark's `Unevaluable` expression), so the analyzer
         // renames the calls to this scalar.
         "__window_time" => "__window_time",
+        // `F.product` (`aggregate/Product.scala`, v4.2.0): Spark registers no SQL name for it, so SQL `product(x)`
+        // stays `UNRESOLVED_ROUTINE`; Spark Connect renames the DataFrame call to this one.
+        "__product" => "__product",
+        // `try_to_timestamp` under `spark.sql.timestampType = TIMESTAMP_NTZ`; the analyzer builds it.
+        "__try_to_timestamp_ntz" => "__try_to_timestamp_ntz",
         // The time column of `session_window(ts, gap)`, cast as Spark's `SessionWindow` casts it.
         "__session_time" => "__session_time",
         // The comparison key of a collated value (ADR 0043); the analyzer and the optimizer build it.
@@ -409,8 +416,10 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
     };
     let arity = if name == "__time_windows" {
         Arity::new([false, false, false, false, true, false, false], "4")
-    } else if name == "__window_time" || name == "__session_time" {
+    } else if matches!(name, "__window_time" | "__session_time" | "__product") {
         Arity::new([false, true, false, false, false, false, false], "1")
+    } else if name == "__try_to_timestamp_ntz" {
+        Arity::new([false, true, true, false, false, false, false], "[1, 2]")
     } else if name == "__indeterminate_collation" {
         Arity::new([false, false, false, true, false, false, false], "3")
     } else if name == "__collation_array_set" {

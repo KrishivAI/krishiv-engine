@@ -10,7 +10,7 @@ use krishiv_common::principal::PrincipalKind;
 
 use super::der::{CertNames, DerError};
 use super::{
-    AuthConfig, AuthFailure, Credentials, Method, PrincipalFrom, Role, ServerAuth, Surface,
+    AuthConfig, AuthFailure, Credentials, Method, PrincipalFrom, Revoke, Role, ServerAuth, Surface,
     TlsConfig, check_listener,
 };
 
@@ -497,7 +497,7 @@ fn startup_incoherent_configs() {
     let tls = TlsConfig {
         cert_file: Some(fixture("server.pem").into()),
         key_file: Some(fixture("server.key").into()),
-        tls13_only: false,
+        tls13_only: true,
     };
     let plain = TlsConfig::default();
     let public: SocketAddr = "0.0.0.0:15002".parse().unwrap();
@@ -539,6 +539,10 @@ fn tls_settings_are_checked() {
     assert!(invalid_config(&e), "{e}");
     let only = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.3")]).unwrap();
     assert!(!only.is_on() && only.tls13_only);
+    // TLS 1.3 only unless the setting asks for 1.2.
+    assert!(TlsConfig::from_settings([]).unwrap().tls13_only);
+    let old = TlsConfig::from_settings([("krishiv.server.tls.minVersion", "1.2")]).unwrap();
+    assert!(!old.tls13_only);
 }
 
 #[cfg(not(feature = "tls"))]
@@ -596,7 +600,7 @@ mod tls {
         TlsConfig {
             cert_file: Some(cert.to_owned()),
             key_file: Some(key.to_owned()),
-            tls13_only: false,
+            tls13_only: true,
         }
     }
 
@@ -625,12 +629,11 @@ mod tls {
         })
     }
 
-    /// One handshake in memory. On success, the server's view of the client's leaf and the
-    /// leaf the client saw from the server.
-    fn handshake(
+    /// One handshake in memory, both ends returned finished.
+    fn drive(
         server: &ServerTls,
         client: Arc<ClientConfig>,
-    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+    ) -> Result<(ServerConnection, ClientConnection), String> {
         let mut s = ServerConnection::new(server.server_config()).map_err(|e| e.to_string())?;
         let name = ServerName::try_from("localhost").map_err(|e| e.to_string())?;
         let mut c = ClientConnection::new(client, name).map_err(|e| e.to_string())?;
@@ -658,6 +661,16 @@ mod tls {
         if c.is_handshaking() || s.is_handshaking() {
             return Err("handshake did not finish".to_owned());
         }
+        Ok((s, c))
+    }
+
+    /// One handshake in memory. On success, the server's view of the client's leaf and the
+    /// leaf the client saw from the server.
+    fn handshake(
+        server: &ServerTls,
+        client: Arc<ClientConfig>,
+    ) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+        let (s, c) = drive(server, client)?;
         let peer = s
             .peer_certificates()
             .and_then(|chain| chain.first())
@@ -668,6 +681,29 @@ mod tls {
             .map(|leaf| leaf.as_ref().to_vec())
             .unwrap_or_default();
         Ok((peer, served))
+    }
+
+    /// Post-quantum key exchange is preferred (rustls `prefer-post-quantum`): a default client
+    /// and the listeners' server configuration agree on X25519MLKEM768, not plain X25519.
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let server = ServerTls::new(&tls_config(&cert, &key), &MtlsConfig::default())
+            .unwrap()
+            .unwrap();
+        let (s, c) = drive(&server, client(None)).unwrap();
+        let want = rustls::NamedGroup::X25519MLKEM768;
+        assert_eq!(
+            c.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
+        assert_eq!(
+            s.negotiated_key_exchange_group()
+                .map(rustls::crypto::SupportedKxGroup::name),
+            Some(want)
+        );
     }
 
     #[test]
@@ -770,13 +806,15 @@ mod tls {
                 .unwrap()
                 .is_none()
         );
-        // TLS 1.3 only refuses a 1.2-only client.
+        // A 1.2-only client is refused by default and accepted with `minVersion = 1.2`.
         server_files(dir.path(), "server");
-        let mut only13 = tls_config(&cert, &key);
-        only13.tls13_only = true;
-        let server = ServerTls::new(&only13, &MtlsConfig::default())
-            .unwrap()
-            .unwrap();
+        let server = |tls13_only| {
+            let mut config = tls_config(&cert, &key);
+            config.tls13_only = tls13_only;
+            ServerTls::new(&config, &MtlsConfig::default())
+                .unwrap()
+                .unwrap()
+        };
         let mut roots = RootCertStore::empty();
         roots
             .add(CertificateDer::from_pem_file(fixture("ca.pem")).unwrap())
@@ -786,6 +824,156 @@ mod tls {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        assert!(handshake(&server, Arc::new(old)).is_err());
+        let old = Arc::new(old);
+        assert!(tls_config(&cert, &key).tls13_only);
+        assert!(handshake(&server(true), Arc::clone(&old)).is_err());
+        assert!(handshake(&server(false), old).is_ok());
     }
+
+    /// `SIGHUP` also replaces the CA that client certificates are checked against.
+    #[test]
+    fn client_ca_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let ca = dir.path().join("clients.pem");
+        std::fs::copy(fixture("ca.pem"), &ca).unwrap();
+        let mut config = mtls("required", "san-uri").mtls;
+        config.client_ca = Some(ca.clone());
+        let server = ServerTls::new(&tls_config(&cert, &key), &config)
+            .unwrap()
+            .unwrap();
+        handshake(&server, client(Some("client"))).unwrap();
+        handshake(&server, client(Some("client_ca2"))).unwrap_err();
+
+        // Both CAs, as during a rotation; then only the new one.
+        let mut both = std::fs::read(fixture("ca.pem")).unwrap();
+        both.extend(std::fs::read(fixture("ca2.pem")).unwrap());
+        std::fs::write(&ca, both).unwrap();
+        server.reload().unwrap();
+        handshake(&server, client(Some("client"))).unwrap();
+        handshake(&server, client(Some("client_ca2"))).unwrap();
+        std::fs::copy(fixture("ca2.pem"), &ca).unwrap();
+        server.reload().unwrap();
+        handshake(&server, client(Some("client"))).unwrap_err();
+        handshake(&server, client(Some("client_ca2"))).unwrap();
+        // A required certificate stays required.
+        handshake(&server, client(None)).unwrap_err();
+
+        // A CA file that does not load changes nothing, the server's own certificate included.
+        let (_, served) = handshake(&server, client(Some("client_ca2"))).unwrap();
+        server_files(dir.path(), "server2");
+        std::fs::write(&ca, "not a certificate").unwrap();
+        let error = server.reload().unwrap_err().to_string();
+        assert!(error.contains("krishiv.auth.clientCa"), "{error}");
+        let (_, after) = handshake(&server, client(Some("client_ca2"))).unwrap();
+        assert_eq!(served, after);
+        handshake(&server, client(Some("client"))).unwrap_err();
+    }
+
+    /// A resumed session is not checked by the verifier, so a client of a removed CA that
+    /// connected before must not get back in with it.
+    #[test]
+    fn a_client_of_a_removed_ca_cannot_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = server_files(dir.path(), "server");
+        let ca = dir.path().join("clients.pem");
+        for mode in ["required", "optional"] {
+            std::fs::copy(fixture("ca.pem"), &ca).unwrap();
+            let mut config = mtls(mode, "san-uri").mtls;
+            config.client_ca = Some(ca.clone());
+            let server = ServerTls::new(&tls_config(&cert, &key), &config)
+                .unwrap()
+                .unwrap();
+            // One client configuration: it keeps the sessions it is offered.
+            let returning = client(Some("client"));
+            handshake(&server, Arc::clone(&returning)).unwrap();
+            std::fs::copy(fixture("ca2.pem"), &ca).unwrap();
+            server.reload().unwrap();
+            handshake(&server, returning).unwrap_err();
+        }
+    }
+}
+
+/// A static token and a client certificate have no issue time, so the principal's entry refuses
+/// both on every listener until it is lifted, and nobody else's; a lift accepts them again.
+#[test]
+fn a_revoked_principal_loses_its_static_token_and_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = ServerAuth::new(&revocable(dir.path(), &[]).unwrap()).unwrap();
+    let other = "u".repeat(40);
+    let all = [
+        Surface::Connect,
+        Surface::FlightSql,
+        Surface::Statement,
+        Surface::Admin,
+        Surface::Ui,
+    ];
+    let run = |surface: Surface, bearer: Option<&str>, leaf: Option<&'static [u8]>| {
+        let mut cred = Credentials::new(peer(), surface);
+        cred.bearer = bearer;
+        cred.peer_leaf = leaf;
+        auth.authenticate_at(&cred, Instant::now())
+            .map(|a| a.method)
+    };
+    for s in all {
+        assert_eq!(run(s, Some(TOKEN), None), Ok(Method::Token));
+        assert_eq!(run(s, None, Some(CLIENT)), Ok(Method::Mtls));
+    }
+    auth.revoke(&[Revoke::Principal(ETL)], None).unwrap();
+    for s in all {
+        // More often than the throttle allows failures: a revoked credential is no guess.
+        for _ in 0..4 {
+            assert_eq!(run(s, Some(TOKEN), None), Err(AuthFailure::Invalid));
+            assert_eq!(run(s, None, Some(CLIENT)), Err(AuthFailure::Invalid));
+        }
+        assert_eq!(run(s, Some(&other), None), Ok(Method::Token));
+    }
+    assert_eq!(auth.lift(&[Revoke::Principal(ETL)]), Ok(1));
+    for s in all {
+        assert_eq!(run(s, Some(TOKEN), None), Ok(Method::Token));
+        assert_eq!(run(s, None, Some(CLIENT)), Ok(Method::Mtls));
+    }
+}
+
+/// With `krishiv.auth.revocation.file` a restarted server still refuses the static token.
+#[test]
+fn a_revoked_static_token_stays_refused_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("revoked").display().to_string();
+    let c = revocable(dir.path(), &[("krishiv.auth.revocation.file", &file)]).unwrap();
+    let run = |auth: &ServerAuth| {
+        let mut cred = Credentials::new(peer(), Surface::Connect);
+        cred.bearer = Some(TOKEN);
+        auth.authenticate_at(&cred, Instant::now())
+            .map(|a| a.method)
+    };
+    let first = ServerAuth::new(&c).unwrap();
+    assert_eq!(run(&first), Ok(Method::Token));
+    first.revoke(&[Revoke::Principal(ETL)], None).unwrap();
+    drop(first);
+    let second = ServerAuth::new(&c).unwrap();
+    assert_eq!(run(&second), Err(AuthFailure::Invalid));
+    assert_eq!(second.lift(&[Revoke::Principal(ETL)]), Ok(1));
+    drop(second);
+    assert_eq!(run(&ServerAuth::new(&c).unwrap()), Ok(Method::Token));
+}
+
+/// A static token and a client certificate of one principal, another principal's token, and a
+/// throttle that stops after two failures.
+fn revocable(dir: &std::path::Path, extra: &[(&str, &str)]) -> Result<AuthConfig, KrishivError> {
+    let ca = format!("file:{}", fixture("ca.pem"));
+    let (t, u) = (secret_file(dir), secret_file_named(dir, "u", 'u'));
+    let mut pairs = vec![
+        ("krishiv.auth.clientCertificates", "optional"),
+        ("krishiv.auth.clientCa", ca.as_str()),
+        ("krishiv.auth.failureThrottle.maxFailures", "2"),
+        ("krishiv.auth.tokens.t.secret", t.as_str()),
+        ("krishiv.auth.tokens.t.principal", ETL),
+        ("krishiv.auth.tokens.t.role", "admin"),
+        ("krishiv.auth.tokens.u.secret", u.as_str()),
+        ("krishiv.auth.tokens.u.principal", "someone-else"),
+        ("krishiv.auth.tokens.u.role", "viewer"),
+    ];
+    pairs.extend_from_slice(extra);
+    config(&pairs)
 }

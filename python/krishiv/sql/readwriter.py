@@ -183,7 +183,9 @@ class DataFrameReader:
         """The table or view ``tableName`` as a DataFrame (as ``spark.table``)."""
         if not isinstance(tableName, str):
             raise not_expected_type("tableName", "str", tableName)
-        return self._session.table(tableName)
+        if self._schema != (None, None):
+            raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "table"})
+        return DataFrame(self._session._native.table(tableName, self._options), self._session)
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads ORC file(s) at ``path``."""
@@ -554,9 +556,11 @@ class DataFrameWriterV2:
     ``TABLE_OR_VIEW_ALREADY_EXISTS``; ``append`` is ``INSERT INTO`` by
     position. File-source tables cannot be replaced, so ``replace`` and
     ``createOrReplace`` fail as ``REPLACE TABLE AS SELECT`` does
-    (``UNSUPPORTED_FEATURE.TABLE_OPERATION``); ``overwrite`` and
-    ``overwritePartitions`` always fail with ``KRISHIV_UNSUPPORTED_FEATURE``
-    naming ``INSERT OVERWRITE``; partitioned or clustered
+    (``UNSUPPORTED_FEATURE.TABLE_OPERATION``); ``overwrite``
+    always fails with ``KRISHIV_UNSUPPORTED_FEATURE`` naming
+    ``INSERT OVERWRITE``; ``overwritePartitions`` replaces the partitions
+    present in the data of a Delta table (the whole table when it has no
+    partitions) and fails on other tables; partitioned or clustered
     tables fail the same way, as ``CREATE TABLE ... PARTITIONED BY`` does.
     """
 

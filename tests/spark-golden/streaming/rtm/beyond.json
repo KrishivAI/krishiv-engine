@@ -1,0 +1,126 @@
+{
+ "format_version": 1,
+ "source": "P4-T009, owner 2026-12-06",
+ "rows": [
+  {
+   "id": "delta-source",
+   "requirement": "Delta table as source, exactly-once at checkpoint",
+   "test": "rtm_beyond_delta_source",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "delta-sink",
+   "requirement": "Delta table as sink, exactly-once at checkpoint",
+   "test": "rtm_beyond_delta_sink",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "iceberg-source",
+   "requirement": "Iceberg table as source, exactly-once at checkpoint",
+   "test": "rtm_beyond_iceberg_source",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "iceberg-sink",
+   "requirement": "Iceberg table as sink, exactly-once at checkpoint",
+   "test": "rtm_beyond_iceberg_sink",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "file-source",
+   "requirement": "File source in the continuous profile",
+   "test": "rtm_beyond_file_source",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "table-source",
+   "requirement": "Catalog table source in the continuous profile",
+   "test": "rtm_beyond_table_source",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "kafka-source",
+   "requirement": "Kafka-family source in the continuous profile",
+   "test": "rtm_beyond_kafka_source",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "foreach-batch",
+   "requirement": "foreachBatch on the same runtime, epoch-batched",
+   "test": "rtm_beyond_foreach_batch",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "session-window",
+   "requirement": "Session windows in continuous mode (krishiv.* extension)",
+   "test": "rtm_beyond_session_window_opt_in",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": true
+  },
+  {
+   "id": "stream-stream-join",
+   "requirement": "Stream-stream joins in continuous mode (krishiv.* extension)",
+   "test": "rtm_beyond_stream_stream_join_opt_in",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": true
+  },
+  {
+   "id": "python-transform-with-state",
+   "requirement": "Python transformWithState in continuous mode",
+   "test": "rtm_beyond_python_transform_with_state",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "python-apply-in-pandas-with-state",
+   "requirement": "Python applyInPandasWithState in continuous mode",
+   "test": "rtm_beyond_python_apply_in_pandas_with_state",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "output-append",
+   "requirement": "Append output where the profile allows it",
+   "test": "rtm_beyond_output_append",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "output-complete",
+   "requirement": "Complete output where the profile allows it",
+   "test": "rtm_beyond_output_complete",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  },
+  {
+   "id": "output-changelog",
+   "requirement": "Changelog output where the profile allows it",
+   "test": "rtm_beyond_output_changelog",
+   "status": "planned",
+   "owner_step": "S17 step 4, after the continuous runtime (S3)",
+   "opt_in_on_rtm_trigger": false
+  }
+ ]
+}

@@ -24,6 +24,7 @@ pip install "krishiv[pyarrow]" pytest
 
 One session for the whole run, in `conftest.py`:
 
+<!-- no-run: a conftest.py file: needs pytest -->
 ```python
 import pytest
 import krishiv

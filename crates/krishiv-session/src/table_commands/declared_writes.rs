@@ -23,11 +23,13 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use krishiv_common::error::{
-    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError, TableOrViewNotFound,
+    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError,
+    KrishivMvTableMetadataUnsupported, TableOrViewNotFound,
 };
 use krishiv_common::secret::OptionValue;
+use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::physical::TableWriteRequest;
-use krishiv_exec::planner::{WriteMode, WriteRequest};
+use krishiv_exec::planner::{TableProvider, WriteMode, WriteRequest};
 use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableMeta};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 use krishiv_sql::ast::DdlName;
@@ -91,6 +93,7 @@ impl DeclaredTarget {
             layout: crate::store::TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -308,6 +311,36 @@ fn bound(columns: &[TableColumn]) -> Vec<BoundColumn> {
         .collect()
 }
 
+/// The refusal of a write to a declared catalog that takes none.
+fn no_writes(target: &DeclaredTarget) -> KrishivError {
+    unsupported(&format!(
+        "writing the tables of the declared catalog `{}`",
+        target.meta.ident.catalog.replace('`', "``")
+    ))
+}
+
+/// Checks that `provider` takes a write of `mode`; a refusal logs the setting that allows it.
+fn check_mode(
+    target: &DeclaredTarget,
+    provider: &dyn TableProvider,
+    mode: &WriteMode,
+) -> Result<(), KrishivError> {
+    let quoted = target.quoted();
+    provider
+        .capabilities()
+        .check(mode, &quoted)
+        .inspect_err(|_| {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = %target.meta.ident.catalog,
+                "the declared catalog's table {quoted} cannot be written: set \
+                 krishiv.catalog.{}.option.write = true to write its tables (error class \
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION)",
+                target.meta.ident.catalog
+            );
+        })
+}
+
 impl Session {
     /// The parts (canonical catalog, namespace, name) of the declared catalog's table `name`
     /// names, or `None` when it names a session catalog table or a temporary view.
@@ -439,6 +472,56 @@ impl Session {
         self.load_declared_target(parts, &self.query_env()).await
     }
 
+    /// The refresh sink of the declared table `parts`, whose commits replace the whole table and
+    /// carry the refresh's mark.
+    ///
+    /// # Errors
+    /// As [`Self::write_declared`]; `KRISHIV_UNSUPPORTED_FEATURE` for a table whose provider has
+    /// no refresh sink; `KRISHIV_MV_TABLE_METADATA_UNSUPPORTED` for a table with a `NOT NULL`
+    /// column, since a view's rows may hold nulls.
+    pub(crate) async fn declared_mv_sink(
+        &self,
+        parts: &[String],
+    ) -> Result<MvTarget, KrishivError> {
+        let env = self.query_env();
+        let loaded = self.load_declared_target(parts, &env).await?;
+        let name = loaded.meta.ident.parts();
+        let version = loaded.meta.version;
+        env.catalog.open_write_target(&name, version).await?;
+        let provider = env
+            .catalog
+            .declared_provider(&name, version)
+            .ok_or_else(|| no_writes(&loaded))?;
+        check_mode(&loaded, provider.as_ref(), &WriteMode::Truncate)?;
+        if let Some(column) = required_column(&loaded.meta.columns) {
+            return Err(KrishivMvTableMetadataUnsupported {
+                mv_name: loaded.quoted(),
+                change: format!("NOT NULL constraint on {column}"),
+            }
+            .into());
+        }
+        provider
+            .mv_sink("main", Arc::clone(&self.state.memory))?
+            .ok_or_else(|| no_writes(&loaded))
+    }
+
+    /// Opens `target` as a write target before the statement reads anything, so a caller the
+    /// catalog refuses a write credential changes and reads no file (design
+    /// `0.4-commit-protocol` §12.4).
+    ///
+    /// # Errors
+    /// As [`Self::load_declared_target`]; the table's open errors.
+    pub(super) async fn ensure_declared_writable(
+        &self,
+        target: &DeclaredTarget,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let loaded = self.load_declared_target(&target.parts, env).await?;
+        env.catalog
+            .open_write_target(&loaded.meta.ident.parts(), loaded.meta.version)
+            .await
+    }
+
     /// Writes the rows of `df` (the table's columns, in its order) into the declared table
     /// `target`: an append, or with `overwrite` a truncate.
     ///
@@ -471,6 +554,7 @@ impl Session {
         // The target is loaded and opened in the analysis that is planned, so the worker's
         // resolver finds the provider in this query's loads.
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         // The mode is read from the configuration snapshot the write runs under, never from a
         // later one a concurrent `SET` could have changed.
         let mode = if !overwrite {
@@ -498,26 +582,11 @@ impl Session {
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;
         let catalog = &analysis.env.catalog;
-        catalog
-            .open_declared_table(&name, version, &BTreeMap::new())
-            .await?;
-        let provider = catalog.declared_provider(&name, version).ok_or_else(|| {
-            unsupported(&format!(
-                "writing the tables of the declared catalog `{}`",
-                target.meta.ident.catalog.replace('`', "``")
-            ))
-        })?;
-        if let Err(e) = provider.capabilities().check(&mode, &quoted) {
-            tracing::warn!(
-                target: "krishiv::catalog",
-                catalog = %target.meta.ident.catalog,
-                "the declared catalog's table {quoted} cannot be written: set \
-                 krishiv.catalog.{}.option.write = true to write its tables (error class \
-                 UNSUPPORTED_FEATURE.TABLE_OPERATION)",
-                target.meta.ident.catalog
-            );
-            return Err(e);
-        }
+        catalog.open_write_target(&name, version).await?;
+        let provider = catalog
+            .declared_provider(&name, version)
+            .ok_or_else(|| no_writes(target))?;
+        check_mode(target, provider.as_ref(), &mode)?;
         let scan = Scan {
             source: ReadSource::Table {
                 time_travel: None,
@@ -530,7 +599,10 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(plain, &analysis.env.config);
+        request.options = super::row_level::with_conf_distribution_mode(
+            super::row_level::with_conf_write_options(plain, &analysis.env.config),
+            &analysis.env.config,
+        );
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
@@ -600,7 +672,9 @@ impl Session {
             delta_writer_options: false,
             sql_options: &[],
             declared: Some(&target),
+            view: None,
         };
+        self.ensure_declared_writable(&target, env).await?;
         self.insert_rows(&name, &table, df, &insert).await?;
         Ok(true)
     }
@@ -628,6 +702,32 @@ impl Session {
             Err(self.declared_not_found(parts))
         }
     }
+}
+
+/// The quoted path of the first column or nested field that takes no nulls. A map's key never
+/// does, so it does not count.
+fn required_column(columns: &[TableColumn]) -> Option<String> {
+    columns
+        .iter()
+        .find_map(|c| required_path(&c.name, &c.data_type, c.nullable))
+        .map(|path| krishiv_common::names::quote_parts(&path))
+}
+
+fn required_path(name: &str, data_type: &DataType, nullable: bool) -> Option<Vec<String>> {
+    if !nullable {
+        return Some(vec![name.to_owned()]);
+    }
+    let inner = match data_type {
+        DataType::Struct(fields) => fields
+            .fields()
+            .iter()
+            .find_map(|f| required_path(f.name(), f.data_type(), f.nullable())),
+        DataType::Array(a) => required_path("element", a.element_type(), a.contains_null()),
+        DataType::Map(m) => required_path("key", m.key_type(), true)
+            .or_else(|| required_path("value", m.value_type(), m.value_contains_null())),
+        _ => None,
+    }?;
+    Some(std::iter::once(name.to_owned()).chain(inner).collect())
 }
 
 #[cfg(test)]

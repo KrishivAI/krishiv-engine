@@ -56,6 +56,8 @@ mod aggregate_moments;
 mod aggregate_percentiles;
 #[path = "aggregate_pick_nested.rs"]
 mod aggregate_pick_nested;
+#[path = "aggregate_product.rs"]
+mod aggregate_product;
 #[path = "aggregate_quantile_matrix.rs"]
 mod aggregate_quantile_matrix;
 #[path = "aggregate_simple.rs"]
@@ -108,6 +110,10 @@ mod binary_math_null_left;
 mod binary_output_style;
 #[path = "bitwise_predicate_number.rs"]
 mod bitwise_predicate_number;
+#[path = "builtins_no_paths.rs"]
+mod builtins_no_paths;
+#[path = "builtins_only.rs"]
+mod builtins_only;
 #[path = "cache.rs"]
 mod cache;
 #[path = "cache_file_sources.rs"]
@@ -132,6 +138,8 @@ mod collation_edge_cases;
 mod collation_keys;
 #[path = "collect_union_forms.rs"]
 mod collect_union_forms;
+#[path = "comma_join_grouping.rs"]
+mod comma_join_grouping;
 #[path = "commit_log.rs"]
 mod commit_log;
 #[path = "compressed_text_suffixes.rs"]
@@ -144,6 +152,8 @@ mod concat_binary;
 mod concat_ws_array_goldens;
 #[path = "config_defaults.rs"]
 mod config_defaults;
+#[path = "connector_sdk.rs"]
+mod connector_sdk;
 #[path = "corrupt_record_only.rs"]
 mod corrupt_record_only;
 #[path = "count_action.rs"]
@@ -200,6 +210,8 @@ mod decimal_carrier;
 mod decimal_rounding_goldens;
 #[path = "declared_catalogs.rs"]
 mod declared_catalogs;
+#[path = "declared_metric_views.rs"]
+mod declared_metric_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -228,6 +240,8 @@ mod error_context;
 mod estimate;
 #[path = "events.rs"]
 mod events;
+#[path = "events_audit.rs"]
+mod events_audit;
 #[path = "except_nested.rs"]
 mod except_nested;
 #[path = "execute_immediate.rs"]
@@ -248,6 +262,10 @@ mod file_bool_options;
 mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
+#[path = "from_schema_goldens.rs"]
+mod from_schema_goldens;
+#[path = "frozen_temp_views.rs"]
+mod frozen_temp_views;
 #[path = "full_outer_join.rs"]
 mod full_outer_join;
 #[path = "function_call_forms.rs"]
@@ -304,6 +322,8 @@ mod identifier_routines;
 mod idle_runs;
 #[path = "ignore_corrupt_parquet.rs"]
 mod ignore_corrupt_parquet;
+#[path = "ignored_settings_goldens.rs"]
+mod ignored_settings_goldens;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]
@@ -318,12 +338,18 @@ mod input_file_goldens;
 mod insert_overwrite_directory;
 #[path = "insert_replace_where.rs"]
 mod insert_replace_where;
+#[path = "insert_temp_view.rs"]
+mod insert_temp_view;
 #[path = "interval_storage.rs"]
 mod interval_storage;
 #[path = "intervals.rs"]
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "jdbc_read.rs"]
+mod jdbc_read;
+#[path = "jdbc_write.rs"]
+mod jdbc_write;
 #[path = "join_condition_exprs.rs"]
 mod join_condition_exprs;
 #[path = "join_condition_subqueries.rs"]
@@ -442,6 +468,10 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "on_bad_record.rs"]
+mod on_bad_record;
+#[path = "openlineage.rs"]
+mod openlineage;
 #[path = "orc_reads.rs"]
 mod orc_reads;
 #[path = "ordered_collect.rs"]
@@ -464,6 +494,8 @@ mod path_filters;
 mod pipe_boundary;
 #[path = "pipe_set.rs"]
 mod pipe_set;
+#[path = "pipe_syntax_profile.rs"]
+mod pipe_syntax_profile;
 #[path = "pipeline_statements.rs"]
 mod pipeline_statements;
 #[path = "pivot_empty_cells.rs"]
@@ -474,6 +506,10 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_path.rs"]
+mod procedure_path;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
@@ -490,6 +526,8 @@ mod python_udf;
 mod python_udtf;
 #[path = "query_group_limits.rs"]
 mod query_group_limits;
+#[path = "query_history.rs"]
+mod query_history;
 #[path = "query_scan_limit.rs"]
 mod query_scan_limit;
 #[path = "query_start.rs"]
@@ -508,10 +546,14 @@ mod range_tvf;
 mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
+#[path = "reader_table_options.rs"]
+mod reader_table_options;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "regexp_extract_all.rs"]
 mod regexp_extract_all;
+#[path = "relist.rs"]
+mod relist;
 #[path = "request_tags.rs"]
 mod request_tags;
 #[path = "resource_groups_file.rs"]
@@ -522,6 +564,8 @@ mod restrict;
 mod result_cache_order;
 #[path = "roles_matrix.rs"]
 mod roles_matrix;
+#[path = "row_policies.rs"]
+mod row_policies;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "runtime_cancel.rs"]
@@ -598,6 +642,8 @@ mod spark43_syntax;
 mod spark_catalog;
 #[path = "spark_catalog_ops.rs"]
 mod spark_catalog_ops;
+#[path = "spark_sink_log.rs"]
+mod spark_sink_log;
 #[path = "special_datetime_literals.rs"]
 mod special_datetime_literals;
 #[path = "spill.rs"]
@@ -620,6 +666,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
@@ -664,6 +712,8 @@ mod system_streams;
 mod system_tables;
 #[path = "table_commands.rs"]
 mod table_commands;
+#[path = "table_constraint_goldens.rs"]
+mod table_constraint_goldens;
 #[path = "table_ref_options.rs"]
 mod table_ref_options;
 #[path = "tablesample.rs"]
@@ -722,6 +772,8 @@ mod timestamp_ntz_cast_zone;
 mod timestamp_ntz_default;
 #[path = "to_char_datetime.rs"]
 mod to_char_datetime;
+#[path = "to_json_options.rs"]
+mod to_json_options;
 #[path = "to_json_pretty.rs"]
 mod to_json_pretty;
 #[path = "top_k_by_window.rs"]
@@ -730,6 +782,8 @@ mod top_k_by_window;
 mod tpch_q1;
 #[path = "tracing_spans.rs"]
 mod tracing_spans;
+#[path = "try_variant_names.rs"]
+mod try_variant_names;
 #[path = "tuples_and_int_binary.rs"]
 mod tuples_and_int_binary;
 #[path = "udaf.rs"]
@@ -752,6 +806,8 @@ mod unix_parts_ntz;
 mod unnest_from;
 #[path = "url_csv_functions.rs"]
 mod url_csv_functions;
+#[path = "usage.rs"]
+mod usage;
 #[path = "using_hidden.rs"]
 mod using_hidden;
 #[path = "using_hidden_columns.rs"]
@@ -770,6 +826,9 @@ mod variant_error_timing;
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
 mod variant_parquet;
+#[expect(clippy::unwrap_used, reason = "test code")]
+#[path = "variant_pruning.rs"]
+mod variant_pruning;
 #[path = "vector_alloc.rs"]
 mod vector_alloc;
 #[path = "vector_carrier.rs"]
@@ -784,6 +843,8 @@ mod vector_topk;
 mod views_alter;
 #[path = "views_schema_binding.rs"]
 mod views_schema_binding;
+#[path = "warehouse_restart.rs"]
+mod warehouse_restart;
 #[path = "width_bucket.rs"]
 mod width_bucket;
 #[path = "window_agg_order_by.rs"]
@@ -804,6 +865,8 @@ mod window_range_interval_keys;
 mod window_range_month_goldens;
 #[path = "write_modes_oracle.rs"]
 mod write_modes_oracle;
+#[path = "write_semantics_oracle.rs"]
+mod write_semantics_oracle;
 #[path = "write_under_file.rs"]
 mod write_under_file;
 #[path = "xml_functions.rs"]

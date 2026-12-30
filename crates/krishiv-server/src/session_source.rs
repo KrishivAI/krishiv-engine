@@ -1007,12 +1007,13 @@ impl SessionSource {
         // What a Connect session is bound to (`SessionOwner`): the method, the principal's kind, tenant and name, so
         // a static token and an OIDC subject of the same name share neither a session nor a run.
         Some(format!(
-            "{:?}/{:?}/{:?}/{}/{:?}",
+            "{:?}/{:?}/{:?}/{}/{:?}/{:?}",
             who.method,
             who.principal.kind,
             who.principal.tenant,
             who.principal.name,
-            who.principal.delegated_by
+            who.principal.delegated_by,
+            who.principal.actor
         ))
     }
 }

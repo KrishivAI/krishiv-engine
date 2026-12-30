@@ -1,5 +1,6 @@
 ---
 description: "Spark legacy error classes (names starting _): SQLSTATE and message of each."
+hide: true
 ---
 
 # Spark legacy error classes

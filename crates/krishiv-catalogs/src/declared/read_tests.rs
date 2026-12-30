@@ -68,6 +68,16 @@ pub(super) fn session_with(
     pairs: &[(&str, &str)],
     config: &[(&str, &str)],
 ) -> Session {
+    session_under(None, mode, pairs, config)
+}
+
+/// [`session_with`] under the access policy `policy`.
+pub(super) fn session_under(
+    policy: Option<Arc<dyn krishiv_session::AccessPolicy>>,
+    mode: DeclMode,
+    pairs: &[(&str, &str)],
+    config: &[(&str, &str)],
+) -> Session {
     let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergRestFactory));
     for (k, v) in pairs {
         setup = setup.setting(*k, *v);
@@ -76,10 +86,11 @@ pub(super) fn session_with(
     for (k, v) in config {
         builder = builder.config(*k, *v);
     }
-    Session::builder()
-        .runtime(builder.build().unwrap())
-        .build()
-        .unwrap()
+    let mut session = Session::builder().runtime(builder.build().unwrap());
+    if let Some(policy) = policy {
+        session = session.access_policy(policy);
+    }
+    session.build().unwrap()
 }
 
 /// An embedded session with `lake` on `server` (and `storage`, when given).
@@ -699,7 +710,7 @@ fn declared_streaming_on_delegated_refused() {
     for (sql, class) in [
         (
             "SELECT * FROM STREAM(lake.db.t)",
-            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
         (
             "CREATE STREAMING TABLE st AS SELECT * FROM STREAM(lake.db.t)",
@@ -804,6 +815,44 @@ fn snapshot_choosing_read_options_are_refused_not_ignored() {
             "SELECT id, name FROM lake.db.t WITH ('split-size' = '1048576')"
         ),
         pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+}
+
+/// `spark.read.option(..).table(name)` refuses the same options: the reader dropped them and
+/// read the current snapshot (SC-13).
+#[test]
+fn reader_options_reach_a_declared_table_read_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let s = session(&server, None);
+    let first = table.snapshots[0].to_string();
+    for (opt, class) in [
+        ("versionAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
+        ("timestampAsOf", ErrorClass::UnsupportedFeatureTimeTravel),
+        ("snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+        ("Snapshot-Id", ErrorClass::KrishivUnsupportedFeature),
+        ("as-of-timestamp", ErrorClass::KrishivUnsupportedFeature),
+        ("branch", ErrorClass::KrishivUnsupportedFeature),
+        ("tag", ErrorClass::KrishivUnsupportedFeature),
+        ("start-snapshot-id", ErrorClass::KrishivUnsupportedFeature),
+    ] {
+        let value = if opt == "timestampAsOf" {
+            "1970-01-02"
+        } else {
+            &first
+        };
+        let frame = s.read().option(opt, value).table("lake.db.t");
+        let e = block_on(frame.collect()).unwrap_err();
+        assert_eq!(e.error_class(), class, "{opt}: {e}");
+    }
+    // `spark.table` reads the current snapshot's three rows.
+    let now = block_on(s.table("lake.db.t").collect()).unwrap();
+    assert_eq!(
+        now.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        3
     );
 }
 

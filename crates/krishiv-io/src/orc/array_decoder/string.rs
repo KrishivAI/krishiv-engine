@@ -39,7 +39,7 @@ use arrow_buffer::NullBuffer;
 use arrow_buffer::OffsetBuffer;
 use arrow_select::take::take;
 
-use crate::orc::array_decoder::{checked_lengths, derive_present_vec};
+use crate::orc::array_decoder::{BatchBytes, checked_lengths, derive_present_vec};
 
 /// The most string bytes reserved before they are read.
 const MAX_PREALLOCATED_BYTES: usize = 8 << 20;
@@ -47,7 +47,7 @@ use crate::orc::column::Column;
 use crate::orc::compression::Decompressor;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::integer::get_unsigned_int_decoder;
-use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result, ensure};
+use crate::orc::error::{ArrowSnafu, IoSnafu, OrcError, OutOfSpecSnafu, Result, ensure};
 use crate::orc::proto::column_encoding::Kind as ColumnEncodingKind;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -65,7 +65,9 @@ pub(crate) fn new_binary_decoder(
     let lengths = get_unsigned_int_decoder(lengths, column.rle_version());
 
     let bytes = Box::new(stripe.stream_map().get(column, Kind::Data));
-    Ok(Box::new(BinaryArrayDecoder::new(bytes, lengths, present)))
+    Ok(Box::new(
+        BinaryArrayDecoder::new(bytes, lengths, present).charging(stripe.bytes()),
+    ))
 }
 
 pub(crate) fn new_string_decoder(
@@ -81,9 +83,9 @@ pub(crate) fn new_string_decoder(
     match kind {
         ColumnEncodingKind::Direct | ColumnEncodingKind::DirectV2 => {
             let bytes = Box::new(stripe.stream_map().get(column, Kind::Data));
-            Ok(Box::new(DirectStringArrayDecoder::new(
-                bytes, lengths, present,
-            )))
+            Ok(Box::new(
+                DirectStringArrayDecoder::new(bytes, lengths, present).charging(stripe.bytes()),
+            ))
         }
         ColumnEncodingKind::Dictionary | ColumnEncodingKind::DictionaryV2 => {
             let bytes = Box::new(stripe.stream_map().get(column, Kind::DictionaryData));
@@ -94,6 +96,7 @@ pub(crate) fn new_string_decoder(
             let dictionary_strings = read_dictionary(
                 DirectStringArrayDecoder::new(bytes, lengths, None),
                 dictionary_size,
+                stripe.bytes(),
             )?;
             let dictionary_strings = Arc::new(dictionary_strings);
 
@@ -104,6 +107,7 @@ pub(crate) fn new_string_decoder(
             Ok(Box::new(DictionaryStringArrayDecoder::new(
                 indexes,
                 dictionary_strings,
+                Arc::clone(stripe.bytes()),
             )?))
         }
     }
@@ -114,9 +118,27 @@ const DICTIONARY_CHUNK: usize = 8192;
 
 /// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time and
 /// appended to one array, so the peak is the dictionary plus one chunk (not two copies).
-fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result<StringArray> {
+/// Krishiv: the dictionary is held for the stripe's life. Each chunk's bytes are charged to the
+/// stripe's count before the chunk is read (its lengths come first), so a chunk is refused when
+/// it and everything the stripe holds already (other dictionaries) would pass the limit; then
+/// it moves to `held` ([`BatchBytes::hold`]). Review of 2b3592bf9, finding 3.
+fn read_dictionary(
+    decoder: DirectStringArrayDecoder,
+    size: usize,
+    held: &Arc<BatchBytes>,
+) -> Result<StringArray> {
+    let mut decoder = decoder.charging(held);
+    let mut read_chunk = |n: usize| -> Result<StringArray> {
+        held.start_batch();
+        let chunk = decoder.next_byte_batch(n, None).map_err(too_large)?;
+        held.start_batch();
+        // What the chunk's values and offsets take, not its buffers' capacity: a value buffer
+        // grown by doubling would count up to twice its bytes (review of d53ccab35, finding 1).
+        held.hold(dictionary_bytes(&chunk)).map_err(too_large)?;
+        Ok(chunk)
+    };
     if size <= DICTIONARY_CHUNK {
-        return decoder.next_byte_batch(size, None);
+        return read_chunk(size);
     }
     // `size` is file input: grow with the entries read, never reserve it up front.
     let mut out = StringBuilder::with_capacity(DICTIONARY_CHUNK, 0);
@@ -124,7 +146,7 @@ fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result
     let mut left = size;
     while left > 0 {
         let n = left.min(DICTIONARY_CHUNK);
-        let chunk = decoder.next_byte_batch(n, None)?;
+        let chunk = read_chunk(n)?;
         // The builder's i32 offsets would overflow (a panic) past i32::MAX bytes.
         bytes = bytes.saturating_add(chunk.value_data().len());
         ensure!(
@@ -139,6 +161,23 @@ fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result
     Ok(out.finish())
 }
 
+/// The bytes a dictionary chunk holds: its string bytes and its offsets.
+fn dictionary_bytes(chunk: &StringArray) -> usize {
+    chunk
+        .value_data()
+        .len()
+        .saturating_add(chunk.offsets().inner().inner().len())
+}
+
+/// A dictionary past the limit is [`OrcError::DictionaryTooLarge`], a resource limit, not a
+/// batch to read again in fewer rows.
+fn too_large(e: OrcError) -> OrcError {
+    match e {
+        OrcError::BatchTooLarge { bytes, limit } => OrcError::DictionaryTooLarge { bytes, limit },
+        e => e,
+    }
+}
+
 // TODO: check this offset size type
 pub(crate) type DirectStringArrayDecoder = GenericByteArrayDecoder<GenericStringType<i32>>;
 pub(crate) type BinaryArrayDecoder = GenericByteArrayDecoder<GenericBinaryType<i32>>;
@@ -148,6 +187,8 @@ pub(crate) struct GenericByteArrayDecoder<T: ByteArrayType> {
     lengths: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     present: Option<PresentDecoder>,
     phantom: PhantomData<T>,
+    /// Krishiv: the batch's string bytes are counted here before they are read.
+    charged: Arc<BatchBytes>,
 }
 
 impl<T: ByteArrayType> GenericByteArrayDecoder<T> {
@@ -161,7 +202,14 @@ impl<T: ByteArrayType> GenericByteArrayDecoder<T> {
             lengths,
             present,
             phantom: Default::default(),
+            charged: Arc::default(),
         }
+    }
+
+    /// The same decoder, counting its string bytes in the stripe's `bytes`.
+    fn charging(mut self, bytes: &Arc<BatchBytes>) -> Self {
+        self.charged = Arc::clone(bytes);
+        self
     }
 
     fn next_byte_batch(
@@ -179,6 +227,7 @@ impl<T: ByteArrayType> GenericByteArrayDecoder<T> {
             self.lengths.decode(&mut lengths)?;
         }
         let (lengths, total_length) = checked_lengths(&lengths, batch_size)?;
+        self.charged.charge(total_length)?;
         // Fetch all data bytes at once. Krishiv: capacity grows with the bytes actually read, so a
         // corrupt length cannot allocate ahead of the data.
         let mut bytes = Vec::with_capacity(total_length.min(MAX_PREALLOCATED_BYTES));
@@ -219,9 +268,8 @@ impl<T: ByteArrayType> ArrayBatchDecoder for GenericByteArrayDecoder<T> {
             skip_present_and_get_non_null_count(&mut self.present, parent_present, n)?;
 
         // Decode lengths to determine how many bytes to skip
-        let mut lengths = vec![0; non_null_count];
-        self.lengths.decode(&mut lengths)?;
-        let (_, total_bytes) = checked_lengths(&lengths, n)?;
+        let total_bytes =
+            super::skipped_total(non_null_count, n, |part| self.lengths.decode(part))?;
 
         // Skip the data bytes
         // TODO: can we use the decompressor to skip the bytes?
@@ -243,13 +291,20 @@ impl<T: ByteArrayType> ArrayBatchDecoder for GenericByteArrayDecoder<T> {
 pub(crate) struct DictionaryStringArrayDecoder {
     indexes: Int64ArrayDecoder,
     dictionary: Arc<StringArray>,
+    /// Krishiv: the batch's copied entries are counted here before `take` copies them.
+    charged: Arc<BatchBytes>,
 }
 
 impl DictionaryStringArrayDecoder {
-    fn new(indexes: Int64ArrayDecoder, dictionary: Arc<StringArray>) -> Result<Self> {
+    fn new(
+        indexes: Int64ArrayDecoder,
+        dictionary: Arc<StringArray>,
+        charged: Arc<BatchBytes>,
+    ) -> Result<Self> {
         Ok(Self {
             indexes,
             dictionary,
+            charged,
         })
     }
 }
@@ -282,6 +337,13 @@ impl ArrayBatchDecoder for DictionaryStringArrayDecoder {
                 keys.len(),
             ));
         }
+        // Krishiv: every key copies its entry, so a batch of keys naming a large entry is large;
+        // count the copy before making it.
+        let copied = keys.iter().flatten().fold(0_usize, |sum, k| {
+            let entry = usize::try_from(k).map_or(0, |k| self.dictionary.value_length(k));
+            sum.saturating_add(usize::try_from(entry).unwrap_or(usize::MAX))
+        });
+        self.charged.charge(copied)?;
         let array = take(self.dictionary.as_ref(), &keys, None).context(ArrowSnafu)?;
         Ok(array)
     }
@@ -319,9 +381,11 @@ mod skip_tests {
 #[cfg(test)]
 mod dictionary_tests {
     use arrow_array::Array;
+    use std::sync::Arc;
+
     use bytes::Bytes;
 
-    use super::{DirectStringArrayDecoder, read_dictionary};
+    use super::{BatchBytes, DirectStringArrayDecoder, read_dictionary};
     use crate::orc::compression::Decompressor;
     use crate::orc::encoding::integer::{RleVersion, get_unsigned_int_decoder};
 
@@ -336,13 +400,28 @@ mod dictionary_tests {
 
     #[test]
     fn a_dictionary_past_one_chunk_keeps_its_order() {
-        let dict = read_dictionary(decoder(80), 10_000).unwrap();
+        let held = Arc::new(BatchBytes::default());
+        let dict = read_dictionary(decoder(80), 10_000, &held).unwrap();
+        assert!(held.held() >= 10_000, "{}", held.held());
         assert_eq!(dict.len(), 10_000);
         assert_eq!(dict.value(9_999), "a");
     }
 
     #[test]
     fn a_short_dictionary_fails_without_allocating_its_declared_size() {
-        assert!(read_dictionary(decoder(80), usize::MAX / 2).is_err());
+        let held = Arc::new(BatchBytes::default());
+        assert!(read_dictionary(decoder(80), usize::MAX / 2, &held).is_err());
+    }
+
+    /// A chunk is refused before it is read when it and what the stripe already holds (another
+    /// dictionary) would pass the limit (review of 2b3592bf9, finding 3).
+    #[test]
+    fn a_dictionary_chunk_counts_what_the_stripe_holds_before_it_is_read() {
+        let held = Arc::new(BatchBytes::default());
+        held.set_limit(20_000);
+        held.hold(15_000).unwrap();
+        assert!(read_dictionary(decoder(80), 10_000, &held).is_err());
+        assert_eq!(held.held(), 15_000);
+        assert!(held.batch() <= 5_000, "{}", held.batch());
     }
 }

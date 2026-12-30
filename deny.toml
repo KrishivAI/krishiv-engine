@@ -33,11 +33,10 @@ ignore = [
     # humantime was declared unmaintained in the same announcement as chrono
     # (chronotope/chrono#1768); it has no dependencies of its own. It is in default
     # builds through krishiv-store's `cloud` feature (HTTP client duration
-    # settings), object_store 0.14's cloud features and sqllogictest 0.29
-    # (krishiv-testkit), and with all features also through console-subscriber
+    # settings) and object_store 0.14's cloud features, and with all features also through console-subscriber
     # behind krishiv-exec's `tokio-console`. Unmaintained, not a vulnerability.
     # Revisit when those drop it and krishiv-store moves to a maintained parser.
-    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
 ]
 
 [licenses]
@@ -65,10 +64,17 @@ confidence-threshold = 0.9
 # webpki-root-certs (CDLA-Permissive-2.0, Mozilla's root store as data) is
 # reached through reqwest's rustls platform verifier, which object_store's
 # `aws`/`gcp`/`azure` features enable (P2-T084).
+# webpki-roots (CDLA-Permissive-2.0, the same root store as data) is what
+# mysql_async's rustls connector trusts, and krafka's TLS trust store
+# (krishiv-connectors-kafka, ADR 0016 update 2026-12-17).
+# xxhash-rust (BSL-1.0, the permissive Boost licence) comes in through redis, the
+# Redis Streams connector's client (ADR 0028: this crate only, no general allow).
 exceptions = [
     { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
     { crate = "libbz2-rs-sys", allow = ["bzip2-1.0.6"] },
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
 [bans]
@@ -151,6 +157,14 @@ deny = [
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
+    # Vortex enters only through `krishiv-format-vortex`, crate by crate at one pin (V1 design note D2): never the
+    # facade, which brings Vortex's own runtime and object_store wiring, nor its DataFusion integration.
+    { crate = "vortex", reason = "named vortex-* crates only, never the facade (V1 note D2)" },
+    { crate = "vortex-datafusion", reason = "pulls in DataFusion (ADR 0002; V1 note D2)" },
+    # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Today only
+    # parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature) links it. A new dependent fails
+    # here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
+    { crate = "ring", wrappers = ["parquet"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
@@ -174,20 +188,23 @@ deny = [
     # object_store is Krishiv's version to coordinate with delta_kernel (ADR 0028
     # update 2026-10-17): pinned to =0.14.2 in Cargo.toml, never two versions.
     { crate = "object_store", deny-multiple-versions = true },
+    # One jiff: its bundled tzdb gives Spark-observable results (ADR 0028); Vortex needs 1.x (V1 note D8).
+    { crate = "jiff", deny-multiple-versions = true },
+    # The one exception: k8s-openapi 0.29 and kube 5.3 need jiff 0.2. Only krishiv-cluster-operator links them, a
+    # separate binary that evaluates no query; no other crate may depend on 0.2 (also in `skip` below).
+    { crate = "jiff@0.2", wrappers = ["k8s-openapi", "kube-client", "kube-core"], reason = "one jiff (V1 note D8)" },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
 # Arrow 58, the major iceberg-rust 0.11 is on (`^58.4`), is allowed beside the
-# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge only, which
-# moves C Data Interface values 58 -> 60. Remove with that crate when
-# iceberg-rust is on the workspace major (apache/iceberg-rust#3257). The
-# iceberg dependency itself is covered by the skip-tree below.
+# workspace's Arrow 60 for the bridge crate krishiv-arrow-bridge, which moves
+# C Data Interface values 58 -> 60. Remove that crate when iceberg-rust is on
+# the workspace major (apache/iceberg-rust#3257). The iceberg skip-tree below
+# covers the duplicate versions.
 skip = [
-    { crate = "arrow-array@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58 (ADR 0029 update 2026-11-13)" },
-    { crate = "arrow-buffer@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-data@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
-    { crate = "arrow-schema@58.4.1", reason = "krishiv-arrow-bridge: iceberg-rust's Arrow 58" },
+    { crate = "jiff@0.2.38", reason = "kube's jiff in krishiv-cluster-operator only (the jiff@0.2 ban above holds it there)" },
 ]
+#
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
 # used only by krishiv-connectors-iceberg (metadata, manifests and catalogs; no data
 # path). It brings Arrow and parquet 58.4 beside the workspace's 60, reqwest 0.12

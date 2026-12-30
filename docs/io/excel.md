@@ -14,12 +14,14 @@ It reads `.xlsx`, `.xls` and the cell values of `.xlsm` workbooks with the [cala
 library (MIT). No Office or LibreOffice is involved, and macros are never read or run. Formulas read as the value the
 workbook last saved for them.
 
+<!-- no-run: needs the reader's own sales.xlsx -->
 ```python
 df = spark.read.format("excel").option("headerRows", 1).load("sales.xlsx")
 df = spark.read.option("dataAddress", "Totals!B3:F200").option("headerRows", 1).excel("sales.xlsx")
 sheets = spark.read.format("excel").option("operation", "listSheets").load("sales.xlsx")
 ```
 
+<!-- no-run: needs the reader's own sales.xlsx -->
 ```sql
 SELECT * FROM excel.`/data/sales.xlsx`
 ```

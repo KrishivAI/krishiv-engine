@@ -271,6 +271,13 @@ pub fn front_matter(description: &str) -> String {
     format!("---\ndescription: \"{escaped}\"\n---\n\n")
 }
 
+/// [`front_matter`] of a page that the docs site leaves out of its menu. The page keeps its address
+/// and stays in the search; an index page links to it.
+#[must_use]
+pub fn hidden_front_matter(description: &str) -> String {
+    front_matter(description).replacen("\n---\n\n", "\nhide: true\n---\n\n", 1)
+}
+
 /// Builds rustdoc JSON for [`RUST_CRATES`] and writes (or with `check` compares) the Markdown pages.
 ///
 /// # Errors
@@ -366,6 +373,10 @@ mod tests {
 
     #[test]
     fn front_matter_is_one_quoted_line() {
+        assert_eq!(
+            hidden_front_matter("Says \"hi\"."),
+            "---\ndescription: \"Says \\\"hi\\\".\"\nhide: true\n---\n\n"
+        );
         assert_eq!(
             front_matter("Says \"hi\"\n  and a \\ too."),
             "---\ndescription: \"Says \\\"hi\\\" and a \\\\ too.\"\n---\n\n"

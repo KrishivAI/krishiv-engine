@@ -120,9 +120,8 @@ impl ArrayBatchDecoder for MapArrayDecoder {
             skip_present_and_get_non_null_count(&mut self.present, parent_present, n)?;
 
         // Decode lengths to determine how many entries to skip
-        let mut lengths = vec![0; non_null_count];
-        self.lengths.decode(&mut lengths)?;
-        let (_, total_length) = checked_lengths(&lengths, n)?;
+        let total_length =
+            super::skipped_total(non_null_count, n, |part| self.lengths.decode(part))?;
 
         // Skip both keys and values (they don't have parent_present from map)
         self.keys.skip_values(total_length, None)?;

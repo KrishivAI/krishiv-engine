@@ -17,6 +17,7 @@ use arrow_array::{
     OffsetSizeTrait, StructArray,
 };
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
+use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType};
 
 /// Bytes of one view.
@@ -50,6 +51,85 @@ pub(crate) fn copy_bytes(array: &dyn Array) -> usize {
         }
         _ => 0,
     }
+}
+
+/// What the IPC writer sees of `array` once [`compact`]ed, without copying
+/// it: its buffers (validity slots included) and the length of the largest.
+/// An array with nothing to compact is measured as it is.
+pub(crate) fn compacted_shape(array: &dyn Array) -> (usize, usize) {
+    if copy_bytes(array) == 0 {
+        return data_shape(&array.to_data());
+    }
+    let validity = array.nulls().map_or(0, |n| n.buffer().len());
+    // A nested array: its validity slot and `offsets` over its children.
+    let nested = |offsets: Option<usize>, children: &[(usize, usize)]| {
+        let own = (
+            1 + usize::from(offsets.is_some()),
+            validity.max(offsets.unwrap_or(0)),
+        );
+        children
+            .iter()
+            .fold(own, |(n, m), &(cn, cm)| (n.saturating_add(cn), m.max(cm)))
+    };
+    match array.data_type() {
+        DataType::Utf8View => view_shape(array.as_string_view()),
+        DataType::BinaryView => view_shape(array.as_binary_view()),
+        DataType::Struct(_) => {
+            let columns = array.as_struct().columns();
+            let children: Vec<_> = columns.iter().map(|c| compacted_shape(c)).collect();
+            nested(None, &children)
+        }
+        DataType::List(_) => {
+            let l = array.as_list::<i32>();
+            let (first, len) = value_range(l.value_offsets());
+            let values = compacted_shape(&l.values().slice(first, len));
+            nested(Some(offsets_bytes::<i32>(l.len())), &[values])
+        }
+        DataType::LargeList(_) => {
+            let l = array.as_list::<i64>();
+            let (first, len) = value_range(l.value_offsets());
+            let values = compacted_shape(&l.values().slice(first, len));
+            nested(Some(offsets_bytes::<i64>(l.len())), &[values])
+        }
+        DataType::FixedSizeList(..) => {
+            let values = compacted_shape(array.as_fixed_size_list().values());
+            nested(None, &[values])
+        }
+        DataType::Map(..) => {
+            let map = array.as_map();
+            let (first, len) = value_range(map.value_offsets());
+            let entries = compacted_shape(&map.entries().slice(first, len));
+            nested(Some(offsets_bytes::<i32>(map.len())), &[entries])
+        }
+        _ => data_shape(&array.to_data()),
+    }
+}
+
+/// The shape of a view array as [`GenericByteViewArray::gc`] rebuilds it:
+/// validity, views, and one data buffer if any value is not inlined.
+fn view_shape<T: ByteViewType + ?Sized>(a: &GenericByteViewArray<T>) -> (usize, usize) {
+    let used = a.total_buffer_bytes_used();
+    let validity = a.nulls().map_or(0, |n| n.buffer().len());
+    let largest = a.len().saturating_mul(VIEW_BYTES).max(used).max(validity);
+    (2 + usize::from(used > 0), largest)
+}
+
+/// The buffers of `data` and its children (a dictionary's values included),
+/// each array's validity slot counted, and the length of the largest.
+fn data_shape(data: &ArrayData) -> (usize, usize) {
+    let largest = data
+        .buffers()
+        .iter()
+        .map(arrow_buffer::Buffer::len)
+        .chain(data.nulls().map(|n| n.buffer().len()))
+        .max()
+        .unwrap_or(0);
+    data.child_data()
+        .iter()
+        .map(data_shape)
+        .fold((1 + data.buffers().len(), largest), |(n, m), (cn, cm)| {
+            (n.saturating_add(cn), m.max(cm))
+        })
 }
 
 /// Bytes `array`'s rows take once [`compact`]ed (what a spill frame of it
@@ -316,6 +396,12 @@ mod tests {
             let out = compact(&slice).unwrap().unwrap();
             assert_eq!(out.to_data(), slice.to_data(), "{}", a.data_type());
             assert_eq!(copy_bytes(&out), 0, "{} is compact", a.data_type());
+            assert_eq!(
+                compacted_shape(&slice),
+                data_shape(&out.to_data()),
+                "{}",
+                a.data_type()
+            );
             assert!(
                 out.get_array_memory_size() * 10 < slice.get_array_memory_size(),
                 "{}: {} vs {}",

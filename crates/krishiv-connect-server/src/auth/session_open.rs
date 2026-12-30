@@ -7,12 +7,19 @@
 //! [`SessionOpenCheck`] is the call itself (the HTTP client lives in `krishiv-server` and is
 //! injected by `krishiv server`); [`SessionOpenGate`] holds the rules around it:
 //!
-//! - **Token case** (every session until PR 2 adds program certificates): an allowed answer is
-//!   kept [`CACHE_TTL`] per `(subject name, tenant)` in a bounded cache ([`CACHE_CAPACITY`]
-//!   entries, the soonest to expire evicted first); a denial is never kept. While `platformd` is
-//!   away, a cached subject opens and an uncached one is refused.
-//! - An allowed answer naming a principal other than the caller is a denial (the token's
-//!   principal stands; the platform does not rename it).
+//! - **Token case** (every credential but a confirmed program's certificate): an allowed answer
+//!   is kept [`CACHE_TTL`] per [`CheckSubject`] in a bounded cache ([`CACHE_CAPACITY`] entries,
+//!   the soonest to expire evicted first); a denial is never kept. While `platformd` is away, a
+//!   cached subject opens and an uncached one is refused. Concurrent opens of one subject share
+//!   one call. An allowed answer naming a principal other than the caller is a denial (the
+//!   token's principal stands; the platform does not rename it); its actor and grant are ignored.
+//! - **Program case** (`krishiv.auth.program.confirmedRoles`): the caller only *names* a person,
+//!   an actor and a token; the answer is what makes them a session's identity (tenant, groups,
+//!   role). Every open asks, nothing is kept and no call is shared. An answer without a
+//!   principal, or with another name, another actor, a role but `user`, more than
+//!   [`MAX_ANSWERED_GROUPS`] groups, or a tenant or group that is no usable name is a denial.
+//! - At most [`MAX_CHECKS_IN_FLIGHT`] calls run at once; one more is answered as `platformd`
+//!   away, never queued.
 //! - A denial is `KRISHIV_COMPUTE_RUN_REQUIRED` (42501); `platformd` away (any status but 200, a
 //!   body that does not parse, a timeout) is `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` (08004).
 //!   Neither says which check failed: the reason goes to the `krishiv::audit` record only.
@@ -24,11 +31,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, FutureExt, WeakShared};
 use krishiv_common::error::{
     KrishivComputeAccessCheckUnavailable, KrishivComputeRunRequired, KrishivError,
 };
-use krishiv_session::auth::Authenticated;
+use krishiv_session::auth::{Authenticated, Role, is_name};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 /// How long an allowed token-case answer is kept.
@@ -36,6 +44,15 @@ pub const CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// The most subjects whose allowed answer is kept at once.
 pub const CACHE_CAPACITY: usize = 10_000;
+
+/// The most calls to the platform that run at once.
+pub const MAX_CHECKS_IN_FLIGHT: usize = 64;
+
+/// The most groups a program-case answer may give a principal.
+pub const MAX_ANSWERED_GROUPS: usize = 256;
+
+/// The only role a program-case answer may give.
+const ROLE_USER: &str = "user";
 
 /// The only verb a session open asks for.
 pub const VERB_RUN: &str = "RUN";
@@ -45,7 +62,7 @@ pub const VERB_RUN: &str = "RUN";
 pub enum CheckKind {
     /// A platform token, or any credential that is not a program certificate.
     Token,
-    /// A program certificate (MCP-E3 PR 2; nothing sends it yet).
+    /// The certificate of a confirmed program, acting for a person it names.
     Program,
 }
 
@@ -60,13 +77,29 @@ impl CheckKind {
     }
 }
 
-/// Whom a check asks about.
+/// Whom a check asks about. In the token case it is also the key an allowed answer is kept by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CheckSubject {
     /// The principal's name.
     pub name: String,
-    /// Its tenant, if any.
+    /// Its tenant, if any. The program case never names one: the answer does.
     pub tenant: Option<String>,
+    /// Token case: how the connection authenticated (`Method::as_str`).
+    pub method: Option<&'static str>,
+    /// Token case: the service principal that acts for the subject, if any.
+    pub delegated_by: Option<String>,
+}
+
+impl CheckSubject {
+    /// The token-case subject `caller` is.
+    fn of(caller: &Authenticated) -> Self {
+        Self {
+            name: caller.principal.name.clone(),
+            tenant: caller.principal.tenant.clone(),
+            method: Some(caller.method.as_str()),
+            delegated_by: caller.principal.delegated_by.clone(),
+        }
+    }
 }
 
 /// A program certificate's identity (sent with [`CheckKind::Program`] only).
@@ -115,6 +148,30 @@ impl AccessCheckRequest {
             program: None,
         }
     }
+
+    /// The program-case request for the person, actor and token `caller` names; `None` unless a
+    /// confirmed program named all of them.
+    fn program(compute_id: &str, session_id: &str, caller: &Authenticated) -> Option<Self> {
+        let program = caller.program.as_ref()?;
+        Some(Self {
+            kind: CheckKind::Program,
+            compute_id: compute_id.to_owned(),
+            verb: VERB_RUN,
+            session_id: session_id.to_owned(),
+            subject: CheckSubject {
+                name: caller.principal.name.clone(),
+                tenant: None,
+                method: None,
+                delegated_by: None,
+            },
+            actor: Some(caller.principal.actor.clone()?),
+            jti: Some(caller.token_id.clone()?),
+            program: Some(ProgramIdentity {
+                name: program.name.clone(),
+                sha256: program.sha256.clone(),
+            }),
+        })
+    }
 }
 
 /// The principal an allowed answer names.
@@ -140,7 +197,7 @@ pub struct Grant {
 }
 
 /// Why the platform said no. The engine logs it and tells the caller none of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DenyReason {
     /// The subject does not hold `RUN` on this compute.
     NoRun,
@@ -153,9 +210,13 @@ pub enum DenyReason {
     /// The program may not run here.
     ProgramNotAllowed,
     /// A refusal without a reason this build knows (fail closed: still a denial, never "away",
-    /// so a kept allowed answer does not open over it; review of r-next, P3).
-    Unrecognized,
+    /// so a kept allowed answer does not open over it; review of r-next, P3). Holds what the
+    /// platform sent, for the audit record (see [`Self::unrecognized`]); `None`: nothing.
+    Unrecognized(Option<String>),
 }
+
+/// The most characters of an unknown reason that are kept for the log.
+const MAX_REASON_CHARS: usize = 64;
 
 impl DenyReason {
     /// The reason for a wire value, `None` for an unknown one.
@@ -171,16 +232,22 @@ impl DenyReason {
         })
     }
 
-    /// The wire value.
+    /// [`Self::Unrecognized`] for what the platform sent as its reason, cut to 64 characters.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub fn unrecognized(sent: Option<&str>) -> Self {
+        Self::Unrecognized(sent.map(|s| s.chars().take(MAX_REASON_CHARS).collect()))
+    }
+
+    /// The wire value (`unrecognized` for a reason this build does not know).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::NoRun => "no_run",
             Self::UnknownSubject => "unknown_subject",
             Self::TokenNotLive => "token_not_live",
             Self::ActorMismatch => "actor_mismatch",
             Self::ProgramNotAllowed => "program_not_allowed",
-            Self::Unrecognized => "unrecognized",
+            Self::Unrecognized(_) => "unrecognized",
         }
     }
 }
@@ -262,6 +329,8 @@ impl AllowedCache {
     }
 }
 
+type CheckOutcome = Result<AccessCheckAnswer, PlatformAway>;
+
 /// The rules around [`SessionOpenCheck`]: when a new session may open (module docs).
 #[derive(Debug)]
 pub struct SessionOpenGate {
@@ -269,6 +338,10 @@ pub struct SessionOpenGate {
     compute_id: String,
     capacity: usize,
     cache: Mutex<AllowedCache>,
+    /// The token-case calls running now, which later opens of the same subject join. Weak: a call
+    /// nobody waits for any more is dropped, and its slot with it.
+    running: Mutex<HashMap<CheckSubject, WeakShared<BoxFuture<'static, CheckOutcome>>>>,
+    slots: Arc<Semaphore>,
 }
 
 impl SessionOpenGate {
@@ -280,6 +353,8 @@ impl SessionOpenGate {
             compute_id: compute_id.into(),
             capacity: CACHE_CAPACITY,
             cache: Mutex::new(AllowedCache::default()),
+            running: Mutex::default(),
+            slots: Arc::new(Semaphore::new(MAX_CHECKS_IN_FLIGHT)),
         }
     }
 
@@ -296,70 +371,197 @@ impl SessionOpenGate {
         &self.compute_id
     }
 
-    /// Whether `caller` may open the new session `session_id` (token case).
+    /// Asks whether `caller` may open the new session `session_id`, and answers whom to build
+    /// it for: the caller itself in the token case, the identity the platform gave in the program
+    /// case.
     ///
     /// # Errors
-    /// `KRISHIV_COMPUTE_RUN_REQUIRED` when the platform denies it or names another principal,
-    /// `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` when the platform is away and the caller has no
-    /// allowed answer kept.
+    /// `KRISHIV_COMPUTE_RUN_REQUIRED` when the platform denies it or its answer does not fit what
+    /// was asked, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` when the platform is away (or too
+    /// many checks run) and the caller has no allowed answer kept.
     pub async fn admit(
         &self,
         caller: &Authenticated,
         session_id: &str,
-    ) -> Result<(), KrishivError> {
-        let subject = CheckSubject {
-            name: caller.principal.name.clone(),
-            tenant: caller.principal.tenant.clone(),
-        };
-        if self.lock().fresh(&subject, Instant::now()) {
-            return Ok(());
+    ) -> Result<Authenticated, KrishivError> {
+        if caller.program.is_some() {
+            return self.admit_program(caller, session_id).await;
         }
-        let request = AccessCheckRequest::token(&self.compute_id, session_id, subject.clone());
-        match self.check.check(&request).await {
+        let subject = CheckSubject::of(caller);
+        if self.lock().fresh(&subject, Instant::now()) {
+            return Ok(caller.clone());
+        }
+        let outcome = self.ask_joined(&subject, session_id).await;
+        let (principal, _) = self.allowed(outcome, caller, session_id)?;
+        if let Some(p) = principal
+            && (p.name != subject.name || p.tenant != subject.tenant)
+        {
+            return Err(self.deny(caller, session_id, "principal_mismatch", None));
+        }
+        let capacity = self.capacity;
+        self.lock().insert(subject, Instant::now(), capacity);
+        Ok(caller.clone())
+    }
+
+    /// The program case: always asks, and builds the identity from the answer alone.
+    async fn admit_program(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+    ) -> Result<Authenticated, KrishivError> {
+        let Some(request) = AccessCheckRequest::program(&self.compute_id, session_id, caller)
+        else {
+            return Err(self.deny(caller, session_id, "incomplete_program_request", None));
+        };
+        let actor = request.actor.clone();
+        let outcome = match self.start(request) {
+            Ok(call) => call.await,
+            Err(away) => Err(away),
+        };
+        let (principal, answered_actor) = self.allowed(outcome, caller, session_id)?;
+        let refused = |reason| Err(self.deny(caller, session_id, reason, None));
+        let Some(answered) = principal else {
+            return refused("principal_missing");
+        };
+        if answered.name != caller.principal.name {
+            return refused("principal_mismatch");
+        }
+        if answered_actor != actor {
+            return refused("actor_mismatch");
+        }
+        if answered.role != ROLE_USER {
+            return refused("role_not_allowed");
+        }
+        if answered.groups.len() > MAX_ANSWERED_GROUPS {
+            return refused("too_many_groups");
+        }
+        // The names the program sent passed this check at the door; the answer's are held to it too.
+        if !answered
+            .tenant
+            .iter()
+            .chain(&answered.groups)
+            .all(|n| is_name(n))
+        {
+            return refused("unusable_name");
+        }
+        let mut admitted = caller.clone();
+        admitted.principal.tenant = answered.tenant;
+        admitted.principal.groups = answered.groups;
+        // `user` is the platform's role without any right to operate the compute: the least
+        // engine role, never the program's own (ADR 0046 §5).
+        admitted.role = Some(Role::Viewer);
+        Ok(admitted)
+    }
+
+    /// The call for `request`, holding one of the [`MAX_CHECKS_IN_FLIGHT`] slots until it ends or
+    /// is dropped.
+    fn start(
+        &self,
+        request: AccessCheckRequest,
+    ) -> Result<BoxFuture<'static, CheckOutcome>, PlatformAway> {
+        let slot = Arc::clone(&self.slots)
+            .try_acquire_owned()
+            .map_err(|_| PlatformAway::new("too many access checks in flight"))?;
+        let check = Arc::clone(&self.check);
+        Ok(async move {
+            let outcome = check.check(&request).await;
+            drop(slot);
+            outcome
+        }
+        .boxed())
+    }
+
+    /// The token-case answer for `subject`: from the call already running for it, or a new one.
+    async fn ask_joined(&self, subject: &CheckSubject, session_id: &str) -> CheckOutcome {
+        let call = {
+            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            // A finished call is never joined: its answer is kept by the cache, or not at all.
+            running.retain(|_, call| call.upgrade().is_some_and(|c| c.peek().is_none()));
+            if let Some(call) = running.get(subject).and_then(WeakShared::upgrade) {
+                call
+            } else {
+                let request =
+                    AccessCheckRequest::token(&self.compute_id, session_id, subject.clone());
+                let call = self.start(request)?.shared();
+                if let Some(weak) = call.downgrade() {
+                    running.insert(subject.clone(), weak);
+                }
+                call
+            }
+        };
+        call.await
+    }
+
+    /// The principal and actor of an allowed answer; anything else is recorded and refused.
+    fn allowed(
+        &self,
+        outcome: CheckOutcome,
+        caller: &Authenticated,
+        session_id: &str,
+    ) -> Result<(Option<AnsweredPrincipal>, Option<String>), KrishivError> {
+        match outcome {
+            Ok(AccessCheckAnswer::Allowed {
+                principal, actor, ..
+            }) => Ok((principal, actor)),
+            Ok(AccessCheckAnswer::Denied(reason)) => {
+                let sent = match &reason {
+                    DenyReason::Unrecognized(sent) => sent.as_deref(),
+                    _ => None,
+                };
+                Err(self.deny(caller, session_id, reason.as_str(), sent))
+            }
             Err(away) => {
+                let principal = &caller.principal;
                 tracing::warn!(
                     target: "krishiv::audit",
                     event = "session_open_check",
                     outcome = "unavailable",
                     compute_id = %self.compute_id,
-                    principal = %subject.name,
-                    tenant = subject.tenant.as_deref().unwrap_or(""),
+                    principal = %principal.name,
+                    tenant = principal.tenant.as_deref().unwrap_or(""),
+                    delegated_by = principal.delegated_by.as_deref().unwrap_or(""),
+                    actor = principal.actor.as_deref().unwrap_or(""),
                     session_id,
                     detail = %away.detail,
                     "platform access check unavailable; session refused"
                 );
                 Err(self.unavailable())
             }
-            Ok(AccessCheckAnswer::Denied(reason)) => {
-                self.deny(&subject, session_id, reason.as_str());
-                Err(self.run_required())
-            }
-            Ok(AccessCheckAnswer::Allowed { principal, .. }) => {
-                if let Some(p) = principal
-                    && (p.name != subject.name || p.tenant != subject.tenant)
-                {
-                    self.deny(&subject, session_id, "principal_mismatch");
-                    return Err(self.run_required());
-                }
-                let capacity = self.capacity;
-                self.lock().insert(subject, Instant::now(), capacity);
-                Ok(())
-            }
         }
     }
 
-    fn deny(&self, subject: &CheckSubject, session_id: &str, reason: &str) {
+    /// Records a denial and answers the caller's error. `sent` is the platform's own word when this build does not
+    /// know it; it is logged escaped.
+    pub(crate) fn deny(
+        &self,
+        caller: &Authenticated,
+        session_id: &str,
+        reason: &str,
+        sent: Option<&str>,
+    ) -> KrishivError {
+        let principal = &caller.principal;
         tracing::info!(
             target: "krishiv::audit",
             event = "session_open_check",
             outcome = "denied",
             compute_id = %self.compute_id,
-            principal = %subject.name,
-            tenant = subject.tenant.as_deref().unwrap_or(""),
+            principal = %principal.name,
+            tenant = principal.tenant.as_deref().unwrap_or(""),
+            delegated_by = principal.delegated_by.as_deref().unwrap_or(""),
+            actor = principal.actor.as_deref().unwrap_or(""),
             session_id,
             reason,
+            platform_reason = sent.map(tracing::field::debug),
             "platform access check denied the session"
         );
+        self.run_required()
+    }
+
+    /// Records and answers the refusal of a confirmed program on a surface that cannot build a session from the
+    /// platform's answer (the UI's editor).
+    #[must_use]
+    pub fn refuse_program(&self, caller: &Authenticated, session_id: &str) -> KrishivError {
+        self.deny(caller, session_id, "program_not_served_here", None)
     }
 
     fn run_required(&self) -> KrishivError {

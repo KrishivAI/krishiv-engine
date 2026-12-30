@@ -678,8 +678,9 @@ fn digest_row(row: &[UncutCell]) -> u128 {
 }
 
 /// Renders an engine error as one JSON object: the error class, SQLSTATE,
-/// single-line message, and the SQL span as `position` plus `query_id`
-/// when known. Never echoes secrets: pass the redacted SQL text.
+/// single-line message, the messages of its causes as `caused_by` (nearest
+/// first, absent without one, in the form a client may see), and the SQL span as `position` plus
+/// `query_id` when known. Never echoes secrets: pass the redacted SQL text.
 pub fn render_error(
     error: &KrishivError,
     source: Option<&ErrorSource<'_>>,
@@ -694,6 +695,13 @@ pub fn render_error(
         out.push_str(&format!(",\"sqlstate\":{}", json_string(state)));
     }
     out.push_str(&format!(",\"message\":{}", json_string(error.message())));
+    let causes: Vec<String> = error
+        .causes()
+        .map(|c| json_string(&c.for_client().error().to_string()))
+        .collect();
+    if !causes.is_empty() {
+        out.push_str(&format!(",\"caused_by\":[{}]", causes.join(",")));
+    }
     if let Some(pos) = error_position(error, source) {
         out.push_str(&format!(
             ",\"position\":{{\"line\":{},\"column\":{},\"offset\":{}}}",
@@ -804,7 +812,7 @@ pub fn render_estimate(
 /// Formats bytes as GiB: whole gibibytes bare (`1 GiB`), else one decimal
 /// (`38.2 GiB`). Under a gibibyte (a small gate or scan) the unit follows the
 /// size: `512.0 MiB`, `3.0 KiB`, `900 B`; zero stays `0 GiB`.
-fn format_gib(bytes: u64) -> String {
+pub(crate) fn format_gib(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     const KIB: u64 = 1 << 10;

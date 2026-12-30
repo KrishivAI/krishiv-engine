@@ -2,6 +2,7 @@
 //! The REST side of `krishiv.admin.v1`: axum routes built from the route table, bodies mapped
 //! to and from the proto3 JSON of the descriptor, and the error envelope (design §6.2, §6.4).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -31,23 +32,51 @@ struct Rest {
 
 pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
     let state = Arc::new(Rest { core, guard });
-    let mut router = Router::new();
+    // axum takes one handler for a path and method, so the custom methods that differ only in
+    // their `:verb` (`/pipelines/{pipeline}:pause` and `:resume`) share a route.
+    let mut table: BTreeMap<(String, &str), Vec<Verb>> = BTreeMap::new();
     for route in routes() {
-        let rpc = route.rpc.clone();
-        let privilege = route.privilege;
         let (axum_path, suffix) = axum_path(&route.path);
+        table
+            .entry((axum_path, route.method.as_str()))
+            .or_default()
+            .push(Verb {
+                suffix,
+                rpc: route.rpc.clone(),
+                privilege: route.privilege,
+            });
+    }
+    let mut router = Router::new();
+    for ((axum_path, method), verbs) in table {
         let state = Arc::clone(&state);
+        let verbs: Arc<[Verb]> = verbs.into();
         let handler = move |params: RawPathParams, req: Request| {
             let state = Arc::clone(&state);
-            let rpc = rpc.clone();
-            let suffix = suffix.clone();
+            let verbs = Arc::clone(&verbs);
             let params: Vec<(String, String)> = params
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect();
-            async move { state.call(&rpc, privilege, &suffix, params, req).await }
+            async move {
+                // A value with none of the verbs is refused by `run`, after authentication.
+                let verb = verbs
+                    .iter()
+                    .find(|verb| {
+                        !verb.suffix.is_empty()
+                            && params.iter().any(|(_, v)| v.ends_with(&verb.suffix))
+                    })
+                    .or_else(|| verbs.first());
+                match verb {
+                    Some(verb) => {
+                        state
+                            .call(&verb.rpc, verb.privilege, &verb.suffix, params, req)
+                            .await
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
         };
-        let method: Option<MethodRouter> = match route.method.as_str() {
+        let method: Option<MethodRouter> = match method {
             "GET" => Some(get(handler)),
             "POST" => Some(post(handler)),
             "PUT" => Some(put(handler)),
@@ -60,6 +89,13 @@ pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
         }
     }
     router
+}
+
+/// One RPC served by a route: its `:verb` suffix is empty for a plain method.
+struct Verb {
+    suffix: String,
+    rpc: String,
+    privilege: Privilege,
 }
 
 /// The axum path of a documented path and the `:verb` suffix its last parameter carries: a custom
@@ -120,15 +156,22 @@ fn put_field(
         .or_else(|| message.get_field_by_json_name(name))
         .ok_or_else(|| AdminError::invalid_argument(format!("unknown parameter {name}")))?;
     let key = field.json_name().to_owned();
+    // A query string has only text, and the JSON form of a boolean is not text. Anything else stays
+    // as it is, so the decoder refuses it.
+    let value = match (field.kind(), value.as_str()) {
+        (prost_reflect::Kind::Bool, "true") => serde_json::Value::Bool(true),
+        (prost_reflect::Kind::Bool, "false") => serde_json::Value::Bool(false),
+        _ => serde_json::Value::String(value),
+    };
     if field.is_list() {
         let entry = into
             .entry(key)
             .or_insert_with(|| serde_json::Value::Array(Vec::new()));
         if let Some(list) = entry.as_array_mut() {
-            list.push(serde_json::Value::String(value));
+            list.push(value);
         }
     } else {
-        into.insert(key, serde_json::Value::String(value));
+        into.insert(key, value);
     }
     Ok(())
 }
@@ -289,7 +332,7 @@ fn method_of(rpc: &str) -> AdminResult<MethodDescriptor> {
 
 /// The bearer token of a request and whether an `Authorization` header was there but unusable.
 /// A cookie authenticates nothing here (design §3).
-pub(super) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) {
+pub(crate) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) {
     let value = headers.get(header::AUTHORIZATION);
     let token = value
         .and_then(|v| v.to_str().ok())
@@ -306,7 +349,7 @@ pub(super) fn bearer(headers: &axum::http::HeaderMap) -> (Option<String>, bool) 
 }
 
 /// What a guard refusal is on the admin API.
-pub(super) fn refusal_error(refusal: Refusal) -> AdminError {
+pub(crate) fn refusal_error(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Unauthenticated => AdminError::new(
             ErrorKind::Unauthenticated,
@@ -348,7 +391,7 @@ pub(super) fn http_status(kind: ErrorKind) -> StatusCode {
 
 /// The request id a response and its error carry: the caller's `x-request-id` when sane, else a
 /// fresh one.
-pub(super) fn request_id_of(req: &Request) -> String {
+pub(crate) fn request_id_of(req: &Request) -> String {
     let given = req
         .headers()
         .get("x-request-id")
@@ -369,7 +412,7 @@ pub(super) fn fresh_request_id() -> String {
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn json_response(status: StatusCode, body: String) -> Response {
+pub(crate) fn json_response(status: StatusCode, body: String) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     response.headers_mut().insert(
@@ -380,7 +423,7 @@ fn json_response(status: StatusCode, body: String) -> Response {
 }
 
 /// The REST error envelope of design §6.4.
-pub(super) fn error_response(error: &AdminError, request_id: &str) -> Response {
+pub(crate) fn error_response(error: &AdminError, request_id: &str) -> Response {
     let body = serde_json::json!({
         "error": {
             "errorClass": error.error_class,

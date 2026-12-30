@@ -1,0 +1,515 @@
+{
+ "NOT NULL columns": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists nn: c int"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "append nn: c int"
+  },
+  {
+   "rows": [
+    {
+     "c": null
+    },
+    {
+     "c": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "c",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read nn"
+  },
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.nns (c INT NOT NULL) USING lance"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "NOT_NULL_ASSERT_VIOLATION",
+    "message": "[NOT_NULL_ASSERT_VIOLATION] NULL value appeared in non-nullable field: ",
+    "sqlstate": "42000",
+    "type": "SparkRuntimeException"
+   },
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "append NULL by path into a table made with NOT NULL"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "NOT_NULL_ASSERT_VIOLATION",
+    "message": "[NOT_NULL_ASSERT_VIOLATION] NULL value appeared in non-nullable field: ",
+    "sqlstate": "42000",
+    "type": "SparkRuntimeException"
+   },
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "overwrite NULL by path into a table made with NOT NULL"
+  }
+ ],
+ "a missing path, each save mode": [
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `/out/wh`.`new_append.lance` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "append new_append: id int"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `/out/wh`.`new_append.lance` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "read new_append"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `/out/wh`.`new_overwrite.lance` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "state": null,
+   "step": "overwrite new_overwrite: id int"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `/out/wh`.`new_overwrite.lance` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "sqlstate": "42P01",
+    "type": "AnalysisException"
+   },
+   "step": "read new_overwrite"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "ignore new_ignore: id int"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read new_ignore"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists new_errorifexists: id int"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read new_errorifexists"
+  }
+ ],
+ "an overwrite with other columns": [
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_COLUMNS] Cannot write incompatible data for the table `lance`.`/out/wh`.`cols.lance`: Cannot write extra columns `other`. SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "overwrite cols: other int"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "name": "a"
+    },
+    {
+     "id": 2,
+     "name": null
+    },
+    {
+     "id": 3,
+     "name": "c"
+    },
+    {
+     "id": 4,
+     "name": "d"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "read cols"
+  }
+ ],
+ "columns of an append": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists cols: id int, name string"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "append cols: id int"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "append cols: name string, id int"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "append cols: id bigint, name string"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+    "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `lance`.`/out/wh`.`cols.lance`: Cannot safely cast `id` \"STRING\" to \"INT\". SQLSTATE: KD000",
+    "sqlstate": "KD000",
+    "type": "AnalysisException"
+   },
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "append cols: id string, name string"
+  },
+  {
+   "rows": [
+    {
+     "id": 1,
+     "name": "a"
+    },
+    {
+     "id": 2,
+     "name": null
+    },
+    {
+     "id": 3,
+     "name": "c"
+    },
+    {
+     "id": 4,
+     "name": "d"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "step": "read cols"
+  }
+ ],
+ "vectors and column metadata": [
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists vec: c array<float>"
+  },
+  {
+   "rows": [
+    {
+     "c": [
+      1.0,
+      2.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "c",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "read vec"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "overwrite vec: c array<float>"
+  },
+  {
+   "error": {
+    "cause": "java.lang.IllegalArgumentException: Array size 1 does not match FixedSizeList size 2",
+    "class": null,
+    "message": "calling save: org.apache.spark.SparkException: Job aborted due to stage failure",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "append vec: c array<float>"
+  },
+  {
+   "rows": [
+    {
+     "c": [
+      3.0,
+      4.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "arrow.fixed-size-list.size": 2
+     },
+     "name": "c",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "read vec"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists vec_option: c array<float>, option c.arrow.fixed-size-list.size=2"
+  },
+  {
+   "rows": [
+    {
+     "c": [
+      1.0,
+      2.0
+     ]
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "c",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "float",
+      "type": "array"
+     }
+    }
+   ],
+   "step": "read vec_option"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "errorifexists meta: c int"
+  },
+  {
+   "rows": [
+    {
+     "c": 1
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {
+      "comment": "hello",
+      "k": "1"
+     },
+     "name": "c",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "read meta"
+  }
+ ]
+}

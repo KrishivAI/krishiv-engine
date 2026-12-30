@@ -26,9 +26,11 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `compression` | string | unset | — | Write codec: none, uncompressed, snappy, gzip, lz4, lz4_raw, zstd, brotli (before parquet.compression). |
 | `datetimeRebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.datetimeRebaseModeInRead` | Calendar of DATE and TIMESTAMP values (only CORRECTED rebases nothing). |
 | `datetimeRebaseModeInWrite` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.datetimeRebaseModeInWrite` | Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values). |
+| `dictionaryCodeFilter` | boolean | `false` | `krishiv.io.parquet.dictionaryCodeFilter.enabled` | Read: run a join's runtime filter once per dictionary entry of a column chunk that is all dictionary encoded, and decode the other columns only for the rows whose code passes. |
 | `dictionaryFilter` | boolean | `true` | `krishiv.io.parquet.dictionaryFilter.enabled` | Read: skip the row groups whose column chunk is all dictionary encoded and whose dictionary holds no literal of a pushed equality or IN. |
 | `int96RebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.int96RebaseModeInRead` | Calendar of INT96 timestamps (only CORRECTED rebases nothing). |
 | `krishiv.io.parquet.variant.shredding.fieldStatistics` | boolean | `false` | `krishiv.io.parquet.variant.shredding.fieldStatistics` | Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile. |
+| `krishiv.io.parquet.variant.shredding.icebergBufferRows` | integer 0 to 2147483647 | `0` | — | Write: set by the Iceberg writer. Above 0, VARIANT columns are shredded as Iceberg infers from this many first rows (top-level columns only). |
 | `lateMaterialization` | `auto`, `on`, `off` | `auto` | `krishiv.io.lateMaterialization` | Read: evaluate the pushed filter before decoding the other columns (`auto` decides per row group). |
 | `nanosTypesKnown` | boolean | `true` | — | Read: whether the session's Spark release has the nanosecond timestamp types (4.3 on). Off (set by the engine for an earlier profile): the types are never inferred and a footer Spark schema naming one is not used, as that release reads such a file. |
 | `outputTimestampType` | `INT96`, `TIMESTAMP_MICROS`, `TIMESTAMP_MILLIS` | `TIMESTAMP_MICROS` | `spark.sql.parquet.outputTimestampType` | Write: physical type of timestamps (INT96 cannot be written). |
@@ -63,6 +65,7 @@ also reads the struct itself; one inside an array or map is read whole. This app
 and to tables and views over them. `EXPLAIN` shows the fields a scan reads, for example
 `VariantRequests: [v: $.a bigint, try $.b string]`.
 
+<!-- no-run: needs the reader's own events table -->
 ```sql
 SELECT variant_get(v, '$.user.id', 'bigint') AS id
 FROM events

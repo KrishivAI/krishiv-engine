@@ -5,6 +5,18 @@ version = "0.1.0a1"
 description = "A dbt adapter for Krishiv over Arrow Flight SQL"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "The Krishiv Authors" }]
+keywords = ["dbt", "dbt-adapter", "krishiv", "spark-sql", "arrow-flight-sql"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+]
 # dbt's native parts have no wheels for 3.14.
 requires-python = ">=3.11,<3.14"
 dependencies = ["adbc-driver-flightsql>=1.13", "dbt-core>=1.12,<1.13", "dbt-spark>=1.11,<1.12", "pyarrow>=17"]
@@ -15,6 +27,8 @@ dependencies = ["adbc-driver-flightsql>=1.13", "dbt-core>=1.12,<1.13", "dbt-spar
 python = ["pandas>=2.2,<3", "pyspark-client>=4.0,<4.3"]
 
 [project.urls]
+Homepage = "https://krishiv.ai"
+Documentation = "https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/dbt.md"
 Repository = "https://github.com/KrishivAI/krishiv-engine"
 
 [dependency-groups]
@@ -24,7 +38,7 @@ dev = [
     "ruff==0.17.1",
     "ty==0.0.89",
     # suite/: dbt-spark's functional tests against a server.
-    "dbt-tests-adapter>=1.20,<1.21",
+    "dbt-tests-adapter>=1.21,<1.22",
     "pytest-xdist>=3.8",
     "tenacity>=9",
 ]

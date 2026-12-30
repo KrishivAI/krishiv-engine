@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pandas as pd
 import pyarrow as pa
@@ -55,6 +56,10 @@ class FakeSession:
         self.interrupted = threading.Event()
         self.interrupts = 0
         self.stopped = False
+        self.tags = []
+
+    def addTag(self, tag):
+        self.tags.append(tag)
 
     def table(self, name):
         self.calls.append(f"table({name})")
@@ -125,6 +130,34 @@ def test_a_session_is_new_and_has_ansi_mode_off(monkeypatch):
     monkeypatch.setattr("pyspark.sql.connect.session.SparkSession", Session)
     assert python_models.open_session(KrishivCredentials(schema="s")) is Session
     assert calls == ["sc://localhost:15002/;use_ssl=false", ("spark.sql.ansi.enabled", "false")]
+
+
+def test_a_models_session_has_the_catalog(monkeypatch):
+    calls = []
+
+    class Session:
+        class builder:
+            @staticmethod
+            def remote(_url):
+                return Session.builder
+
+            @staticmethod
+            def create():
+                return Session
+
+        class conf:
+            @staticmethod
+            def set(_key, _value):
+                pass
+
+        class catalog:
+            @staticmethod
+            def setCurrentCatalog(name):
+                calls.append(name)
+
+    monkeypatch.setattr("pyspark.sql.connect.session.SparkSession", Session)
+    python_models.open_session(KrishivCredentials(schema="s", catalog="main"))
+    assert calls == ["main"]
 
 
 def test_a_session_that_cannot_be_set_up_is_stopped(monkeypatch):
@@ -255,6 +288,8 @@ def fake_server(monkeypatch, spark):
     statements = []
 
     class Flight:
+        adbc_statement = SimpleNamespace(set_options=lambda **_: None)
+
         def cursor(self):
             return self
 

@@ -551,6 +551,14 @@ impl DataType {
                 }
             }
             Kind::Union => {
+                // Krishiv: a union without variants has no child to carry its nulls (review of
+                // b59ea8cc3, P2: it panicked at the first batch).
+                ensure!(
+                    !ty.subtypes.is_empty(),
+                    UnexpectedSnafu {
+                        msg: format!("Union type for column index {column_index} has no variants")
+                    }
+                );
                 // TODO: bump this limit up to 256
                 ensure!(
                     ty.subtypes.len() <= 127,
@@ -851,5 +859,134 @@ mod tests {
         types.extend((1..n).map(|i| ty(Kind::List, &[i + 1])));
         types.push(ty(Kind::Int, &[]));
         assert!(err(&types).contains("nest deeper"));
+    }
+}
+
+#[cfg(test)]
+mod every_kind_tests {
+    use super::*;
+    use proto::r#type::Kind;
+
+    fn ty(kind: Kind, subtypes: &[u32]) -> proto::Type {
+        let mut t = proto::Type {
+            subtypes: subtypes.to_vec(),
+            field_names: subtypes.iter().map(|i| format!("c{i}")).collect(),
+            ..Default::default()
+        };
+        t.set_kind(kind);
+        t
+    }
+
+    /// A root with one column of every kind.
+    fn root() -> RootDataType {
+        let mut decimal = ty(Kind::Decimal, &[]);
+        (decimal.precision, decimal.scale) = (Some(10), Some(2));
+        let mut varchar = ty(Kind::Varchar, &[]);
+        varchar.maximum_length = Some(5);
+        let mut char = ty(Kind::Char, &[]);
+        char.maximum_length = Some(3);
+        let mut types = vec![ty(Kind::Struct, &(1..=19).collect::<Vec<_>>())];
+        types.extend([
+            ty(Kind::Boolean, &[]),
+            ty(Kind::Byte, &[]),
+            ty(Kind::Short, &[]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Long, &[]),
+            ty(Kind::Float, &[]),
+            ty(Kind::Double, &[]),
+            ty(Kind::String, &[]),
+            ty(Kind::Binary, &[]),
+            ty(Kind::Timestamp, &[]),
+            ty(Kind::TimestampInstant, &[]),
+            ty(Kind::Date, &[]),
+            decimal,
+            varchar,
+            char,
+            ty(Kind::List, &[20]),
+            ty(Kind::Map, &[21, 22]),
+            ty(Kind::Struct, &[23]),
+            ty(Kind::Union, &[24, 25]),
+        ]);
+        types.extend([
+            ty(Kind::Int, &[]),
+            ty(Kind::String, &[]),
+            ty(Kind::Long, &[]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Int, &[]),
+            ty(Kind::String, &[]),
+        ]);
+        RootDataType::from_proto(&types).unwrap()
+    }
+
+    #[test]
+    fn every_kind_has_a_name_an_arrow_type_and_its_indices() {
+        let root = root();
+        let shown = root.to_string();
+        for name in [
+            "BOOLEAN",
+            "BYTE",
+            "SHORT",
+            "INTEGER",
+            "LONG",
+            "FLOAT",
+            "DOUBLE",
+            "STRING",
+            "BINARY",
+            "TIMESTAMP",
+            "TIMESTAMP INSTANT",
+            "DATE",
+            "DECIMAL(10, 2)",
+            "VARCHAR(5)",
+            "CHAR(3)",
+            "LIST",
+            "MAP",
+            "STRUCT",
+            "UNION",
+        ] {
+            assert!(shown.contains(name), "{name} in {shown}");
+        }
+        for index in 0..=25 {
+            assert!(root.contains_column_index(index), "{index}");
+        }
+        assert!(!root.contains_column_index(26));
+
+        let schema = root.create_arrow_schema(&HashMap::new());
+        assert_eq!(schema.fields().len(), 19);
+        for (child, field) in root.children().iter().zip(schema.fields()) {
+            assert_eq!(&child.data_type().to_arrow_data_type(), field.data_type());
+        }
+        let micros =
+            ArrowSchemaOptions::default().with_timestamp_precision(TimestampPrecision::Microsecond);
+        let schema = root.create_arrow_schema_with_options(&HashMap::new(), &micros);
+        assert_eq!(
+            schema.field(9).data_type(),
+            &ArrowDataType::Timestamp(TimeUnit::Microsecond, None)
+        );
+        assert_eq!(
+            schema.field(10).data_type(),
+            &ArrowDataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+        );
+    }
+
+    #[test]
+    fn a_compound_type_with_the_wrong_number_of_children_is_an_error() {
+        let int = || ty(Kind::Int, &[]);
+        let mut unnamed = ty(Kind::Struct, &[1]);
+        unnamed.field_names.clear();
+        for types in [
+            vec![unnamed, int()],
+            vec![
+                ty(Kind::Struct, &[1]),
+                ty(Kind::List, &[2, 3]),
+                int(),
+                int(),
+            ],
+            vec![ty(Kind::Struct, &[1]), ty(Kind::Map, &[2]), int()],
+            vec![ty(Kind::Struct, &[1]), ty(Kind::Union, &[])],
+            vec![ty(Kind::Struct, &[1])],
+            vec![],
+        ] {
+            assert!(RootDataType::from_proto(&types).is_err(), "{types:?}");
+        }
     }
 }

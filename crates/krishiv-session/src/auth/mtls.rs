@@ -13,6 +13,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::principal::PrincipalKind;
 
 use super::der::CertNames;
+use super::program::ProgramRoles;
 use super::secret_ref::invalid;
 
 /// `krishiv.auth.clientCertificates`.
@@ -96,6 +97,8 @@ pub struct MtlsConfig {
     pub principal_from: PrincipalFrom,
     /// Certificate principals that are users; every other one is a service.
     pub user_principals: BTreeSet<String>,
+    /// The program roles taken, when certificates name platform programs.
+    pub program: ProgramRoles,
 }
 
 impl MtlsConfig {
@@ -120,7 +123,7 @@ impl MtlsConfig {
                     .map(str::to_owned)
                     .collect();
             }
-            _ => return Ok(false),
+            _ => return self.program.apply(rest, raw),
         }
         Ok(true)
     }
@@ -133,6 +136,7 @@ impl MtlsConfig {
 
     /// Startup checks that need no other setting: a client CA exactly when certificates are on.
     pub(crate) fn validate(&self) -> Result<(), KrishivError> {
+        self.program.validate(self.is_on())?;
         match (self.is_on(), &self.client_ca) {
             (true, None) => Err(invalid(
                 "krishiv.auth.clientCa",

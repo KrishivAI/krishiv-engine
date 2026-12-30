@@ -3,7 +3,16 @@
 A [dbt](https://docs.getdbt.com) adapter for `krishiv server`. It connects with Arrow Flight SQL (ADBC) and uses the macros of
 dbt-spark. It needs dbt Core 1.12.
 
-**In development.** It is not on a package index; its tests are the unit tests and, against a server, dbt-spark's own.
+**Alpha.** It is tested with its unit tests and, against a server, with dbt-spark's functional tests.
+
+## Install
+
+```sh
+pip install dbt-krishiv
+```
+
+Until the first release on a package index, install from a checkout of the repository:
+`pip install ./integrations/dbt-krishiv`. It needs Python 3.11 to 3.13.
 
 ```yaml
 # profiles.yml
@@ -21,11 +30,17 @@ shop:
       threads: 4
 ```
 
-`token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true`:
+`token` and `query_timeout` (seconds) can be left out. So can `catalog` (the catalog of `schema`) and `task`. With a `token`, set `tls: true`:
 without it the profile is refused, unless `host` is `localhost` or a loopback address.
 
 ANSI mode is off in every session, as dbt-spark sets it. What the server must be set to, and what does not work yet:
 [Use dbt with Krishiv](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/dbt.md).
+
+## Query tags
+
+Each statement carries the query tags `dbt-run:<invocation id>` and, for a model, seed, snapshot or test,
+`dbt-model:<unique_id>`; with `task` set in the profile also `dbt-task:<task>`. They are in `system.queries`, and a runner
+can cancel a run's statements by its tag. A job runner can pass the task's name as `task: "{{ env_var('...', '') }}"`.
 
 ## Python models
 

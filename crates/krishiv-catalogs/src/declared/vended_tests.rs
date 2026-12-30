@@ -15,7 +15,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_session::catalog_registry::IdentityKey;
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_scope};
+use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity, cache_scope};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -280,6 +280,22 @@ fn scope_text(s: CacheScope) -> String {
         CacheScope::Principal(p) => p,
         other => panic!("expected a principal scope, got {other:?}"),
     }
+}
+
+#[test]
+fn two_actors_of_one_person_share_a_cache_entry() {
+    let ana = user("ana", None).with_delegator("svc");
+    let of = |p: &Principal| cache_identity(&IdentityKey::of("cat", p), "cat", true);
+    let plain = of(&ana);
+    assert_eq!(plain, of(&ana.clone().with_actor("agent-1")));
+    assert_eq!(plain, of(&ana.clone().with_actor("agent-2")));
+    // Who the person is, and the service acting for them, still separate entries.
+    assert_ne!(plain, of(&user("ana", None)));
+    assert_ne!(plain, of(&user("bob", None).with_delegator("svc")));
+    assert_eq!(
+        cache_identity(&IdentityKey::of("cat", &ana), "cat", false),
+        IdentityKey::server("cat")
+    );
 }
 
 #[test]

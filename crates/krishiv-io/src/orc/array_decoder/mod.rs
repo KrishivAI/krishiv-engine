@@ -68,6 +68,7 @@ use self::struct_decoder::StructArrayDecoder;
 use self::timestamp::{new_timestamp_decoder, new_timestamp_instant_decoder};
 use self::union::UnionArrayDecoder;
 
+mod budget;
 mod decimal;
 mod list;
 mod map;
@@ -75,6 +76,8 @@ mod string;
 mod struct_decoder;
 mod timestamp;
 mod union;
+
+pub(crate) use budget::{BatchBytes, next_rows};
 
 pub(crate) trait ArrayBatchDecoder: Send {
     /// Used as base for decoding ORC columns into Arrow arrays. Provide an input `batch_size`
@@ -272,6 +275,38 @@ fn checked_lengths(lengths: &[i64], batch_size: usize) -> Result<(Vec<usize>, us
     Ok((out, usize::try_from(total).unwrap_or(0)))
 }
 
+/// Krishiv: how many values a skip decodes at a time: a skip under a list is as long as the
+/// list says (up to 2^31 values), so it never reads them into one vector (review of b59ea8cc3,
+/// P2: a union skip took 136 MB for one row).
+pub(super) const SKIP_CHUNK: usize = 4096;
+
+/// Krishiv: the total of `count` lengths read `SKIP_CHUNK` at a time by `decode`, checked as
+/// [`checked_lengths`] checks a batch's.
+fn skipped_total(
+    count: usize,
+    batch_size: usize,
+    mut decode: impl FnMut(&mut [i64]) -> Result<()>,
+) -> Result<usize> {
+    let mut chunk = vec![0_i64; count.min(SKIP_CHUNK)];
+    let (mut left, mut total) = (count, 0_i64);
+    while left > 0 {
+        let part = &mut chunk[..left.min(SKIP_CHUNK)];
+        decode(part)?;
+        let (_, sum) = checked_lengths(part, batch_size)?;
+        total = total.saturating_add(i64::try_from(sum).unwrap_or(i64::MAX));
+        ensure!(
+            total <= i64::from(i32::MAX),
+            error::OffsetOverflowSnafu {
+                total_length: total,
+                max_size: i32::MAX,
+                batch_size,
+            }
+        );
+        left -= part.len();
+    }
+    Ok(usize::try_from(total).unwrap_or(0))
+}
+
 fn derive_present_vec(
     present: &mut Option<PresentDecoder>,
     parent_present: Option<&NullBuffer>,
@@ -338,6 +373,15 @@ pub(crate) struct NaiveStripeDecoder {
     decoders: Vec<Box<dyn ArrayBatchDecoder>>,
     index: usize,
     batch_size: usize,
+    /// Krishiv: the rows of the next batch, at most `batch_size`: chosen from the bytes per row
+    /// the last batch took ([`budget::next_rows`]).
+    rows: usize,
+    /// Krishiv: the most rows a batch of this stripe asks for: `batch_size`, lowered to the
+    /// rows a batch was cut to, so a stripe is read again at most log2(`batch_size`) times
+    /// (review of d53ccab35, finding 2).
+    ceiling: usize,
+    /// Krishiv: how many times a batch of this stripe was read again in fewer rows.
+    rereads: usize,
     number_of_rows: usize,
     row_selection: Option<RowSelection>,
     selection_index: usize,
@@ -374,7 +418,8 @@ impl NaiveStripeDecoder {
             let row_count = run_rows.saturating_sub(self.selection_consumed);
             let remaining = self.number_of_rows - self.index;
             // Skips go in batch-sized chunks too, so one step never allocates for a whole stripe.
-            let actual = row_count.min(self.batch_size).min(remaining);
+            let step = if is_skip { self.batch_size } else { self.rows };
+            let actual = row_count.min(step).min(remaining);
 
             if actual == 0 {
                 // Nothing left of this selector in this stripe; try the next one
@@ -385,11 +430,11 @@ impl NaiveStripeDecoder {
 
             let record = if is_skip {
                 // Keep decoders in sync by skipping values per column
-                self.skip_rows(actual).map(|()| None)
+                self.skip_rows(actual).map(|()| (actual, None))
             } else {
-                self.decode_next_batch(actual)
+                self.decode_fitting(actual)
             };
-            let record = match record {
+            let (actual, record) = match record {
                 Ok(record) => record,
                 Err(e) => {
                     // Column streams may now sit at different positions: end the stripe.
@@ -424,15 +469,18 @@ impl Iterator for NaiveStripeDecoder {
                 self.next_with_row_selection()
             } else {
                 // No row selection - decode normally
-                let record = self
-                    .decode_next_batch(self.number_of_rows - self.index)
-                    .transpose()?;
-                if record.is_err() {
-                    // Column streams may now sit at different positions: end the stripe.
-                    self.failed = true;
+                let asked = self.rows.min(self.number_of_rows - self.index);
+                match self.decode_fitting(asked) {
+                    Ok((actual, record)) => {
+                        self.index += actual;
+                        record.map(Ok)
+                    }
+                    Err(e) => {
+                        // Column streams may now sit at different positions: end the stripe.
+                        self.failed = true;
+                        Some(Err(e))
+                    }
                 }
-                self.index += self.batch_size;
-                Some(record)
             }
         } else {
             None
@@ -565,32 +613,42 @@ pub(crate) fn array_decoder_factory(
         }
     };
 
-    Ok(decoder)
+    Ok(budget::Charged::wrap(
+        decoder,
+        hinted_arrow_type,
+        Arc::clone(stripe.bytes()),
+    ))
 }
 
 impl NaiveStripeDecoder {
-    fn inner_decode_next_batch(&mut self, remaining: usize) -> Result<Vec<ArrayRef>> {
-        let chunk = self.batch_size.min(remaining);
-
+    /// The next `rows` rows of every column. Krishiv: the stripe's byte count starts again for
+    /// the batch, and what the batch took picks the next batch's rows.
+    fn inner_decode_next_batch(&mut self, rows: usize) -> Result<Vec<ArrayRef>> {
         let mut fields = Vec::with_capacity(self.stripe.columns().len());
 
+        let bytes = Arc::clone(self.stripe.bytes());
+        bytes.start_batch();
         for decoder in &mut self.decoders {
-            let array = decoder.next_batch(chunk, None)?;
+            let array = decoder.next_batch(rows, None)?;
             if array.is_empty() {
                 break;
             } else {
                 fields.push(array);
             }
         }
+        if rows > 0 {
+            self.rows = bytes.next_rows(bytes.batch().div_ceil(rows), self.ceiling);
+        }
 
         Ok(fields)
     }
 
-    fn decode_next_batch(&mut self, remaining: usize) -> Result<Option<RecordBatch>> {
-        let fields = self.inner_decode_next_batch(remaining)?;
+    /// The next `rows` rows as a batch; `None` for none.
+    fn decode_next_batch(&mut self, rows: usize) -> Result<Option<RecordBatch>> {
+        let fields = self.inner_decode_next_batch(rows)?;
 
         if fields.is_empty() {
-            if remaining == 0 {
+            if rows == 0 {
                 Ok(None)
             } else {
                 // In case of empty projection, we need to create a RecordBatch with `row_count` only
@@ -599,8 +657,7 @@ impl NaiveStripeDecoder {
                     RecordBatch::try_new_with_options(
                         Arc::clone(&self.schema_ref),
                         fields,
-                        &RecordBatchOptions::new()
-                            .with_row_count(Some(self.batch_size.min(remaining))),
+                        &RecordBatchOptions::new().with_row_count(Some(rows)),
                     )
                     .context(error::ConvertRecordBatchSnafu)?,
                 ))
@@ -645,12 +702,81 @@ impl NaiveStripeDecoder {
             decoders,
             index: 0,
             batch_size,
+            rows: batch_size,
+            ceiling: batch_size,
+            rereads: 0,
             number_of_rows,
             row_selection,
             selection_index: 0,
             selection_consumed: 0,
             failed: false,
         })
+    }
+
+    /// Krishiv: read the first batch as `rows` rows (at most the batch size), as a caller that
+    /// expects large rows estimates; later batches follow the bytes per row they measure.
+    pub(crate) fn with_first_rows(mut self, rows: usize) -> Self {
+        self.rows = rows.clamp(1, self.batch_size.max(1));
+        self
+    }
+
+    /// Krishiv: how many times a batch of this stripe was read again in fewer rows.
+    #[cfg(test)]
+    pub(crate) fn rereads(&self) -> usize {
+        self.rereads
+    }
+
+    /// Krishiv: the bytes the stripe holds (dictionaries) and the last batch took.
+    pub(crate) fn decoded_bytes(&self) -> usize {
+        let bytes = self.stripe.bytes();
+        bytes.held().saturating_add(bytes.batch())
+    }
+
+    /// Krishiv: the next batch of at most `rows` rows and the rows it holds. A batch that would
+    /// pass [`budget::MAX_BATCH_BYTES`] is read again as half the rows, from decoders built
+    /// again at its first row (the failed one left the column streams out of step), until it
+    /// fits or is one row: the rows are picked from the bytes the last batch took, and well
+    /// compressed or skewed rows can take far more (review of 2b3592bf9, finding 1). The rows
+    /// a batch was cut to are the most any later batch of the stripe asks for, so the stripe is
+    /// read again at most log2(`batch_size`) times however its rows turn (review of d53ccab35,
+    /// finding 2).
+    fn decode_fitting(&mut self, rows: usize) -> Result<(usize, Option<RecordBatch>)> {
+        let mut rows = rows;
+        loop {
+            match self.decode_next_batch(rows) {
+                Err(error::OrcError::BatchTooLarge { .. }) if rows > 1 => {
+                    self.rebuild_at(self.index)?;
+                    rows /= 2;
+                    self.ceiling = self.ceiling.min(rows);
+                    self.rereads += 1;
+                }
+                Err(error::OrcError::BatchTooLarge { bytes, limit }) => {
+                    return error::RowTooLargeSnafu { bytes, limit }.fail();
+                }
+                other => return other.map(|record| (rows, record)),
+            }
+        }
+    }
+
+    /// Krishiv: the stripe's decoders built again from its bytes (held in memory) and moved to
+    /// `row`, a batch at a time. The old decoders and what they hold (dictionaries) go first.
+    fn rebuild_at(&mut self, row: usize) -> Result<()> {
+        self.decoders.clear();
+        self.stripe.bytes().reset();
+        self.decoders = self
+            .stripe
+            .columns()
+            .iter()
+            .zip(self.schema_ref.fields.iter())
+            .map(|(col, field)| array_decoder_factory(col, field.data_type(), &self.stripe))
+            .collect::<Result<Vec<_>>>()?;
+        let mut left = row;
+        while left > 0 {
+            let step = left.min(self.batch_size.max(1));
+            self.skip_rows(step)?;
+            left -= step;
+        }
+        Ok(())
     }
 
     /// Skip the specified number of rows by calling skip_values on each decoder
@@ -688,16 +814,211 @@ mod stripe_tests {
     use arrow_array::{Array, ArrayRef};
     use bytes::Bytes;
 
-    use super::NaiveStripeDecoder;
+    use super::{NaiveStripeDecoder, error};
     use crate::orc::projection::ProjectionMask;
     use crate::orc::reader::metadata::read_metadata;
-    use crate::orc::row_selection::RowSelection;
+    use crate::orc::row_selection::{RowSelection, RowSelector};
     use crate::orc::schema::{ArrowSchemaOptions, TimestampPrecision};
     use crate::orc::stripe::Stripe;
+    use arrow_schema::SchemaRef;
 
     const UNION: &[u8] = include_bytes!(
         "../../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
     );
+
+    const LIST_BOMB: &[u8] =
+        include_bytes!("../../../../../tests/fixtures/orc/crafted/list-length-bomb.orc");
+
+    #[test]
+    fn a_list_bomb_is_refused_before_its_child_allocates() {
+        let mut d = decoder(LIST_BOMB, 4096, None);
+        let e = d.next().unwrap().unwrap_err().to_string();
+        // The row (struct 1 byte, list 13) and the child's 134,217,850 values at 9 bytes each,
+        // refused before the vector is made.
+        assert!(e.contains("1207960663 bytes"), "{e}");
+        assert!(e.contains("268435456 bytes"), "{e}");
+        assert!(d.next().is_none());
+    }
+
+    #[test]
+    fn batches_follow_the_rows_chosen_and_read_every_row_once() {
+        let all = rows(decoder(UNION, 1024, None));
+        let mut d = decoder(UNION, 1024, None).with_first_rows(7);
+        let sizes: Vec<usize> = d.by_ref().take(3).map(|b| b.unwrap().num_rows()).collect();
+        // A first batch of 7 rows, then the measured bytes per row allow the whole batch size.
+        assert_eq!(sizes, [7, 1024, 1024]);
+        assert!(d.decoded_bytes() > 0);
+        let rest = rows(d);
+        assert_eq!(7 + 2048 + rest.len(), all.len());
+        for (got, want) in rest.iter().zip(&all[2055..]) {
+            for (g, e) in got.iter().zip(want) {
+                assert_eq!(g.to_data(), e.to_data());
+            }
+        }
+    }
+
+    /// Rows that decode to far more than they store, or turn long within a stripe, are read as
+    /// smaller batches, the same rows as one row a batch (review of 2b3592bf9, finding 1).
+    #[test]
+    fn a_batch_past_the_limit_is_read_again_as_fewer_rows() {
+        for (name, bytes) in &LARGE_ROWS[..4] {
+            let want = rows(decoder(bytes, 1, None));
+            let mut d = limited(bytes, 1024, 256 << 10);
+            let mut got = Vec::new();
+            let mut batches = 0;
+            for batch in d.by_ref() {
+                let batch = batch.unwrap_or_else(|e| panic!("{name}: {e}"));
+                batches += 1;
+                got.extend((0..batch.num_rows()).map(|i| {
+                    batch
+                        .columns()
+                        .iter()
+                        .map(|c| c.slice(i, 1))
+                        .collect::<Vec<_>>()
+                }));
+            }
+            assert_eq!(got.len(), want.len(), "{name}");
+            // Batches were cut: more than the batch size alone gives.
+            assert!(
+                batches > want.len().div_ceil(1024),
+                "{name}: {batches} batches"
+            );
+            for (g, w) in got.iter().zip(&want) {
+                for (g, w) in g.iter().zip(w) {
+                    assert_eq!(g.to_data(), w.to_data(), "{name}");
+                }
+            }
+        }
+    }
+
+    /// A row selection reads the same rows when its batches are cut.
+    #[test]
+    fn a_selected_batch_past_the_limit_is_read_again_as_fewer_rows() {
+        let bytes = LARGE_ROWS[3].1;
+        let selection = || {
+            Some(RowSelection::from(vec![
+                RowSelector::skip(1000),
+                RowSelector::select(200),
+                RowSelector::skip(50),
+                RowSelector::select(74),
+            ]))
+        };
+        let want: usize = decoder(bytes, 1, selection())
+            .map(|b| b.unwrap().num_rows())
+            .sum();
+        let got: usize = limited_with(bytes, 1024, 256 << 10, selection())
+            .map(|b| b.unwrap().num_rows())
+            .sum();
+        assert_eq!((got, want), (274, 274));
+    }
+
+    /// One row past the limit is an error that names the limit, not a corrupt file.
+    #[test]
+    fn one_row_past_the_limit_names_the_limit() {
+        let bytes = LARGE_ROWS[4].1;
+        let mut d = limited(bytes, 1024, 32 << 10);
+        let e = d.next().unwrap().unwrap_err();
+        assert!(
+            matches!(e, error::OrcError::RowTooLarge { limit, .. } if limit == 32 << 10),
+            "{e:?}"
+        );
+        assert!(d.next().is_none());
+    }
+
+    /// A stripe whose rows turn long four times is cut at most log2(batch rows) times: the rows
+    /// a batch was cut to hold for the rest of the stripe (review of d53ccab35, finding 2).
+    #[test]
+    fn a_cut_holds_for_the_rest_of_the_stripe() {
+        let want = rows(decoder(TURNS, 1, None));
+        let mut d = limited(TURNS, 1024, 256 << 10);
+        let mut got = 0;
+        for batch in d.by_ref() {
+            got += batch.unwrap().num_rows();
+        }
+        assert_eq!(got, want.len());
+        assert!((1..=10).contains(&d.rereads()), "{} re-reads", d.rereads());
+    }
+
+    /// A dictionary is held at its bytes, not its buffers' capacity: one just over half the
+    /// limit reads, and batches beside it aim at what it leaves (review of d53ccab35,
+    /// finding 1).
+    #[test]
+    fn a_dictionary_is_held_at_its_bytes() {
+        let bytes = LARGE_ROWS[0].1;
+        let want = rows(decoder(bytes, 1, None));
+        // Three strings of 8,000 bytes and four offsets.
+        let d = limited(bytes, 1024, 40_000);
+        assert_eq!(d.stripe.bytes().held(), 24_016);
+        let got: usize = d.map(|b| b.unwrap().num_rows()).sum();
+        assert_eq!(got, want.len());
+    }
+
+    /// A dictionary past the limit is named, when the stripe's decoders are built.
+    #[test]
+    fn a_dictionary_past_the_limit_is_named() {
+        let (stripe, schema) = stripe_of(LARGE_ROWS[0].1);
+        stripe.bytes().set_limit(24_015);
+        let e = NaiveStripeDecoder::new(stripe, schema, 1024).err().unwrap();
+        assert!(
+            matches!(e, error::OrcError::DictionaryTooLarge { limit: 24_015, .. }),
+            "{e:?}"
+        );
+        assert!(e.to_string().contains("dictionaries"), "{e}");
+    }
+
+    const TURNS: &[u8] = include_bytes!("../../../../../tests/fixtures/orc/large-rows/turns.orc");
+
+    /// `tests/scripts/gen_orc_large_rows.py`: dictionary, direct, list, skew, one row.
+    const LARGE_ROWS: [(&str, &[u8]); 5] = [
+        (
+            "dict",
+            include_bytes!("../../../../../tests/fixtures/orc/large-rows/dict.orc"),
+        ),
+        (
+            "direct",
+            include_bytes!("../../../../../tests/fixtures/orc/large-rows/direct.orc"),
+        ),
+        (
+            "list",
+            include_bytes!("../../../../../tests/fixtures/orc/large-rows/list.orc"),
+        ),
+        (
+            "skew",
+            include_bytes!("../../../../../tests/fixtures/orc/large-rows/skew.orc"),
+        ),
+        (
+            "one-row",
+            include_bytes!("../../../../../tests/fixtures/orc/large-rows/one-row.orc"),
+        ),
+    ];
+
+    /// [`decoder`] with the stripe's batch limit lowered to `limit`.
+    fn limited(bytes: &[u8], batch: usize, limit: usize) -> NaiveStripeDecoder {
+        limited_with(bytes, batch, limit, None)
+    }
+
+    fn limited_with(
+        bytes: &[u8],
+        batch: usize,
+        limit: usize,
+        selection: Option<RowSelection>,
+    ) -> NaiveStripeDecoder {
+        let (stripe, schema) = stripe_of(bytes);
+        stripe.bytes().set_limit(limit);
+        NaiveStripeDecoder::new_with_selection(stripe, schema, batch, selection).unwrap()
+    }
+
+    /// The first stripe of `bytes` and its Arrow schema.
+    fn stripe_of(bytes: &[u8]) -> (Stripe, SchemaRef) {
+        let mut file = Bytes::copy_from_slice(bytes);
+        let meta = read_metadata(&mut file).unwrap();
+        let root = meta.root_data_type().project(&ProjectionMask::all());
+        let options =
+            ArrowSchemaOptions::new().with_timestamp_precision(TimestampPrecision::Microsecond);
+        let schema = Arc::new(root.create_arrow_schema_with_options(&HashMap::new(), &options));
+        let stripe = Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0]).unwrap();
+        (stripe, schema)
+    }
 
     /// A decoder over the first stripe of `bytes`, `batch` rows a batch, keeping `selection`.
     fn decoder(bytes: &[u8], batch: usize, selection: Option<RowSelection>) -> NaiveStripeDecoder {
@@ -780,5 +1101,35 @@ mod stripe_tests {
             }
         }
         assert!(seen, "no corrupt byte made a later batch fail");
+    }
+}
+
+#[cfg(test)]
+mod skip_chunk_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_skip_decodes_a_chunk_at_a_time() {
+        let mut largest = 0;
+        let total = skipped_total(1_000_000, 4096, |part| {
+            largest = largest.max(part.len());
+            part.fill(2);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((total, largest), (2_000_000, SKIP_CHUNK));
+        // The total stays within Arrow's offsets across chunks.
+        let e = skipped_total(3 * SKIP_CHUNK, 4096, |part| {
+            part.fill(1 << 20);
+            Ok(())
+        });
+        assert!(e.is_err());
+        assert!(
+            skipped_total(1, 1, |part| {
+                part.fill(-1);
+                Ok(())
+            })
+            .is_err()
+        );
     }
 }

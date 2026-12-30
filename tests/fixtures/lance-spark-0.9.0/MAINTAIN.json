@@ -1,0 +1,7932 @@
+{
+ "indexes": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.ix (id INT, s STRING) USING lance"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.ix SELECT * FROM VALUES (1,'a'),(2,'b'),(3,null)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "i1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 2,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX i1 USING btree (id)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "i1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 4,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX i1 USING btree (id)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "z1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 6,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX z1 USING zonemap (id)"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 2,
+     "index_name": "f1"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX f1 USING fts (s)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Unsupported index method: nosuch",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX x1 USING nosuch (id)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Cannot find field path in Lance schema: nope",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix CREATE INDEX y1 USING btree (nope)"
+  },
+  {
+   "rows": [
+    {
+     "fields": [
+      "s"
+     ],
+     "index_type": "inverted",
+     "indexed_percent": 100.0,
+     "name": "f1",
+     "num_indexed_fragments": 2,
+     "num_indexed_rows": 3,
+     "num_segments": 2,
+     "num_unindexed_fragments": 0,
+     "num_unindexed_rows": 0,
+     "size_bytes": 3753
+    },
+    {
+     "fields": [
+      "id"
+     ],
+     "index_type": "btree",
+     "indexed_percent": 100.0,
+     "name": "i1",
+     "num_indexed_fragments": 2,
+     "num_indexed_rows": 3,
+     "num_segments": 2,
+     "num_unindexed_fragments": 0,
+     "num_unindexed_rows": 0,
+     "size_bytes": 2372
+    },
+    {
+     "fields": [
+      "id"
+     ],
+     "index_type": "zonemap",
+     "indexed_percent": 100.0,
+     "name": "z1",
+     "num_indexed_fragments": 2,
+     "num_indexed_rows": 3,
+     "num_segments": 2,
+     "num_unindexed_fragments": 0,
+     "num_unindexed_rows": 0,
+     "size_bytes": 2462
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "fields",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "string",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "index_type",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_indexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_fragments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "num_unindexed_rows",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "indexed_percent",
+     "nullable": true,
+     "type": "double"
+    },
+    {
+     "metadata": {},
+     "name": "num_segments",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "size_bytes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SHOW INDEXES FROM lance.db.ix"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT id FROM lance.db.ix WHERE id = 2"
+  },
+  {
+   "rows": [
+    {
+     "fragments_indexed": 0,
+     "index_name": "i1",
+     "segments_after": 2,
+     "segments_before": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_indexed",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "segments_before",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "segments_after",
+     "nullable": false,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix OPTIMIZE INDEX i1"
+  },
+  {
+   "rows": [
+    {
+     "index_name": "i1",
+     "status": "dropped"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "index_name",
+     "nullable": true,
+     "type": "string"
+    },
+    {
+     "metadata": {},
+     "name": "status",
+     "nullable": true,
+     "type": "string"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix DROP INDEX i1"
+  },
+  {
+   "error": {
+    "cause": "java.lang.RuntimeException: Lance index not found: name=i1, /workspace/rust/lance/src/index.rs:2545:24",
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: DROP INDEX failed for index 'i1' on table db.ix",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 8,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "step": "ALTER TABLE lance.db.ix DROP INDEX i1"
+  }
+ ],
+ "optimize, no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.m_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_n SELECT cast(id as int) FROM range(0, 3, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_n SELECT cast(id as int) FROM range(3, 6, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_n SELECT cast(id as int) FROM range(6, 9, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_n SELECT cast(id as int) FROM range(9, 12, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "DELETE FROM lance.db.m_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967296,
+     "_rowid": 4294967296,
+     "id": 3
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967297,
+     "_rowid": 4294967297,
+     "id": 4
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 4294967298,
+     "_rowid": 4294967298,
+     "id": 5
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934592,
+     "_rowid": 8589934592,
+     "id": 6
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934593,
+     "_rowid": 8589934593,
+     "id": 7
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 8589934594,
+     "_rowid": 8589934594,
+     "id": 8
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901888,
+     "_rowid": 12884901888,
+     "id": 9
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901889,
+     "_rowid": 12884901889,
+     "id": 10
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 12884901890,
+     "_rowid": 12884901890,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 1,
+     "files_removed": 5,
+     "fragments_added": 1,
+     "fragments_removed": 4
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n WITH (target_rows_per_fragment = 6)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n WITH (target_rows_per_fragment = 0)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n WITH (no_such = 1)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "'num_threads' option must be an integer literal, got: x",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n WITH (num_threads = 'x')"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_n WITH (defer_index_remap = true)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869184,
+     "_rowid": 17179869184,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869185,
+     "_rowid": 17179869185,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869186,
+     "_rowid": 17179869186,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869187,
+     "_rowid": 17179869187,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869188,
+     "_rowid": 17179869188,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869189,
+     "_rowid": 17179869189,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869190,
+     "_rowid": 17179869190,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869191,
+     "_rowid": 17179869191,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869192,
+     "_rowid": 17179869192,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869193,
+     "_rowid": 17179869193,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 1,
+     "_row_last_updated_at_version": 1,
+     "_rowaddr": 17179869194,
+     "_rowid": 17179869194,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_n ORDER BY id"
+  }
+ ],
+ "optimize, stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.m_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 1,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_s SELECT cast(id as int) FROM range(0, 3, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_s SELECT cast(id as int) FROM range(3, 6, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_s SELECT cast(id as int) FROM range(6, 9, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ]
+   },
+   "step": "INSERT INTO lance.db.m_s SELECT cast(id as int) FROM range(9, 12, 1, 1)"
+  },
+  {
+   "state": {
+    "data": 4,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "step": "DELETE FROM lance.db.m_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 0,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 0,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 2,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 4294967296,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 4294967297,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 1,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 4294967298,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934592,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934593,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 2,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 8589934594,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901888,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901889,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 3,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 12884901890,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 1,
+     "files_removed": 5,
+     "fragments_added": 1,
+     "fragments_removed": 4
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s WITH (target_rows_per_fragment = 6)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s WITH (target_rows_per_fragment = 0)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "files_added": 0,
+     "files_removed": 0,
+     "fragments_added": 0,
+     "fragments_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "fragments_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "fragments_added",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "files_added",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s WITH (no_such = 1)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "'num_threads' option must be an integer literal, got: x",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s WITH (num_threads = 'x')"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Not supported: Cannot compact with defer_index_remap: the dataset uses stable row IDs, and recording their row-address moves in a fragment reuse index is not supported by this build of Lance, /workspace/rust/lance/src/index/frag_reuse_with_stable_row_ids.rs:197:20",
+    "sqlstate": null,
+    "type": "UnsupportedOperationException"
+   },
+   "state": {
+    "data": 5,
+    "deletions": 1,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ]
+   },
+   "step": "OPTIMIZE lance.db.m_s WITH (defer_index_remap = true)"
+  },
+  {
+   "rows": [
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869184,
+     "_rowid": 0,
+     "id": 0
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 2,
+     "_row_last_updated_at_version": 2,
+     "_rowaddr": 17179869185,
+     "_rowid": 2,
+     "id": 2
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869186,
+     "_rowid": 3,
+     "id": 3
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869187,
+     "_rowid": 4,
+     "id": 4
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 3,
+     "_row_last_updated_at_version": 3,
+     "_rowaddr": 17179869188,
+     "_rowid": 5,
+     "id": 5
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869189,
+     "_rowid": 6,
+     "id": 6
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869190,
+     "_rowid": 7,
+     "id": 7
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 4,
+     "_row_last_updated_at_version": 4,
+     "_rowaddr": 17179869191,
+     "_rowid": 8,
+     "id": 8
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869192,
+     "_rowid": 9,
+     "id": 9
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869193,
+     "_rowid": 10,
+     "id": 10
+    },
+    {
+     "_fragid": 4,
+     "_row_created_at_version": 5,
+     "_row_last_updated_at_version": 5,
+     "_rowaddr": 17179869194,
+     "_rowid": 11,
+     "id": 11
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowid"
+     },
+     "name": "_rowid",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_rowaddr"
+     },
+     "name": "_rowaddr",
+     "nullable": false,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_fragid"
+     },
+     "name": "_fragid",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_created_at_version"
+     },
+     "name": "_row_created_at_version",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {
+      "__metadata_col": "_row_last_updated_at_version"
+     },
+     "name": "_row_last_updated_at_version",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "step": "SELECT id, _rowid, _rowaddr, _fragid, _row_created_at_version, _row_last_updated_at_version FROM lance.db.m_s ORDER BY id"
+  }
+ ],
+ "vacuum () with a tag, no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt0_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt0_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt0_n CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt0_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt0_n WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Cleanup error: 1 tagged version(s) have been marked for cleanup. Either set `error_if_tagged_old_versions=false` or delete the following tag(s) to enable cleanup: {\"keep\": 2}",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt0_n"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_n VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_n VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum () with a tag, stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt0_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt0_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt0_s CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt0_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt0_s WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Cleanup error: 1 tagged version(s) have been marked for cleanup. Either set `error_if_tagged_old_versions=false` or delete the following tag(s) to enable cleanup: {\"keep\": 2}",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt0_s"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_s VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt0_s VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum (), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v0_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v0_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v0_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v0_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v0_n"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v0_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v0_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v0_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v0_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v0_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v0_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v0_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v0_s"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v0_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v0_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v0_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_timestamp_millis = 1), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v6_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v6_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v6_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v6_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 0,
+     "transaction_files_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v6_n WITH (before_timestamp_millis = 1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_timestamp_millis = 1), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v6_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v6_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v6_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v6_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 0,
+     "transaction_files_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v6_s WITH (before_timestamp_millis = 1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v6_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_timestamp_millis = 99999999999999), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v7_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v7_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v7_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v7_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v7_n WITH (before_timestamp_millis = 99999999999999)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v7_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v7_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v7_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_timestamp_millis = 99999999999999), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v7_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v7_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v7_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v7_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v7_s WITH (before_timestamp_millis = 99999999999999)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v7_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v7_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v7_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 'x'), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v10_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v10_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v10_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v10_n WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Long (java.lang.String and java.lang.Long are in module java.base of loader 'bootstrap')",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v10_n WITH (before_version = 'x')"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 'x'), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v10_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v10_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v10_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v10_s WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Long (java.lang.String and java.lang.Long are in module java.base of loader 'bootstrap')",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v10_s WITH (before_version = 'x')"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v10_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = -1), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v4_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v4_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v4_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v4_n WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Failed to convert from i32 to rust type: TryFromIntError(NegOverflow)",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v4_n WITH (before_version = -1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = -1), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v4_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v4_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v4_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v4_s WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Failed to convert from i32 to rust type: TryFromIntError(NegOverflow)",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v4_s WITH (before_version = -1)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v4_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 0), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v3_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v3_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v3_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v3_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 0,
+     "transaction_files_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v3_n WITH (before_version = 0)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 0), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v3_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v3_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v3_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v3_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 0,
+     "transaction_files_removed": 0
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v3_s WITH (before_version = 0)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v3_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 3), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v1_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v1_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v1_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v1_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 2,
+     "transaction_files_removed": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v1_n WITH (before_version = 3)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v1_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v1_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v1_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 3), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v1_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v1_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v1_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v1_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 2,
+     "transaction_files_removed": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v1_s WITH (before_version = 3)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v1_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v1_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v1_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 999), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v2_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v2_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v2_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v2_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v2_n WITH (before_version = 999)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v2_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v2_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v2_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (before_version = 999), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v2_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v2_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v2_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v2_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v2_s WITH (before_version = 999)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v2_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v2_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v2_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (delete_unverified = true), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v8_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v8_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v8_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v8_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v8_n WITH (delete_unverified = true)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v8_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v8_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v8_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (delete_unverified = true), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v8_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v8_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v8_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v8_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v8_s WITH (delete_unverified = true)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v8_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v8_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v8_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (error_if_tagged_old_versions = false) with a tag, no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt2_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt2_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt2_n CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt2_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt2_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 2,
+     "transaction_files_removed": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     2,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt2_n WITH (error_if_tagged_old_versions = false)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.vt2_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_n VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_n VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum (error_if_tagged_old_versions = false) with a tag, stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt2_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt2_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt2_s CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt2_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt2_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 0,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 2,
+     "transaction_files_removed": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     2,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt2_s WITH (error_if_tagged_old_versions = false)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.vt2_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_s VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt2_s VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum (error_if_tagged_old_versions = true) with a tag, no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt1_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt1_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt1_n CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt1_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt1_n WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Cleanup error: 1 tagged version(s) have been marked for cleanup. Either set `error_if_tagged_old_versions=false` or delete the following tag(s) to enable cleanup: {\"keep\": 2}",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt1_n WITH (error_if_tagged_old_versions = true)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_n VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_n VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum (error_if_tagged_old_versions = true) with a tag, stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.vt1_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt1_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "rows": [
+    {
+     "name": "keep"
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "step": "ALTER TABLE lance.db.vt1_s CREATE TAG keep"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.vt1_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.vt1_s WHERE id = 1"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "calling sql: java.lang.RuntimeException: Cleanup error: 1 tagged version(s) have been marked for cleanup. Either set `error_if_tagged_old_versions=false` or delete the following tag(s) to enable cleanup: {\"keep\": 2}",
+    "sqlstate": null,
+    "type": "Py4JJavaError"
+   },
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.vt1_s WITH (error_if_tagged_old_versions = true)"
+  },
+  {
+   "rows": [],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_s VERSION AS OF 4 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 1
+    },
+    {
+     "id": 2
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.vt1_s VERSION AS OF 'keep' ORDER BY id"
+  }
+ ],
+ "vacuum (no_such = 1), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v5_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v5_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v5_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v5_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v5_n WITH (no_such = 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v5_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v5_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v5_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (no_such = 1), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v5_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v5_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v5_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v5_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v5_s WITH (no_such = 1)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v5_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v5_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v5_s VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (retain_versions = 2), no stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v9_n (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='false')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v9_n SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v9_n VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v9_n WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v9_n WITH (retain_versions = 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v9_n VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v9_n VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v9_n VERSION AS OF 4 ORDER BY id"
+  }
+ ],
+ "vacuum (retain_versions = 2), stable row ids": [
+  {
+   "state": {
+    "data": 0,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1
+    ]
+   },
+   "step": "CREATE TABLE lance.db.v9_s (id INT) USING lance TBLPROPERTIES ('enable_stable_row_ids'='true')"
+  },
+  {
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2
+    ]
+   },
+   "step": "INSERT INTO lance.db.v9_s SELECT * FROM VALUES (1),(2)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3
+    ]
+   },
+   "step": "INSERT INTO lance.db.v9_s VALUES (3)"
+  },
+  {
+   "state": {
+    "data": 3,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     1,
+     2,
+     3,
+     4
+    ]
+   },
+   "step": "DELETE FROM lance.db.v9_s WHERE id = 1"
+  },
+  {
+   "rows": [
+    {
+     "bytes_removed": "<volatile>",
+     "data_files_removed": 1,
+     "deletion_files_removed": 0,
+     "failed_deletes": 0,
+     "index_files_removed": 0,
+     "old_versions": 3,
+     "transaction_files_removed": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "bytes_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "old_versions",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "data_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "transaction_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "index_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "deletion_files_removed",
+     "nullable": true,
+     "type": "long"
+    },
+    {
+     "metadata": {},
+     "name": "failed_deletes",
+     "nullable": true,
+     "type": "long"
+    }
+   ],
+   "state": {
+    "data": 2,
+    "deletions": 0,
+    "indices": 0,
+    "versions": [
+     4
+    ]
+   },
+   "step": "VACUUM lance.db.v9_s WITH (retain_versions = 2)"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v9_s VERSION AS OF 1 ORDER BY id"
+  },
+  {
+   "error": {
+    "cause": null,
+    "class": null,
+    "message": "Dataset at path out<path> was not found: Not found: out<path> /workspace/rust/lance-io/src/local.rs:273:40, /workspace/rust/lance/src/dataset.rs:765:44",
+    "sqlstate": null,
+    "type": "IllegalArgumentException"
+   },
+   "step": "SELECT * FROM lance.db.v9_s VERSION AS OF 2 ORDER BY id"
+  },
+  {
+   "rows": [
+    {
+     "id": 2
+    },
+    {
+     "id": 3
+    }
+   ],
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "step": "SELECT * FROM lance.db.v9_s VERSION AS OF 4 ORDER BY id"
+  }
+ ]
+}

@@ -14,7 +14,7 @@
 //! root stage runs on the caller's context with it, and map tasks derive
 //! theirs from it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -26,15 +26,18 @@ use futures::future::BoxFuture;
 use futures::stream::{BoxStream, FuturesUnordered};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::physical::{
-    PhysicalPlan, TaskSpec, WorkerContext, exchange_schemas, instantiate_task,
-    planned_exchange_schemas,
+    PhysicalPlan, TaskSpec, WorkerContext, instantiate_task, plan_schemas,
 };
 use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, QueryRunner, Scheduler};
-use krishiv_scheduler::{Partials, StageSplits, fragment, merge_partials, stage_tasks};
+use krishiv_scheduler::{
+    Partials, StageSplits, StageValues, fragment, merge_partials, plan_data_schemas,
+    split_nested_loops, stage_tasks,
+};
 use krishiv_types::batch::Batch;
 use turmoil::net::TcpStream;
 
 use crate::exchange::{HostExchange, Workers};
+use crate::faults::within;
 use crate::task::{decode_partials, encode_task};
 use crate::wire::{Reply, Request};
 
@@ -55,7 +58,7 @@ struct Inner {
     workers: Workers,
     partitions: u32,
     roots: QueryRunner,
-    trace: Mutex<Vec<String>>,
+    trace: Arc<Mutex<Vec<String>>>,
     next_job: AtomicU64,
     /// The queries whose submission runs, so a cancel reaches their map
     /// stages too (checked between stages; a running stage's tasks finish).
@@ -85,13 +88,26 @@ impl Coordinator {
     /// hash exchange, running root stages on `executor`.
     #[must_use]
     pub fn new(executor: Arc<dyn Executor>, workers: Workers, partitions: u32) -> Self {
+        Self::with_trace(executor, workers, partitions, Arc::default(), 0)
+    }
+
+    /// [`new`](Self::new), recording into `trace` and numbering its jobs
+    /// from `first_job`: coordinators that share workers must not share job
+    /// ids.
+    pub(crate) fn with_trace(
+        executor: Arc<dyn Executor>,
+        workers: Workers,
+        partitions: u32,
+        trace: Arc<Mutex<Vec<String>>>,
+        first_job: u64,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 workers,
                 partitions,
                 roots: QueryRunner::new(executor),
-                trace: Mutex::default(),
-                next_job: AtomicU64::new(0),
+                trace,
+                next_job: AtomicU64::new(first_job),
                 running: Mutex::default(),
                 splits: Mutex::default(),
                 max_attempt: AtomicU32::new(0),
@@ -161,7 +177,7 @@ impl Inner {
                 "job {job} stage {} task {} attempt {} on {host}",
                 task.stage, task.partition, task.attempt
             );
-            let reply = async {
+            let reply = within(self.workers.timeout, &host, async {
                 let mut stream = TcpStream::connect((host.as_str(), self.workers.port))
                     .await
                     .map_err(|e| internal(format!("connect to {host}: {e}")))?;
@@ -173,7 +189,7 @@ impl Inner {
                 .write(&mut stream)
                 .await?;
                 Reply::read(&mut stream).await
-            }
+            })
             .await;
             match reply {
                 Ok(Reply::Done {
@@ -197,7 +213,10 @@ impl Inner {
                     self.max_attempt.fetch_max(task.attempt, Ordering::Relaxed);
                 }
                 Ok(other) => return Err(internal(format!("{event}: answered {other:?}"))),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.record(format!("{event}: lost: {}", e.message()));
+                    return Err(e);
+                }
             }
         }
     }
@@ -223,11 +242,17 @@ impl Inner {
         };
         // The plan's own schemas; a plan written without them is
         // instantiated, unrun, to learn them.
-        let schemas = match planned_exchange_schemas(&plan) {
+        let mut schemas = match plan_data_schemas(&plan) {
             Some(s) => s,
-            None => exchange_schemas(&plan, &worker)?,
+            None => plan_schemas(&plan, &worker)?,
         };
-        let stages = fragment(&plan, &schemas)?;
+        // One task per stage: nothing to split.
+        let plan = if self.partitions > 1 {
+            split_nested_loops(&plan, &mut schemas)?
+        } else {
+            plan
+        };
+        let stages = fragment(&plan, &schemas.exchanges)?;
         let splits = self
             .splits
             .lock()
@@ -237,9 +262,9 @@ impl Inner {
         let (root, maps) = stages
             .split_last()
             .ok_or_else(|| internal("a plan without stages".to_owned()))?;
-        // The filters earlier stages collected (cross-stage filters), merged
-        // here and shipped in the later tasks' descriptors.
-        let mut filters = BTreeMap::new();
+        // The filters and bitmaps earlier stages computed, merged here and
+        // shipped in the later tasks' descriptors.
+        let mut values = StageValues::default();
         for stage in maps {
             let bytes: Arc<[u8]> = krishiv_plan_codec::encode(&stage.plan)
                 .map_err(|e| internal(format!("stage {}: {e}", stage.id)))?
@@ -248,7 +273,7 @@ impl Inner {
             let mut runs: FuturesUnordered<_> = specs
                 .into_iter()
                 .map(|mut spec| {
-                    spec.filters.clone_from(&filters);
+                    values.give(&stage.plan, &mut spec);
                     self.run_task(
                         job,
                         Arc::clone(&bytes),
@@ -271,7 +296,7 @@ impl Inner {
             if let Some(e) = failed {
                 return Err(e);
             }
-            filters.extend(merge_partials(&stage.plan, &partials));
+            values.extend(merge_partials(&stage.plan, &partials)?);
             query.check_cancelled()?;
         }
         let mut spec = tasks
@@ -279,7 +304,7 @@ impl Inner {
             .and_then(|t| t.first())
             .cloned()
             .ok_or_else(|| internal("a root stage without a task".to_owned()))?;
-        spec.filters = filters;
+        values.give(&root.plan, &mut spec);
         let worker = worker.with_exchange(Arc::new(HostExchange::coordinator(
             job,
             self.workers.clone(),
@@ -348,11 +373,16 @@ impl Drop for Release {
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 for host in workers.names.iter() {
-                    if let Ok(mut s) = TcpStream::connect((host.as_str(), workers.port)).await
-                        && (Request::Release { job }).write(&mut s).await.is_ok()
-                    {
-                        let _ = Reply::read(&mut s).await;
-                    }
+                    // A worker that is down or unreachable has nothing to
+                    // release, or keeps it: a test's end frees it.
+                    let _ = within(workers.timeout, host, async {
+                        let mut s = TcpStream::connect((host.as_str(), workers.port))
+                            .await
+                            .map_err(|e| internal(format!("connect to {host}: {e}")))?;
+                        Request::Release { job }.write(&mut s).await?;
+                        Reply::read(&mut s).await
+                    })
+                    .await;
                 }
             });
         }
@@ -442,7 +472,9 @@ mod tests {
     fn an_unreachable_worker_fails_the_task() {
         let (message, trace) = run_one(Reply::done, "ghost");
         assert!(message.contains("connect to ghost"), "{message}");
-        assert!(trace.is_empty(), "{trace:?}");
+        assert_eq!(trace.len(), 1, "{trace:?}");
+        let lost = "job 0 stage 0 task 0 attempt 0 on ghost: lost: connect to ghost";
+        assert!(trace[0].starts_with(lost), "{trace:?}");
     }
 
     /// The workers get a job's `Release` as soon as its root stream ends,

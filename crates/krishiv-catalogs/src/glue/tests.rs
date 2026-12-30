@@ -131,7 +131,7 @@ fn a_parquet_table_has_columns_partitions_location_and_a_signed_request() {
 
 #[test]
 fn the_signature_covers_the_body_and_the_date_the_request_carries() {
-    use super::sigv4::{Signing, hex, hmac_sha256};
+    use crate::sigv4::{Signing, hex, hmac_sha256};
     let server = serve(|_| not_found());
     load(&catalog_of(&server)).unwrap();
     let r = &server.seen()[0];
@@ -140,6 +140,8 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     let host = r.header("host").unwrap();
     let expected = Signing {
         method: "POST",
+        path: "/",
+        query: "",
         host,
         service: "glue",
         region: "eu-west-1",
@@ -157,6 +159,8 @@ fn the_signature_covers_the_body_and_the_date_the_request_carries() {
     // A changed body changes the signature.
     let other = Signing {
         method: "POST",
+        path: "/",
+        query: "",
         host,
         service: "glue",
         region: "eu-west-1",
