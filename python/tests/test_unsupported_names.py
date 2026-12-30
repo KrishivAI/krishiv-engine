@@ -56,7 +56,9 @@ def test_absent_attributes_are_also_attribute_errors(spark: krishiv.SparkSession
     df = spark.range(1)
     assert getattr(df, "rdd", None) is None
     assert not hasattr(df, "rdd")
-    assert "rdd" not in dict(inspect.getmembers(df))
+    # A streaming frame: on a batch one `getmembers` stops at `writeStream`'s AnalysisException, in Spark 4.2.0 too.
+    stream = spark.readStream.format("rate").load()
+    assert "rdd" not in dict(inspect.getmembers(stream))
     with pytest.raises(AttributeError):
         _ = df.rdd
 

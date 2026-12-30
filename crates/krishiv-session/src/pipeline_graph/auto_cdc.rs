@@ -117,13 +117,13 @@ pub(super) fn not_applied() -> KrishivError {
 /// Checks the Auto CDC flows of `graph` against their targets, in definition order.
 ///
 /// Keys that are not the primary key the target declares are refused: neither of the two may win silently.
-pub(super) fn check(graph: &PipelineGraphBuilder) -> Result<(), KrishivError> {
+pub(super) fn check(graph: &PipelineGraphBuilder, flows: &[GraphFlow]) -> Result<(), KrishivError> {
     let mut by_target: BTreeMap<&GraphName, Vec<&GraphFlow>> = BTreeMap::new();
-    for flow in &graph.flows {
+    for flow in flows {
         by_target.entry(&flow.target).or_default().push(flow);
     }
     let mut found = false;
-    for flow in &graph.flows {
+    for flow in flows {
         let FlowQuery::AutoCdc(spec) = &flow.query else {
             continue;
         };

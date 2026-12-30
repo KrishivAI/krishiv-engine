@@ -1343,6 +1343,7 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.refuse_stream_clauses()?;
         let whole_list = self.alias_list_is_whole(&kind, stream_parens);
         // A table function takes no sample: Spark reads `TABLESAMPLE` there
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.

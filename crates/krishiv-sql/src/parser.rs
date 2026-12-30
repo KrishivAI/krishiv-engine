@@ -1861,6 +1861,7 @@ impl<'s> Parser<'s> {
 mod auto_cdc;
 mod json_table;
 mod query;
+mod stream_clauses;
 
 mod create;
 

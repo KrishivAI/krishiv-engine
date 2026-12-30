@@ -347,7 +347,8 @@ async fn create(entry: &SessionEntry, graph: CreateGraph) -> Result<ResultType, 
         .set_current_database(&scope.database)
         .await?;
     let id = uuid_text(random_uuid()?);
-    let builder = PipelineGraphBuilder::new(scope, graph.sql_conf.into_iter().collect());
+    let builder = PipelineGraphBuilder::new(scope, graph.sql_conf.into_iter().collect())
+        .case_sensitive(session.parser_options().case_sensitive);
     entry.add_pipeline(id.clone(), builder);
     Ok(ResultType::CreateDataflowGraphResult(
         CreateDataflowGraphResult {

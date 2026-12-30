@@ -30,6 +30,7 @@ pub(crate) use record::OwnerIdentity;
 pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
+pub use run::RefreshKind;
 
 mod analysis;
 mod assemble;
@@ -46,6 +47,9 @@ mod refresh;
 pub(crate) mod run;
 mod run_record;
 mod storage;
+
+pub(crate) use analysis::{case_sensitivity, folded};
+pub(crate) use storage::managed_root;
 pub(crate) mod store;
 mod system_tests;
 
@@ -435,6 +439,11 @@ pub enum Effect {
 pub struct MemberPlan {
     /// The dataset's name.
     pub name: DatasetName,
+    /// Its kind; for a removed member, the kind it was deployed as.
+    pub kind: MemberKind,
+    /// The datasets its queries name in the new graph, qualified, a temporary view of the graph by
+    /// its name alone. Empty for a removed member.
+    pub reads: Vec<DatasetName>,
     /// How it differs.
     pub class: MemberClass,
     /// The decision that applies, for a changed member.
@@ -453,6 +462,12 @@ pub struct MemberPlan {
 }
 
 /// What a deploy did, or would do.
+///
+/// A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+/// the answer names that version and has no members. An id is forgotten when retention removes
+/// its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+/// such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+/// of a forgotten id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeployPlan {
@@ -460,6 +475,10 @@ pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     /// The deployment version now current, `None` when nothing is deployed.
     pub version: Option<u64>,
+    /// The fingerprint of the requested graph: its definitions and who reads whom.
+    pub graph_fingerprint: String,
+    /// The deployment version the graph was compared with, `None` when nothing was deployed.
+    pub compared_version: Option<u64>,
     /// Every member of the old and new graphs.
     pub members: Vec<MemberPlan>,
 }
@@ -534,6 +553,10 @@ pub struct RunEvent {
     pub member: Option<DatasetName>,
     /// The text shown to the user.
     pub message: String,
+    /// How the member is refreshed, on the events of its refresh.
+    pub refresh_kind: Option<RefreshKind>,
+    /// Why, as on [`MemberRun::refresh_reasons`].
+    pub refresh_reasons: Vec<String>,
 }
 
 /// A finished run.
