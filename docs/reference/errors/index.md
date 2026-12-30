@@ -1912,6 +1912,7 @@ Krishiv raises.
 | [`KRISHIV_NATS_CLIENT_ERROR`](krishiv.md#krishiv_nats_client_error) | `08000` |
 | [`KRISHIV_NO_OBSERVE_BEFORE_GET`](krishiv.md#krishiv_no_observe_before_get) | `42K0E` |
 | [`KRISHIV_OBJECT_STORE_ACCESS_DENIED`](krishiv.md#krishiv_object_store_access_denied) | `42501` |
+| [`KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE`](krishiv.md#krishiv_object_store_create_not_exclusive) | `0A000` |
 | [`KRISHIV_OBJECT_STORE_REQUEST_FAILED`](krishiv.md#krishiv_object_store_request_failed) | `58030` |
 | [`KRISHIV_OBSERVATION_REUSED`](krishiv.md#krishiv_observation_reused) | `42K0E` |
 | [`KRISHIV_OPERATION_LIMIT`](krishiv.md#krishiv_operation_limit) | `53400` |

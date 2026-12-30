@@ -239,6 +239,11 @@ _TEMPLATES = {
         "Duplicated field names in Arrow Struct are not allowed, got <field_names>"
     ),
     "MALFORMED_VARIANT": "Variant binary is malformed. Please check the data source is valid.",
+    # PySpark 4.2.0 raises this class without defining a message for it, so its own lookup fails there with
+    # `ValueError: Cannot find main error class`. The wording is that of `VARIANT_CONSTRUCTOR_SIZE_LIMIT`.
+    "VARIANT_SIZE_LIMIT_EXCEEDED": (
+        "Cannot construct a Variant larger than 16 MiB. The maximum allowed size of a Variant value is 16 MiB."
+    ),
     "UNKNOWN_VALUE_FOR": "Unknown value for `<var>`.",
     "TYPE_HINT_SHOULD_BE_SPECIFIED": "Type hints for <target> should be specified; however, got <sig>.",
     "UNSUPPORTED_SIGNATURE": "Unsupported signature: <signature>.",

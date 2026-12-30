@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import pandas as pd
+import pandas as pd  # comes with the Spark env
 import pyarrow as pa
 from pyspark.sql import Row
 from pyspark.sql import functions as F

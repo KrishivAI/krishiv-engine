@@ -104,7 +104,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Dynamic partition pruning in cut plans](../concepts/known-differences.md#dynamic-partition-pruning-in-cut-plans) |
 | [`VARIANT` inputs to Python functions](../concepts/known-differences.md#variant-inputs-to-python-functions) |
-| [Dynamic partition pruning in cut plans](../concepts/known-differences.md#dynamic-partition-pruning-in-cut-plans-1) |
+| [Dynamic partition pruning in cut plans](../concepts/known-differences.md#dynamic-partition-pruning-in-cut-plans) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
 | [Shredded Iceberg `VARIANT` writes](../concepts/known-differences.md#shredded-iceberg-variant-writes) |
