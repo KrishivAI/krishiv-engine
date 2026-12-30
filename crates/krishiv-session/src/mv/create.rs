@@ -51,7 +51,7 @@ impl Session {
             return Err(unsupported("a materialized view without a query"));
         };
         if let Some(clause) = refused_clause(&c.table, maintenance) {
-            return Err(unsupported(&format!("{clause} on a materialized view")));
+            return Err(unsupported(format!("{clause} on a materialized view")));
         }
         self.check_incremental_always(c, env, redacted).await?;
 
