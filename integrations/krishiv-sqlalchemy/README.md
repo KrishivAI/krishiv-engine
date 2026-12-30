@@ -55,3 +55,6 @@ pytest tests/suite/test_suite.py --dburi krishiv:///
 ```
 
 `tests/suite/requirements.py` names what Krishiv does not have.
+
+SQLAlchemy is a trademark of Michael Bayer. Apache Spark and Spark are trademarks of the Apache Software Foundation. Krishiv
+is not affiliated with or endorsed by either.

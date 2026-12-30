@@ -22,7 +22,7 @@ use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
 use crate::manifest::tests::sample;
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
-use crate::record::tests::record;
+use crate::record::tests::one_source_record;
 use crate::record::{RecordHeader, encode_record, record_path};
 use crate::recovery::source_check::tests::{Broker, store_facts};
 use crate::recovery::{StartConfig, WriterClaim, start};
@@ -88,6 +88,7 @@ fn config(state: &QueryState) -> StartConfig {
         key_group_hash: 1,
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
+        sources: crate::source_ids::PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
     }
@@ -120,11 +121,23 @@ async fn append(log: &TestLog, m: &Manifest) {
                 expected_checkpoint: None,
             });
             assert!(log.create_entry(0, &start, &body).await.unwrap());
+            let restore = crate::generation::GenerationRestore {
+                restored_from: None,
+                fall_back: None,
+                sources: one_source_record(0).sources,
+                next_source_id: 1,
+            };
+            log.create_restore(m.generation, &restore).await.unwrap();
             (0, start)
         }
     };
     // The first epoch of the run whose `start` is the head.
-    let bytes = encode_record(&record(m.epoch.0), &RecordHeader::new(slot, None), W).unwrap();
+    let bytes = encode_record(
+        &one_source_record(m.epoch.0),
+        &RecordHeader::new(slot, None),
+        W,
+    )
+    .unwrap();
     log.root.create(&record_path(m.epoch), bytes).await.unwrap();
     let header = EntryHeader::checkpoint(&head, None, m.generation, m.epoch);
     let body = EntryBody::Checkpoint(Box::new(m.clone()));

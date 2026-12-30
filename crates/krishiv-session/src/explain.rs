@@ -525,7 +525,13 @@ impl DataFrame {
                     }
                     (optimized, tree, scanned)
                 }
-                Err(e) if lenient => {
+                // Spark's extended and cost texts hold the refusal of a stream in the sections of the
+                // plans it stops; its other modes raise it.
+                Err(e)
+                    if lenient
+                        || (matches!(mode, ExplainMode::Extended | ExplainMode::Cost)
+                            && shown.plan.root().is_streaming()) =>
+                {
                     return Ok(failed(
                         mode,
                         &parsed,

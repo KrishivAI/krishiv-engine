@@ -894,6 +894,9 @@ fn kept(table: &TableName, instance: &Instance, from: CommitLsn) -> Result<(), S
 
 /// The rows and bytes that `limit` allows, when it says something about them.
 fn bounds(limit: &ReadLimit) -> (Option<i64>, Option<i64>) {
+    if limit.reads_all() {
+        return (None, None);
+    }
     let most = |n: u64| Some(i64::try_from(n).unwrap_or(i64::MAX - 1).min(i64::MAX - 1));
     let less = |a: Option<i64>, b: Option<i64>| match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -905,7 +908,8 @@ fn bounds(limit: &ReadLimit) -> (Option<i64>, Option<i64>) {
         ReadLimit::Composite(limits) => limits.iter().map(bounds).fold((None, None), |all, one| {
             (less(all.0, one.0), less(all.1, one.1))
         }),
-        _ => (None, None),
+        // The change sources have no limit option of their own.
+        ReadLimit::SourceDefault | ReadLimit::All => (None, None),
     }
 }
 

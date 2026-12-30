@@ -387,6 +387,38 @@ impl FullMatch {
     }
 }
 
+/// A Java regular expression that may match anywhere in a text (`Matcher.find`), as Spark matches
+/// the Kafka source's `subscribePattern` against topic names.
+pub struct Find(Compiled);
+
+impl std::fmt::Debug for Find {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Find").field(&self.0.source).finish()
+    }
+}
+
+impl Find {
+    /// Compiles the Java regex `pattern`; `function` names its user in errors.
+    ///
+    /// # Errors
+    /// `INVALID_PARAMETER_VALUE.PATTERN` for a pattern Java would refuse (or this engine cannot
+    /// translate).
+    pub fn new(pattern: &str, function: &'static str) -> Result<Self, KrishivError> {
+        Compiled::new(pattern, function).map(Self)
+    }
+
+    /// Whether the pattern matches some part of `text`.
+    ///
+    /// # Errors
+    /// `KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED` for a pattern that backtracks past the cap.
+    pub fn is_match(&self, text: &str) -> Result<bool, KrishivError> {
+        self.0
+            .for_input(text)
+            .is_match(text)
+            .map_err(|e| self.0.backtrack(e))
+    }
+}
+
 /// Java `Matcher.find` from byte `from`: the whole-match span and where the
 /// next search resumes (`None` resumes nowhere: stop after this match).
 /// An empty match advances past one character, as Java does.

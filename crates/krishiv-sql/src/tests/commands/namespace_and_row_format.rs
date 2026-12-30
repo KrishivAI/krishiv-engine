@@ -5,6 +5,7 @@
 //! `probe11.py`, `probe12.py` in krishiv-internal).
 
 use super::*;
+use crate::ast::{AlterTableAction, ExprKind, Literal};
 use krishiv_common::error::ErrorClass;
 
 fn err(sql: &str) -> ParseError {
@@ -14,9 +15,10 @@ fn err(sql: &str) -> ParseError {
     }
 }
 
-fn ok(sql: &str) {
-    if let Err(e) = parse_statement(sql, &ParserOptions::default()) {
-        panic!("{sql}: {}", e.error);
+fn ok(sql: &str) -> Statement {
+    match parse_statement(sql, &ParserOptions::default()) {
+        Ok(s) => s,
+        Err(e) => panic!("{sql}: {}", e.error),
     }
 }
 
@@ -332,5 +334,143 @@ fn row_format_must_fit_the_file_format() {
         "CREATE TABLE t (a INT) STORED AS parquet",
     ] {
         ok(sql);
+    }
+}
+
+/// Spark's `cleanTableProperties`: the statements that take `TBLPROPERTIES` for a table, and
+/// `ALTER VIEW`, refuse the keys Spark keeps for a clause or for itself.
+/// `ALTER TABLE ... SET` of `provider`, `location` and `owner` is from Spark runs (the goldens in
+/// `tests/fixtures/iceberg-1.12.0/`); the other cases follow Spark 4.2.0's source and were not run.
+#[test]
+fn reserved_table_properties_are_refused() {
+    let provider = "please use the USING clause to specify it";
+    let location = "please use the LOCATION clause to specify it";
+    let owner = "it will be set to the current user";
+    let list = "please remove it from the TBLPROPERTIES list.";
+    for (sql, property, msg) in [
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('provider'='x')",
+            "provider",
+            provider,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES (a=1, location='/x')",
+            "location",
+            location,
+        ),
+        (
+            "ALTER TABLE t UNSET TBLPROPERTIES ('owner')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER TABLE t UNSET TBLPROPERTIES IF EXISTS ('owner')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('external'='true')",
+            "external",
+            "please use CREATE EXTERNAL TABLE",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('collation'='UTF8_LCASE')",
+            "collation",
+            "please use the DEFAULT COLLATION clause to specify it",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('is_managed_location'='true')",
+            "is_managed_location",
+            list,
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('table_type'='x')",
+            "table_type",
+            list,
+        ),
+        (
+            "ALTER VIEW v SET TBLPROPERTIES ('owner'='me')",
+            "owner",
+            owner,
+        ),
+        (
+            "ALTER VIEW v UNSET TBLPROPERTIES ('provider')",
+            "provider",
+            provider,
+        ),
+        (
+            "CREATE TABLE t (a INT) TBLPROPERTIES ('owner'='me', 'location'='/x')",
+            "owner",
+            owner,
+        ),
+        (
+            "CREATE TABLE t LIKE u TBLPROPERTIES ('provider'='x')",
+            "provider",
+            provider,
+        ),
+    ] {
+        assert_error(
+            sql,
+            ErrorClass::UnsupportedFeatureSetTableProperty,
+            &[("property", property), ("msg", msg)],
+            true,
+        );
+    }
+    // The key list's own checks come first.
+    assert_eq!(
+        err("ALTER TABLE t SET TBLPROPERTIES ('owner'='a', 'owner'='b')")
+            .error
+            .error_class(),
+        ErrorClass::DuplicateKey
+    );
+    // Other keys, another case, and the lists Spark does not clean.
+    for (sql, kind, key, value) in [
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('comment'='c')",
+            "table",
+            "comment",
+            "c",
+        ),
+        (
+            "ALTER TABLE t SET TBLPROPERTIES ('Owner'='me')",
+            "table",
+            "Owner",
+            "me",
+        ),
+        (
+            "ALTER TABLE t SET SERDEPROPERTIES ('owner'='me')",
+            "serde",
+            "owner",
+            "me",
+        ),
+        (
+            "CREATE VIEW v TBLPROPERTIES ('owner'='me') AS SELECT 1",
+            "view",
+            "owner",
+            "me",
+        ),
+    ] {
+        let (parsed, options) = match ok(sql) {
+            Statement::AlterTable(a) => match a.action {
+                AlterTableAction::SetTblProperties(o) => ("table", o),
+                AlterTableAction::SetSerdeProperties(o) => ("serde", o),
+                other => panic!("{sql}: {other:?}"),
+            },
+            Statement::CreatePermanentView(v) => ("view", v.tblproperties),
+            other => panic!("{sql}: {other:?}"),
+        };
+        assert_eq!(parsed, kind, "{sql}");
+        let [option] = options.as_slice() else {
+            panic!("{sql}: {options:?}");
+        };
+        let [part] = option.key.parts.as_slice() else {
+            panic!("{sql}: {options:?}");
+        };
+        assert_eq!(part.value, key, "{sql}");
+        let written = option.value.as_ref().map(|v| &v.kind);
+        assert!(
+            matches!(written, Some(ExprKind::Literal(Literal::String(s))) if s == value),
+            "{sql}: {written:?}"
+        );
     }
 }

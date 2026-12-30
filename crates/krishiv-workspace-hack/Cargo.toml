@@ -22,7 +22,7 @@ arrow-data = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e79
 arrow-flight = { version = "60", default-features = false, features = ["flight-sql"] }
 arrow-ipc = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", features = ["lz4", "zstd"] }
 arrow-schema = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["canonical_extension_types", "ffi"] }
-aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 aws-lc-sys = { version = "0.46", default-features = false, features = ["prebuilt-nasm"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
 base64 = { version = "0.23" }
@@ -36,10 +36,12 @@ concurrent-queue = { version = "2" }
 crc32fast = { version = "1" }
 crypto-common-6f8ce4dd05d13bba = { package = "crypto-common", version = "0.2", default-features = false, features = ["zeroize"] }
 crypto-common-c65f7effa3be6d31 = { package = "crypto-common", version = "0.1", default-features = false, features = ["getrandom", "std"] }
+deranged = { version = "0.5", features = ["serde"] }
 derive_more = { version = "2", features = ["constructor", "deref", "from", "is_variant"] }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", features = ["use_std"] }
+event-listener = { version = "5" }
 event-listener-strategy = { version = "0.5" }
 fastrand = { version = "2" }
 flatbuffers = { version = "25" }
@@ -53,7 +55,8 @@ futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
-getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
+getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
 hashbrown = { version = "0.17" }
 httparse = { version = "1" }
@@ -67,11 +70,13 @@ icu_provider = { version = "2", default-features = false, features = ["alloc", "
 indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
 jiff-core = { version = "1", default-features = false, features = ["std", "tz-fat"] }
+krafka = { version = "0.41", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended", "local_dynamic_tls"] }
 litemap = { version = "0.8", default-features = false, features = ["alloc"] }
 lock_api = { version = "0.4", features = ["nightly"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["frame", "safe-decode", "safe-encode"] }
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }
@@ -91,9 +96,10 @@ prost-reflect = { version = "0.16", default-features = false, features = ["serde
 prost-types = { version = "0.14" }
 quick-xml = { version = "0.41", features = ["overlapped-lists", "serialize"] }
 rand = { version = "0.10" }
-rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-lite = { version = "0.1" }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "json", "rustls", "stream"] }
 rmcp = { version = "3", default-features = false, features = ["client", "server", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
@@ -112,10 +118,11 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
 strum = { version = "0.28", features = ["derive"] }
+subtle = { version = "2" }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
 tempfile = { version = "3" }
 thiserror = { version = "2" }
-time = { version = "0.3", default-features = false, features = ["std"] }
+time = { version = "0.3", features = ["serde-well-known"] }
 tinystr = { version = "0.8", default-features = false, features = ["alloc", "zerovec"] }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "test-util", "tracing"] }
 tokio-rustls = { version = "0.26", features = ["aws-lc-rs"] }
@@ -235,14 +242,14 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 tower = { version = "0.5", default-features = false, features = ["timeout"] }
 winapi = { version = "0.3", default-features = false, features = ["cfg", "consoleapi", "evntrace", "handleapi", "impl-default", "in6addr", "inaddr", "minwinbase", "ntsecapi", "processenv", "synchapi", "winbase", "windef", "winerror", "winioctl", "winuser"] }
-windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 zstd-582f2526e08bb6a0 = { package = "zstd", version = "0.14", features = ["zstdmt"] }
 zstd-safe-181b0d20215bb231 = { package = "zstd-safe", version = "8", default-features = false, features = ["arrays", "legacy", "zstdmt"] }
 zstd-sys = { version = "2", default-features = false, features = ["zstdmt"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
-getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 libc = { version = "0.2", features = ["extra_traits"] }
-windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 ### END HAKARI SECTION

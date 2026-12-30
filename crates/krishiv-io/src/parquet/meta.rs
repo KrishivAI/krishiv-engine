@@ -146,6 +146,66 @@ impl FileMetadata for ParquetMetadata {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         self.whole_file.as_ref()
     }
+
+    /// A string or binary bound whose footer does not call it exact (parquet-mr writes no
+    /// such flag) is still a bound, and Java lists it, so it is returned as one here. The
+    /// deprecated `min`/`max` of those columns are ordered by signed bytes and stay inexact.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        let mut columns = self.statistics.columns.clone();
+        if self.legacy_writer {
+            return columns;
+        }
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        for column in &mut columns {
+            let Some(j) = descr.columns().iter().position(|d| {
+                d.path().parts() == column.path.0.as_slice()
+                    && matches!(
+                        d.physical_type(),
+                        PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+                    )
+            }) else {
+                continue;
+            };
+            // Every row group must bound its values, or hold only nulls.
+            let bounded = meta.row_groups().iter().all(|rg| {
+                let chunk = rg.column(j);
+                chunk.statistics().is_some_and(|s| {
+                    !s.is_min_max_deprecated()
+                        && (s.min_bytes_opt().is_some() && s.max_bytes_opt().is_some()
+                            || s.null_count_opt() == u64::try_from(chunk.num_values()).ok())
+                })
+            });
+            if !bounded {
+                continue;
+            }
+            for bound in [&mut column.min, &mut column.max] {
+                if let Precision::Inexact(v) = bound {
+                    *bound = Precision::Exact(v.clone());
+                }
+            }
+        }
+        columns
+    }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        descr
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(j, d)| {
+                let bytes = meta
+                    .row_groups()
+                    .iter()
+                    .filter_map(|rg| rg.columns().get(j))
+                    .map(|c| u64::try_from(c.compressed_size()).unwrap_or(0))
+                    .fold(0, u64::saturating_add);
+                (ColumnPath(d.path().parts().to_vec()), bytes)
+            })
+            .collect()
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {
@@ -735,7 +795,7 @@ fn scalar_bounds(
     let bytes = |b: &[u8]| -> Option<ScalarValue> {
         Some(match dt {
             DataType::Utf8View => ScalarValue::Utf8(std::str::from_utf8(b).ok()?.to_owned()),
-            DataType::BinaryView => ScalarValue::Binary(b.to_vec()),
+            DataType::BinaryView | DataType::FixedSizeBinary(_) => ScalarValue::Binary(b.to_vec()),
             DataType::Decimal64(p, sc) | DataType::Decimal128(p, sc) => ScalarValue::Decimal128 {
                 unscaled: be_i128(b)?,
                 precision: *p,
@@ -949,6 +1009,47 @@ mod tests {
         };
         assert_eq!(statistics_heap(&strings), slot + 4 + 100 + 50);
         assert_eq!(statistics_heap(&FileStatistics::default()), 0);
+    }
+
+    /// A truncated string bound is inexact for planning, and still listed by a table format.
+    #[test]
+    fn a_truncated_string_bound_is_listed() {
+        let schema = Arc::new(Schema::new(vec![arrow_schema::Field::new(
+            "s",
+            DataType::Utf8,
+            true,
+        )]));
+        let batch = arrow_array::RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow_array::StringArray::from(vec!["abcdef"]))],
+        )
+        .unwrap();
+        let props = parquet::file::properties::WriterProperties::builder()
+            .set_statistics_truncate_length(Some(3))
+            .build();
+        let mut bytes = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let size = bytes.len() as u64;
+        let options = SchemaOptions {
+            binary_as_string: false,
+            int96_as_timestamp: true,
+            legacy_rebase: false,
+            nanos_as_long: false,
+            nanos_types_known: false,
+        };
+        let footer = parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes::Bytes::from(bytes))
+            .unwrap();
+        let meta = describe(&Arc::new(footer), size, options).unwrap();
+        let low = ScalarValue::Utf8("abc".to_owned());
+        assert_eq!(
+            meta.statistics().columns[0].min,
+            Precision::Inexact(low.clone())
+        );
+        assert_eq!(meta.footer_columns()[0].min, Precision::Exact(low));
     }
 
     /// Spatial columns weigh their slots and names.

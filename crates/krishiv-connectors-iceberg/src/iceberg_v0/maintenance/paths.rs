@@ -64,7 +64,7 @@ impl Equivalences {
         e
     }
 
-    fn scheme<'a>(&'a self, s: &'a str) -> &'a str {
+    pub(crate) fn scheme<'a>(&'a self, s: &'a str) -> &'a str {
         self.schemes.get(s).map_or(s, String::as_str)
     }
 

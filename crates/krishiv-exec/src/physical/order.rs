@@ -107,7 +107,8 @@ impl PhysNode {
             | Self::StreamDedup(_)
             | Self::StreamLimit(_)
             | Self::StreamTopN(_)
-            | Self::StreamWindow(_) => false,
+            | Self::StreamWindow(_)
+            | Self::StreamSource(_) => false,
         }
     }
 }
