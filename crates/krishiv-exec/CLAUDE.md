@@ -62,6 +62,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/connector/plan.rs` `plan_connector_scans`: a plan's connector scans planned once, on the driver
 - `src/physical/connector_splits.rs` `ConnectorSplits`, a task's part of a planned connector scan; `src/physical/task_secrets.rs` `TaskSecrets`
 - `src/mv_table.rs` the MV table contract the lake connectors implement; `src/mv_table/writer.rs` the writer in a sink's mark
+- `src/mv_table/lost_mark.rs` what a sink does with a group commit when its mark is lost
 - `src/profile/scans.rs` `profile_scans`: the named tables a plan scans and the columns its filters compare with values by `=`/`IN`
 - `src/carrier.rs` moves a value between decimal, string, binary and list carriers and between the calendar struct and `Interval(MonthDayNano)`
 - `src/operator.rs` Source, Operator and Sink traits

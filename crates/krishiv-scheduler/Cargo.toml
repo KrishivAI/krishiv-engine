@@ -22,6 +22,7 @@ krishiv-shuffle = { path = "../krishiv-shuffle" }
 krishiv-types = { path = "../krishiv-types" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 arrow-array.workspace = true
 krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
 krishiv-memory = { path = "../krishiv-memory" }

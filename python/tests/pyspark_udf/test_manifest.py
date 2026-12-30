@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The manifest lists every test method of the three adapted PySpark 4.2.0 files, once, and each exclusion says why."""
+"""The manifest lists every test method of the three adapted PySpark 4.2.0 files once; a test not included says why."""
 
 from __future__ import annotations
 
@@ -40,10 +40,12 @@ def test_every_test_method_is_in_the_manifest_exactly_once() -> None:
     assert set(keys) == _methods()
 
 
-def test_every_exclusion_names_a_category_and_a_reason() -> None:
+def test_every_entry_not_included_names_a_category_and_a_reason() -> None:
     for e in load_manifest():
-        assert e["status"] in {"included", "excluded"}, e
-        if e["status"] == "excluded":
+        assert e["status"] in {"included", "xfail", "excluded"}, e
+        # `strict` is only for an xfail test that fails in some of its subtests: pytest reports its parent as passed.
+        assert "strict" not in e or (e["status"] == "xfail" and e["strict"] is False), e
+        if e["status"] != "included":
             assert e["category"] in CATEGORIES, e
             assert len(e["reason"]) > 20, e
         else:

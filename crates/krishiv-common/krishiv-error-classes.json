@@ -182,6 +182,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
       "The file <path> changed while it was being read: it no longer matches the version <version> seen when the scan was planned. Run REFRESH TABLE, or re-run the query to read the new version."
@@ -1322,7 +1328,7 @@
   },
   "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
     "message" : [
-      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again)."
+      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey)."
     ],
     "sqlState" : "55000",
     "audience" : "operator"
@@ -1332,6 +1338,24 @@
       "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID" : {
+    "message" : [
+      "The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT" : {
+    "message" : [
+      "The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "42K09"
+  },
+  "KRISHIV_STREAM_DYNAMIC_TABLE_FAILED" : {
+    "message" : [
+      "The dynamic streaming sink stopped at table <tableName>: <reason>"
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
@@ -1414,6 +1438,12 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_STAGED_FILE_MISSING" : {
+    "message" : [
+      "The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
@@ -1471,6 +1501,12 @@
       }
     },
     "sqlState" : "40001"
+  },
+  "KRISHIV_SUBSCRIPTION_EXPIRED" : {
+    "message" : [
+      "Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read."
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
