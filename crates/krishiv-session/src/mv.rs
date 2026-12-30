@@ -5,6 +5,8 @@ pub(crate) mod checks;
 #[cfg(feature = "delta")]
 mod choose;
 #[cfg(feature = "delta")]
+pub(crate) mod create;
+#[cfg(feature = "delta")]
 mod data_time;
 #[cfg(feature = "delta")]
 #[cfg_attr(

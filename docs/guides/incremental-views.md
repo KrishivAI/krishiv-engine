@@ -17,18 +17,49 @@ EXPLAIN INCREMENTAL
 SELECT n_regionkey, count(*) AS n FROM nation GROUP BY n_regionkey;
 ```
 
-This release answers `EXPLAIN INCREMENTAL` for a query or a `CREATE MATERIALIZED VIEW ... AS query`. Refreshing a
-materialized view is not available yet.
+`EXPLAIN INCREMENTAL` takes a query or a `CREATE MATERIALIZED VIEW ... AS query`.
+
+## Creating and refreshing a view
+
+A materialized view is a Delta table in the warehouse that holds the rows of its query. The statement needs at least
+one of the clauses `PRIMARY KEY`, `REFRESH MANUAL` and `INCREMENTAL`, and a build with Delta support:
+
+<!-- no-run: needs a Delta table named sales -->
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS daily_sales
+  PRIMARY KEY (day)
+  INCREMENTAL AUTO
+  AS SELECT day, sum(amount) AS total FROM sales GROUP BY day;
+
+REFRESH MATERIALIZED VIEW daily_sales;
+```
+
+- `CREATE` also runs the first refresh. If that refresh fails, the view stays, and `REFRESH MATERIALIZED VIEW` tries
+  again.
+- `REFRESH` does nothing when no source changed. `REFRESH MATERIALIZED VIEW daily_sales FULL` always computes every row
+  again.
+- In this release every refresh that finds a change recomputes the whole view. With `INCREMENTAL ALWAYS` such a refresh
+  fails, so use `INCREMENTAL AUTO`.
+- The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
+  column mask.
+- Rows are not checked to be unique on the `PRIMARY KEY`.
+- Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
+
+`CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
+`TBLPROPERTIES` are refused for now.
 
 ## Keeping views across restarts
 
-This setting has no visible effect yet: no statement or API creates a materialized view in this release, so there
-is nothing to keep. It is the place where `krishiv server` will keep view definitions and refresh history, which
-otherwise live in memory and end with the process. It names a SQLite catalog file at startup:
+View definitions and refresh history live in memory and end with the process, unless `krishiv server` is given a
+SQLite catalog file to keep them in at startup:
 
 ```bash
 krishiv server --conf krishiv.materializedViews.catalog=/var/lib/krishiv/views.db
 ```
+
+The file keeps what `REFRESH MATERIALIZED VIEW` needs. The table name of a view, like that of every table in
+`spark_catalog`, is forgotten when the server stops; the view's rows stay readable by path, for example
+``SELECT * FROM delta.`/path/to/warehouse/daily_sales` ``.
 
 This needs a `krishiv` binary built with the `catalog-sql` and `delta` features. A file written by a newer
 Krishiv version is refused.
@@ -149,11 +180,9 @@ when the values must differ.
 
 ## Checking a view for drift
 
-Like the catalog setting above, this has no visible effect until a release can create materialized views.
-
 A view's table should always hold the rows of its query. To verify it, set an interval:
 
-<!-- no-run: no statement creates a materialized view in this release -->
+<!-- no-run: needs the view daily_sales of the example above -->
 ```sql
 SET krishiv.ivm.driftCheckInterval = 24h;
 REFRESH MATERIALIZED VIEW daily_sales;

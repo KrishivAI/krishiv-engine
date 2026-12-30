@@ -29,7 +29,7 @@ fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition
     }
 }
 
-pub(super) fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
+pub(in crate::mv) fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
     block_on(async { session.sql(query).await?.collect().await })
 }
 
