@@ -32,6 +32,7 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 krafka = { workspace = true, features = ["test-broker"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 

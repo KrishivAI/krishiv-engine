@@ -222,6 +222,56 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
 
 - `iceberg_v0/stream_source.rs` (P4-T022, S0 §6.1) the streaming source: one split; offset `{"version":1,"snapshot_id":S,"position":N,"scan_all_files":B}`, position `u64::MAX` waiting after `S` for `stream-from-timestamp`. A snapshot is planned from its own manifests, so an expired parent does not stop it; `replace` is skipped, `delete` and `overwrite` refuse unless the skip options are set; a changed table schema refuses until the query restarts; the continuous profile is refused. Option, offset and skip rules are not yet checked against a Spark run. Tests: `stream_source_tests.rs`
 `iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the table's current schema, as Spark's changelog scan (a file whose deletes changed is diffed by row position; goldens of `create_changelog_view`: `tests/fixtures/iceberg-1.12.0/changelog/`, `changelog/spark_tests.rs`). A snapshot with only whole files (no deletes) is read from its manifest entries alone (`IcebergTableProvider::of_files`), so an expired parent works. `changelog/range.rs`: the options of `t.changes` (`ChangelogOptions`), the range they name in Iceberg's order of checks (`History::resolve`, pure) and `range_changes`, which reads the range's own manifests as Java's `BaseIncrementalChangelogScan`: delete files are refused (`KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES`) unless `krishiv.read-delete-files` is `true`, and then the snapshots that have them, or whose parent has, are diffed against the parent. `file_changes` keeps its own rules for the CDC reader.
+- `iceberg_v0/dynamic/` the dynamic streaming sink (`krishiv-internal/design/0.4-iceberg-dynamic-sink.md`). Without IO:
+  `route.rs` target names to tables, `intent.rs` what a group is about to commit, `decide.rs` what a recovered group still
+  has to commit, `evolve.rs` batch schema to table schema, `defer.rs` epochs a failing table waits with. With IO:
+  `records.rs` the sink's records in storage, `clean.rs` what may be deleted, `limits.rs` catalog calls and new tables,
+  `attempt.rs` one table's commit, `group.rs` a group's tables side by side, `intent_writer.rs` intents joined into one
+  record. The task side: `writer.rs` `TaskWriter`, at most `max_open` files open; further keys are held back in memory or
+  in spill runs (`runs.rs`) and written after the open files, so a key gets one file per epoch.
+  The merge of the runs releases the batch it gave out last before it reads on, so one batch is charged, not one per run. `files.rs` `TableFiles`,
+  the Parquet files: each key's writer comes from the section's `DataFileWriter::another`, which charges no memory
+  (`TaskWriter` charges `held`) and has its own write id, so names never collide. A finished file is deleted by its
+  `FileGuard` unless the whole task succeeds. The commit side: `staged.rs` `StagedFile`, a written file as a record
+  keeps it (partition values as single-value bytes). `table.rs` `SinkTable`, one Iceberg table behind `attempt.rs`: a
+  load keeps only the snapshots back to the newest own mark; an attempt whose outcome is known to be "not in the table"
+  deletes its manifests and list, never data files; an unknown one deletes nothing. A deferred section may be older
+  than a type promotion of its partition column: `entries` widens the values (`filter::widen_partition`). Its "no such table" text is
+  `krishiv-catalogs`'. `tables.rs`:
+  `SinkTables`, the committer of all tables of a group. It keeps what is deferred per table, writes the
+  `deferred/` record before the group may close, lets a retry take every waiting section, writes the
+  `skipped/` record before the marker-only commit of a skipped table, and lists the waiting tables for
+  progress events. `restore` must run before the first commit and needs the intents of earlier runs: without them a
+  commit that the owner rolled back looks like one that never landed, and a replay writes its rows again. `options.rs`: `DynamicOptions`, the sink's options with their
+  defaults and checks, read before the query starts; an unknown `dynamic…` option is refused. `retry.rs`: `Retries` (when a deferred table is tried
+  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop) and the progress
+  metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
+  their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
+  returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
+  `shares.rs`: one table's commit in another task (`dynamicCommitters` above 1): `share_of`, `Request`, `Reply`, `run`.
+  The coordinator (`SinkTables::with_shares`) keeps the locks, the deferred files and the retries. After a share without
+  a reply it reads the newest intent again before it commits or skips, and uses no floor when a record is unreadable.
+  `requests.rs`: `Combiner` joins the requests to create or change one table and has one call per table in flight;
+  `Remote` asks the coordinator's combiner (`answer`) and falls back to the catalog when that gives no success in time.
+  `Ok` says only that the table changed: load it and fit the rows again, a limited number of times.
+  `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
+  the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
+  `Rules::for_dead_letter`: the limit on columns is not for the dead letter table, in `resolve.rs` and `create.rs` alike.
+  `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
+  its reason, the others go on.
+  `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
+  `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
+  `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
+  namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
+  answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
+  `Policy::dead_letter` names the dead-letter table: it is created unpartitioned, with all missing levels when it is
+  outside the sink's namespace, and neither `dynamicMaxTables` nor `dynamicMaxColumnsPerTable` refuses it.
+  `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
+  `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
+  `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
+  `TaskWriter`. A section is one table uuid at one schema and one spec, so a table that changes in the epoch gets a
+  second one. Refused rows go to the dead-letter table, or fail the query without one. The copies made of the batch at
+  hand are not charged to the pool. Not wired to a query yet.
 
 ## Known limits (PR-25d review)
 - **Delete files re-read per built scan:** each `build` loads its own `DeleteState`, so a self-join or CTE reading a

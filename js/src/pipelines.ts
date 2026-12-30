@@ -243,7 +243,8 @@ export class Pipeline {
   }
 
   /**
-   * Deploys the definition and refreshes its datasets, resolving when the run has ended. The files of a loaded
+   * Deploys the definition and refreshes its datasets, resolving when the run has ended. A run that failed
+   * resolves too: its `status` says so, and `status()` and `runs()` hold its error class. The files of a loaded
    * pipeline are read again by every run.
    */
   async run(options: PipelineRunOptions = {}): Promise<PipelineRunResult> {
