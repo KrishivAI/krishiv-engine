@@ -26,5 +26,6 @@ toml.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 serde_json.workspace = true
 tempfile.workspace = true

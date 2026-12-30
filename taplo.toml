@@ -1,6 +1,7 @@
 # taplo (TOML formatter/linter) configuration. CI: `taplo fmt --check`.
 include = ["**/*.toml"]
-exclude = ["target/**", ".github/ci-fixtures/**", "**/node_modules/**", "bench/**"]
+# The workspace-hack manifest is written by `cargo hakari generate`, whose layout `--diff` checks.
+exclude = ["target/**", ".github/ci-fixtures/**", "**/node_modules/**", "bench/**", "crates/krishiv-workspace-hack/Cargo.toml"]
 
 [formatting]
 align_entries = false
