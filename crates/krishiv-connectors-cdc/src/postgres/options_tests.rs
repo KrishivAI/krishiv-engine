@@ -2,7 +2,6 @@
 //! Which options are read, what is refused, and that the password does not show.
 
 use krishiv_common::error::ErrorClass;
-use krishiv_connector_sdk::ConnectorError;
 
 use super::*;
 use crate::testing::engine_error;
@@ -27,9 +26,7 @@ fn options(more: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 /// The option that the error is about.
 fn refused(options: &BTreeMap<String, String>) -> String {
-    let error = engine_error(&ConnectorError::from(
-        SlotOptions::parse(options).unwrap_err(),
-    ));
+    let error = engine_error(&SlotOptions::parse(options).unwrap_err());
     assert_eq!(
         error.error_class(),
         ErrorClass::KrishivInvalidFormatOptionValue

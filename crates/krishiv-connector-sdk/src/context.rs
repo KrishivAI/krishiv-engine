@@ -342,7 +342,7 @@ mod tests {
     fn a_pattern_asks_the_engines_matcher() {
         let p = JavaPattern::new(|t| Ok(t == "a"));
         assert!(p.is_match("a").unwrap());
-        assert!(!p.clone().is_match("b").unwrap());
+        assert!(!p.is_match("b").unwrap());
         assert_eq!(format!("{p:?}"), "JavaPattern");
     }
 }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use krishiv_connector_sdk::{BoxFuture, ConnectorError, StateFiles, StateRecord};
 use krishiv_stream::WriterId;
 use krishiv_stream::checkpoint_file;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -246,6 +247,48 @@ async fn a_missing_or_damaged_record_is_an_error() {
     // File 0 is whole, but it does not know that `a` joined.
     let error = place.open(100).await.unwrap_err();
     assert!(matches!(error, SlotError::File { .. }), "{error}");
+}
+
+/// Files whose store cannot be read.
+#[derive(Debug)]
+struct Unreachable(Arc<dyn StateFiles>);
+
+impl StateFiles for Unreachable {
+    fn create<'a>(
+        &'a self,
+        name: &'a str,
+        kind: &'static str,
+        version: u16,
+        json: String,
+    ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        self.0.create(name, kind, version, json)
+    }
+
+    fn get<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'static str,
+        _: u16,
+    ) -> BoxFuture<'a, Result<Option<StateRecord>, ConnectorError>> {
+        Box::pin(std::future::ready(Err(ConnectorError::io("no route"))))
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<String>, ConnectorError>> {
+        self.0.list()
+    }
+
+    fn location(&self) -> String {
+        self.0.location()
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_read_is_a_store_error() {
+    let place = Place::new();
+    place.create(100).await;
+    let files = Arc::new(Unreachable(place.root()));
+    let error = Slot::open(files, &slot("one"), &server(), Lsn(100)).await;
+    assert!(matches!(error, Err(SlotError::Store(_))), "{error:?}");
 }
 
 #[tokio::test]

@@ -66,7 +66,7 @@ impl Slots for Held {
 fn request(entries: &[(&str, &str)]) -> OpenRequest {
     let mut options = Options::new();
     for (key, value) in entries {
-        options.insert(*key, OptionValue::Plain((*value).to_owned()));
+        options.insert(key, OptionValue::Plain((*value).to_owned()));
     }
     OpenRequest::analyze(options, Vec::new(), None)
 }

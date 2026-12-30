@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use krishiv_connector_sdk::{BoxError, ConnectorError, StateFiles};
+use krishiv_connector_sdk::{BoxError, ConnectorError, ConnectorErrorKind, StateFiles};
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
@@ -523,7 +523,11 @@ async fn newest(files: &dyn StateFiles) -> Result<Option<(u64, SlotRecord)>, Slo
         source,
     };
     let found = files.get(&name, KIND, FORMAT_VERSION).await;
-    let Some(found) = found.map_err(|e| unreadable(e.into()))? else {
+    let found = match found {
+        Err(e) if e.kind == ConnectorErrorKind::Io => return Err(SlotError::Store(e)),
+        found => found.map_err(|e| unreadable(e.into()))?,
+    };
+    let Some(found) = found else {
         return Err(SlotError::NoRecord(format!("{}/{name}", files.location())));
     };
     let record = serde_json::from_str(&found.json).map_err(|e| unreadable(e.into()))?;

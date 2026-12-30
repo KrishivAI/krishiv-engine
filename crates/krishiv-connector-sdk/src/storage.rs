@@ -33,7 +33,8 @@ impl StateRecord {
 pub trait StateFiles: Send + Sync + Debug {
     /// Write `json`, one JSON value, as the file `name`. It is durable when this returns.
     ///
-    /// A call repeated with the same text succeeds, so a write whose answer was lost can be tried again.
+    /// A call repeated on the same handle with the same text succeeds, so a write whose answer was lost can
+    /// be tried again. Another handle is another writer.
     /// The error of a file that another process wrote has the class `CONCURRENT_STREAM_LOG_UPDATE`.
     fn create<'a>(
         &'a self,
@@ -45,6 +46,9 @@ pub trait StateFiles: Send + Sync + Debug {
 
     /// Read the file `name`; none when there is no such file. A damaged file, one of another kind and one with
     /// a version outside `1..=max_version` are errors.
+    ///
+    /// A failure to reach the store has the kind [`Io`](crate::ConnectorErrorKind::Io); a file that cannot be
+    /// decoded has another kind.
     fn get<'a>(
         &'a self,
         name: &'a str,

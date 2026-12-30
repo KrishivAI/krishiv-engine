@@ -22,7 +22,7 @@ async fn attached(client: &mut Client<TcpStream>, id: &str) -> (Arc<CheckpointSt
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
     let root = Arc::new(CheckpointState::new(root));
     let server = identify(client).await.unwrap().server;
-    let mut slot = Slot::create(root.clone(), key(id), server, from)
+    let mut slot = Slot::create(Arc::<CheckpointState>::clone(&root), key(id), server, from)
         .await
         .unwrap();
     slot.join("b").await.unwrap();
@@ -140,7 +140,7 @@ async fn a_restored_server_and_a_promoted_standby_are_refused() {
     server.sql("insert into b values (1)");
     let first = identify(&mut client).await.unwrap();
     let position = first.flushed;
-    let (_, result) = resume(root.clone(), position, &mut client).await;
+    let (_, result) = resume(Arc::<CheckpointState>::clone(&root), position, &mut client).await;
     // The control: the same position on the server itself. Its slot is confirmed no further than the table is.
     result.unwrap();
 
@@ -151,7 +151,12 @@ async fn a_restored_server_and_a_promoted_standby_are_refused() {
         matches!(status, Err(ServerError::NoSlot(_))),
         "a backup has no slots: {status:?}"
     );
-    let (identity, result) = resume(root.clone(), position, &mut restored).await;
+    let (identity, result) = resume(
+        Arc::<CheckpointState>::clone(&root),
+        position,
+        &mut restored,
+    )
+    .await;
     assert_eq!(identity.server, first.server);
     assert!(identity.flushed < position);
     let error = result.unwrap_err();

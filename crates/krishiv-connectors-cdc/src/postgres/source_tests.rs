@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Two tables of one slot as sources, against a server that is a few bytes in a pipe. The clock is paused.
 
+use std::ops::Range;
+
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::StreamExt;
 use krishiv_common::error::ErrorClass;
-use krishiv_connector_sdk::ConnectorError;
+use krishiv_connector_sdk::{ConnectorError, SpoolFile, SpoolStore};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::connector::storage::{CheckpointState, ObjectSpool};
 use object_store::ObjectStore;
@@ -148,7 +150,7 @@ impl Place {
     /// The spool of the latest run, as the engine makes it for any worker.
     fn spool(&self) -> Arc<dyn SpoolStore> {
         let run = Path::from(format!("spool/{}", self.runs));
-        Arc::new(ObjectSpool::new(Arc::clone(&self.store), run))
+        Arc::new(Sticky(ObjectSpool::new(Arc::clone(&self.store), run)))
     }
 
     /// The number of files in the spool of the latest run.
@@ -176,6 +178,38 @@ impl Run {
     async fn relations(&mut self) {
         self.server.relation(1, TEXT).await;
         self.server.relation(2, TEXT).await;
+    }
+}
+
+/// A file of this name cannot be deleted.
+const STUCK: &str = "stuck";
+
+#[derive(Debug)]
+struct Sticky(ObjectSpool);
+
+impl SpoolStore for Sticky {
+    fn create(&self, name: &str) -> Result<Box<dyn SpoolFile>, ConnectorError> {
+        self.0.create(name)
+    }
+
+    fn read<'a>(
+        &'a self,
+        name: &'a str,
+        range: Range<u64>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ConnectorError>> {
+        self.0.read(name, range)
+    }
+
+    fn delete(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ConnectorError>> {
+        if names.iter().any(|name| name == STUCK) {
+            let refused = Err(ConnectorError::io("the file is stuck"));
+            return Box::pin(std::future::ready(refused));
+        }
+        self.0.delete(names)
+    }
+
+    fn clear(&self) -> BoxFuture<'_, Result<(), ConnectorError>> {
+        self.0.clear()
     }
 }
 
@@ -382,7 +416,7 @@ async fn positions_the_slot_cannot_serve_are_named_errors() {
     let error = latest(&run.one, 500, &ReadLimit::All).await.unwrap_err();
     check_failed(&error, "0/1F4");
     let error = run.one.committed(&offsets(500)).await.unwrap_err();
-    check_failed(&error, "");
+    check_failed(&error, "0/1F4");
     // Nor has it the end of an epoch to replay, which would never come.
     let error = units(&run.two, 111, 500).await.unwrap_err();
     check_failed(&error, "0/1F4");
@@ -725,8 +759,7 @@ async fn a_file_that_cannot_be_deleted_is_tried_again() {
     let mut run = place.run(START, LIMITS).await;
     run.relations().await;
     let broken = PartFile {
-        // Not a path of the store.
-        path: "a//b".to_owned(),
+        path: STUCK.to_owned(),
         size: 50,
         rows: 1,
         from: Lsn(0),
@@ -743,7 +776,7 @@ async fn a_file_that_cannot_be_deleted_is_tried_again() {
     assert!(status.spool_bytes >= 50);
 
     let mut owned = run.reader.0.owned.lock().await;
-    owned.doomed.retain(|file| file.path != "a//b");
+    owned.doomed.retain(|file| file.path != STUCK);
     drop(owned);
     run.transaction(120, &[(1, "2")]).await;
     run.one.committed(&offsets(121)).await.unwrap();

@@ -8,7 +8,7 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt, stream};
 use krishiv_common::error::KrishivError;
 use krishiv_connector_sdk::{
-    BoxFuture, ConnectorError, SpoolFile, SpoolStore, StateFiles, StateRecord,
+    BoxFuture, ConnectorError, ConnectorErrorKind, SpoolFile, SpoolStore, StateFiles, StateRecord,
 };
 use krishiv_exec::connector::sdk_error;
 use object_store::buffered::BufWriter;
@@ -72,7 +72,13 @@ impl StateFiles for CheckpointState {
         max_version: u16,
     ) -> BoxFuture<'a, Result<Option<StateRecord>>> {
         Box::pin(async move {
-            let Some(bytes) = self.root.get(name).await.map_err(|e| sdk_error(&e))? else {
+            // A store that cannot be read is `Io`, apart from a file that cannot be decoded.
+            let read = self.root.get(name).await.map_err(|e| {
+                let mut e = sdk_error(&e);
+                e.kind = ConnectorErrorKind::Io;
+                e
+            })?;
+            let Some(bytes) = read else {
                 return Ok(None);
             };
             let (version, body) =
@@ -213,7 +219,12 @@ impl std::fmt::Debug for Upload {
 impl SpoolFile for Upload {
     fn write(&mut self, bytes: Vec<u8>) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            self.size += bytes.len() as u64;
+            self.size = self.size.checked_add(bytes.len() as u64).ok_or_else(|| {
+                ConnectorError::io(format!(
+                    "the temporary file {} is past the largest size",
+                    self.path
+                ))
+            })?;
             self.largest = self.largest.max(bytes.len());
             let put = writer(&mut self.upload).put(Bytes::from(bytes)).await;
             put.map_err(|e| store_error("write", &self.path, e))
