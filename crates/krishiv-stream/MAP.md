@@ -280,7 +280,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
   `-1` when its last one is retracted.
 - `delta_scan.rs` (0.4 M1): `StreamDeltaScan`, the changes of a table between two versions as a `StreamSource`, over a
-  caller's `ChangeSource` (its units and readers); `delta_scan` builds it from the plan node. `delta_scan/tests.rs`: a table in memory.
+  caller's `krishiv_exec::change_source::ChangeSource` (its units and readers); `delta_scan` builds it from the plan node. `delta_scan/tests.rs`: a table in memory.
 - `ivm.rs` (0.4 M1): `ivm_operator`, the plan node of an incremental operator to the operator a task runs (`IvmEnv`: what
   the operators of a task share); it does not cut a plan into fragments. `ivm/tests.rs`: scan, distinct and aggregate in one
   `BarrierStep` over two refreshes, and the nodes it refuses.

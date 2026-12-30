@@ -109,7 +109,7 @@ fn a_view_that_drifted_is_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let (session, source) = checked_view(dir.path(), "a");
     sql(&session, &format!("INSERT INTO {source} VALUES (2), (2)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert!(recorded(&session).is_empty());
     let table = dir.path().join("mv");
     let statements = [
