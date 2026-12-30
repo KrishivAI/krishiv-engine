@@ -19,6 +19,7 @@ use krishiv_exec::connector::{
 };
 use krishiv_types::stream::SourceId;
 use krishiv_types::{DataType, StructField, StructType};
+use tokio::sync::watch;
 
 use crate::Session;
 use crate::stream_sources::{BuiltStreamSource, StreamSourceDeps, StreamSourceFactory};
@@ -76,25 +77,72 @@ impl fmt::Debug for SdkStreamFactory {
     }
 }
 
-/// Opening a source for a driver-side query: there is no task to run work or reserve memory in.
-struct NoTask;
+/// The services of a source's context: none while the source only answers for a plan, and those
+/// of its query once [`TaskHost::bind`] is called. A connector may keep the context it was opened
+/// with and use it on its first read, so the same host serves both.
+#[derive(Default)]
+pub(crate) struct TaskHost {
+    bound: watch::Sender<Option<Arc<dyn ContextHost>>>,
+}
 
-impl ContextHost for NoTask {
+impl TaskHost {
+    /// Gives the source's context the services of the query that runs it.
+    pub(crate) fn bind(&self, host: Arc<dyn ContextHost>) {
+        self.bound.send_replace(Some(host));
+    }
+
+    fn host(&self) -> Option<Arc<dyn ContextHost>> {
+        self.bound.borrow().clone()
+    }
+}
+
+impl fmt::Debug for TaskHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskHost")
+            .field("bound", &self.bound.borrow().is_some())
+            .finish()
+    }
+}
+
+impl ContextHost for TaskHost {
     fn cancelled(&self) -> futures::future::BoxFuture<'static, ()> {
-        Box::pin(std::future::pending())
+        let mut bound = self.bound.subscribe();
+        Box::pin(async move {
+            // A source that never runs is dropped with its host: nothing cancels it.
+            let host = match bound.wait_for(Option::is_some).await {
+                Ok(host) => host.clone(),
+                Err(_) => None,
+            };
+            match host {
+                Some(host) => host.cancelled().await,
+                None => std::future::pending().await,
+            }
+        })
     }
 
     fn run_blocking(
         &self,
-        _work: Box<dyn FnOnce() + Send + 'static>,
+        work: Box<dyn FnOnce() + Send + 'static>,
     ) -> futures::future::BoxFuture<'static, Result<(), ConnectorError>> {
-        Box::pin(async { Err(ConnectorError::unsupported("blocking work outside a task")) })
+        match self.host() {
+            Some(host) => host.run_blocking(work),
+            None => {
+                Box::pin(async { Err(ConnectorError::unsupported("blocking work outside a task")) })
+            }
+        }
     }
 
-    fn add_metric(&self, _name: &str, _value: u64) {}
+    fn add_metric(&self, name: &str, value: u64) {
+        if let Some(host) = self.host() {
+            host.add_metric(name, value);
+        }
+    }
 
-    fn reserve(&self, _bytes: usize) -> Result<Lease, ConnectorError> {
-        Err(ConnectorError::unsupported("query memory outside a task"))
+    fn reserve(&self, bytes: usize) -> Result<Lease, ConnectorError> {
+        match self.host() {
+            Some(host) => host.reserve(bytes),
+            None => Err(ConnectorError::unsupported("query memory outside a task")),
+        }
     }
 }
 
@@ -103,6 +151,7 @@ impl SdkStreamFactory {
         &self,
         options: &BTreeMap<String, OptionValue>,
         user_schema: Option<&StructType>,
+        host: Arc<TaskHost>,
     ) -> Result<(Arc<dyn SdkStreamSource>, Options), KrishivError> {
         let checked = sdk_options(&self.name, options)?;
         let redact = error_redactions(&*self.connector, checked);
@@ -117,7 +166,7 @@ impl SdkStreamFactory {
             ))
         });
         let request = OpenRequest::analyze(request_options, paths, user_schema);
-        let context = krishiv_stream::connector::stream_context(Arc::new(NoTask));
+        let context = krishiv_stream::connector::stream_context(host);
         // The caller may already be inside an executor, where `block_on` panics.
         let opened = std::thread::scope(|scope| {
             scope
@@ -143,7 +192,7 @@ impl StreamSourceFactory for SdkStreamFactory {
         options: &BTreeMap<String, OptionValue>,
         user_schema: Option<&StructType>,
     ) -> Result<StructType, KrishivError> {
-        let schema = self.open(options, user_schema)?.0.schema();
+        let schema = self.open(options, user_schema, Arc::default())?.0.schema();
         let fields = schema
             .fields()
             .iter()
@@ -176,12 +225,15 @@ impl StreamSourceFactory for SdkStreamFactory {
         }
         // With the schema the plan was made with; errors of the running source are redacted with
         // the values the connector declares sensitive.
-        let (source, redact) = self.open(options, user_schema)?;
-        Ok(BuiltStreamSource::new(
+        let host = Arc::<TaskHost>::default();
+        let (source, redact) = self.open(options, user_schema, Arc::clone(&host))?;
+        let mut built = BuiltStreamSource::new(
             Arc::new(krishiv_stream::connector::ConnectorSource::new(
                 id, &self.name, redact, source,
             )),
             self.name.clone(),
-        ))
+        );
+        built.task = Some(host);
+        Ok(built)
     }
 }

@@ -22,6 +22,7 @@ pub use writer::DataStreamWriter;
 /// [`DataStreamReader`], so until then a batch write need not be analysed for one.
 static STREAMS_READ: AtomicBool = AtomicBool::new(false);
 
+pub(crate) use sdk_source::TaskHost;
 pub(crate) use sdk_source::factory as source_factory;
 
 /// The options of a builder, keyed as written and matched ignoring case.

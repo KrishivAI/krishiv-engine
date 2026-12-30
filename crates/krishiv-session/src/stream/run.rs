@@ -17,8 +17,10 @@ use krishiv_common::config::{
     STREAM_RECOVERY_VERIFY_STATE,
 };
 use krishiv_common::error::KrishivError;
+use krishiv_exec::connector::context_host;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_memory::ConsumerHandle;
 use krishiv_memory::{SpillConfig, SpillManager, SystemClock};
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_stream::checkpoint_log::CheckpointLog;
@@ -42,6 +44,7 @@ use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
 use crate::partitions::internal;
 use crate::session::SessionState;
+use crate::streaming::TaskHost;
 use crate::streams::DeliveryGuarantee;
 
 /// Deletes a temporary checkpoint even when its query failed.
@@ -65,6 +68,8 @@ pub(super) struct Starting {
     pub(super) name: Option<String>,
     pub(super) lowered: LoweredQuery,
     pub(super) source: SourceFacts,
+    /// Where the query's services go, for a source whose connector may use them.
+    pub(super) task: Option<Arc<TaskHost>>,
     pub(super) limit: ReadLimit,
     pub(super) sink: SinkFactory,
     pub(super) guarantee: DeliveryGuarantee,
@@ -190,6 +195,7 @@ pub(super) async fn start(
         name,
         lowered,
         source,
+        task,
         limit,
         sink,
         guarantee,
@@ -236,6 +242,14 @@ pub(super) async fn start(
         ExecConfig::from_config(&state.conf.effective()),
         pool,
     );
+    if let Some(task) = task {
+        let consumer = ConsumerHandle::register(Arc::clone(query.pool()), "connector", None);
+        task.bind(context_host(
+            Arc::clone(&query),
+            Arc::clone(&executor),
+            consumer,
+        ));
+    }
     let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
     let force_delete = state
         .conf

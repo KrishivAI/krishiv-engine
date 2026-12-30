@@ -102,6 +102,7 @@ fn starting(
             supports_available_now: true,
             read_limit: None,
         },
+        task: None,
         limit: ReadLimit::SourceDefault,
         sink: Box::new(move |_| {
             Ok(Arc::new(ForeachBatchSink::new(

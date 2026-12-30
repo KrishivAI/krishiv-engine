@@ -19,6 +19,7 @@ use krishiv_types::StructType;
 use krishiv_types::stream::SourceId;
 
 use crate::catalog_decl::DeclMode;
+use crate::streaming::TaskHost;
 
 /// Builds the streaming source of one `format` name. Implemented by the connector crates.
 pub trait StreamSourceFactory: fmt::Debug + Send + Sync {
@@ -77,6 +78,8 @@ pub struct BuiltStreamSource {
     pub description: String,
     /// Its default read limit as Spark prints it; `None` reads everything available.
     pub read_limit: Option<String>,
+    /// Where the query's services go, for a source whose connector may use them.
+    pub(crate) task: Option<Arc<TaskHost>>,
 }
 
 impl BuiltStreamSource {
@@ -87,6 +90,7 @@ impl BuiltStreamSource {
             source,
             description: description.into(),
             read_limit: None,
+            task: None,
         }
     }
 
