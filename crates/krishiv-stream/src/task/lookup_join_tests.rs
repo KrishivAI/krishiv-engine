@@ -929,3 +929,35 @@ async fn an_answer_without_a_column_of_the_source_fails_the_lookup() {
     assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
     assert!(err.to_string().contains("do not fit"), "{err}");
 }
+
+/// A key with many source rows leaves in batches of at most 8,192 rows, in input order and before the barrier.
+#[tokio::test(start_paused = true)]
+async fn a_key_with_many_matches_leaves_in_bounded_batches() {
+    let fake = Arc::new(Fake::new(vec![(1, "a"); 9_000]));
+    let (mut j, _) = join(
+        vec![
+            left(&[10, 11, 12, 13], &[Some(1), Some(9), Some(1), Some(1)]),
+            barrier(1),
+        ],
+        fake,
+        config(LookupJoinType::LeftOuter, LookupOutputMode::Ordered),
+    );
+    let mut sizes = Vec::new();
+    let mut rows = Vec::new();
+    while let Some((_, frame)) = j.next().await.unwrap() {
+        match &frame {
+            StreamFrame::Data(batch) => {
+                sizes.push(batch.num_rows());
+                rows.extend(show(&frame).split(' ').map(str::to_owned));
+            }
+            _ => rows.push(show(&frame)),
+        }
+    }
+    assert_eq!(sizes, [8_192, 8_192, 8_192, 2_425]);
+    let mut expected = vec!["10:a".to_owned(); 9_000];
+    expected.push("11:-".to_owned());
+    expected.extend(vec!["12:a".to_owned(); 9_000]);
+    expected.extend(vec!["13:a".to_owned(); 9_000]);
+    expected.push("B1".to_owned());
+    assert_eq!(rows, expected);
+}

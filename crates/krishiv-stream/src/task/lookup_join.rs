@@ -29,7 +29,8 @@
 //! cancel-safe: it changes state only after an await returned.
 //!
 //! The output is the input's columns, then the source's (nullable in a left outer join), each row with its input
-//! row's weight; the planner projects it. One input row matching `n` source rows gives `n` output rows.
+//! row's weight; the planner projects it. One input row matching `n` source rows gives `n` output rows, and a
+//! joined batch leaves in batches of at most 8,192 rows.
 
 use std::collections::{HashMap, VecDeque, hash_map::Entry as Slot};
 use std::fmt;
@@ -137,6 +138,8 @@ pub struct LookupJoinInput<I> {
     max_batch_keys: usize,
     /// Frames read and not yet emitted; an emitted unordered batch leaves a `None` until it reaches the front.
     entries: VecDeque<Option<Entry>>,
+    /// The batch whose output is going out.
+    joining: Option<Joining>,
     /// The sequence number of `entries[0]`.
     front_seq: u64,
     /// Calls not yet started: (entry sequence, chunk, keys).
@@ -180,6 +183,25 @@ struct DataEntry {
     unanswered: usize,
     /// What this entry adds to `keys_unemitted`.
     weight: usize,
+}
+
+/// The most rows of one output batch: a batch whose keys match many rows leaves in several.
+const OUTPUT_ROWS: usize = 8_192;
+
+/// An answered batch being emitted.
+struct Joining {
+    index: usize,
+    left: Batch,
+    /// As [`DataEntry::key_of_row`].
+    key_of_row: Vec<Option<u32>>,
+    /// The source's rows of all answers.
+    right: RecordBatch,
+    /// Key `k` matches `matches[starts[k]..starts[k + 1]]`, rows of `right`.
+    starts: Vec<usize>,
+    matches: Vec<u32>,
+    /// The next input row, and how many of its matches went out.
+    row: usize,
+    taken: usize,
 }
 
 struct CallResult {
@@ -282,6 +304,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
             converter,
             max_batch_keys,
             entries: VecDeque::new(),
+            joining: None,
             front_seq: 0,
             waiting: VecDeque::new(),
             in_flight: FuturesUnordered::new(),
@@ -557,6 +580,14 @@ impl<I: FrameInput> LookupJoinInput<I> {
     /// The next frame that may go out, if any (module docs: order and control frames).
     fn pop_ready(&mut self) -> Result<Option<(usize, StreamFrame)>, KrishivError> {
         loop {
+            // A joined batch goes out whole before anything after it.
+            if let Some(mut joining) = self.joining.take()
+                && let Some(batch) = self.next_output(&mut joining)?
+            {
+                let index = joining.index;
+                self.joining = Some(joining);
+                return Ok(Some((index, StreamFrame::Data(batch))));
+            }
             while matches!(self.entries.front(), Some(None)) {
                 self.entries.pop_front();
                 self.front_seq += 1;
@@ -602,18 +633,14 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 }
                 Entry::Data(entry) => {
                     self.keys_unemitted = self.keys_unemitted.saturating_sub(entry.weight);
-                    let index = entry.index;
-                    if let Some(batch) = self.join(entry)? {
-                        return Ok(Some((index, StreamFrame::Data(batch))));
-                    }
+                    self.joining = Some(self.join(entry)?);
                 }
             }
         }
     }
 
-    /// The output rows of one answered batch; `None` when it has none.
-    fn join(&self, entry: DataEntry) -> Result<Option<Batch>, KrishivError> {
-        let outer = self.config.join_type == LookupJoinType::LeftOuter;
+    /// The matches of one answered batch, to be emitted by [`Self::next_output`].
+    fn join(&self, entry: DataEntry) -> Result<Joining, KrishivError> {
         let mut parts = Vec::with_capacity(entry.answers.len());
         // Per distinct key, its answer rows in the concatenated answers (CSR: `starts`, `rows`).
         let mut counts = vec![0_usize; entry.distinct + 1];
@@ -664,37 +691,63 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 *slot += 1;
             }
         }
+        let right = concat_batches(&self.source.schema(), &parts).map_err(|e| self.arrow(&e))?;
+        Ok(Joining {
+            index: entry.index,
+            left: entry.left,
+            key_of_row: entry.key_of_row,
+            right,
+            starts: counts,
+            matches,
+            row: 0,
+            taken: 0,
+        })
+    }
+
+    /// The next at most [`OUTPUT_ROWS`] output rows of a joined batch; `None` when none are left.
+    fn next_output(&self, joining: &mut Joining) -> Result<Option<Batch>, KrishivError> {
+        let outer = self.config.join_type == LookupJoinType::LeftOuter;
         let mut left_rows: Vec<u32> = Vec::new();
         let mut right_rows: Vec<Option<u32>> = Vec::new();
-        for (row, key) in entry.key_of_row.iter().enumerate() {
-            let row = u32::try_from(row).map_err(|_| self.too_many())?;
+        while left_rows.len() < OUTPUT_ROWS {
+            let Some(key) = joining.key_of_row.get(joining.row) else {
+                break;
+            };
+            let row = u32::try_from(joining.row).map_err(|_| self.too_many())?;
             let found = key.map_or(&[][..], |k| {
                 let k = k as usize;
-                matches.get(counts[k]..counts[k + 1]).unwrap_or(&[])
+                (joining.starts.get(k).zip(joining.starts.get(k + 1)))
+                    .and_then(|(&from, &to)| joining.matches.get(from..to))
+                    .unwrap_or(&[])
             });
-            if found.is_empty() {
-                if outer {
-                    left_rows.push(row);
-                    right_rows.push(None);
-                }
-                continue;
-            }
-            for at in found {
+            let rest = found.get(joining.taken..).unwrap_or(&[]);
+            let room = OUTPUT_ROWS - left_rows.len();
+            for at in rest.iter().take(room) {
                 left_rows.push(row);
                 right_rows.push(Some(*at));
+            }
+            if found.is_empty() && outer {
+                left_rows.push(row);
+                right_rows.push(None);
+            }
+            if rest.len() > room {
+                joining.taken += room;
+            } else {
+                joining.row += 1;
+                joining.taken = 0;
             }
         }
         if left_rows.is_empty() {
             return Ok(None);
         }
-        let right = concat_batches(&self.source.schema(), &parts).map_err(|e| self.arrow(&e))?;
+        let left = &joining.left;
         let left_rows = UInt32Array::from(left_rows);
         let right_rows = UInt32Array::from(right_rows);
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.output_schema.fields().len());
-        for column in entry.left.data().columns() {
+        for column in left.data().columns() {
             columns.push(take(column.as_ref(), &left_rows, None).map_err(|e| self.arrow(&e))?);
         }
-        for column in right.columns() {
+        for column in joining.right.columns() {
             columns.push(take(column.as_ref(), &right_rows, None).map_err(|e| self.arrow(&e))?);
         }
         let data = RecordBatch::try_new_with_options(
@@ -703,7 +756,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
             &RecordBatchOptions::new().with_row_count(Some(left_rows.len())),
         )
         .map_err(|e| self.arrow(&e))?;
-        let weights = match entry.left.weights() {
+        let weights = match left.weights() {
             Weights::Const(w) => Weights::Const(*w),
             Weights::Column(w) => {
                 let taken = take(w, &left_rows, None).map_err(|e| self.arrow(&e))?;
@@ -715,7 +768,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 Weights::Column(taken)
             }
         };
-        let batch = Batch::with_weights(data, weights)?.with_split(entry.left.split());
+        let batch = Batch::with_weights(data, weights)?.with_split(left.split());
         Ok(Some(batch))
     }
 

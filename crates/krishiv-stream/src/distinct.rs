@@ -7,8 +7,8 @@
 //!
 //! The input Δ of an epoch is held until the barrier and evaluated as one, so a retraction that arrives before its
 //! insertion in the same epoch is not late. The held batches are charged to the task's reservation and do not
-//! spill. Only the keys the Δ touches are read. Writes stay in the [`Overlay`] until a checkpoint barrier commits
-//! them.
+//! spill. Only the keys the Δ touches are read, and what evaluating them builds is charged before it is built.
+//! Writes stay in the [`Overlay`] until a checkpoint barrier commits them.
 //!
 //! [`lower`] makes the operator's [`StreamDistinctSpec`] from its plan node.
 
@@ -129,6 +129,12 @@ fn weight_of(value: &[u8]) -> Result<i64> {
     .ok_or_else(|| corrupt(format!("a distinct entry of {} bytes", value.len())))
 }
 
+/// The rows encoded between two charges to the pool.
+const SCRATCH_ROWS: usize = 1024;
+
+/// What a row's vectors and map entries take besides its encoded bytes.
+const ROW_SCRATCH_BYTES: usize = 64;
+
 /// The columns of the Δ's batches joined, and one weight per row.
 fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>, Vec<i64>)> {
     let joined = (0..columns)
@@ -160,6 +166,8 @@ impl DistinctTask {
         keys: &BTreeMap<Vec<u8>, KeyGroup>,
         state: &mut DistinctRows,
     ) -> Result<Option<usize>> {
+        // Per key with a stored row, its longest `RowValue`. The representative is one of those rows.
+        let mut longest: BTreeMap<&[u8], usize> = BTreeMap::new();
         for (norm_key, &group) in keys {
             let prefix = encode_key(group, norm_key);
             let to = prefix_successor(&prefix)
@@ -194,6 +202,9 @@ impl DistinctTask {
                 }
                 for (key, value) in chunk.entries {
                     let state_key = key.get(skip..).unwrap_or(&[]).to_vec();
+                    let row = state_key.len().saturating_sub(norm_key.len());
+                    let most = longest.entry(norm_key.as_slice()).or_default();
+                    *most = (*most).max(row);
                     state.load_row(state_key, weight_of(&value)?);
                 }
                 match chunk.next {
@@ -202,32 +213,62 @@ impl DistinctTask {
                 }
             }
         }
+        // Representatives are read in slices, each charged before it is read: the read value and its copy in
+        // `state` are each no longer than the key's longest row and its flag byte.
         let mut wanted = Vec::new();
+        let mut bytes = 0;
         for (norm_key, &group) in keys {
+            let Some(&row) = longest.get(norm_key.as_slice()) else {
+                // A key without a row has no representative.
+                continue;
+            };
             let key = encode_key(group, norm_key);
-            match self.reps.overlay.get(&key) {
-                Some(Some(value)) => load_rep(state, norm_key, value)?,
-                Some(None) => {}
-                None => wanted.push((norm_key, key)),
+            let size = 2 * (row + 1) + norm_key.len() + key.len();
+            if bytes + size > LOAD_SLICE_BYTES && !wanted.is_empty() {
+                if let Some(missing) = self.load_reps(&wanted, bytes, state).await? {
+                    return Ok(Some(missing));
+                }
+                wanted.clear();
+                bytes = 0;
             }
+            bytes += size;
+            wanted.push((norm_key.as_slice(), key));
         }
-        if wanted.is_empty() {
-            return Ok(None);
-        }
-        let refs: Vec<KeyRef<'_>> = wanted.iter().map(|(_, key)| KeyRef(key)).collect();
-        let found = self.reps.handle.multi_get(&refs, LAST_COMMIT).await?;
-        if found.len() != wanted.len() {
-            return Err(internal(format!(
-                "{} state values for {} keys",
-                found.len(),
-                wanted.len()
-            )));
-        }
-        let bytes = found.iter().flatten().map(Bytes::len).sum();
+        self.load_reps(&wanted, bytes, state).await
+    }
+
+    /// Loads the representatives of `wanted` (state name keys, sorted) after charging `bytes` for them; returns
+    /// `bytes` when the pool refuses.
+    async fn load_reps(
+        &mut self,
+        wanted: &[(&[u8], Bytes)],
+        bytes: usize,
+        state: &mut DistinctRows,
+    ) -> Result<Option<usize>> {
         if self.memory.try_grow(bytes).is_err() {
             return Ok(Some(bytes));
         }
-        for ((norm_key, _), value) in wanted.iter().zip(&found) {
+        let mut stored = Vec::with_capacity(wanted.len());
+        for (norm_key, key) in wanted {
+            match self.reps.overlay.get(key) {
+                Some(Some(value)) => load_rep(state, norm_key, value)?,
+                Some(None) => {}
+                None => stored.push((*norm_key, key)),
+            }
+        }
+        if stored.is_empty() {
+            return Ok(None);
+        }
+        let refs: Vec<KeyRef<'_>> = stored.iter().map(|(_, key)| KeyRef(key)).collect();
+        let found = self.reps.handle.multi_get(&refs, LAST_COMMIT).await?;
+        if found.len() != stored.len() {
+            return Err(internal(format!(
+                "{} state values for {} keys",
+                found.len(),
+                stored.len()
+            )));
+        }
+        for ((norm_key, _), value) in stored.iter().zip(&found) {
             if let Some(value) = value {
                 load_rep(state, norm_key, value)?;
             }
@@ -376,8 +417,29 @@ impl StreamDistinct {
         let (columns, weights) = concat(&task.pending, self.types.len())?;
         let mut state = DistinctRows::new(self.spec.operator.0, &self.types)?;
         let num_rows = weights.len();
-        let norm = state.encoder().encode(&columns, num_rows)?;
-        let groups = state.encoder().key_groups(&columns, num_rows)?;
+        // The norm keys are charged a slice at a time, their length being known only once encoded.
+        let mut norm = Vec::with_capacity(num_rows.min(SCRATCH_ROWS));
+        let mut groups = Vec::with_capacity(num_rows.min(SCRATCH_ROWS));
+        let mut encoded = 0;
+        for from in (0..num_rows).step_by(SCRATCH_ROWS) {
+            let rows = SCRATCH_ROWS.min(num_rows - from);
+            let slice: Vec<ArrayRef> = columns.iter().map(|c| c.slice(from, rows)).collect();
+            let keys = state.encoder().encode(&slice, rows)?;
+            let bytes: usize = keys.iter().map(Vec::len).sum();
+            let charge = bytes + rows * ROW_SCRATCH_BYTES;
+            if task.memory.try_grow(charge).is_err() {
+                return Ok(task.refused(charge));
+            }
+            encoded += bytes;
+            groups.extend(state.encoder().key_groups(&slice, rows)?);
+            norm.extend(keys);
+        }
+        // The Δ by key and row, the state's new rows and the writes to make are each about as large as the
+        // encoded rows; all are charged before they are built.
+        let scratch = 4 * encoded + joined + num_rows * ROW_SCRATCH_BYTES;
+        if task.memory.try_grow(scratch).is_err() {
+            return Ok(task.refused(scratch));
+        }
         let mut keys = BTreeMap::new();
         for (norm_key, group) in norm.into_iter().zip(groups) {
             let group = KeyGroup::new(u32::from(group))
