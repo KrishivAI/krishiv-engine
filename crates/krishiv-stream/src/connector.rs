@@ -379,7 +379,7 @@ impl ContextHost for StreamHost {
     }
 
     fn java_pattern(&self, pattern: &str) -> std::result::Result<JavaPattern, ConnectorError> {
-        let find = Find::new(pattern, "`subscribePattern`").map_err(|e| sdk_error(&e))?;
+        let find = Find::new(pattern, "`java_pattern`").map_err(|e| sdk_error(&e))?;
         Ok(JavaPattern::new(move |text| {
             find.is_match(text).map_err(|e| sdk_error(&e))
         }))

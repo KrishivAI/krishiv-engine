@@ -327,6 +327,13 @@ fn using_a_connector_does_what_spark_does_except_where_the_design_says() {
                 )),
                 (Ok(_), Some(want)) => wrong.push(format!("{case}: {written}: want {want}, ran")),
                 (Ok(rows), None) => {
+                    // The fixture writes the case's directory as `<tmp>`.
+                    let rows: Vec<Value> = rows
+                        .iter()
+                        .filter_map(|r| {
+                            serde_json::from_str(&r.to_string().replace(tmp, "<tmp>")).ok()
+                        })
+                        .collect();
                     if written.starts_with("SELECT") {
                         let mut want = step["rows"].as_array().unwrap().clone();
                         if let Some(Here::Passes(opts)) = here {

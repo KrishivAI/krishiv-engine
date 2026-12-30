@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use arrow_array::{Int64Array, RecordBatch};
@@ -685,6 +685,9 @@ fn a_socket_stream_checks_its_options_and_schema_at_load() {
     assert_eq!(names, ["value", "timestamp"]);
 }
 
+/// Whether each `open_stream` of [`Three`] was handed a user schema.
+static THREE_OPENED_WITH_SCHEMA: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
 /// An outside connector that streams `id = 0, 1, 2` from one split.
 #[derive(Debug)]
 struct Three;
@@ -715,9 +718,12 @@ impl Connector for Three {
     }
     fn open_stream<'a>(
         &'a self,
-        _: &'a OpenRequest,
+        req: &'a OpenRequest,
         _: StreamContext,
     ) -> BoxFuture<'a, Result<Arc<dyn StreamSource>, ConnectorError>> {
+        if let Ok(mut opened) = THREE_OPENED_WITH_SCHEMA.lock() {
+            opened.push(req.user_schema.is_some());
+        }
         Box::pin(async { Ok(Arc::new(Three) as Arc<dyn StreamSource>) })
     }
 }
@@ -806,6 +812,7 @@ fn an_sdk_connector_is_a_stream_source_behind_the_sdk_key() {
         let query = s
             .read_stream()
             .format("three")
+            .schema_ddl("id BIGINT")?
             .load()?
             .write_stream()
             .format("memory")
@@ -813,7 +820,41 @@ fn an_sdk_connector_is_a_stream_source_behind_the_sdk_key() {
             .start()
             .await?;
         filled(&s, "three", 3).await?;
-        query.stop().await
+        query.stop().await?;
+        let rows = s
+            .sql("SELECT id FROM three ORDER BY id")
+            .await?
+            .collect()
+            .await?;
+        let ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|b| b.column(0).as_any().downcast_ref::<Int64Array>())
+            .flat_map(|ids| ids.values().iter().copied())
+            .collect();
+        assert_eq!(ids, [0, 1, 2]);
+        Ok::<_, KrishivError>(())
     })
     .unwrap();
+    // At load and again at start.
+    let opened = THREE_OPENED_WITH_SCHEMA.lock().unwrap();
+    assert!(opened.len() >= 2 && opened.iter().all(|s| *s), "{opened:?}");
+}
+
+#[test]
+fn an_sdk_stream_source_is_refused_where_an_egress_policy_is_enforced() {
+    let runtime = EngineRuntime::builder()
+        .config("krishiv.io.egress.privateAddresses", "deny")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    s.with_connector(Three).unwrap();
+    s.conf()
+        .set("krishiv.experimental.connectorSdk", "true")
+        .unwrap();
+    let refused = s.read_stream().format("three").load().unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_CONNECTOR_UNAVAILABLE"
+    );
+    assert!(refused.to_string().contains("egress policy"), "{refused}");
 }

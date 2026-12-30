@@ -1456,7 +1456,10 @@ fn a_store_key_is_not_stored_in_a_connector_table() {
             "{sql}"
         );
     }
-    assert!(run(&s, "SELECT * FROM t").is_err());
+    assert_eq!(
+        refused(&s, "SELECT * FROM t"),
+        ErrorClass::TableOrViewNotFound
+    );
 }
 
 /// The manifest, the test and the discovery of a connector that declares nothing: its open is the one

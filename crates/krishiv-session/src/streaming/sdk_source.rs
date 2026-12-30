@@ -11,7 +11,8 @@ use krishiv_common::error::{
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::{
-    Connector, ConnectorError, ContextHost, Lease, OpenRequest, StreamSource as SdkStreamSource,
+    Connector, ConnectorError, ContextHost, Lease, OpenRequest, Options,
+    StreamSource as SdkStreamSource,
 };
 use krishiv_exec::connector::{
     SDK_KEY, error_redactions, krishiv_error, open_arguments, sdk_options,
@@ -44,10 +45,22 @@ pub(crate) fn factory(
         }
         .into());
     }
+    // Here, not only in `build`: `load` opens the connector too, and `open_stream` may connect.
+    if session.runtime().egress_policy().enforced() {
+        return Err(outside_egress_policy(name));
+    }
     Ok(Some(Arc::new(SdkStreamFactory {
         name: name.to_owned(),
         connector,
     })))
+}
+
+fn outside_egress_policy(name: &str) -> KrishivError {
+    KrishivConnectorUnavailable {
+        connector: name.to_owned(),
+        reason: "its client cannot be held to the egress policy".to_owned(),
+    }
+    .into()
 }
 
 struct SdkStreamFactory {
@@ -90,7 +103,7 @@ impl SdkStreamFactory {
         &self,
         options: &BTreeMap<String, OptionValue>,
         user_schema: Option<&StructType>,
-    ) -> Result<Arc<dyn SdkStreamSource>, KrishivError> {
+    ) -> Result<(Arc<dyn SdkStreamSource>, Options), KrishivError> {
         let checked = sdk_options(&self.name, options)?;
         let redact = error_redactions(&*self.connector, checked);
         let (request_options, paths) = open_arguments(&self.name, options, Vec::new())?;
@@ -116,6 +129,7 @@ impl SdkStreamFactory {
         opened
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             .map_err(|e| krishiv_error(&self.name, &redact, &e))
+            .map(|source| (source, redact))
     }
 }
 
@@ -129,7 +143,7 @@ impl StreamSourceFactory for SdkStreamFactory {
         options: &BTreeMap<String, OptionValue>,
         user_schema: Option<&StructType>,
     ) -> Result<StructType, KrishivError> {
-        let schema = self.open(options, user_schema)?.schema();
+        let schema = self.open(options, user_schema)?.0.schema();
         let fields = schema
             .fields()
             .iter()
@@ -147,18 +161,25 @@ impl StreamSourceFactory for SdkStreamFactory {
         options: &BTreeMap<String, OptionValue>,
         deps: &StreamSourceDeps,
     ) -> Result<BuiltStreamSource, KrishivError> {
+        self.build_with_schema(id, options, None, deps)
+    }
+
+    fn build_with_schema(
+        &self,
+        id: SourceId,
+        options: &BTreeMap<String, OptionValue>,
+        user_schema: Option<&StructType>,
+        deps: &StreamSourceDeps,
+    ) -> Result<BuiltStreamSource, KrishivError> {
         if deps.egress.enforced() {
-            return Err(KrishivConnectorUnavailable {
-                connector: self.name.clone(),
-                reason: "its client cannot be held to the egress policy".to_owned(),
-            }
-            .into());
+            return Err(outside_egress_policy(&self.name));
         }
-        let source = self.open(options, None)?;
-        let checked = sdk_options(&self.name, options)?;
+        // With the schema the plan was made with; errors of the running source are redacted with
+        // the values the connector declares sensitive.
+        let (source, redact) = self.open(options, user_schema)?;
         Ok(BuiltStreamSource::new(
             Arc::new(krishiv_stream::connector::ConnectorSource::new(
-                id, &self.name, checked, source,
+                id, &self.name, redact, source,
             )),
             self.name.clone(),
         ))

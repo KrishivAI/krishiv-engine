@@ -15,6 +15,5 @@ pub mod schema_inference;
 pub mod schema_log;
 pub mod socket;
 pub mod source_log;
-mod time_string;
 
-pub use time_string::time_string_ms;
+pub use krishiv_common::time_string::time_string_ms;

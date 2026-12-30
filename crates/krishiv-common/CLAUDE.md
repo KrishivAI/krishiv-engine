@@ -31,6 +31,7 @@ Paths are relative to this crate.
 - `src/redact.rs` redaction of untyped free text
 - `src/access_control.rs` (P3-T062) the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements (`AccessCommand`, `GrantObject`, `Grantee`, `Privilege`, `GRANTABLE`), here so the parser can build without `krishiv-plan`; `krishiv_plan::analyzer` re-exports it
 - `src/names.rs` Spark's attribute-name syntax (`parse_attribute_name`), `toSQLId` quoting (`to_sql_id`, `quote_parts`) and `column_already_exists` and `check_column_name_duplication` (Spark's `SchemaUtils.checkColumnNameDuplication`: the smallest repeated name), used by every repeated-column check
+- `src/time_string.rs` Spark time strings (`30s`, `1 min`) to milliseconds
 - `src/cpu.rs` start-up check of the CPU features the build targets; `src/stack.rs` big-stack thread helper
 - `benches/config_lookup.rs` config lookup benchmark
 

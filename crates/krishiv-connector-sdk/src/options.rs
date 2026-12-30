@@ -14,7 +14,7 @@ pub enum OptionKind {
     Bool,
     /// A signed integer.
     Integer,
-    /// A duration as the engine's time strings write it (`30s`, `15 min`); a connector reads the value with
+    /// A duration as the engine's time strings write it (`30s`, `15min`); a connector reads the value with
     /// [`StreamContext::duration_ms`](crate::StreamContext::duration_ms).
     Duration,
 }

@@ -516,7 +516,7 @@ impl KafkaReader {
             values.append_option(r.value.as_deref());
             let micros = r.timestamp.checked_mul(1000).ok_or_else(|| {
                 error::malformed_timestamp(
-                    &r.topic.to_string(),
+                    r.topic.as_ref(),
                     &r.partition.to_string(),
                     &r.offset.to_string(),
                     &r.timestamp.to_string(),

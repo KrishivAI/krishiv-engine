@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connector-sdk"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2509,7 +2509,9 @@ dependencies = [
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
+ "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
  "krishiv-memory",

@@ -189,6 +189,13 @@ fn option_problems(connector: &dyn Connector, request: &CheckRequest) -> Option<
                 messages.push(format!("option `{name}` is not a whole number"));
                 fixes.push(format!("set `{name}` to a whole number"));
             }
+            Some(v)
+                if spec.kind == OptionKind::Duration
+                    && krishiv_common::time_string::time_string_ms(v).is_err() =>
+            {
+                messages.push(format!("option `{name}` is not a time string"));
+                fixes.push(format!("set `{name}` to a time such as `30s`"));
+            }
             _ => {}
         }
     }

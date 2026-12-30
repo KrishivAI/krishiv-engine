@@ -27,6 +27,7 @@ impl Probe {
                 OptionSpec::new("host", OptionKind::String, "the server").required(),
                 OptionSpec::new("port", OptionKind::Integer, "the port"),
                 OptionSpec::new("tls", OptionKind::Bool, "use TLS"),
+                OptionSpec::new("wait", OptionKind::Duration, "how long to wait"),
                 OptionSpec::new("ticket", OptionKind::String, "the ticket").sensitive(),
             ],
             steps,
@@ -115,7 +116,7 @@ fn bad_options_fail_the_first_step_and_no_other_runs() {
     let checked = futures::executor::block_on(check_connector(
         executor(),
         Probe::new(&["reach", "login"]),
-        request(&[("port", "x"), ("tls", "maybe")]),
+        request(&[("port", "x"), ("tls", "maybe"), ("wait", "soon")]),
         LIMIT,
     ))
     .unwrap();
@@ -127,7 +128,7 @@ fn bad_options_fail_the_first_step_and_no_other_runs() {
             ("login", CheckOutcome::NotRun),
         ]
     );
-    for part in ["`host`", "`port`", "`tls`"] {
+    for part in ["`host`", "`port`", "`tls`", "`wait` is not a time string"] {
         assert!(checked[0].message.contains(part), "{}", checked[0].message);
     }
 }
