@@ -641,7 +641,7 @@ impl SpillScope {
 
     /// For tests only: runs `hook` on the finishing thread at the start of
     /// every later [`SpillWriter::finish`](super::SpillWriter::finish) of a
-    /// writer of this scope and its clones (the footer, `fdatasync` and
+    /// writer of this scope and its clones (the footer, writeback wait and
     /// rename follow it), to make a finish slow. The first hook set stays
     /// for the scope's life.
     #[doc(hidden)]

@@ -36,8 +36,9 @@
 //!   `DELTA_CONCURRENT_TRANSACTION`, `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`.
 //!
 //! Kernel errors map to Krishiv's classes in [`error`]. Krishiv's own: `KRISHIV_CATALOG_LIMIT_EXCEEDED`
-//! (a parse limit), `KRISHIV_UNSUPPORTED_FEATURE` (a commit on a store without conditional put),
-//! `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` (a log path `VACUUM` cannot read).
+//! (a parse limit), `KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE` (a commit on a remote store that does
+//! not refuse a second create), `KRISHIV_UNSUPPORTED_FEATURE` (one on another store without
+//! conditional put), `KRISHIV_DELTA_VACUUM_PATH_UNREADABLE` (a log path `VACUUM` cannot read).
 //!
 //! # Engine
 //! [`engine::DeltaEngine`] is the kernel's `Engine`: Krishiv's storage, JSON and Parquet handlers
