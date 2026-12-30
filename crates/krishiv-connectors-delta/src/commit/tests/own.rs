@@ -4,6 +4,7 @@
 //! path (P4), writers of both paths at once (P5) and failed puts (P8).
 
 use super::*;
+use crate::commit::actions::TableActions;
 
 /// The commit file of the first commit after the fixture's.
 const SECOND: &str = "_delta_log/00000000000000000002.json";
