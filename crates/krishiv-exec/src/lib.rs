@@ -125,8 +125,8 @@ pub mod window;
 pub use cancel::CancellationToken;
 pub use console::maybe_init_tokio_console;
 pub use context::{
-    DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, InFlight, LiveCounters, MemoryHandle,
-    OperatorId, QueryContext, QueryId, TaskContext,
+    Blocking, DEFAULT_BATCH_SIZE, DEFAULT_MORSEL_ROWS, ExecConfig, InFlight, LiveCounters,
+    MemoryHandle, OperatorId, QueryContext, QueryId, TaskContext,
 };
 pub use cores::{CappedExecutor, CoreBudget};
 pub use error::Result;

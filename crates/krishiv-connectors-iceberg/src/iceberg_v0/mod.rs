@@ -16,6 +16,14 @@ pub(crate) mod data_file;
 mod defaults;
 pub(crate) mod delete_write;
 pub(crate) mod deletes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ice-dynamic-sink-1: the sink's commit and writers use it next"
+    )
+)]
+pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
 pub(crate) mod lazy;
