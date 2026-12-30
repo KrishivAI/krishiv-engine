@@ -1,0 +1,380 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``krishiv-io-bench``: scan and write each file format on Krishiv, Spark, DuckDB and Polars (BENCH-IO).
+
+A case is (format, operation). ``scan`` reads the neutral input of ``io_data`` and computes its summary row;
+``write`` reads the Parquet input and writes the format. Every run's output is checked against the source's summary,
+and a case whose answer differs is reported ``wrong`` and has no time. An engine that has no API for a case is
+``unsupported``; one that raises is ``failed`` with the error. Engines take turns, their order rotating by iteration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, ClassVar
+
+from . import io_data
+from .adapters import Dataset, make_engine
+from .paths import data_root, results_dir
+
+OPS = ("scan", "write")
+ENGINES = ("krishiv-connect", "spark-connect", "duckdb", "polars")
+
+
+class Unsupported(Exception):
+    """The engine has no reader or writer for the format."""
+
+
+class Driver:
+    """One engine's scan and write of a format, over the adapter that holds its session and measures it."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.engine: Any = make_engine(name)
+
+    def setup(self, root: Path) -> None:
+        self.engine.setup(Dataset("io-bench", 0, root, []))
+        self.out = data_root() / "tmp" / f"io-bench-{os.getpid()}" / self.name
+        self.out.mkdir(parents=True, exist_ok=True)
+
+    def scan(self, fmt: str, path: str) -> list:
+        raise NotImplementedError
+
+    def write(self, fmt: str, source: str, target: str) -> None:
+        raise NotImplementedError
+
+    def target(self, fmt: str) -> tuple[str, Path | None]:
+        """A fresh output path as the engine sees it, and as this host does (None when the host cannot read it)."""
+        path = self.out / fmt
+        shutil.rmtree(path, ignore_errors=True)
+        path.unlink(missing_ok=True)
+        return str(path), path
+
+    def source(self, path: Path) -> str:
+        return str(path)
+
+    def teardown(self) -> None:
+        self.engine.teardown()
+        shutil.rmtree(self.out, ignore_errors=True)
+
+
+class SparkDriver(Driver):
+    """Spark, and Krishiv over Spark Connect: the same DataFrame calls. A Spark in a container sees the data root
+    read-only at its mount, so it writes to a directory of its own inside the container."""
+
+    def setup(self, root: Path) -> None:
+        super().setup(root)
+        self.scratch = f"/tmp/krishiv-io-bench-{os.getpid()}" if self.engine.container else None
+
+    def source(self, path: Path) -> str:
+        if not self.engine.container:
+            return str(path)
+        return str(path).replace(str(data_root()), self.engine.cdata, 1)
+
+    def target(self, fmt: str) -> tuple[str, Path | None]:
+        if self.scratch is None:
+            return super().target(fmt)
+        return f"{self.scratch}/{fmt}", None
+
+    def _options(self, fmt: str) -> dict[str, str]:
+        # Spark's CSV escapes a quote with a backslash by default; the neutral files double it (RFC 4180).
+        return {"csv": {"header": "true", "escape": '"'}, "xml": {"rowTag": "ROW", "rootTag": "ROWS"}}.get(fmt, {})
+
+    def scan(self, fmt: str, path: str) -> list:
+        reader = self.engine.spark.read.format(fmt).options(**self._options(fmt))
+        if fmt in ("csv", "json", "xml"):
+            reader = reader.schema(io_data.SCHEMA_DDL)
+        row = reader.load(path).selectExpr(*io_data.summary_exprs(fmt)).collect()[0]
+        return io_data.normalise(tuple(row))
+
+    def write(self, fmt: str, source: str, target: str) -> None:
+        frame = self.engine.spark.read.parquet(source)
+        if fmt == "text":
+            frame = frame.selectExpr("note AS value")
+        frame.write.format(fmt).options(**self._options(fmt)).mode("overwrite").save(target)
+
+    def teardown(self) -> None:
+        if self.scratch is not None:
+            subprocess.run(["docker", "exec", self.engine.container, "rm", "-rf", self.scratch], check=False)
+        super().teardown()
+
+
+def _quoted(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+class DuckDBDriver(Driver):
+    _READ: ClassVar[dict[str, str]] = {
+        "parquet": "read_parquet({p})",
+        "csv": "read_csv({p}, header=true, columns={cols})",
+        "json": "read_json({p}, columns={cols})",
+    }
+    _COLUMNS = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
+
+    def scan(self, fmt: str, path: str) -> list:
+        if fmt not in self._READ:
+            raise Unsupported
+        src = self._READ[fmt].format(p=_quoted(path), cols=self._COLUMNS)
+        select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in io_data.summary_exprs(fmt))
+        return io_data.normalise(self.engine.con.execute(f"SELECT {select} FROM {src}").fetchone())
+
+    def write(self, fmt: str, source: str, target: str) -> None:
+        if fmt not in self._READ:
+            raise Unsupported
+        options = "FORMAT csv, HEADER true" if fmt == "csv" else f"FORMAT {fmt}"
+        self.engine.con.execute(f"COPY (FROM read_parquet({_quoted(source)})) TO {_quoted(target)} ({options})")
+
+
+class PolarsDriver(Driver):
+    _FORMATS = ("parquet", "csv", "json", "avro")
+
+    def _frame(self, fmt: str, path: str):
+        import polars as pl
+
+        if fmt not in self._FORMATS:
+            raise Unsupported
+        schema = {
+            "id": pl.Int64,
+            "category": pl.String,
+            "amount": pl.Float64,
+            "qty": pl.Int32,
+            "day": pl.Date,
+            "note": pl.String,
+        }
+        if fmt == "parquet":
+            return pl.scan_parquet(path)
+        if fmt == "csv":
+            return pl.scan_csv(path, schema=schema)
+        if fmt == "json":
+            return pl.scan_ndjson(path, schema=schema)
+        return pl.read_avro(path).lazy()
+
+    def scan(self, fmt: str, path: str) -> list:
+        import polars as pl
+
+        day = pl.col("day").cast(pl.String)
+        row = (
+            self._frame(fmt, path)
+            .select(
+                pl.len().alias("rows"),
+                pl.col("amount").count().alias("amounts"),
+                pl.col("id").cast(pl.Int64).sum().alias("ids"),
+                pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
+                (pl.col("amount") * 100).round().cast(pl.Int64).sum().alias("cents"),
+                pl.col("category").n_unique().alias("categories"),
+                pl.col("note").str.len_chars().sum().alias("chars"),
+                day.min().alias("first"),
+                day.max().alias("last"),
+            )
+            .collect()
+            .row(0)
+        )
+        return io_data.normalise(row)
+
+    def write(self, fmt: str, source: str, target: str) -> None:
+        import polars as pl
+
+        if fmt not in self._FORMATS:
+            raise Unsupported
+        frame = pl.scan_parquet(source)
+        if fmt == "parquet":
+            frame.sink_parquet(target)
+        elif fmt == "csv":
+            frame.sink_csv(target)
+        elif fmt == "json":
+            frame.sink_ndjson(target)
+        else:
+            frame.collect().write_avro(target)
+
+
+def make_driver(name: str) -> Driver:
+    if name in ("krishiv-connect", "spark-connect"):
+        return SparkDriver(name)
+    if name == "duckdb":
+        return DuckDBDriver(name)
+    if name == "polars":
+        return PolarsDriver(name)
+    raise SystemExit(f"unknown engine {name!r}; available: {', '.join(ENGINES)}")
+
+
+def run_once(driver: Driver, rows: int, fmt: str, op: str, expected: list) -> dict[str, Any]:
+    """One measured run and its check. The check of a written output is after the clock."""
+    host: Path | None = None
+    if op == "scan":
+        path = driver.source(io_data.input_path(rows, fmt))
+    else:
+        path = driver.source(io_data.input_path(rows, "parquet"))
+        target, host = driver.target(fmt)
+    driver.engine.begin_measure()
+    t0 = time.perf_counter()
+    try:
+        answer = driver.scan(fmt, path) if op == "scan" else driver.write(fmt, path, target)
+        seconds = time.perf_counter() - t0
+    finally:
+        measure = driver.engine.end_measure()
+    size = None
+    if op == "write":
+        if host is None:  # written inside a container: only the writer can read it back
+            answer = driver.scan(fmt, target)
+        else:
+            answer = io_data.neutral_summary(fmt, host)
+            size = sum(p.stat().st_size for p in io_data.data_files(host))
+    else:
+        size = io_data.input_path(rows, fmt).stat().st_size
+    return {
+        "status": "ok" if answer == expected else "wrong",
+        "answer": answer,
+        "seconds": seconds,
+        "bytes": size,
+        "cpu_seconds": measure.cpu_seconds,
+        "peak_rss_bytes": measure.peak_rss_bytes,
+    }
+
+
+def combine(samples: list[dict[str, Any]], rows: int, expected: list, warmup: int = 0) -> dict[str, Any]:
+    """A case's result from its samples: one wrong or failed sample, warm-up included, decides the case, which then
+    has no time. The times are those of the samples after the first ``warmup``."""
+    for bad in ("wrong", "failed", "unsupported"):
+        for s in samples:
+            if s["status"] == bad:
+                extra = {"answer": s["answer"], "expected": expected} if bad == "wrong" else {}
+                return {"status": bad, **({"error": s["error"]} if "error" in s else {}), **extra}
+
+    samples = samples[warmup:]
+
+    def median(key: str):
+        values = [s[key] for s in samples if s[key] is not None]
+        return statistics.median(values) if values else None
+
+    seconds = median("seconds")
+    size = median("bytes")
+    return {
+        "status": "ok",
+        "seconds": seconds,
+        "seconds_all": [s["seconds"] for s in samples],
+        "rows_per_s": rows / seconds,
+        "mb_per_s": size / 1e6 / seconds if size is not None else None,
+        "bytes": size,
+        "cpu_seconds": median("cpu_seconds"),
+        "peak_rss_bytes": median("peak_rss_bytes"),
+    }
+
+
+def run_cases(
+    drivers: list[Driver], rows: int, formats: list[str], ops: list[str], iterations: int, warmup: int = 0
+) -> list[dict[str, Any]]:
+    out = []
+    source = io_data.input_path(rows, "parquet")
+    for fmt in formats:
+        expected = (
+            io_data.neutral_summary("text", io_data.input_path(rows, "text"))
+            if fmt == "text"
+            else io_data.neutral_summary("parquet", source)
+        )
+        for op in ops:
+            samples: dict[str, list[dict]] = {d.name: [] for d in drivers}
+            for i in range(warmup + iterations):
+                for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:
+                    done = samples[driver.name]
+                    if done and done[-1]["status"] != "ok":
+                        continue
+                    try:
+                        done.append(run_once(driver, rows, fmt, op, expected))
+                    except Unsupported:
+                        done.append({"status": "unsupported"})
+                    except Exception as e:  # an engine's error is a result of the case, not the end of the run
+                        done.append({"status": "failed", "error": f"{type(e).__name__}: {e}"[:500]})
+            for driver in drivers:
+                result = combine(samples[driver.name], rows, expected, warmup)
+                out.append({"format": fmt, "op": op, "engine": driver.name, **result})
+                print(f"{fmt:8} {op:6} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
+    return out
+
+
+def markdown(cases: list[dict[str, Any]], rows: int) -> str:
+    def cell(value, scale=1.0, digits=2) -> str:
+        return "-" if value is None else f"{value / scale:.{digits}f}"
+
+    lines = [
+        f"# File formats, {rows} rows",
+        "",
+        "| format | op | engine | status | s | rows/s | MB/s | CPU s | peak MB |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for c in cases:
+        lines.append(
+            f"| {c['format']} | {c['op']} | {c['engine']} | {c['status']} | {cell(c.get('seconds'), 1, 3)} "
+            f"| {cell(c.get('rows_per_s'), 1, 0)} | {cell(c.get('mb_per_s'), 1, 1)} "
+            f"| {cell(c.get('cpu_seconds'))} | {cell(c.get('peak_rss_bytes'), 1e6, 0)} |"
+        )
+    errors = [c for c in cases if "error" in c]
+    if errors:
+        lines += ["", "## Errors", ""]
+        lines += [f"- {c['format']} {c['op']} {c['engine']}: {c['error'].splitlines()[0]}" for c in errors]
+    return "\n".join(lines) + "\n"
+
+
+def _list(text: str, allowed: tuple[str, ...]) -> list[str]:
+    names = [n for n in text.split(",") if n]
+    if unknown := [n for n in names if n not in allowed]:
+        raise argparse.ArgumentTypeError(f"unknown {', '.join(unknown)}; choose from {', '.join(allowed)}")
+    return names
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="krishiv-io-bench", description=__doc__.splitlines()[0])
+    ap.add_argument("--engines", type=lambda t: _list(t, ENGINES), default=list(ENGINES))
+    ap.add_argument("--formats", type=lambda t: _list(t, io_data.FORMATS), default=list(io_data.FORMATS))
+    ap.add_argument("--ops", type=lambda t: _list(t, OPS), default=list(OPS))
+    ap.add_argument("--rows", type=int, default=1_000_000)
+    ap.add_argument("--iterations", type=int, default=3)
+    ap.add_argument("--warmup", type=int, default=1, help="untimed runs of each case before the timed ones")
+    a = ap.parse_args(argv)
+    if a.rows < 1 or a.iterations < 1 or a.warmup < 0:
+        ap.error("--rows and --iterations must be at least 1, --warmup at least 0")
+    root = io_data.generate(a.rows)
+    drivers: list[Driver] = []
+    started: dict[str, Any] = {}
+    try:
+        for name in a.engines:
+            driver = make_driver(name)
+            driver.setup(root)
+            drivers.append(driver)
+            started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
+        cases = run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
+    finally:
+        for driver in drivers:
+            with contextlib.suppress(Exception):
+                driver.teardown()
+        shutil.rmtree(data_root() / "tmp" / f"io-bench-{os.getpid()}", ignore_errors=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    results_dir().mkdir(parents=True, exist_ok=True)
+    stem = results_dir() / f"{stamp}_io_{a.rows}"
+    with Path("/proc/loadavg").open() as f:
+        load = f.read().strip()
+    record = {
+        "rows": a.rows,
+        "iterations": a.iterations,
+        "warmup": a.warmup,
+        "loadavg": load,
+        "engines": started,
+        "cases": cases,
+    }
+    stem.with_suffix(".json").write_text(json.dumps(record, indent=2, default=str) + "\n")
+    stem.with_suffix(".md").write_text(markdown(cases, a.rows))
+    print(f"report: {stem.with_suffix('.md')}")
+    if any(c["status"] == "wrong" for c in cases):
+        raise SystemExit("wrong results: see the report")
+
+
+if __name__ == "__main__":
+    main()

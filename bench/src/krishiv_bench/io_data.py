@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The data of BENCH-IO's file cases, its neutral writers and readers, and the answer every engine must give.
+
+One table with a fixed seed. Each format's input is written by a library that is none of the engines' own writer
+where one exists (pyarrow, DuckDB, Polars, the standard library), so every engine scans the same bytes.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import duckdb
+import numpy as np
+import pyarrow as pa
+import pyarrow.csv as pacsv
+import pyarrow.orc as paorc
+import pyarrow.parquet as papq
+
+from .paths import data_root
+
+VERSION = "v1"
+FORMATS = ("parquet", "orc", "csv", "json", "xml", "text", "avro")
+SCHEMA_DDL = "id BIGINT, category STRING, amount DOUBLE, qty INT, day DATE, note STRING"
+COLUMNS = ("id", "category", "amount", "qty", "day", "note")
+
+# One row, computed by each engine over what it read. Integers only (money in cents), so equality is exact.
+SUMMARY_SQL = (
+    "count(*)",
+    "count(amount)",
+    "sum(cast(id AS BIGINT))",
+    "sum(cast(qty AS BIGINT))",
+    "sum(cast(round(amount * 100) AS BIGINT))",
+    "count(DISTINCT category)",
+    "sum(length(note))",
+    "min(cast(day AS STRING))",
+    "max(cast(day AS STRING))",
+)
+TEXT_SUMMARY_SQL = ("count(*)", "sum(length(value))", "min(value)", "max(value)")
+
+
+def summary_exprs(fmt: str) -> tuple[str, ...]:
+    """The aggregate expressions of ``fmt``'s case (``text`` has the single column ``value``)."""
+    return TEXT_SUMMARY_SQL if fmt == "text" else SUMMARY_SQL
+
+
+def normalise(row) -> list:
+    """An engine's summary row as plain ints and strings (DuckDB returns ``HUGEINT`` sums as Python ints)."""
+    return [v if v is None or isinstance(v, str) else int(v) for v in row]
+
+
+def make_table(rows: int, seed: int = 42) -> pa.Table:
+    """``rows`` rows. ``amount`` is NULL in every 97th row; ``note`` holds commas and quotes (CSV quoting)."""
+    rng = np.random.default_rng(seed)
+    ids = np.arange(rows, dtype=np.int64)
+    cents = rng.integers(0, 10_000_000, rows)
+    words = np.array(["alpha", "beta, gamma", 'say "hi"', "<tag> & more", "delta", "ünï"])
+    picks = words[rng.integers(0, len(words), rows)]
+    days = rng.integers(0, 3650, rows)
+    return pa.table(
+        {
+            "id": pa.array(ids),
+            "category": pa.array([f"c{c:03d}" for c in rng.integers(0, 500, rows)], pa.string()),
+            "amount": pa.array([None if i % 97 == 0 else c / 100 for i, c in enumerate(cents.tolist())], pa.float64()),
+            "qty": pa.array(rng.integers(1, 100, rows), pa.int32()),
+            "day": pa.array([dt.date(2015, 1, 1) + dt.timedelta(d) for d in days.tolist()], pa.date32()),
+            "note": pa.array([f"{w} {i}" for i, w in enumerate(picks.tolist())], pa.string()),
+        }
+    )
+
+
+def root_dir(rows: int) -> Path:
+    return data_root() / "io-bench" / VERSION / str(rows)
+
+
+def input_path(rows: int, fmt: str) -> Path:
+    return root_dir(rows) / f"input.{fmt}"
+
+
+def _write(table: pa.Table, fmt: str, path: Path) -> None:
+    if fmt == "parquet":
+        papq.write_table(table, path)
+    elif fmt == "orc":
+        paorc.write_table(table, path)
+    elif fmt == "csv":
+        pacsv.write_csv(table, path)
+    elif fmt == "json":
+        con = duckdb.connect()
+        con.register("t", table)
+        con.execute("COPY t TO '{}' (FORMAT json)".format(str(path).replace("'", "''")))
+        con.close()
+    elif fmt == "avro":
+        import polars as pl
+
+        frame = pl.from_arrow(table)
+        assert isinstance(frame, pl.DataFrame)  # a table, not a single column
+        frame.write_avro(path, name="row")
+    elif fmt == "text":
+        path.write_text("".join(f"{v}\n" for v in table["note"].to_pylist()), encoding="utf-8")
+    elif fmt == "xml":
+        with path.open("w", encoding="utf-8") as f:
+            f.write("<ROWS>\n")
+            for row in table.to_pylist():
+                cells = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in row.items() if v is not None)
+                f.write(f"<ROW>{cells}</ROW>\n")
+            f.write("</ROWS>\n")
+    else:
+        raise ValueError(f"unknown format {fmt!r}")
+
+
+def generate(rows: int) -> Path:
+    """Writes every format's input once; an existing version directory is never rewritten."""
+    out = root_dir(rows)
+    if out.is_dir():
+        return out
+    tmp = out.with_name(out.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    table = make_table(rows)
+    for fmt in FORMATS:
+        _write(table, fmt, tmp / f"input.{fmt}")
+    tmp.rename(out)
+    return out
+
+
+def data_files(path: Path) -> list[Path]:
+    """The data files of ``path``: itself, or a writer's part files (not ``_SUCCESS``, a commit log such as
+    ``_krishiv_log/`` or checksum side files)."""
+    if path.is_file():
+        return [path]
+    return sorted(
+        p
+        for p in path.rglob("*")
+        if p.is_file() and not any(part.startswith((".", "_")) for part in p.relative_to(path).parts)
+    )
+
+
+def _read_one(fmt: str, path: Path) -> pa.Table:
+    schema = make_table(0).schema
+    if fmt == "parquet":
+        return papq.read_table(path)
+    if fmt == "orc":
+        return paorc.ORCFile(path).read()
+    if fmt == "csv":
+        opts = pacsv.ConvertOptions(column_types=schema, strings_can_be_null=True)
+        return pacsv.read_csv(path, convert_options=opts)
+    if fmt == "avro":
+        import polars as pl
+
+        return pl.read_avro(path).to_arrow()
+    if fmt == "text":
+        return pa.table({"value": path.read_text(encoding="utf-8").split("\n")[:-1]})
+    if fmt in ("json", "xml"):
+        if fmt == "json":
+            con = duckdb.connect()
+            cols = "{id:'BIGINT',category:'VARCHAR',amount:'DOUBLE',qty:'INTEGER',day:'DATE',note:'VARCHAR'}"
+            quoted = str(path).replace("'", "''")
+            table = con.sql(f"SELECT * FROM read_json('{quoted}', columns={cols})").to_arrow_table()
+            con.close()
+            return table
+        records = [{c.tag: c.text for c in row} for row in ET.parse(path).getroot()]
+        return pa.table({c: pa.array([r.get(c) for r in records], pa.string()) for c in COLUMNS}).cast(schema)
+    raise ValueError(f"unknown format {fmt!r}")
+
+
+def neutral_summary(fmt: str, path: Path) -> list:
+    """The summary of the files at ``path``, read by a library that is not an engine under test where one exists."""
+    table = pa.concat_tables([_read_one(fmt, p) for p in data_files(path)], promote_options="permissive")
+    return table_summary(fmt, table)
+
+
+def table_summary(fmt: str, table: pa.Table) -> list:
+    con = duckdb.connect()
+    con.register("t", table)
+    select = ", ".join(e.replace("AS STRING", "AS VARCHAR") for e in summary_exprs(fmt))
+    row = con.execute(f"SELECT {select} FROM t").fetchone()
+    con.close()
+    return normalise(row)
