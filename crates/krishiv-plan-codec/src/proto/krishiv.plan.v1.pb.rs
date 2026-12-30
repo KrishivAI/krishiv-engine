@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 48"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 48, 51"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -307,6 +307,9 @@ pub mod node {
         /// feature: stream_window_v1
         #[prost(message, tag = "48")]
         StreamWindow(super::StreamWindowNode),
+        /// feature: stream_source
+        #[prost(message, tag = "51")]
+        StreamSource(super::StreamSourceNode),
     }
 }
 /// feature: nested_loop_split
@@ -569,6 +572,17 @@ pub struct TailNode {
     pub input: u32,
     #[prost(uint64, tag = "2")]
     pub limit: u64,
+}
+/// feature: stream_source
+/// A streaming query's source, as `readStream` named it. No offsets: a query's
+/// checkpoint holds them.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamSourceNode {
+    #[prost(message, optional, tag = "1")]
+    pub source: ::core::option::Option<ReadSource>,
+    /// The source's columns, in its schema's order.
+    #[prost(message, repeated, tag = "2")]
+    pub output: ::prost::alloc::vec::Vec<BoundColumn>,
 }
 /// feature: ivm_v1
 /// A source's change feed between two table versions, `(from_version,

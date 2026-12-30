@@ -34,6 +34,7 @@ use krishiv_stream::recovery::{
     FallBackFacts, OpenState, QueryState, SinkLedger, StartConfig, Started, StatePlan, StateStart,
     WriterClaim, manifest_offsets, start,
 };
+use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::task::SourceControl;
 use krishiv_stream::{
     BarrierAck, CheckpointLog, Manifest, PreparedTxn, ReadLimit, ReadUnit, ReleasedThrough,
@@ -350,6 +351,7 @@ fn start_config(state: &QueryState) -> StartConfig {
         key_group_hash: 1,
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
+        sources: PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
     }
@@ -455,7 +457,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         start_slot: started.start_slot,
         start_header: started.start_header.clone(),
         writer,
-        sources: vec![SourceId(0)],
+        sources: started.sources.clone(),
         tasks: vec![TASK],
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,

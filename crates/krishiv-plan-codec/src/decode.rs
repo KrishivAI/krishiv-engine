@@ -38,7 +38,9 @@ use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
 use crate::decode_join::{distribution, join_filter, join_type, partitioning};
+use crate::decode_python::python_relation;
 use crate::decode_sketch::ThetaKind;
+use crate::decode_stream::stream_source;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::identity::{checked, decode_identity};
@@ -780,6 +782,7 @@ impl Decoder<'_> {
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            Kind::StreamSource(s) => stream_source(s, &self.secrets)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
@@ -1859,47 +1862,4 @@ fn day_time_field(v: i32) -> Result<DayTimeField> {
         Minute => DayTimeField::Minute,
         Second => DayTimeField::Second,
     })
-}
-
-/// A Python relation node's UDF, frame sides and declared result.
-fn python_relation(p: &pb::PythonRelation) -> Result<krishiv_exec::physical::PythonRelationPlan> {
-    let u = required(&p.udf, "a Python relation UDF identity")?;
-    if !u.arg_names.is_empty() {
-        return Err(corrupt("a Python relation UDF with argument names"));
-    }
-    let udf = krishiv_plan::PythonUdfRef {
-        name: u.name.clone(),
-        version: u32::try_from(u.version)
-            .map_err(|_| corrupt("a Python UDF version out of range"))?,
-        eval_type: PythonEvalType::from_code(u.eval_type)
-            .ok_or_else(|| corrupt("an unknown Python UDF eval type"))?,
-        thread_safe: u.thread_safe,
-        deterministic: p.deterministic,
-    };
-    let sides = p
-        .sides
-        .iter()
-        .map(|s| {
-            if s.names.len() != s.columns.len() || s.types.len() != s.columns.len() {
-                return Err(corrupt("a Python frame side of uneven lengths"));
-            }
-            Ok(krishiv_exec::physical::PythonFrameSide {
-                columns: usizes(&s.columns)?,
-                names: s.names.clone(),
-                types: s.types.iter().map(spark_type).collect::<Result<_>>()?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    let output = p
-        .output
-        .iter()
-        .map(|c| {
-            Ok(krishiv_exec::physical::PythonOutputColumn {
-                name: c.name.clone(),
-                data_type: spark_type(required(&c.data_type, "a Python result type")?)?,
-                nullable: c.nullable,
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(krishiv_exec::physical::PythonRelationPlan { udf, sides, output })
 }
