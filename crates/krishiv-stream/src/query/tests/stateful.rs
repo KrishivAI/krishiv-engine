@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `run_query` with a stateful operator: a running sum over the memory state backend.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::future::{BoxFuture, FutureExt as _};
+use krishiv_common::ErrorClass;
+use krishiv_exec::exchange::stream::BarrierKind;
+use krishiv_exec::{LocalState, OperatorOutput, Result};
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_state::key::{KeyGroup, KeyRef, encode_key};
+use krishiv_state::{EpochId, QueryId, StateHandle, StateNamespace};
+use krishiv_types::batch::Batch;
+use krishiv_types::{DataType, StructField};
+
+use super::*;
+use crate::log_entry::EntryBody;
+use crate::lower::{StageState, StatefulStage};
+use crate::manifest::Manifest;
+use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::plan_check::{Matching, OperatorDescriptor, OperatorKind};
+use crate::recovery::{FallBackFacts, InstanceBudget, QueryState, StatePlan, StateStart};
+use crate::released::ReleasedThrough;
+
+/// A sum of the rows seen so far, one output row at each barrier.
+struct RunningSum {
+    state: StageState,
+    schema: SchemaRef,
+}
+
+struct SumState {
+    handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
+    total: i64,
+    emitted: Option<EpochId>,
+}
+
+fn key() -> Bytes {
+    encode_key(KeyGroup::new(0).unwrap(), b"sum")
+}
+
+impl StreamStateOp for RunningSum {
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.schema)
+    }
+
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        async move {
+            let namespace = StateNamespace {
+                query: ctx.query,
+                operator: self.state.operator,
+                name: OperatorDescriptor::DEFAULT_STATE.into(),
+            };
+            let handle = self
+                .state
+                .backend
+                .open(
+                    &namespace,
+                    ctx.generation,
+                    ctx.key_groups.clone(),
+                    self.state.restore.first(),
+                )
+                .await?;
+            let key = key();
+            let stored = handle
+                .multi_get(&[KeyRef(&key)], EpochId(u64::MAX))
+                .await?
+                .remove(0);
+            let total = stored.map_or(0, |v| i64::from_be_bytes(v.as_ref().try_into().unwrap()));
+            Ok(Box::new(SumState {
+                handle,
+                released: ctx.released.clone(),
+                total,
+                emitted: None,
+            }) as LocalState)
+        }
+        .boxed()
+    }
+
+    fn prefetch<'a>(&'a self, _: &'a Batch, _: &'a mut LocalState) -> BoxFuture<'a, Result<()>> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
+        let local = local.downcast_mut::<SumState>().unwrap();
+        local.total += values(&[batch.data().clone()]).iter().sum::<i64>();
+        Ok(OperatorOutput::NeedMoreInput(None))
+    }
+
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        async move {
+            let EmitTrigger::Barrier(barrier) = trigger else {
+                return Ok(EmitStep::Done(None));
+            };
+            let local = local.downcast_mut::<SumState>().unwrap();
+            if local.emitted != Some(barrier.epoch) {
+                local.emitted = Some(barrier.epoch);
+                return Ok(EmitStep::Batch(Batch::new(rows(&[local.total]))));
+            }
+            let total = Bytes::copy_from_slice(&local.total.to_be_bytes());
+            local.handle.put(key(), total)?;
+            let snapshot = local
+                .released
+                .commit(&mut *local.handle, barrier.epoch)
+                .await?;
+            Ok(EmitStep::Done(match barrier.kind {
+                BarrierKind::Checkpoint => Some(vec![snapshot]),
+                BarrierKind::EpochOnly => None,
+            }))
+        }
+        .boxed()
+    }
+
+    fn spill<'a>(
+        &'a self,
+        _: &'a StreamTaskContext,
+        _: usize,
+        _: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        async { Ok(0) }.boxed()
+    }
+}
+
+fn descriptor() -> OperatorDescriptor {
+    OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        vec![],
+        vec![StructField::new("sum", DataType::Long, false)],
+    )
+}
+
+/// What outlives one run: the state backend and what a start reserves from.
+struct Process {
+    state: QueryState,
+    budget: Arc<InstanceBudget>,
+    pool: Arc<dyn MemoryPool>,
+}
+
+impl Process {
+    fn new() -> Self {
+        Self {
+            state: QueryState::memory(),
+            budget: InstanceBudget::new(1),
+            pool: Arc::new(TreePool::new(MemoryConfig::new(1 << 20))),
+        }
+    }
+
+    fn checks(&self) -> StateStart {
+        let plan = StatePlan {
+            query: QueryId(7),
+            operators: vec![descriptor()],
+            matching: Matching::Ordinal,
+            schema_check: true,
+            partitions: 1,
+            fall_back: FallBackFacts::default(),
+        };
+        StateStart::new(
+            self.state.clone(),
+            plan,
+            Arc::clone(&self.budget),
+            Arc::clone(&self.pool),
+            None,
+        )
+    }
+
+    /// One `AvailableNow` run of `query` with the running sum above its projection.
+    async fn run(
+        &self,
+        query: &Query,
+        calls: &Arc<Calls>,
+        tasks: u32,
+    ) -> std::result::Result<(), KrishivError> {
+        let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
+        run.parallelism = tasks;
+        run.key_group_ranges = tasks;
+        let schema = rows(&[]).schema();
+        let out = Arc::clone(&schema);
+        run.lowered = run.lowered.then(
+            StatefulStage {
+                name: "RunningSum",
+                descriptor: descriptor(),
+                build: Arc::new(move |state| {
+                    Ok(Arc::new(RunningSum {
+                        state,
+                        schema: Arc::clone(&out),
+                    }) as Arc<dyn StreamStateOp>)
+                }),
+            },
+            schema,
+        );
+        run_query(run, &self.checks(), &Env::default(), |_| {})
+            .await
+            .map(|_| ())
+    }
+}
+
+async fn newest_manifest(query: &Query) -> Manifest {
+    let log = CheckpointLog::new(query.root.clone(), WriterId::random());
+    let view = log.view().await.unwrap();
+    view.entries()
+        .filter_map(|(_, entry)| match &entry.unwrap().body {
+            EntryBody::Checkpoint(manifest) => Some(manifest.clone()),
+            _ => None,
+        })
+        .max_by_key(|manifest| manifest.epoch)
+        .unwrap()
+}
+
+/// The total of the last epoch the sink got.
+fn last_total(calls: &Calls) -> i64 {
+    calls.seen().last().unwrap().1[0]
+}
+
+#[test]
+fn a_restarted_query_continues_from_its_state() {
+    runtime().block_on(async {
+        let query = Query::new();
+        let process = Process::new();
+        let calls = Arc::new(Calls::default());
+        query.source.add(rows(&[1, 2, 3]));
+        process.run(&query, &calls, 1).await.unwrap();
+        assert_eq!(last_total(&calls), 6);
+
+        let manifest = newest_manifest(&query).await;
+        assert_eq!(manifest.next_operator_id, 1);
+        assert_eq!(manifest.operators.len(), 1);
+        assert_eq!(manifest.state.len(), 1);
+
+        query.source.add(rows(&[10]));
+        let fresh = Arc::new(Calls::default());
+        process.run(&query, &fresh, 1).await.unwrap();
+        // A lost state would give 10.
+        assert_eq!(last_total(&fresh), 16);
+        assert_eq!(newest_manifest(&query).await.next_operator_id, 1);
+    });
+}
+
+#[test]
+fn a_run_gives_its_state_claim_back() {
+    runtime().block_on(async {
+        let query = Query::new();
+        let process = Process::new();
+        query.source.add(rows(&[1]));
+        process
+            .run(&query, &Arc::new(Calls::default()), 1)
+            .await
+            .unwrap();
+        assert_eq!(process.budget.reserved(), 0);
+        assert_eq!(process.pool.reserved(), 0);
+    });
+}
+
+#[test]
+fn a_stateful_query_in_more_than_one_task_is_refused() {
+    runtime().block_on(async {
+        let query = Query::new();
+        let process = Process::new();
+        query.source.add(rows(&[1]));
+        let error = process
+            .run(&query, &Arc::new(Calls::default()), 2)
+            .await
+            .unwrap_err();
+        assert_eq!(error.class(), ErrorClass::KrishivUnsupportedFeature);
+        assert!(matches!(
+            query.end(0).await.reason,
+            EndReason::Failed { .. }
+        ));
+        assert_eq!(process.budget.reserved(), 0);
+    });
+}

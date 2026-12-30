@@ -162,6 +162,7 @@ impl Setup {
                 key_groups: 128,
                 key_group_ranges: 2,
                 next_operator_id: 0,
+                operators: BTreeMap::new(),
                 plan_features: BTreeSet::new(),
             },
             start: self.start.clone(),
@@ -532,9 +533,8 @@ async fn another_source_or_an_unknown_task_is_refused() {
     assert!(bad.is_err());
 }
 
-#[test]
-fn an_ack_with_state_the_manifest_would_lose_is_refused() {
-    let mut ack = BarrierAck {
+fn empty_ack() -> BarrierAck {
+    BarrierAck {
         epoch: EpochId(0),
         generation: 1,
         task: task_id(0),
@@ -553,7 +553,12 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn an_ack_with_watermarks_the_manifest_would_lose_is_refused() {
+    let mut ack = empty_ack();
     assert!(check_ack(&ack).is_ok());
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
@@ -565,4 +570,25 @@ fn an_ack_with_state_the_manifest_would_lose_is_refused() {
     });
     let error = check_ack(&ack).unwrap_err().to_string();
     assert!(error.contains("staged sink transaction"), "{error}");
+}
+
+#[test]
+fn an_ack_with_state_of_an_operator_the_plan_lacks_is_refused() {
+    let setup = Setup::new();
+    let sink = ForeachBatchSink::new(sink_id(), Arc::new(|_, _| Ok(())));
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut ack = empty_ack();
+    let namespace = StateNamespace {
+        query: QueryId(7),
+        operator: StateOperatorId(3),
+        name: "default".into(),
+    };
+    ack.state
+        .push(StateSnapshot::new(namespace, 0..128, "memory", 1, b"h"));
+    let error = io
+        .writer
+        .manifest(EpochId(0), &[&ack], &BTreeSet::new())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("which the plan does not have"), "{error}");
 }
