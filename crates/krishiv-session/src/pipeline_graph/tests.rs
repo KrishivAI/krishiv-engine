@@ -192,6 +192,19 @@ fn duplicates_fail_at_the_start_not_at_definition() {
 }
 
 #[test]
+fn flows_that_resolution_gives_one_name_are_refused() {
+    let (builder, result) = register(
+        "CREATE STREAMING TABLE events AS SELECT * FROM STREAM a; \
+         CREATE FLOW EVENTS AS INSERT INTO EVENTS BY NAME SELECT * FROM STREAM b",
+    );
+    result.unwrap();
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "PIPELINE_DUPLICATE_IDENTIFIERS.FLOW"
+    );
+}
+
+#[test]
 fn a_materialized_view_keeps_what_it_was_written_with() {
     let graph = registered(
         "CREATE MATERIALIZED VIEW mv (id BIGINT NOT NULL COMMENT 'key', d DATE) USING delta \
@@ -538,5 +551,23 @@ fn a_primary_key_is_kept_and_other_maintenance_clauses_are_refused() {
         let text = format!("CREATE OR REPLACE MATERIALIZED VIEW mv {clause} AS SELECT 1 AS a;");
         let error = refusal(&text).to_string();
         assert!(error.contains("not supported"), "{clause}: {error}");
+    }
+}
+
+#[test]
+fn a_dataset_with_a_location_or_options_is_refused() {
+    for (clause, name) in [
+        ("LOCATION '/tmp/t'", "LOCATION"),
+        ("OPTIONS (path '/tmp/t')", "OPTIONS"),
+    ] {
+        for kind in ["MATERIALIZED VIEW", "STREAMING TABLE"] {
+            let message = refusal(&format!("CREATE {kind} a {clause} AS SELECT 1"))
+                .message()
+                .to_owned();
+            assert!(
+                message.starts_with(&format!("{name} is not supported")),
+                "{kind}: {message}"
+            );
+        }
     }
 }

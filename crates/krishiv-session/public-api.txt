@@ -2700,6 +2700,7 @@ pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_flow(&mut self
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_sink(&mut self, krishiv_session::pipeline_graph::GraphSink)
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_table(&mut self, krishiv_session::pipeline_graph::GraphTable)
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::add_view(&mut self, krishiv_session::pipeline_graph::GraphView)
+pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::case_sensitive(self, bool) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::finish(&self) -> core::result::Result<krishiv_session::pipeline_graph::RegisteredGraph, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::flow_names(&self, &str, &str, &krishiv_sql::ParserOptions) -> core::result::Result<(krishiv_session::pipeline_graph::GraphName, krishiv_session::pipeline_graph::GraphName), krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::PipelineGraphBuilder::is_sink(&self, &krishiv_session::pipeline_graph::GraphName) -> bool
@@ -2870,6 +2871,25 @@ impl core::clone::Clone for krishiv_session::pipelines::PipelineKey
 pub fn krishiv_session::pipelines::PipelineKey::clone(&self) -> krishiv_session::pipelines::PipelineKey
 impl core::fmt::Debug for krishiv_session::pipelines::PipelineKey
 pub fn krishiv_session::pipelines::PipelineKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum krishiv_session::pipelines::RefreshKind
+pub krishiv_session::pipelines::RefreshKind::Full
+pub krishiv_session::pipelines::RefreshKind::Incremental
+pub krishiv_session::pipelines::RefreshKind::Initial
+impl krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::clone(&self) -> krishiv_session::pipelines::RefreshKind
+impl core::cmp::Eq for krishiv_session::pipelines::RefreshKind
+impl core::cmp::PartialEq for krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::eq(&self, &krishiv_session::pipelines::RefreshKind) -> bool
+impl core::fmt::Debug for krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::pipelines::RefreshKind
+impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RefreshKind
+impl serde_core::ser::Serialize for krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::pipelines::RefreshKind
+pub fn krishiv_session::pipelines::RefreshKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 #[non_exhaustive] pub enum krishiv_session::pipelines::RunStatus
 pub krishiv_session::pipelines::RunStatus::Cancelled
 pub krishiv_session::pipelines::RunStatus::Failed
@@ -2931,6 +2951,8 @@ impl core::fmt::Debug for krishiv_session::pipelines::AnalysisInputs
 pub fn krishiv_session::pipelines::AnalysisInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::AnalysisInputs
 #[non_exhaustive] pub struct krishiv_session::pipelines::DeployPlan
+pub krishiv_session::pipelines::DeployPlan::compared_version: core::option::Option<u64>
+pub krishiv_session::pipelines::DeployPlan::graph_fingerprint: alloc::string::String
 pub krishiv_session::pipelines::DeployPlan::members: alloc::vec::Vec<krishiv_session::pipelines::MemberPlan>
 pub krishiv_session::pipelines::DeployPlan::pipeline_id: core::option::Option<alloc::string::String>
 pub krishiv_session::pipelines::DeployPlan::version: core::option::Option<u64>
@@ -2980,8 +3002,10 @@ pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::M
 pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
 pub krishiv_session::pipelines::MemberPlan::downstream: bool
 pub krishiv_session::pipelines::MemberPlan::effect: krishiv_session::pipelines::Effect
+pub krishiv_session::pipelines::MemberPlan::kind: krishiv_session::pipelines::MemberKind
 pub krishiv_session::pipelines::MemberPlan::lints: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::name: krishiv_session::pipelines::DatasetName
+pub krishiv_session::pipelines::MemberPlan::reads: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::MemberPlan::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::schema: core::option::Option<krishiv_types::nested::StructType>
 impl core::clone::Clone for krishiv_session::pipelines::MemberPlan
@@ -2997,6 +3021,8 @@ pub krishiv_session::pipelines::MemberRun::downstream: bool
 pub krishiv_session::pipelines::MemberRun::error_class: core::option::Option<alloc::string::String>
 pub krishiv_session::pipelines::MemberRun::member: krishiv_session::pipelines::DatasetName
 pub krishiv_session::pipelines::MemberRun::refresh_id: core::option::Option<alloc::string::String>
+pub krishiv_session::pipelines::MemberRun::refresh_kind: core::option::Option<krishiv_session::pipelines::RefreshKind>
+pub krishiv_session::pipelines::MemberRun::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberRun::status: krishiv_session::pipelines::RunStatus
 impl core::clone::Clone for krishiv_session::pipelines::MemberRun
 pub fn krishiv_session::pipelines::MemberRun::clone(&self) -> krishiv_session::pipelines::MemberRun
@@ -3093,6 +3119,8 @@ pub fn krishiv_session::pipelines::Pipelines<'s>::fmt(&self, &mut core::fmt::For
 #[non_exhaustive] pub struct krishiv_session::pipelines::RunEvent
 pub krishiv_session::pipelines::RunEvent::member: core::option::Option<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::RunEvent::message: alloc::string::String
+pub krishiv_session::pipelines::RunEvent::refresh_kind: core::option::Option<krishiv_session::pipelines::RefreshKind>
+pub krishiv_session::pipelines::RunEvent::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 impl core::clone::Clone for krishiv_session::pipelines::RunEvent
 pub fn krishiv_session::pipelines::RunEvent::clone(&self) -> krishiv_session::pipelines::RunEvent
 impl core::cmp::Eq for krishiv_session::pipelines::RunEvent

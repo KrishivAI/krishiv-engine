@@ -21,6 +21,7 @@ mod json_table;
 mod metric_view;
 mod probe;
 mod sample;
+mod streaming;
 mod tail;
 mod temporal_join;
 mod work;

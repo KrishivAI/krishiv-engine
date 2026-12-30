@@ -10449,6 +10449,12 @@ pub struct PipelineGraphBuilder {
   An empty graph whose names default to `scope` and whose flows run with `sql_conf`.
 
 - ```rust
+  pub fn case_sensitive(self: Self, case_sensitive: bool) -> Self { /* ... */ }
+  ```
+  Whether the session that registers this graph tells names apart by case; a
+  `spark.sql.caseSensitive` of the graph's own wins.
+
+- ```rust
   pub fn scope(self: &Self) -> &NameScope { /* ... */ }
   ```
   The catalog and schema unqualified names default to.
@@ -12519,6 +12525,8 @@ The plan for one member.
 ```rust
 pub struct MemberPlan {
     pub name: DatasetName,
+    pub kind: MemberKind,
+    pub reads: Vec<DatasetName>,
     pub class: MemberClass,
     pub decision: Option<Decision>,
     pub effect: Effect,
@@ -12534,6 +12542,8 @@ pub struct MemberPlan {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `name` | `DatasetName` | The dataset's name. |
+| `kind` | `MemberKind` | Its kind; for a removed member, the kind it was deployed as. |
+| `reads` | `Vec<DatasetName>` | The datasets its queries name in the new graph, qualified, a temporary view of the graph by<br>its name alone. Empty for a removed member. |
 | `class` | `MemberClass` | How it differs. |
 | `decision` | `Option<Decision>` | The decision that applies, for a changed member. |
 | `effect` | `Effect` | The effect on the next run. |
@@ -12645,10 +12655,18 @@ pub struct MemberPlan {
 
 What a deploy did, or would do.
 
+A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
+the answer names that version and has no members. An id is forgotten when retention removes
+its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+of a forgotten id.
+
 ```rust
 pub struct DeployPlan {
     pub pipeline_id: Option<String>,
     pub version: Option<u64>,
+    pub graph_fingerprint: String,
+    pub compared_version: Option<u64>,
     pub members: Vec<MemberPlan>,
 }
 ```
@@ -12659,6 +12677,8 @@ pub struct DeployPlan {
 |------|------|---------------|
 | `pipeline_id` | `Option<String>` | The pipeline's id, `None` for a dry run of a new pipeline. |
 | `version` | `Option<u64>` | The deployment version now current, `None` when nothing is deployed. |
+| `graph_fingerprint` | `String` | The fingerprint of the requested graph: its definitions and who reads whom. |
+| `compared_version` | `Option<u64>` | The deployment version the graph was compared with, `None` when nothing was deployed. |
 | `members` | `Vec<MemberPlan>` | Every member of the old and new graphs. |
 
 ##### Implementations
@@ -13163,6 +13183,8 @@ Progress of a run.
 pub struct RunEvent {
     pub member: Option<DatasetName>,
     pub message: String,
+    pub refresh_kind: Option<RefreshKind>,
+    pub refresh_reasons: Vec<String>,
 }
 ```
 
@@ -13172,6 +13194,8 @@ pub struct RunEvent {
 |------|------|---------------|
 | `member` | `Option<DatasetName>` | The member it is about, `None` for the run as a whole. |
 | `message` | `String` | The text shown to the user. |
+| `refresh_kind` | `Option<RefreshKind>` | How the member is refreshed, on the events of its refresh. |
+| `refresh_reasons` | `Vec<String>` | Why, as on [`MemberRun::refresh_reasons`]. |
 
 ##### Implementations
 
@@ -13532,6 +13556,12 @@ pub use lifecycle::PipelineStatus;
 
 ```rust
 pub use lifecycle::RunRecord;
+```
+
+#### Re-export `RefreshKind`
+
+```rust
+pub use run::RefreshKind;
 ```
 
 ## Module `resource_groups`
