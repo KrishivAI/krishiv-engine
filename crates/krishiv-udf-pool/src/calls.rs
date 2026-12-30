@@ -407,7 +407,18 @@ impl CallThreads {
             let queue = self.shared.lock();
             let held = queue.callback_slots.get(owner).copied().unwrap_or(0);
             let all: usize = queue.callback_slots.values().sum();
-            if held > 0 && (held + n > self.slot_limit_for(owner) || all + n > self.total_limit()) {
+            // The callbacks of the tenant's other sessions may each be asking too: none of them ends first.
+            let grouped: usize = queue
+                .callback_slots
+                .iter()
+                .filter(|(o, _)| o.same_group(owner))
+                .map(|(_, held)| held)
+                .sum();
+            if held > 0
+                && (held + n > self.slot_limit_for(owner)
+                    || all + n > self.total_limit()
+                    || (owner.group().is_some() && grouped + n > self.tenant_slot_limit()))
+            {
                 return (SlotTake::TooMany, Vec::new());
             }
         }
@@ -709,6 +720,28 @@ mod tests {
             capped: true,
             ..owner(session)
         }
+    }
+
+    /// Two sessions of one tenant, each inside a callback, hold all of the tenant's slots: a request from
+    /// either is refused, since each would wait for the other. Another tenant is served.
+    #[test]
+    fn callbacks_of_one_tenant_do_not_wait_for_each_other() {
+        let calls = CallThreads::with_tenant_cap(8, 4, 3, Duration::from_secs(60));
+        let (a, b) = (tenant_owner("t", "a"), tenant_owner("t", "b"));
+        let _first = calls.take_callback_slot(&a);
+        let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
+        assert!(
+            matches!(take, SlotTake::Taken),
+            "one callback leaves a slot"
+        );
+        drop(slots);
+        let _second = calls.take_callback_slot(&b);
+        for owner in [&a, &b] {
+            let (take, _) = calls.take_slots(owner, 1, &mut None, Waker::noop());
+            assert!(matches!(take, SlotTake::TooMany));
+        }
+        let (take, _slots) = calls.take_slots(&tenant_owner("u", "c"), 1, &mut None, Waker::noop());
+        assert!(matches!(take, SlotTake::Taken));
     }
 
     /// A `foreachBatch` callback's slot: what its own queries would wait for is refused.

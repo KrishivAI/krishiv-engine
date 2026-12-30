@@ -182,7 +182,7 @@ fn at(metadata: &TableMetadata, ref_name: &str, snapshot_id: i64) -> TableVersio
 }
 
 /// The mark a snapshot's summary carries, if any.
-fn mark_of(snapshot: &Snapshot) -> Option<(SinkMark, u64)> {
+pub(super) fn mark_of(snapshot: &Snapshot) -> Option<(SinkMark, u64)> {
     let props = &snapshot.summary().additional_properties;
     SinkMark::from_iceberg_summary(|k| props.get(k).map(String::as_str))
 }
@@ -451,7 +451,10 @@ pub(crate) fn newest_own(
             tags.sort();
             return Ok(Some(
                 OwnCommit::new(at(metadata, ref_name, s.snapshot_id()), epoch, tags)
-                    .with_table_id(metadata.uuid().to_string()),
+                    .with_table_id(metadata.uuid().to_string())
+                    .with_writer(super::validate::stored_writer(
+                        &s.summary().additional_properties,
+                    )),
             ));
         }
         next = s

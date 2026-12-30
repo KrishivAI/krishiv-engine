@@ -63,6 +63,12 @@ struct Lines {
 }
 
 impl SocketSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!("TextSocketV2[host: {}, port: {}]", self.host, self.port)
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///

@@ -2909,9 +2909,8 @@ mod foreach {
         }
     }
 
-    /// `start` over the rate source.
-    fn over_rate(start: pb::WriteStreamOperationStart) -> pb::Plan {
-        let rate = pb::Relation {
+    fn rate() -> pb::Relation {
+        pb::Relation {
             rel_type: Some(RelType::Read(pb::Read {
                 is_streaming: true,
                 read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
@@ -2920,13 +2919,22 @@ mod foreach {
                 })),
             })),
             ..Default::default()
-        };
+        }
+    }
+
+    /// `start` over `input`.
+    fn over(input: pb::Relation, start: pb::WriteStreamOperationStart) -> pb::Plan {
         command(pb::command::CommandType::WriteStreamOperationStart(
             Box::new(pb::WriteStreamOperationStart {
-                input: Some(rate),
+                input: Some(input),
                 ..start
             }),
         ))
+    }
+
+    /// `start` over the rate source.
+    fn over_rate(start: pb::WriteStreamOperationStart) -> pb::Plan {
+        over(rate(), start)
     }
 
     /// `writeStream.foreach(f).start()` over the rate source.
@@ -2965,15 +2973,16 @@ mod foreach {
                 let s = execute(&run.channel, start(py.as_deref()), token)
                     .await
                     .expect_err("no client code below admin (ADR 0046 N1)");
-                assert_eq!(s.code(), Code::PermissionDenied);
+                assert_eq!(s.code(), Code::PermissionDenied, "{s:?}");
                 assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
-                // Both tokens use one session id, which belongs to the principal that made it.
-                release(&run.channel, token).await;
             }
+            // Both tokens use one session id, which belongs to the principal that made it.
+            release(&run.channel, token).await;
         }
     }
 
     /// Starts the query of `plan` and waits for the error that ends it.
+    #[expect(clippy::panic, reason = "a test helper outside #[test] fns")]
     async fn failure(run: &Running, plan: pb::Plan) -> String {
         use pb::execute_plan_response::ResponseType;
         use pb::streaming_query_command::Command;
@@ -3018,6 +3027,36 @@ mod foreach {
             message.contains("partition 0 saw rows in a later batch"),
             "{message}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_is_refused_a_variant_column() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let variants = pb::Relation {
+            rel_type: Some(RelType::Project(Box::new(pb::Project {
+                input: Some(Box::new(rate())),
+                expressions: vec![pb::Expression {
+                    expr_type: Some(pb::expression::ExprType::ExpressionString(
+                        pb::expression::ExpressionString {
+                            expression: "parse_json('1') as v".to_owned(),
+                        },
+                    )),
+                    ..Default::default()
+                }],
+            }))),
+            ..Default::default()
+        };
+        let (bytes, python_ver) = pickle(Some(&py), "def f(i, rows): list(rows)", "None");
+        let plan = over(
+            variants,
+            pb::WriteStreamOperationStart {
+                foreach_writer: Some(function(bytes, python_ver)),
+                ..Default::default()
+            },
+        );
+        let message = failure(&run, plan).await;
+        assert!(message.contains("VARIANT input"), "{message}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

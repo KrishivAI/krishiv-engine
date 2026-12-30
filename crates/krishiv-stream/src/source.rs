@@ -3,13 +3,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::ready;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::InternalError;
 use krishiv_exec::Result;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use krishiv_types::stream::{SourceId, SourceIdentity, SourceOffset, SplitId};
+
+use crate::data_loss::SourceGap;
 
 /// A streaming source. Offsets in records and manifests are keyed by `SourceSplit` (source id,
 /// split), so two sources never collide.
@@ -40,6 +44,12 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The gaps the source found since the last call, while it listed its splits or cut an epoch
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked after each cut. Default: none.
+    fn take_gaps(&self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -58,6 +68,22 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         start: &'a BTreeMap<SplitId, SourceOffset>,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>>;
+
+    /// The newest positions the source knew when it last answered [`StreamSource::latest_offset`]
+    /// with `cut`: the end of its data at that time, past `cut` when the read limit held the cut
+    /// back. `None` when it does not know; the query then has no data time.
+    fn head(
+        &self,
+        _cut: &BTreeMap<SplitId, SourceOffset>,
+    ) -> Option<BTreeMap<SplitId, SourceOffset>> {
+        None
+    }
+
+    /// Whether reading `split` through `at` covers everything before `head`. A source whose
+    /// offsets have an order compares them; the default takes equal ones only.
+    fn reached(&self, _split: &SplitId, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
 
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
     /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
@@ -112,6 +138,25 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         to: Option<SourceOffset>,
     ) -> BoxFuture<'_, Result<Vec<ReadUnit>>>;
 
+    /// The read units of one bounded epoch: `ranges` gives each split's `[from, to)`. A source
+    /// that plans over the whole epoch (Kafka's `minPartitions`) overrides this. Deterministic, as
+    /// [`Self::read_units`]. Default: each split's own units, in split order.
+    fn read_epoch_units<'a>(
+        &'a self,
+        ranges: &'a BTreeMap<SplitId, (SourceOffset, SourceOffset)>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>>> {
+        Box::pin(async move {
+            let mut units = Vec::new();
+            for (split, (from, to)) in ranges {
+                units.extend(
+                    self.read_units(split.clone(), from.clone(), Some(to.clone()))
+                        .await?,
+                );
+            }
+            Ok(units)
+        })
+    }
+
     /// A reader of one unit.
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>>;
 
@@ -137,12 +182,64 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
 
     /// Whether `committed` removes or moves input (limits the recovery fall-back).
     fn committed_is_destructive(&self) -> bool;
+
+    /// What the source reads now, apart from its name; a restart compares it with the
+    /// checkpoint's. `None` (the default): the source has nothing to compare, or cannot tell now
+    /// (a Kafka broker without topic ids).
+    fn identity(&self) -> BoxFuture<'_, Result<Option<SourceIdentity>>> {
+        Box::pin(ready(Ok(None)))
+    }
+
+    /// Whether `current` names what `stored`, a checkpoint's identity, named. The default compares
+    /// the bytes; a source that reads several objects (Kafka topics by pattern) overrides it, so
+    /// that an added one is no difference.
+    ///
+    /// # Errors
+    /// When an identity cannot be decoded.
+    fn same_identity(&self, stored: &SourceIdentity, current: &SourceIdentity) -> Result<bool> {
+        Ok(stored == current)
+    }
+
+    /// Per split, the end of what the source holds now, read or not. A restart that has no
+    /// identity to compare looks for a split that ends before the checkpoint's value. Default:
+    /// none.
+    fn high_water(&self) -> BoxFuture<'_, Result<BTreeMap<SplitId, SourceOffset>>> {
+        Box::pin(ready(Ok(BTreeMap::new())))
+    }
+
+    /// Whether `current` lies before `stored` in `split`. Offsets are opaque, so only the source
+    /// can order them. A source with a [`high_water`](Self::high_water) overrides it.
+    ///
+    /// # Errors
+    /// When an offset cannot be decoded; by default always.
+    fn is_behind(
+        &self,
+        split: &SplitId,
+        current: &SourceOffset,
+        stored: &SourceOffset,
+    ) -> Result<bool> {
+        let _ = (current, stored);
+        Err(InternalError {
+            message: format!(
+                "source {} has a high water offset for split {} but does not order its offsets",
+                self.id().0,
+                split.as_str()
+            ),
+        }
+        .into())
+    }
 }
 
 /// How much one epoch may read (Spark's `ReadLimit`).
+///
+/// A numeric limit holds together with the source's own options: the smaller one counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadLimit {
-    /// Everything available.
+    /// What the source's own options allow (Spark's `getDefaultReadLimit`), everything when they
+    /// set no limit: the limit of every trigger but `Once`.
+    SourceDefault,
+    /// Everything available, whatever the source's options say (Spark's `ReadAllAvailable`, which
+    /// `Trigger.Once` uses). It wins over the other limits of a [`Self::Composite`].
     All,
     /// At most this many rows (`maxOffsetsPerTrigger`).
     MaxRows(u64),
@@ -150,8 +247,20 @@ pub enum ReadLimit {
     MaxFiles(u64),
     /// At most this many bytes (`maxBytesPerTrigger`).
     MaxBytes(u64),
-    /// Every limit holds.
+    /// Every limit holds, unless one of them is [`Self::All`].
     Composite(Vec<ReadLimit>),
+}
+
+impl ReadLimit {
+    /// Whether everything available is read and the source ignores its own limits.
+    #[must_use]
+    pub fn reads_all(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Composite(limits) => limits.iter().any(Self::reads_all),
+            Self::SourceDefault | Self::MaxRows(_) | Self::MaxFiles(_) | Self::MaxBytes(_) => false,
+        }
+    }
 }
 
 /// One unit of reading: a logical split (files, Delta, Iceberg) yields many per epoch, spread over
@@ -193,6 +302,17 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+
+    /// The gaps the reader found since the last call
+    /// ([`DataLossGuard::take`](crate::DataLossGuard::take)). Asked at each cut. Default: none.
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        Vec::new()
+    }
+}
+
+/// What the crate root re-exports from this module.
+pub(crate) mod exports {
+    pub use super::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 }
 
 #[cfg(test)]
@@ -200,7 +320,6 @@ mod tests {
     use arrow_schema::Schema;
     use futures::FutureExt as _;
     use futures::future::pending;
-    use krishiv_common::error::InternalError;
 
     use super::*;
 

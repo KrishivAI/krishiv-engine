@@ -4,9 +4,9 @@
 #![cfg(test)]
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::executor::block_on;
@@ -379,7 +379,10 @@ fn a_query_that_loses_its_checkpoint_folder_ends_with_the_refusal() {
         batches(&batches_of_query, 1);
         policy.closed.store(true, Ordering::SeqCst);
         let e = query.await_termination().await.unwrap_err();
-        assert!(e.to_string().contains("closed"), "{e}");
+        // The denial names the privilege and the folder, never the policy's reason.
+        let text = e.to_string();
+        assert!(text.contains("lacks the MODIFY privilege on path"), "{e}");
+        assert!(!text.contains("closed"), "{e}");
         assert!(!query.is_active());
         Ok::<_, KrishivError>(())
     })
@@ -454,7 +457,9 @@ impl ForeachWriter for Rows {
         self.0.send(row as u64).map_err(|e| e.to_string())
     }
 
-    fn close(&mut self, _error: Option<&str>) {}
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -470,6 +475,119 @@ fn foreach_gets_every_row() {
         query.stop().await
     })
     .unwrap();
+}
+
+/// Stops and waits for its own query from inside `process`.
+struct StopsItself {
+    query: Arc<OnceLock<StreamingQuery>>,
+    tell: std::sync::mpsc::Sender<(String, bool)>,
+}
+
+impl ForeachWriter for StopsItself {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &arrow_array::RecordBatch, _row: usize) -> Result<(), String> {
+        let query = self.query.wait();
+        let refused = block_on(query.await_termination()).unwrap_err();
+        let stopped = block_on(query.stop()).is_ok();
+        let _ = self.tell.send((refused.to_string(), stopped));
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The end of the query waits for the writer, so the writer must not wait for the end.
+#[test]
+fn a_foreach_writer_can_stop_its_own_query() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let own = Arc::new(OnceLock::new());
+    let query = {
+        let own = Arc::clone(&own);
+        let writer = ticks(&s).write_stream().foreach(move || StopsItself {
+            query: Arc::clone(&own),
+            tell: tell.clone(),
+        });
+        block_on(writer.start()).unwrap()
+    };
+    assert!(own.set(query.clone()).is_ok());
+    let (refused, stopped) = told.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(
+        refused.contains("KRISHIV_STREAM_WAIT_ON_OWN_THREAD"),
+        "{refused}"
+    );
+    assert!(stopped);
+    block_on(query.await_termination()).unwrap();
+}
+
+/// Stops and waits for its own query when it is dropped.
+struct StopsOnDrop {
+    query: Arc<OnceLock<StreamingQuery>>,
+    row: std::sync::mpsc::Sender<()>,
+    tell: std::sync::mpsc::Sender<(String, bool)>,
+}
+
+impl ForeachWriter for StopsOnDrop {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &arrow_array::RecordBatch, _row: usize) -> Result<(), String> {
+        let _ = self.row.send(());
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Drop for StopsOnDrop {
+    fn drop(&mut self) {
+        let query = self.query.wait();
+        let stopped = block_on(query.stop()).is_ok();
+        let waited = block_on(query.await_termination());
+        let refused = waited.err().map(|e| e.to_string()).unwrap_or_default();
+        let _ = self.tell.send((refused, stopped));
+    }
+}
+
+/// The end of the query waits for the writer to be dropped too. A writer lives as long as its query, so the query is
+/// stopped from outside.
+#[test]
+fn a_foreach_writer_can_stop_its_own_query_when_it_is_dropped() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let (row, rows) = std::sync::mpsc::channel();
+    let own = Arc::new(OnceLock::new());
+    let query = {
+        let own = Arc::clone(&own);
+        let writer = ticks(&s).write_stream().foreach(move || StopsOnDrop {
+            query: Arc::clone(&own),
+            row: row.clone(),
+            tell: tell.clone(),
+        });
+        block_on(writer.start()).unwrap()
+    };
+    assert!(own.set(query.clone()).is_ok());
+    rows.recv_timeout(Duration::from_secs(60)).unwrap();
+    let stop = {
+        let query = query.clone();
+        std::thread::spawn(move || block_on(query.stop()))
+    };
+    let (refused, stopped) = told.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(
+        refused.contains("KRISHIV_STREAM_WAIT_ON_OWN_THREAD"),
+        "{refused}"
+    );
+    assert!(stopped);
+    stop.join().unwrap().unwrap();
+    block_on(query.await_termination()).unwrap();
 }
 
 #[test]

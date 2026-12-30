@@ -18,7 +18,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::pace::Direction;
-use super::{IoContext, Lane, ScheduledRequest};
+use super::{IoContext, Lane, ScheduledRequest, StoreId};
 use crate::error::{Result, write_failed};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -37,6 +37,7 @@ const MAX_PARTS_IN_FLIGHT: usize = 4;
 /// unfinished aborts the multipart upload in the background.
 pub struct Upload {
     ctx: IoContext,
+    store_id: StoreId,
     store: Arc<dyn ObjectStore>,
     /// The store's pacing and in-flight request cap, shared with reads.
     lane: Arc<Lane>,
@@ -54,6 +55,7 @@ pub struct Upload {
     /// Bytes of the parts in flight (held in memory until they complete).
     in_flight_bytes: u64,
     done: bool,
+    create_only: bool,
 }
 
 impl fmt::Debug for Upload {
@@ -70,6 +72,7 @@ impl fmt::Debug for Upload {
 impl Upload {
     pub(super) fn new(
         ctx: IoContext,
+        store_id: StoreId,
         store: Arc<dyn ObjectStore>,
         lane: Arc<Lane>,
         path: Path,
@@ -77,6 +80,8 @@ impl Upload {
     ) -> Self {
         Self {
             ctx,
+            store_id,
+            create_only: false,
             store,
             lane,
             path,
@@ -180,7 +185,7 @@ impl Upload {
                 .store
                 .put_multipart_opts(&self.path, opts)
                 .await
-                .map_err(|e| write_failed(&self.display, &e.to_string()))?;
+                .map_err(|e| self.ctx.write_error(&self.path, &self.display, &e))?;
             self.ctx.count(|c| &c.uploads_started, 1);
             self.multipart = Some(mp);
         }
@@ -189,18 +194,20 @@ impl Upload {
             return Err(write_failed(&self.display, "multipart upload not started"));
         };
         self.ctx.count(|c| &c.requests, 1);
-        self.ctx.count(|c| &c.bytes_written, n);
         let part = mp.put_part(payload);
         let shown = self.display.clone();
         let lane = Arc::clone(&self.lane);
         let path = self.path.clone();
+        let ctx = self.ctx.clone();
         // The part is paced and counts against the store's in-flight cap
         // like a read.
         let part = async move {
             let _permit = lane.admit(Direction::Write, &path).await?;
             part.await
-                .map_err(|e| write_failed(&shown, &e.to_string()))
-                .map(|()| n)
+                .map_err(|e| write_failed(&shown, &e.to_string()))?;
+            // Bytes count once the store has taken the part.
+            ctx.count_written(&lane, n);
+            Ok(n)
         };
         let runtime = self
             .ctx
@@ -250,6 +257,15 @@ impl Upload {
         Ok(())
     }
 
+    /// Never replaces an object ([`IoContext::create_object`]). Only an upload
+    /// sent as one request can be conditional: `object_store` has no create
+    /// mode for completing a multipart upload, so a larger one still overwrites.
+    #[must_use]
+    pub fn create_only(mut self) -> Self {
+        self.create_only = true;
+        self
+    }
+
     /// Sends the rest and makes the object visible: one PUT if no part was
     /// sent, else the last part and the multipart completion.
     ///
@@ -268,9 +284,15 @@ impl Upload {
         if self.multipart.is_none() {
             let len = self.buf_len;
             let payload = self.take(len);
-            self.ctx
-                .put(&self.store, &self.lane, &self.path, &self.display, payload)
-                .await?;
+            if self.create_only {
+                self.ctx
+                    .create_or_put(&self.store, &self.lane, &self.store_id, &self.path, payload)
+                    .await?;
+            } else {
+                self.ctx
+                    .put(&self.store, &self.lane, &self.path, &self.display, payload)
+                    .await?;
+            }
             self.ctx.count(|c| &c.files_written, 1);
             return Ok(self.written);
         }

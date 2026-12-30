@@ -8,8 +8,8 @@ The Rust API has Spark's `readStream` and `writeStream` as `Session::read_stream
 names, defaults and checks follow Spark 4.2.
 
 This is a preview. A query runs in your process. **Without a checkpoint location, it begins again from the start of its
-source after a restart**; [with one](#go-on-after-a-restart), it goes on where it stopped. The Python package, SQL and
-the JavaScript package cannot start a streaming query yet.
+source after a restart**; [with one](#go-on-after-a-restart), it goes on where it stopped. The Python package has the
+[same preview](streaming-queries-python.md); SQL and the JavaScript package cannot start a streaming query yet.
 
 Build with the `streaming` feature, which is off by default:
 
@@ -52,7 +52,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
-| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
+| Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch` | files, `to_table`, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
@@ -81,7 +81,8 @@ let query = ticks
 The function runs on the query's own thread, so the next batch waits for it. An error it returns ends the query. The
 guarantee is at least once: a batch can come again with the same number, so write in a way that can be repeated.
 
-`foreach` takes a `ForeachWriter` and hands it one row at a time.
+`foreach` takes a `ForeachWriter` and hands it one row at a time. A query that ends or is stopped waits for a call that
+is still running.
 
 ## Go on after a restart
 

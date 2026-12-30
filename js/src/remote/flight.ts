@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { readFileSync } from "node:fs";
 import { FLIGHT_PROTO } from "./flight-proto.js";
 import { RecordBatchReader, type RecordBatch, type Schema } from "apache-arrow";
 import type { Backend, ResultStream } from "../backend.js";
@@ -11,6 +12,8 @@ export interface RemoteOptions {
   port: number;
   tls: boolean;
   token?: string;
+  /** A file holding the bearer token. Default: `KRISHIV_TOKEN_FILE`. */
+  tokenFile?: string;
   /** Extra gRPC metadata sent with every call. */
   headers?: Record<string, string>;
   /** Milliseconds to wait for a call; 0 or unset: no deadline. */
@@ -81,6 +84,14 @@ function frame(chunks: { header: Uint8Array; body: Uint8Array }): Uint8Array[] {
   return chunks.body.length === 0 ? [head] : [head, chunks.body];
 }
 
+/** The hosts a token file may be sent to without TLS. */
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/** The host of a `host:port` target, without an IPv6 address's brackets. */
+function hostOf(target: string): string {
+  return target.slice(0, target.lastIndexOf(":")).replace(/^\[|\]$/g, "");
+}
+
 /** Flight SQL over gRPC. One session (cookie) per `Backend`. */
 export class RemoteBackend implements Backend {
   private cookie: string | undefined;
@@ -103,13 +114,15 @@ export class RemoteBackend implements Backend {
     const credentials = tls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
     return new grpc.Client(target, credentials, {
       "grpc.max_receive_message_length": this.opts.maxReceiveBytes ?? 256 * 1024 * 1024,
+      // grpc-js sends a plaintext call to `http_proxy`: a loopback call would leave this machine.
+      ...(!tls && LOOPBACK.has(hostOf(target)) ? { "grpc.enable_http_proxy": 0 } : {}),
     });
   }
 
   /** The metadata for another server: the login only if it cannot be read on the way, never the cookie. */
-  private otherMetadata(grpc: Wire["grpc"], tls: boolean): import("@grpc/grpc-js").Metadata {
+  private otherMetadata(grpc: Wire["grpc"], target: string, tls: boolean): import("@grpc/grpc-js").Metadata {
     if (this.opts.tls && !tls) return new grpc.Metadata();
-    const md = this.metadata(grpc);
+    const md = this.metadata(grpc, hostOf(target), tls);
     md.remove("cookie");
     return md;
   }
@@ -135,7 +148,7 @@ export class RemoteBackend implements Backend {
         } else {
           let client = this.others.get(uri);
           if (!client) this.others.set(uri, (client = this.dial(w.grpc, at.target, at.tls)));
-          data = this.doGet(w, client, ticket, this.otherMetadata(w.grpc, at.tls), false, signal);
+          data = this.doGet(w, client, ticket, this.otherMetadata(w.grpc, at.target, at.tls), false, signal);
         }
         const reader = await RecordBatchReader.from(data);
         await reader.open();
@@ -152,9 +165,42 @@ export class RemoteBackend implements Backend {
     throw failure;
   }
 
-  private metadata(grpc: Wire["grpc"]): import("@grpc/grpc-js").Metadata {
+  /**
+   * The token of the next call. A token file is read on every call, so a renewed token is used without a new
+   * session. A given `token` or `authorization` header comes first.
+   */
+  private bearer(host: string, tls: boolean): string | undefined {
+    if (this.opts.token) return this.opts.token;
+    if (Object.keys(this.opts.headers ?? {}).some((k) => k.toLowerCase() === "authorization")) return undefined;
+    const path = this.opts.tokenFile ?? process.env.KRISHIV_TOKEN_FILE;
+    if (!path) return undefined;
+    if (!tls && !LOOPBACK.has(host)) {
+      throw new KrishivError(
+        `use a krishivs:// URL: ${host} is not a loopback address, and a token file is not sent in clear text`,
+      );
+    }
+    let token: string;
+    try {
+      token = readFileSync(path, "utf8").trim();
+    } catch (e) {
+      throw new KrishivError(`cannot read the token file ${path}`, { cause: e });
+    }
+    if (!token) throw new KrishivError(`the token file ${path} is empty`);
+    // The message never holds the content: it is a secret.
+    if (!/^[\x21-\x7e]+$/.test(token)) {
+      throw new KrishivError(`the token file ${path} does not hold one token of printable ASCII`);
+    }
+    return token;
+  }
+
+  private metadata(
+    grpc: Wire["grpc"],
+    host = this.opts.host,
+    tls = this.opts.tls,
+  ): import("@grpc/grpc-js").Metadata {
     const md = new grpc.Metadata();
-    if (this.opts.token) md.set("authorization", `Bearer ${this.opts.token}`);
+    const token = this.bearer(host, tls);
+    if (token) md.set("authorization", `Bearer ${token}`);
     for (const [k, v] of Object.entries(this.opts.headers ?? {})) md.set(k.toLowerCase(), v);
     if (this.cookie) md.set("cookie", this.cookie);
     return md;

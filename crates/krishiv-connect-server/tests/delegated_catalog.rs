@@ -597,28 +597,10 @@ async fn oidc_session_reads_rows_of_a_delegated_catalog_table() {
     assert_eq!(loads, ["Bearer x-alice-jwt", "Bearer x-bob-jwt"]);
 }
 
-/// Review 58b2 F5 (§3.3): `spark.readStream.table("lake.db.t")` is refused before the catalog is
-/// asked: no streaming read of a declared table exists, so none can reach a delegated catalog
-/// without the user's token rules. When streaming reads land, this test fails first.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn read_stream_of_a_delegated_catalog_table_refused() {
-    use krishiv_connect::proto::v4_3::read::{NamedTable, ReadType};
-    let (base, seen) = fake_catalog(None);
-    let (channel, _stop) = start(&base, DeclMode::Server).await;
-    let plan = pb::Plan {
-        op_type: Some(OpType::Root(Box::new(pb::Relation {
-            common: None,
-            rel_type: Some(RelType::Read(pb::Read {
-                read_type: Some(ReadType::NamedTable(NamedTable {
-                    unparsed_identifier: "lake.db.t".to_owned(),
-                    ..Default::default()
-                })),
-                is_streaming: true,
-            })),
-        }))),
-    };
+/// Runs `plan` with `token` to its end.
+async fn run_plan(channel: &Channel, plan: pb::Plan, token: &str) -> Result<(), tonic::Status> {
     let request = pb::ExecutePlanRequest {
-        session_id: session_of("alice-jwt").to_owned(),
+        session_id: session_of(token).to_owned(),
         user_context: Some(pb::UserContext {
             user_id: "anyone".to_owned(),
             ..Default::default()
@@ -627,27 +609,54 @@ async fn read_stream_of_a_delegated_catalog_table_refused() {
         ..Default::default()
     };
     let mut r = tonic::Request::new(request);
-    r.metadata_mut()
-        .insert("authorization", "Bearer alice-jwt".parse().expect("ascii"));
+    r.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().expect("ascii"),
+    );
     let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
-    let result = async {
-        let mut s = grpc
-            .server_streaming(
-                r,
-                "/spark.connect.SparkConnectService/ExecutePlan"
-                    .parse()
-                    .expect("path"),
-                tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(
-                ),
-            )
-            .await?
-            .into_inner();
-        while s.message().await?.is_some() {}
-        Ok::<(), tonic::Status>(())
+    let mut s = grpc
+        .server_streaming(
+            r,
+            "/spark.connect.SparkConnectService/ExecutePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    while s.message().await?.is_some() {}
+    Ok(())
+}
+
+/// `spark.readStream.table("lake.db.t")`.
+fn stream_of_t() -> pb::Relation {
+    use krishiv_connect::proto::v4_3::read::{NamedTable, ReadType};
+    pb::Relation {
+        common: None,
+        rel_type: Some(RelType::Read(pb::Read {
+            read_type: Some(ReadType::NamedTable(NamedTable {
+                unparsed_identifier: "lake.db.t".to_owned(),
+                ..Default::default()
+            })),
+            is_streaming: true,
+        })),
     }
-    .await;
-    let s = result.expect_err("a streaming read is refused");
+}
+
+/// Review 58b2 F5 (§3.3): without the `streaming` feature `spark.readStream.table("lake.db.t")` is refused
+/// before the catalog is asked.
+#[cfg(not(feature = "streaming"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_stream_of_a_delegated_catalog_table_refused() {
+    let (base, seen) = fake_catalog(None);
+    let (channel, _stop) = start(&base, DeclMode::Server).await;
+    let plan = pb::Plan {
+        op_type: Some(OpType::Root(Box::new(stream_of_t()))),
+    };
+    let s = run_plan(&channel, plan, "alice-jwt")
+        .await
+        .expect_err("a streaming read is refused");
     assert_eq!(error_class(&s), "KRISHIV_UNSUPPORTED_FEATURE", "{s:?}");
     assert!(s.message().contains("is_streaming"), "{s:?}");
     assert!(
@@ -657,6 +666,66 @@ async fn read_stream_of_a_delegated_catalog_table_refused() {
             .iter()
             .any(|(p, _, _)| p.starts_with("/v1/namespaces")),
         "the catalog was asked for a table"
+    );
+}
+
+/// Review 58b2 F5 (§3.3) with the `streaming` feature: `readStream.table` reads the table's schema with the
+/// request's own token, as a batch read does, and no query over it starts, so nothing reads a delegated
+/// catalog after the request that carried the token. When streaming over a table lands, this test fails first.
+#[cfg(feature = "streaming")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_streaming_query_starts_over_a_delegated_catalog_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // `write_table` runs a runtime of its own, so not on this test's.
+    let path = dir.path().to_owned();
+    let table = tokio::task::spawn_blocking(move || {
+        krishiv_connectors_iceberg::testing::write_table(&path)
+    })
+    .await
+    .expect("join")
+    .expect("table");
+    let body = format!(
+        r#"{{"metadata-location": {}, "metadata": {}, "config": {{}}}}"#,
+        serde_json::Value::String(table.metadata_location.clone()),
+        table.metadata
+    );
+    let (base, seen) = fake_catalog(Some(body));
+    let (channel, _stop) = start(&base, DeclMode::Embedded).await;
+    let write = || pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::WriteStreamOperationStart(
+                Box::new(pb::WriteStreamOperationStart {
+                    input: Some(stream_of_t()),
+                    format: "noop".to_owned(),
+                    ..Default::default()
+                }),
+            )),
+        }))),
+    };
+    let s = run_plan(&channel, write(), "alice-jwt")
+        .await
+        .expect_err("no streaming query over a table");
+    assert_eq!(error_class(&s), "KRISHIV_UNSUPPORTED_FEATURE", "{s:?}");
+    assert!(s.message().contains("over a table"), "{s:?}");
+    // Bob's token does not see the table.
+    let s = run_plan(&channel, write(), "bob-jwt")
+        .await
+        .expect_err("absent for bob");
+    assert_eq!(error_class(&s), "TABLE_OR_VIEW_NOT_FOUND", "{s:?}");
+    let loads: Vec<String> = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|(p, _, _)| p == "/v1/namespaces/db/tables/t")
+        .map(|(_, a, _)| a.clone())
+        .collect();
+    assert!(
+        loads.iter().any(|a| a == "Bearer x-alice-jwt")
+            && loads.iter().any(|a| a == "Bearer x-bob-jwt")
+            && loads
+                .iter()
+                .all(|a| a == "Bearer x-alice-jwt" || a == "Bearer x-bob-jwt"),
+        "every load carries the request's own token: {loads:?}"
     );
 }
 

@@ -146,6 +146,66 @@ impl FileMetadata for ParquetMetadata {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         self.whole_file.as_ref()
     }
+
+    /// A string or binary bound whose footer does not call it exact (parquet-mr writes no
+    /// such flag) is still a bound, and Java lists it, so it is returned as one here. The
+    /// deprecated `min`/`max` of those columns are ordered by signed bytes and stay inexact.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        let mut columns = self.statistics.columns.clone();
+        if self.legacy_writer {
+            return columns;
+        }
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        for column in &mut columns {
+            let Some(j) = descr.columns().iter().position(|d| {
+                d.path().parts() == column.path.0.as_slice()
+                    && matches!(
+                        d.physical_type(),
+                        PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+                    )
+            }) else {
+                continue;
+            };
+            // Every row group must bound its values, or hold only nulls.
+            let bounded = meta.row_groups().iter().all(|rg| {
+                let chunk = rg.column(j);
+                chunk.statistics().is_some_and(|s| {
+                    !s.is_min_max_deprecated()
+                        && (s.min_bytes_opt().is_some() && s.max_bytes_opt().is_some()
+                            || s.null_count_opt() == u64::try_from(chunk.num_values()).ok())
+                })
+            });
+            if !bounded {
+                continue;
+            }
+            for bound in [&mut column.min, &mut column.max] {
+                if let Precision::Inexact(v) = bound {
+                    *bound = Precision::Exact(v.clone());
+                }
+            }
+        }
+        columns
+    }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        descr
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(j, d)| {
+                let bytes = meta
+                    .row_groups()
+                    .iter()
+                    .filter_map(|rg| rg.columns().get(j))
+                    .map(|c| u64::try_from(c.compressed_size()).unwrap_or(0))
+                    .fold(0, u64::saturating_add);
+                (ColumnPath(d.path().parts().to_vec()), bytes)
+            })
+            .collect()
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {
@@ -397,8 +457,15 @@ fn describe_checked(
             .ok_or_else(|| footer_error("the row groups hold more than 2^64 rows"))?;
     }
     let statistics = file_statistics(&planned);
-    let heap =
-        meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>() + variants.heap_size();
+    let heap = meta.memory_size()
+        + planned.capacity() * std::mem::size_of::<RowGroup>()
+        + planned
+            .iter()
+            .map(|g| statistics_heap(&g.statistics))
+            .sum::<usize>()
+        + statistics_heap(&statistics)
+        + variants.heap_size()
+        + geos.heap_size();
     let calendars = super::calendar::calendars(meta.file_metadata().key_value_metadata());
     Ok(ParquetMetadata {
         calendars,
@@ -416,6 +483,32 @@ fn describe_checked(
         heap,
         whole_file: None,
     })
+}
+
+/// The heap of `s` for the metadata cache's budget: the column list, each
+/// column's path names and string or binary bounds. A sketch is shared
+/// (`SketchRef`) and the Parquet footer never carries one.
+fn statistics_heap(s: &FileStatistics) -> usize {
+    fn bound(p: &Precision<ScalarValue>) -> usize {
+        match p {
+            Precision::Exact(v) | Precision::Inexact(v) => match v {
+                ScalarValue::Utf8(t) => t.capacity(),
+                ScalarValue::Binary(b) => b.capacity(),
+                _ => 0,
+            },
+            Precision::Absent => 0,
+        }
+    }
+    s.columns.capacity() * std::mem::size_of::<ColumnStatistics>()
+        + s.columns
+            .iter()
+            .map(|c| {
+                c.path.0.capacity() * std::mem::size_of::<String>()
+                    + c.path.0.iter().map(String::capacity).sum::<usize>()
+                    + bound(&c.min)
+                    + bound(&c.max)
+            })
+            .sum::<usize>()
 }
 
 /// The row count and byte extent of every row group, checked against the
@@ -887,6 +980,94 @@ mod tests {
         assert_eq!(
             compare(&ScalarValue::Float64(f64::NAN), &ScalarValue::Float64(1.0)),
             None
+        );
+    }
+
+    /// The cache weighs a footer's statistics: path names and string or
+    /// binary bounds count, fixed-size bounds only in their slot.
+    #[test]
+    fn statistics_weigh_their_names_and_byte_bounds() {
+        let column = |name: &str, min: ScalarValue, max: ScalarValue| ColumnStatistics {
+            path: ColumnPath(vec![name.to_owned()]),
+            min: Precision::Exact(min),
+            max: Precision::Inexact(max),
+            ..ColumnStatistics::default()
+        };
+        let slot = std::mem::size_of::<ColumnStatistics>() + std::mem::size_of::<String>();
+        let ints = FileStatistics {
+            columns: vec![column("n", ScalarValue::Int64(1), ScalarValue::Int64(2))],
+            ..FileStatistics::default()
+        };
+        assert_eq!(statistics_heap(&ints), slot + 1);
+        let strings = FileStatistics {
+            columns: vec![column(
+                "name",
+                ScalarValue::Utf8("a".repeat(100)),
+                ScalarValue::Binary(vec![0; 50]),
+            )],
+            ..FileStatistics::default()
+        };
+        assert_eq!(statistics_heap(&strings), slot + 4 + 100 + 50);
+        assert_eq!(statistics_heap(&FileStatistics::default()), 0);
+    }
+
+    /// A truncated string bound is inexact for planning, and still listed by a table format.
+    #[test]
+    fn a_truncated_string_bound_is_listed() {
+        let schema = Arc::new(Schema::new(vec![arrow_schema::Field::new(
+            "s",
+            DataType::Utf8,
+            true,
+        )]));
+        let batch = arrow_array::RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow_array::StringArray::from(vec!["abcdef"]))],
+        )
+        .unwrap();
+        let props = parquet::file::properties::WriterProperties::builder()
+            .set_statistics_truncate_length(Some(3))
+            .build();
+        let mut bytes = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let size = bytes.len() as u64;
+        let options = SchemaOptions {
+            binary_as_string: false,
+            int96_as_timestamp: true,
+            legacy_rebase: false,
+            nanos_as_long: false,
+            nanos_types_known: false,
+        };
+        let footer = parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes::Bytes::from(bytes))
+            .unwrap();
+        let meta = describe(&Arc::new(footer), size, options).unwrap();
+        let low = ScalarValue::Utf8("abc".to_owned());
+        assert_eq!(
+            meta.statistics().columns[0].min,
+            Precision::Inexact(low.clone())
+        );
+        assert_eq!(meta.footer_columns()[0].min, Precision::Exact(low));
+    }
+
+    /// Spatial columns weigh their slots and names.
+    #[test]
+    fn spatial_columns_weigh_their_names() {
+        let mut geos = super::super::geo::Geos::default();
+        assert_eq!(geos.heap_size(), 0);
+        geos.roots.insert(
+            "g".repeat(30),
+            super::super::geo::Spatial {
+                geography: false,
+                srid: 0,
+            },
+        );
+        assert!(
+            geos.heap_size() >= 30 + std::mem::size_of::<String>(),
+            "{}",
+            geos.heap_size()
         );
     }
 }

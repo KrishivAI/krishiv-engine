@@ -128,6 +128,7 @@ async fn query(
     .await
 }
 
+#[expect(clippy::panic, reason = "a test helper outside #[test] fns")]
 async fn is_active(channel: &Channel, id: &pb::StreamingQueryInstanceId) -> bool {
     use pb::streaming_query_command::Command;
     let ResponseType::StreamingQueryCommandResult(r) = query(channel, id, Command::Status(true))

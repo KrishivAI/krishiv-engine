@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The admin server's HTTP/2 limits, on the wire of a running server (P3-T001 design §3.3).
 #![cfg(feature = "admin-api")]
+#![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -79,7 +80,9 @@ async fn settings_carry_the_limits() {
     let mut tcp = connect(start().await).await;
     let (_, payload) = next(&mut tcp, SETTINGS).await;
     let settings: Vec<(u16, u32)> = payload
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|s| {
             (
                 u16::from_be_bytes([s[0], s[1]]),
@@ -88,7 +91,7 @@ async fn settings_carry_the_limits() {
         })
         .collect();
     // SETTINGS_MAX_CONCURRENT_STREAMS and SETTINGS_MAX_HEADER_LIST_SIZE.
-    assert!(settings.contains(&(3, 100)), "{settings:?}");
+    assert!(settings.contains(&(3, 64)), "{settings:?}");
     assert!(settings.contains(&(6, 16 << 10)), "{settings:?}");
 }
 

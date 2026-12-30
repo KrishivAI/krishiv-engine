@@ -38,12 +38,13 @@ use bytes::Bytes;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use krishiv_types::bad_record::BadRecord;
 
 use crate::error::{FormatError, FormatResult, internal};
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema};
-use crate::request::ScanRequest;
-use crate::stats::FileStatistics;
+use crate::request::{ColumnPath, ScanRequest};
+use crate::stats::{ColumnStatistics, FileStatistics};
 
 /// One file format (Parquet, CSV, Vortex, ...), implemented once.
 ///
@@ -244,6 +245,21 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         None
     }
+
+    /// The compressed bytes each column takes in the file, as the footer
+    /// records them, by the file's own path of the column. Empty when the
+    /// format does not record them. For a table format that lists a file in
+    /// its metadata; a scan does not need them.
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        Vec::new()
+    }
+
+    /// The column statistics the footer holds, also where
+    /// [`Self::statistics`] leaves them out of a scan's planning (ORC). For a
+    /// table format that lists a file in its metadata.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        self.statistics().columns
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.
@@ -298,6 +314,10 @@ pub struct Capabilities {
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
     pub random_access: Option<Granularity>,
+    /// Whether an `INT` column reads as `DATE` and the other way round (days
+    /// since 1970), and a timestamp as `BIGINT` (its microseconds). Vortex
+    /// reads them so in Spark, Parquet does not.
+    pub dates_as_numbers: bool,
     /// Which file suffixes name a codec, for [`Splittable::ByCodec`].
     pub(crate) suffixes: CompressionSuffixes,
 }
@@ -330,6 +350,7 @@ impl Capabilities {
             variant_requests: false,
             fixed_schema: false,
             random_access: None,
+            dates_as_numbers: false,
             suffixes: CompressionSuffixes::default(),
         }
     }
@@ -424,6 +445,9 @@ pub struct ScanUnitMetrics {
     pub row_filter_rows: u64,
     /// Rows it kept (the decoder may still pass a dense batch whole).
     pub row_filter_kept: u64,
+    /// Records the decoder dropped because it could not decode them
+    /// (`mode` DROPMALFORMED, `onBadRecord` `skip`).
+    pub bad_records: u64,
 }
 
 /// A sans-IO decoding state machine (see the module docs).
@@ -487,6 +511,12 @@ pub trait Decoder: Send {
     /// or the format decides nothing.
     fn row_filter_measured(&self) -> Option<bool> {
         None
+    }
+
+    /// The records dropped since the last call under
+    /// `onBadRecord=dead_letter`, without the name of their file.
+    fn take_bad_records(&self) -> Vec<BadRecord> {
+        Vec::new()
     }
 }
 

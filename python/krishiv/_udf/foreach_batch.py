@@ -11,6 +11,7 @@ decides what a call may reach.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -116,6 +117,11 @@ class _Channel:
 def _session(session_id: str, call: Call) -> Any:
     """The Spark Connect session of the query's session, over ``call``; the active and default session."""
     os.environ["SPARK_CONNECT_MODE_ENABLED"] = "1"
+    # The worker starts with `python -c`. PySpark takes a main module without a file for its own doctests, and then
+    # ends the process when it finds no SPARK_HOME (`pyspark/sql/connect/utils.py`, `check_dependencies`).
+    main = sys.modules["__main__"]
+    if not hasattr(main, "__file__"):
+        main.__file__ = __file__
     from pyspark.sql.connect.client.core import ChannelBuilder  # ty: ignore[unresolved-import]  # pool workers only
     from pyspark.sql.connect.session import SparkSession  # ty: ignore[unresolved-import]  # pool workers only
 

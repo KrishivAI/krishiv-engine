@@ -18,7 +18,8 @@
 //!   whose parent has no such blob, or whose type differs from the parent's schema or the current one (review
 //!   N6: an `int` blob unioned with `long` values would count every value twice), is left out, and with no
 //!   column left there is no file. So a table whose current snapshot has no statistics (created before this,
-//!   last written by another engine) never gets any from appends (review S3): a full-scan compute restarts it.
+//!   last written by another engine) never gets any from appends (review S3): `compute_table_stats`
+//!   (`maintenance/table_stats.rs`), which reads the whole snapshot, starts or restarts it.
 //! - **Never fails a write** (rule 3): a refused memory reservation, an unsupported column, a parent blob that
 //!   cannot be read or a Puffin write that fails drops the statistics with a warning and counts one in
 //!   [`statistics_skipped_total`] (`krishiv_iceberg_write_statistics_skipped_total`); the data commits.
@@ -33,8 +34,8 @@
 //!   blob (up to 32 KiB) and one union table (up to 64 KiB) transiently, the outputs within the finalize's
 //!   charge.
 //!
-//! Deletes do not lower a unioned count (an upper bound; Java computes the snapshot's own count from a scan,
-//! review S5).
+//! Deletes do not lower a unioned count (an upper bound; review S5); `compute_table_stats` counts the snapshot's live
+//! rows only, as Java's.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -197,6 +198,22 @@ impl TaskSketches {
                 .is_some_and(|a| update_column(s, a.as_ref(), &c.ty))
         })
     }
+
+    /// Each column's field id and sketch, compacted ordered as [`union_tasks`] does.
+    ///
+    /// # Errors
+    /// The sketch library refusing a union.
+    pub(crate) fn compact(&self) -> Result<Vec<(i32, CompactThetaSketch)>, KrishivError> {
+        self.columns
+            .iter()
+            .zip(&self.sketches)
+            .map(|(c, s)| {
+                let mut u = union()?;
+                u.update(s).map_err(sketch_error)?;
+                Ok((c.field_id, u.to_sketch(true)))
+            })
+            .collect()
+    }
 }
 
 /// The sketches of a whole write, one compact sketch per column, their memory held until the commit ends.
@@ -309,6 +326,23 @@ pub(crate) async fn attempt_statistics(
     if blobs.is_empty() {
         return Ok(None);
     }
+    write_puffin(io, at.snapshot_id, at.sequence_number, blobs, path)
+        .await
+        .map(Some)
+}
+
+/// Writes `blobs` (field id, sketch), which describe snapshot `snapshot_id`, as the Puffin file `path` and returns
+/// its table metadata entry.
+///
+/// # Errors
+/// Writing the file.
+pub(crate) async fn write_puffin(
+    io: &FileIO,
+    snapshot_id: i64,
+    sequence_number: i64,
+    blobs: Vec<(i32, CompactThetaSketch)>,
+    path: &str,
+) -> Result<StatisticsFile, KrishivError> {
     let output = io.new_output(path).map_err(from_iceberg)?;
     let created_by = HashMap::from([(
         CREATED_BY_PROPERTY.to_owned(),
@@ -325,16 +359,16 @@ pub(crate) async fn attempt_statistics(
         let properties = HashMap::from([(NDV_PROPERTY.to_owned(), ndv(&sketch).to_string())]);
         metadata.push(BlobMetadata {
             r#type: APACHE_DATASKETCHES_THETA_V1.to_owned(),
-            snapshot_id: at.snapshot_id,
-            sequence_number: at.sequence_number,
+            snapshot_id,
+            sequence_number,
             fields: vec![field],
             properties: properties.clone(),
         });
         let blob = Blob::builder()
             .r#type(APACHE_DATASKETCHES_THETA_V1.to_owned())
             .fields(vec![field])
-            .snapshot_id(at.snapshot_id)
-            .sequence_number(at.sequence_number)
+            .snapshot_id(snapshot_id)
+            .sequence_number(sequence_number)
             .data(data)
             .properties(properties)
             .build();
@@ -347,14 +381,14 @@ pub(crate) async fn attempt_statistics(
     // The file is the magic, the uncompressed blobs, then the footer.
     let footer = size.saturating_sub(4 + blob_bytes);
     let int = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-    Ok(Some(StatisticsFile {
-        snapshot_id: at.snapshot_id,
+    Ok(StatisticsFile {
+        snapshot_id,
         statistics_path: path.to_owned(),
         file_size_in_bytes: int(size),
         file_footer_size_in_bytes: int(footer),
         key_metadata: None,
         blob_metadata: metadata,
-    }))
+    })
 }
 
 /// The estimate truncated toward zero, as Java's `(long) sketch.getEstimate()` (never negative).

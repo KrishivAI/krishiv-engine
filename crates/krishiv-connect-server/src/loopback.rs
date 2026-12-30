@@ -40,6 +40,10 @@ pub(crate) struct Loopback {
 impl Loopback {
     /// The function the pool calls for each request. It blocks, so it must run off the runtime's
     /// threads.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs on the UDF pool's own thread for the function's task, never on a compute worker"
+    )]
     pub(crate) fn into_rpc(self) -> ForeachRpc {
         Arc::new(move |method, request| {
             let _own = self.own.enter();
@@ -67,7 +71,7 @@ impl Loopback {
                 .map_err(|e| failure(&entry, &e))?;
                 let mut out = Vec::new();
                 while let Some(response) = responses.next().await {
-                    out.push(response.map_err(status_failure)?.encode_to_vec());
+                    out.push(response.map_err(|s| status_failure(&s))?.encode_to_vec());
                 }
                 Ok(out)
             }
@@ -123,10 +127,10 @@ fn same_session(entry: &SessionEntry, session_id: &str) -> Result<(), RpcFailure
 }
 
 fn failure(entry: &SessionEntry, error: &KrishivError) -> RpcFailure {
-    status_failure(entry.errors().status(error))
+    status_failure(&entry.errors().status(error))
 }
 
-fn status_failure(status: tonic::Status) -> RpcFailure {
+fn status_failure(status: &tonic::Status) -> RpcFailure {
     RpcFailure {
         code: i32::from(status.code()),
         message: status.message().to_owned(),

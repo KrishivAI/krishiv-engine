@@ -64,12 +64,12 @@ On any other platform, or after an install with `--omit=optional`, `getOrCreate(
 ## Remote mode
 
 Remote mode talks [Arrow Flight SQL](../guides/flight-sql.md) to a Krishiv server and needs no engine binary. The
-[Docker image](../guides/run-krishiv-in-docker.md) starts a server with token authentication:
+[Docker image](../deploy/run-krishiv-in-docker.md) starts a server with token authentication:
 
 ```bash
 export KRISHIV_SERVER_TOKEN="$(openssl rand -hex 24)"
 docker run -d --name krishiv -p 127.0.0.1:15002:15002 -e KRISHIV_AUTH_TOKEN="$KRISHIV_SERVER_TOKEN" \
-  ghcr.io/krishivai/krishiv:0.3.0
+  ghcr.io/krishivai/krishiv:0.3.2
 ```
 
 Only the connection differs from the embedded example:
@@ -82,7 +82,7 @@ const spark = await Session.builder()
 ```
 
 The server on `localhost` above speaks plaintext. Over a network, turn TLS on and use `krishivs://`, or the token
-travels unencrypted: see [Securing a single-node server](../guides/single-node-server-security.md). A session keeps its
+travels unencrypted: see [Securing a single-node server](../deploy/single-node-server-security.md). A session keeps its
 settings and temporary views between calls. File paths are read by the server, not by your program.
 
 ## Results and types

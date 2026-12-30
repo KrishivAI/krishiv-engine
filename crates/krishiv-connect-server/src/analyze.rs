@@ -193,11 +193,13 @@ async fn analyze(
         Some(Analyze::IsStreaming(s)) => {
             // Analyzed so that an invalid plan fails as in Spark.
             let df = frame(entry, options, s.plan.as_ref(), limits).await?;
-            df.schema_for_metadata().await?;
             #[cfg(feature = "streaming")]
             let is_streaming = df.is_streaming().await?;
             #[cfg(not(feature = "streaming"))]
-            let is_streaming = false;
+            let is_streaming = {
+                df.schema_for_metadata().await?;
+                false
+            };
             res::Result::IsStreaming(res::IsStreaming { is_streaming })
         }
         Some(Analyze::InputFiles(f)) => {
@@ -315,8 +317,12 @@ fn fold_hash(hash: u128) -> i32 {
 /// The paths of the file scans under `plan` (Spark's `inputFiles`
 /// collects the files of its file relations; Krishiv lists the paths as
 /// written, not the files under them: a recorded difference). A path with
-/// credentials prints them redacted.
+/// credentials prints them redacted. Nothing below a filtered or masked
+/// table's barrier is listed, as in `EXPLAIN`.
 fn input_files(plan: &Arc<LogicalPlan>, out: &mut BTreeSet<String>) {
+    if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+        return;
+    }
     if let PlanNode::Scan(scan) = &plan.node
         && let ReadSource::Files { paths, .. } = &scan.source
     {

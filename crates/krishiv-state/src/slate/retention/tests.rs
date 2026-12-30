@@ -8,7 +8,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::PutPayload;
 use object_store::memory::InMemory;
 
-use super::super::SlateDbOptions;
+use super::super::{SlateDbOptions, StateStore};
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle};
 use crate::key::{KeyRef, encode_key};
@@ -33,7 +33,7 @@ fn key(k: &str) -> Bytes {
 
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -44,9 +44,14 @@ async fn open(
     generation: u32,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    b.open(&ns(), generation, 0..16, from)
-        .await
-        .unwrap_or_else(|e| panic!("{e}"))
+    b.open(
+        &ns(),
+        generation,
+        0..16,
+        from.map_or(&[], std::slice::from_ref),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn commit(h: &mut Box<dyn StateHandle>, epoch: u64, k: &str) -> StateSnapshot {
@@ -202,7 +207,7 @@ async fn a_copied_roots_sweep_leaves_the_originals_pins() {
     drop(h2);
 
     let copy = SlateDbBackend::new(
-        Arc::clone(&b.store),
+        StateStore::for_tests(Arc::clone(&b.store)),
         Path::from("q2"),
         &SlateDbOptions::default(),
     );

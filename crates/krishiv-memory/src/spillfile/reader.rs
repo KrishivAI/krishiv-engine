@@ -142,6 +142,19 @@ impl SpillFile {
             done: false,
         })
     }
+
+    /// Opens the file for reading single frames by their offset: what
+    /// [`SpillWriter::bytes_written`](super::SpillWriter::bytes_written)
+    /// returned just before the frame was written. Memory is accounted as by
+    /// [`SpillFile::reader`].
+    ///
+    /// # Errors
+    /// As [`SpillFile::reader`].
+    pub fn random_reader(&self, reservation: Reservation) -> Result<SpillFrames, SpillError> {
+        Ok(SpillFrames {
+            reader: self.reader(reservation)?,
+        })
+    }
 }
 
 fn read_exact(
@@ -157,6 +170,44 @@ fn read_exact(
             SpillError::io("read from", &file.path, e)
         }
     })
+}
+
+/// Reads single frames of a [`SpillFile`] by offset, in any order (a sorted
+/// run with an index of its frames).
+///
+/// It holds one file descriptor and, like [`SpillReader`], the reservation of
+/// the frame it read last, until the next read or its drop.
+#[derive(Debug)]
+pub struct SpillFrames {
+    reader: SpillReader,
+}
+
+impl SpillFrames {
+    /// The batch of the frame that starts at `offset`.
+    ///
+    /// # Errors
+    /// [`SpillError::Memory`] when the pool cannot hold the frame (the call
+    /// can be repeated); [`SpillError::Cancelled`] after the scope was
+    /// cancelled; [`SpillError::Io`]; [`SpillError::Corrupt`] for a damaged
+    /// frame or an offset at which no data frame starts. An error leaves the
+    /// other frames readable.
+    pub fn read(&mut self, offset: u64) -> Result<Batch, SpillError> {
+        let r = &mut self.reader;
+        r.release();
+        r.file.scope.check_cancelled()?;
+        if offset < FILE_HEADER_LEN as u64 || offset > r.len {
+            return Err(r.corrupt(format!("no frame at offset {offset}")));
+        }
+        r.handle
+            .seek(SeekFrom::Start(offset))
+            .map_err(|e| SpillError::io("seek in", &r.file.path, e))?;
+        r.pos = offset;
+        let (header, start) = r.next_header()?;
+        match header.kind {
+            KIND_PLAIN | KIND_WEIGHTED => r.read_data(&header, start),
+            other => Err(r.corrupt(format!("no data frame at offset {offset} (kind {other})"))),
+        }
+    }
 }
 
 /// Streams the batches of a [`SpillFile`] in the order they were written.
@@ -202,6 +253,17 @@ impl SpillReader {
             return Ok(None);
         }
         self.file.scope.check_cancelled()?;
+        let (header, start) = self.next_header()?;
+        match header.kind {
+            KIND_FOOTER => self.read_footer(&header, start),
+            KIND_PLAIN | KIND_WEIGHTED => self.read_data(&header, start).map(Some),
+            other => Err(self.corrupt(format!("unknown frame kind {other}"))),
+        }
+    }
+
+    /// Reads the frame header at the current position and checks that its
+    /// frame fits the file; returns it with the frame's offset.
+    fn next_header(&mut self) -> Result<(FrameHeader, u64), SpillError> {
         let start = self.pos;
         let mut raw = [0u8; FRAME_HEADER_LEN];
         let remaining = self.len - self.pos;
@@ -220,11 +282,7 @@ impl SpillReader {
                 header.len
             )));
         }
-        match header.kind {
-            KIND_FOOTER => self.read_footer(&header, start),
-            KIND_PLAIN | KIND_WEIGHTED => self.read_data(&header, start).map(Some),
-            other => Err(self.corrupt(format!("unknown frame kind {other}"))),
-        }
+        Ok((header, start))
     }
 
     /// Reserves `len + decoded` bytes, then reads and verifies the payload.

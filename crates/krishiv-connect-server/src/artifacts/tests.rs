@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the artifact store: size limits and checksums.
 
 use std::sync::Arc;
 

@@ -107,7 +107,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 ## Command.command_type
 
-20 arms: 3 done, 9 partial, 5 missing, 3 out of scope.
+20 arms: 3 done, 10 partial, 5 missing, 2 out of scope.
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
@@ -116,7 +116,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |
 | 5 | sql_command | partial | a command (not a query) over DataFrame arguments | spark.sql() sends this. Run commands at once; for queries return sql_command_result.relation (Spark returns a SQL or LocalRelation relation the client re-sends). Translated here as the SQL or WithRelations relation of a query; the server binds parameters and runs commands (execute.rs) | P3-T012 | 1 |
-| 6 | write_stream_operation_start | partial | foreachBatch, a Scala foreach and clusterBy; needs the server feature `streaming` | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
+| 6 | write_stream_operation_start | partial | a Scala foreach or foreachBatch, foreachBatch on a server that is not Linux, and clusterBy; needs the server feature `streaming` | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 7 | streaming_query_command | partial | lastProgress and recentProgress | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
 | 8 | get_resources_command | missing |  | an empty resource map (single node, no executors) | P3-T012 | 4 |
 | 9 | streaming_query_manager_command | partial | listeners | krishiv-session's readStream and writeStream builders and query handles | P4-T062 | 0 |
@@ -129,7 +129,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 16 | merge_into_table_command | missing |  | DataFrame.mergeInto → MERGE (T023 for Parquet/Hive refusals, T021 Delta, T027 Iceberg) | P3-T023 | 11 |
 | 17 | ml_command | out of scope |  | machine learning is out of scope; a client may send it for cache cleanup when a session ends |  | 0 |
 | 18 | execute_external_command | missing |  | refusal: runs a command on an external JDBC source (executeExternal); no JDBC connector in P3 | P3-T012 | 4 |
-| 19 | pipeline_command | out of scope |  | pipelines are out of scope until P4 |  | 0 |
+| 19 | pipeline_command | partial | the refresh itself (start_run is checked, then refused until the engine deploys and runs pipelines), auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions | `pipelines::pipeline_command` (the server keeps the graphs a session defines; `start_run` checks the graph, storage and selections, then calls `Pipelines::deploy` and `run`) | P4-T044 | 0 |
 | 999 | extension | partial | every krishiv.v1 message: none is registered for a command yet (KRISHIV_UNSUPPORTED_FEATURE naming the capability) | the krishiv.v1 registry (`extension::resolve`); the server runs a command extension when one is registered | P3-T015 | 10 |
 
 ## Catalog.cat_type

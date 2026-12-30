@@ -199,7 +199,7 @@ fn iceberg_scan_over_abfss_with_a_bearer_token() {
         .unwrap();
     assert_eq!(
         refused.error_class(),
-        ErrorClass::KrishivObjectStoreRequestFailed,
+        ErrorClass::KrishivObjectStoreAccessDenied,
         "{refused}"
     );
     let (_rsched, _rpaths, rreg) = registration(&rt, &bearer(&token));

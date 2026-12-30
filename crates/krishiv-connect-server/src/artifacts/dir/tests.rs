@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the private artifact directories: links are never followed.
+
 #![expect(clippy::disallowed_methods, reason = "the tests read what is on disk")]
 
 use std::io::Write;

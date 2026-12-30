@@ -211,7 +211,8 @@ fn drive(
                     batch: batch.clone(),
                 });
                 ended = matches!(frame, Frame::End);
-                worker.send_frame(&frame)?;
+                // The worker makes plain rows and no `VariantVal`, so a VARIANT column is refused.
+                worker.send_frame(&frame, false)?;
             }
             TaskEvent::Result(_) => {
                 return Err(worker.broke("rows from a foreach function"));
