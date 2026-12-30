@@ -300,11 +300,25 @@ fn a_restore_that_cannot_be_right_is_refused() {
     for (key, why) in [
         ("delta.appendOnly", "append-only"),
         ("delta.enableChangeDataFeed", "change data feed"),
-        ("delta.constraints.c", "CHECK constraints"),
     ] {
         let mut config = mv_config();
         config[key] = json!("true");
         env.alter(&base_fields(), &[], &config);
         env.assert_refused(&by(6, 1), at[0], why);
     }
+
+    // CHECK constraints: on the table now every write is refused; dropped since, the restore is.
+    let mut config = mv_config();
+    config["delta.constraints.c"] = json!("true");
+    env.alter(&base_fields(), &[], &config);
+    let constrained = env.head();
+    let err = env.restore(&by(6, 1), at[0]).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::DeltaUnsupportedFeaturesForWrite,
+        "{err}"
+    );
+    assert_eq!(env.head(), constrained, "nothing is committed");
+    env.alter(&base_fields(), &[], &mv_config());
+    env.assert_refused(&by(6, 2), constrained, "CHECK constraints");
 }

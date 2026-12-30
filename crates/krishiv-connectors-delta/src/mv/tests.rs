@@ -634,5 +634,7 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
 mod delta_apply;
 mod overwrite;
 mod restore;
+mod restore_interop;
 mod sink;
 mod source;
+mod takeover;

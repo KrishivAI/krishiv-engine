@@ -819,6 +819,12 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/delta_checkpoint_readback.sh
+      - name: Krishiv restores a stream sink's table, Spark reads every version and the transaction state
+        env:
+          OUT: ${{ runner.temp }}/delta-roundtrip/restore
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/delta_mv_restore_readback.sh
       - name: Keep the tables and the JSON records of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

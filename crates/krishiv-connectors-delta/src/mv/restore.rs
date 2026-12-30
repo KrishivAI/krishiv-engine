@@ -428,10 +428,10 @@ fn check_present(
                  vectors: the table no longer supports them"
             )));
         }
-        let data = (root.as_url().join(&file.path))
+        let data = (root.join(&file.path))
             .map_err(|err| internal(format!("the path {} of a file: {err}", file.path)))?;
         let vector = match &file.vector {
-            Some(v) => (v.absolute_path(root.as_url())).map_err(|err| from_kernel(&err, name))?,
+            Some(v) => (v.absolute_path(root)).map_err(|err| from_kernel(&err, name))?,
             None => None,
         };
         for url in [Some(data), vector].into_iter().flatten() {

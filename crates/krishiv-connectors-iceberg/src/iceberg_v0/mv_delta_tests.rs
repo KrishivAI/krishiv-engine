@@ -949,3 +949,56 @@ fn the_resolved_positions_stay_charged_until_the_commit() {
     // retraction's key) fits long before the writer's first charge does.
     assert!(fits > 3 * 64, "the commit fits in {fits} bytes");
 }
+
+/// Two runs of one pipeline: the second starts with a higher token while the first is paused
+/// between its sink commit and its checkpoint. Each epoch is in the table once, and every kind
+/// of commit of the first run is refused from the second run's first commit on.
+#[test]
+fn a_replaced_run_cannot_write_and_each_epoch_is_there_once() {
+    use super::mv_fence_tests::{assert_fenced, fenced};
+    use krishiv_common::error::ErrorClass::KrishivSinkWriterFencedLowerToken as LowerToken;
+    use krishiv_exec::mv_table::commit_overwrite;
+
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let old = |epoch| fenced(own(), epoch, Some(5), 1);
+    let new = |epoch| fenced(own(), epoch, Some(6), 1);
+    let overwrite = |c: &MvCommit, rows: &[(i64, &str)]| {
+        let (uuid, rows) = (f.uuid(), vec![named(rows)]);
+        let done = commit_overwrite(&sink, c, &uuid, input_schema(), rows);
+        f.env.rt.block_on(done)
+    };
+    let old_run_is_out = |epoch| {
+        let (id, live) = (f.head("main"), read_back(&f.env, &f.catalog));
+        let late = old(epoch);
+        let insert = keyed(&[(92, "n92", 1)]);
+        let err = f.append(&sink, &late, vec![named(&[(90, "n90")])]);
+        assert_fenced(&err.unwrap_err(), LowerToken);
+        assert_fenced(&overwrite(&late, &[(91, "n91")]).unwrap_err(), LowerToken);
+        let err = apply(&f, &sink, &late, f.head("main"), &insert);
+        assert_fenced(&err.unwrap_err(), LowerToken);
+        assert_eq!(f.head("main"), id);
+        assert_eq!(read_back(&f.env, &f.catalog), live);
+    };
+
+    f.append(&sink, &old(1), vec![named(&[(0, "n0")])]).unwrap();
+    f.append(&sink, &old(2), vec![named(&[(1, "n1")])]).unwrap();
+    // Epoch 2 landed, its checkpoint did not: the new run writes it again.
+    let replay = f.commit_append(&sink, &new(2), f.head("main"), vec![named(&[(1, "n1")])]);
+    assert!(matches!(replay, SinkCommit::NoOp { .. }), "{replay:?}");
+    let live = rendered(&[(0, "n0"), (1, "n1")]);
+    assert_eq!(read_back(&f.env, &f.catalog), live);
+
+    f.append(&sink, &new(3), vec![named(&[(2, "n2")])]).unwrap();
+    old_run_is_out(4);
+
+    let change = keyed(&[(0, "n0", -1), (5, "n5", 1)]);
+    apply(&f, &sink, &new(4), f.head("main"), &change).unwrap();
+    let live = rendered(&[(1, "n1"), (2, "n2"), (5, "n5")]);
+    assert_eq!(read_back(&f.env, &f.catalog), live);
+    old_run_is_out(5);
+
+    overwrite(&new(5), &[(7, "n7")]).unwrap();
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(7, "n7")]));
+    old_run_is_out(6);
+}
