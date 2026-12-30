@@ -21,6 +21,10 @@ A master key wraps a KEK as `nonce || ciphertext || tag` of AES-GCM, with the ma
 | `avro` | Avro data files, encrypted as AGS1 streams |
 | `stats` | `compute_table_stats`: the statistics file is **not** encrypted |
 | `orc`, `pos_deletes` | tables whose next step Java refused; `orc` is empty |
+| `no_such_key` | the insert was refused for its unknown master key: only what Java left behind, so it is under `refused` and not under `tables` |
+
+`pos_deletes/data/00001-1-c57f5f09-f3dd-4b78-a82c-0bdae6507554-00001.parquet` is the delete file of its refused step. No
+snapshot has it, and `EXPECTED.json` does not list it.
 
 Java refuses `encryption.key-id` below format version 3, position delete files in version 3 (so an encrypted table has none),
 ORC data files, and changing or removing the key id.

@@ -73,6 +73,7 @@ def main() -> None:
 
     expected = json.loads((root / "EXPECTED.json").read_text())
     masters = {k: base64.b64decode(v) for k, v in expected["master_keys"].items()}
+    opened = 0
     for name, table in expected["tables"].items():
         metadata = json.loads(read(table["metadata"]))
         master = metadata["properties"]["encryption.key-id"]
@@ -92,6 +93,11 @@ def main() -> None:
             data = read(snapshot["manifest-list"])
             check(length == len(data), f"{name}: the length of a manifest list")
             check(ags1_open(data, key, prefix)[:4] == b"Obj\x01", f"{name}: a manifest list is Avro")
+        for statistics in metadata.get("statistics", []):
+            data = read(statistics["statistics-path"])
+            check(data[:4] == b"PFA1" and data[-4:] == b"PFA1", f"{name}: a statistics file is plain Puffin")
+            check(statistics["file-size-in-bytes"] == len(data), f"{name}: the length of a statistics file")
+            opened += 1
         for path, file in table["files"].items():
             if file["key"] is None:
                 continue  # a manifest list, opened above
@@ -100,6 +106,7 @@ def main() -> None:
             if data[:4] != b"PARE":  # Parquet's magic of an encrypted footer
                 ags1_open(data, bytes.fromhex(file["key"]), bytes.fromhex(file["aad_prefix"]))
         print(f"{name}: {len(metadata.get('snapshots', []))} snapshots, {len(table['files'])} files, {len(keks)} KEKs")
+    check(opened > 0, "at least one table has a statistics file")
     for size, stream in expected["streams"].items():
         plain = ags1_open(read(f"ags1/{size}.bin"), bytes.fromhex(stream["key"]), bytes.fromhex(stream["aad_prefix"]))
         check(hashlib.sha256(plain).hexdigest() == stream["sha256"], f"the stream of {size} bytes")
