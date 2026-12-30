@@ -481,6 +481,7 @@ pub fn krishiv_session::auth::AuthConfig::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::StructuralPartialEq for krishiv_session::auth::AuthConfig
 #[non_exhaustive] pub struct krishiv_session::auth::Authenticated
 pub krishiv_session::auth::Authenticated::credential: core::option::Option<krishiv_session::auth::InboundCredential>
+pub krishiv_session::auth::Authenticated::data_only: bool
 pub krishiv_session::auth::Authenticated::method: krishiv_session::auth::Method
 pub krishiv_session::auth::Authenticated::no_paths: bool
 pub krishiv_session::auth::Authenticated::principal: krishiv_common::principal::Principal
@@ -491,6 +492,7 @@ pub krishiv_session::auth::Authenticated::token_id: core::option::Option<alloc::
 impl krishiv_session::auth::Authenticated
 pub fn krishiv_session::auth::Authenticated::new(krishiv_common::principal::Principal, core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Method) -> Self
 pub fn krishiv_session::auth::Authenticated::with_credential(self, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
+pub fn krishiv_session::auth::Authenticated::with_data_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_no_paths(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_program(self, krishiv_session::auth::ConfirmedProgram) -> Self
 pub fn krishiv_session::auth::Authenticated::with_read_only(self, bool) -> Self
@@ -697,11 +699,15 @@ impl core::marker::StructuralPartialEq for krishiv_session::auth::OidcConfig
 #[non_exhaustive] pub struct krishiv_session::auth::PrincipalRights
 pub krishiv_session::auth::PrincipalRights::expires: core::option::Option<std::time::SystemTime>
 pub krishiv_session::auth::PrincipalRights::impersonates: alloc::vec::Vec<krishiv_session::auth::ImpersonationTarget>
+pub krishiv_session::auth::PrincipalRights::impersonation_data_only: core::option::Option<bool>
+pub krishiv_session::auth::PrincipalRights::impersonation_role: core::option::Option<krishiv_session::auth::Role>
 pub krishiv_session::auth::PrincipalRights::privileges: alloc::vec::Vec<krishiv_session::auth::PrincipalPrivilege>
 impl krishiv_session::auth::PrincipalRights
 pub fn krishiv_session::auth::PrincipalRights::expired_at(&self, std::time::SystemTime) -> bool
 pub fn krishiv_session::auth::PrincipalRights::has(&self, krishiv_session::auth::PrincipalPrivilege) -> bool
 pub fn krishiv_session::auth::PrincipalRights::may_impersonate(&self, &str, &[alloc::string::String]) -> bool
+pub fn krishiv_session::auth::PrincipalRights::named_groups(&self, &[alloc::string::String]) -> alloc::vec::Vec<alloc::string::String>
+pub fn krishiv_session::auth::PrincipalRights::role_cap_above(&self, krishiv_session::auth::Role) -> core::option::Option<krishiv_session::auth::Role>
 impl core::clone::Clone for krishiv_session::auth::PrincipalRights
 pub fn krishiv_session::auth::PrincipalRights::clone(&self) -> krishiv_session::auth::PrincipalRights
 impl core::cmp::Eq for krishiv_session::auth::PrincipalRights
@@ -3860,6 +3866,7 @@ pub fn krishiv_session::EngineRuntime::kill_session(&self, &str, krishiv_session
 pub fn krishiv_session::EngineRuntime::memory(&self) -> alloc::sync::Arc<dyn krishiv_memory::MemoryPool>
 pub fn krishiv_session::EngineRuntime::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
 pub fn krishiv_session::EngineRuntime::queued_queries(&self) -> usize
+pub fn krishiv_session::EngineRuntime::running_by_tag(&self, &str, &krishiv_common::principal::Principal, bool) -> krishiv_session::RunningStatements
 pub fn krishiv_session::EngineRuntime::running_queries(&self, krishiv_exec::executor::WorkloadClass) -> usize
 pub fn krishiv_session::EngineRuntime::session_ended(&self, &str) -> bool
 pub fn krishiv_session::EngineRuntime::set_draining(&self, bool)
@@ -4281,6 +4288,17 @@ pub fn krishiv_session::ResourceGroupInfo::eq(&self, &krishiv_session::ResourceG
 impl core::fmt::Debug for krishiv_session::ResourceGroupInfo
 pub fn krishiv_session::ResourceGroupInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::ResourceGroupInfo
+#[non_exhaustive] pub struct krishiv_session::RunningStatements
+pub krishiv_session::RunningStatements::ended: bool
+pub krishiv_session::RunningStatements::query_ids: alloc::vec::Vec<krishiv_session::QueryId>
+impl core::clone::Clone for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::clone(&self) -> krishiv_session::RunningStatements
+impl core::cmp::Eq for krishiv_session::RunningStatements
+impl core::cmp::PartialEq for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::eq(&self, &krishiv_session::RunningStatements) -> bool
+impl core::fmt::Debug for krishiv_session::RunningStatements
+pub fn krishiv_session::RunningStatements::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::RunningStatements
 pub struct krishiv_session::RuntimeConf
 impl krishiv_session::RuntimeConf
 pub fn krishiv_session::RuntimeConf::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
@@ -4341,11 +4359,13 @@ pub fn krishiv_session::Session::id(&self) -> &str
 pub fn krishiv_session::Session::interrupt_all(&self) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::interrupt_tag(&self, &str) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::is_closed(&self) -> bool
+pub fn krishiv_session::Session::is_data_only(&self) -> bool
 pub fn krishiv_session::Session::is_no_paths(&self) -> bool
 pub fn krishiv_session::Session::is_read_only(&self) -> bool
 pub fn krishiv_session::Session::is_restricted(&self) -> bool
 pub fn krishiv_session::Session::new_built_ins_only_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_built_ins_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
+pub fn krishiv_session::Session::new_data_only_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_no_paths_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_read_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
@@ -4353,6 +4373,7 @@ pub fn krishiv_session::Session::new_read_only_session_with_profile(&self, krish
 pub fn krishiv_session::Session::new_session(&self) -> Self
 pub fn krishiv_session::Session::new_session_as(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>) -> Self
 pub fn krishiv_session::Session::new_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
+pub fn krishiv_session::Session::new_session_for(&self, &krishiv_session::auth::Authenticated, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::queued_queries(&self) -> usize
 pub fn krishiv_session::Session::running_queries(&self) -> usize
