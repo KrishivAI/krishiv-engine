@@ -367,12 +367,33 @@ fn public_api(ctx: &Ctx<'_>) -> Result<(), String> {
 }
 
 /// The snapshot of `krishiv-jose` is taken with every feature, so that `verify_signature`
-/// (feature `verify`) is in it (ADR 0050 §5); the others use default features.
+/// (feature `verify`) is in it (ADR 0050 §5), and that of `krishiv-format-vortex` with `vortex`,
+/// the feature that compiles its provider; the others use default features.
 fn feature_args(name: &str) -> &'static [&'static str] {
-    if name == "krishiv-jose" {
-        &["--all-features"]
+    match name {
+        "krishiv-jose" => &["--all-features"],
+        "krishiv-format-vortex" => &["--features", "vortex"],
+        _ => &[],
+    }
+}
+
+/// Refuses a public API of `krishiv-format-vortex` that names a `vortex_*` item: the Vortex crates
+/// stay private to it (V1 design note D13).
+fn refuse_vortex_leak(name: &str, api: &str) -> Result<(), String> {
+    if name != "krishiv-format-vortex" {
+        return Ok(());
+    }
+    let leaks: Vec<&str> = api
+        .lines()
+        .filter(|line| line.contains("vortex_"))
+        .collect();
+    if leaks.is_empty() {
+        Ok(())
     } else {
-        &[]
+        Err(format!(
+            "{name}: a vortex_* item is in the public API (D13):\n{}",
+            leaks.join("\n")
+        ))
     }
 }
 
@@ -392,7 +413,10 @@ fn public_api_of(root: &Path, name: &str) -> Result<String, String> {
             out.status
         ));
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("cargo public-api on {name}: {e}"))
+    let api =
+        String::from_utf8(out.stdout).map_err(|e| format!("cargo public-api on {name}: {e}"))?;
+    refuse_vortex_leak(name, &api)?;
+    Ok(api)
 }
 
 #[cfg(test)]
@@ -407,6 +431,18 @@ mod tests {
     fn only_the_jose_snapshot_takes_every_feature() {
         assert_eq!(feature_args("krishiv-jose"), ["--all-features"]);
         assert!(feature_args("krishiv").is_empty());
+    }
+
+    #[test]
+    fn the_vortex_snapshot_takes_its_feature_and_names_no_vortex_item() {
+        assert_eq!(
+            feature_args("krishiv-format-vortex"),
+            ["--features", "vortex"]
+        );
+        let leak = "pub fn f() -> vortex_array::ArrayRef";
+        assert!(refuse_vortex_leak("krishiv-format-vortex", leak).is_err());
+        assert!(refuse_vortex_leak("krishiv-format-vortex", "pub struct VortexSink").is_ok());
+        assert!(refuse_vortex_leak("krishiv-jose", leak).is_ok());
     }
 
     #[test]

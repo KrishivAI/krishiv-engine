@@ -239,8 +239,13 @@ impl RestCatalog {
         let client = Arc::clone(&self.client);
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
+                // A statement that is cancelled is not ended while this call runs.
+                let kept = krishiv_exec::kept();
                 handle
-                    .spawn_blocking(move || call(&client))
+                    .spawn_blocking(move || {
+                        let _kept = kept;
+                        call(&client)
+                    })
                     .await
                     .map_err(|_| {
                         RestError::Transport("the catalog call did not finish".to_owned())
@@ -1053,7 +1058,16 @@ async fn off_workers<T: Send + 'static>(
     call: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) => handle.spawn_blocking(call).await,
+        Ok(handle) => {
+            // A statement that is cancelled is not ended while this call runs.
+            let kept = krishiv_exec::kept();
+            handle
+                .spawn_blocking(move || {
+                    let _kept = kept;
+                    call()
+                })
+                .await
+        }
         Err(_) => Ok(call()),
     }
 }
