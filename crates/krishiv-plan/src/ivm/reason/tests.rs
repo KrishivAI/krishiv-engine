@@ -26,10 +26,17 @@ fn every_initial_value() -> Vec<RefreshReason> {
     ]
 }
 
+/// The initial values and the ones added since (ADR 0018 update 2026-12-30).
+fn every_value() -> Vec<RefreshReason> {
+    let mut values = every_initial_value();
+    values.push(RefreshReason::IncrementalPlanFailed);
+    values
+}
+
 /// ADR 0018 update 2026-12-07 item 3, one row per value: (AUTO, ALWAYS, NEVER).
 #[test]
 fn action_is_the_adr_table() {
-    let table: [(RefreshReason, [ModeAction; 3]); 14] = [
+    let table: [(RefreshReason, [ModeAction; 3]); 15] = [
         (RefreshReason::InitialRefresh, [Full, Full, Full]),
         (RefreshReason::FullRequested, [Full, Full, Full]),
         (
@@ -80,6 +87,10 @@ fn action_is_the_adr_table() {
             RefreshReason::DefinitionChanged,
             [Full, Full, NotApplicable],
         ),
+        (
+            RefreshReason::IncrementalPlanFailed,
+            [Full, ErrorAtRefresh, NotApplicable],
+        ),
     ];
     for (reason, [auto, always, never]) in &table {
         assert_eq!(reason.action(Auto), *auto, "{reason} under AUTO");
@@ -88,17 +99,17 @@ fn action_is_the_adr_table() {
     }
     assert_eq!(
         table.iter().map(|(r, _)| r.kind()).collect::<Vec<_>>(),
-        every_initial_value()
+        every_value()
             .iter()
             .map(RefreshReason::kind)
             .collect::<Vec<_>>(),
-        "the table covers every initial value"
+        "the table covers every value"
     );
 }
 
 #[test]
 fn auto_never_errors() {
-    for reason in every_initial_value() {
+    for reason in every_value() {
         assert!(
             !matches!(reason.action(Auto), ErrorAtCreate | ErrorAtRefresh),
             "{reason} errors under AUTO"
@@ -123,6 +134,7 @@ fn precedence_is_the_adr_order() {
         RefreshReason::SourceSchemaChanged,
         RefreshReason::ExpiredSourceSnapshot,
         RefreshReason::LateRetractionFullRefresh,
+        RefreshReason::IncrementalPlanFailed,
         RefreshReason::CostModelFull,
     ];
     for (rank, reason) in order.iter().enumerate() {
@@ -162,7 +174,7 @@ fn reasons_sort_by_precedence_and_dedupe() {
 
 #[test]
 fn names_round_trip() {
-    for reason in every_initial_value() {
+    for reason in every_value() {
         assert_eq!(RefreshReason::from_name(&reason.as_str()), reason);
     }
     for op in NonIncrementalOp::NAMED {
@@ -181,6 +193,11 @@ fn names_round_trip() {
     assert_eq!(
         RefreshReason::from_name("non_incremental_operator(pivot_v9)"),
         RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("pivot_v9".into()))
+    );
+    assert_eq!(
+        RefreshReason::IncrementalPlanFailed.as_str(),
+        "incremental_plan_failed",
+        "persisted name, never renamed"
     );
     let later = RefreshReason::from_name("source_branch_moved");
     assert!(
@@ -385,7 +402,7 @@ fn every_reason_and_operator_has_words() {
         assert!(!op.advice().is_empty(), "{op:?}");
         assert!(seen.insert(text), "{op:?}");
     }
-    for reason in every_initial_value() {
+    for reason in every_value() {
         let text = reason.plain_text().into_owned();
         assert!(!text.is_empty() && !text.ends_with('.'), "{reason:?}");
         assert!(seen.insert(text), "{reason:?}");
@@ -422,7 +439,7 @@ fn the_advice_for_an_aggregate_names_no_aggregate_that_recomputes_fully() {
 #[test]
 fn known_in_precedence_order_has_every_reason_once() {
     let known = RefreshReason::known_in_precedence_order();
-    assert_eq!(known.len(), every_initial_value().len());
+    assert_eq!(known.len(), every_value().len());
     assert!(
         known
             .iter()

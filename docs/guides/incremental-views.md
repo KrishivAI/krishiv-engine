@@ -139,6 +139,7 @@ When several hold at once, the one listed first is reported first.
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
 | `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is full_refresh | full refresh | full refresh | does not arise |
+| `incremental_plan_failed` | building the plan of the incremental refresh failed | full refresh | refresh fails | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 
 <!-- end generated: reasons -->
