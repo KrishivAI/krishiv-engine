@@ -6,10 +6,11 @@
 ignore = ["krishiv-workspace-hack", "xtask"]
 
 # The cargo-hakari crate (`.config/hakari.toml`): a dev-dependency of every member, so a `-p` test build picks the same
-# third-party features as the workspace build. krishiv-python has no Rust tests; xtask is a tool of its own.
+# third-party features as the workspace build. krishiv-python has no Rust tests; xtask is a tool of its own; the
+# example of krishiv-ext-guest is built for wasm32, where the native packages of the list do not compile.
 [workspace-hack]
 package = "krishiv-workspace-hack"
-exempt = ["krishiv-python", "xtask"]
+exempt = ["krishiv-ext-guest", "krishiv-python", "xtask"]
 
 [layers]
 krishiv-common = 0

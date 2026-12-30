@@ -29,6 +29,7 @@ sha2.workspace = true
 wasmtime = { workspace = true, features = ["cranelift", "runtime", "std"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["executor"] }
 krishiv-plan = { path = "../krishiv-plan" }
 krishiv-types = { path = "../krishiv-types" }
