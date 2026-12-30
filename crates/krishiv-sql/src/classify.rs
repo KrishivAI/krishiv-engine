@@ -22,9 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
-    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
-    Statement,
+    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, FlowBody, HandlerBody,
+    Literal, MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind,
+    ShowKind, Statement,
 };
 
 /// What kind of effect a statement has.
@@ -244,6 +244,7 @@ fn class_of(
         | Statement::AlterTable(_)
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
+        | Statement::AlterPipeline(_)
         | Statement::Repair(_)
         | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
@@ -253,6 +254,8 @@ fn class_of(
         | Statement::Update(_)
         | Statement::Merge(_)
         | Statement::Truncate(_)
+        | Statement::Optimize(_)
+        | Statement::Reorg(_)
         | Statement::LoadData(_)
         | Statement::InsertDirectory(_)
         | Statement::Analyze(_)
@@ -348,8 +351,14 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         Statement::Explain(e) => return statement_queries(&e.statement),
         Statement::CreateView(v) => vec![&*v.query],
         Statement::CreateTable(t) => t.as_query.iter().map(|q| &**q).collect(),
+        // An Auto CDC flow has a source relation and expressions, no query: `statement_reads`
+        // builds one.
+        Statement::CreatePipelineDataset(c) if c.auto_cdc.is_some() => return None,
         Statement::CreatePipelineDataset(c) => c.table.as_query.iter().map(|q| &**q).collect(),
-        Statement::CreateFlow(f) => f.insert.clauses.iter().map(|c| &*c.query).collect(),
+        Statement::CreateFlow(f) => match &f.body {
+            FlowBody::Insert(i) => i.clauses.iter().map(|c| &*c.query).collect(),
+            FlowBody::AutoCdc(_) => return None,
+        },
         Statement::InsertDirectory(d) => vec![&*d.query],
         Statement::CreatePermanentView(v) => v.query.iter().map(|q| &**q).collect(),
         Statement::SetVariable(v) => match &v.kind {
@@ -413,6 +422,19 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             }
             Vec::new()
         }
+        // Their predicate reads the target's partitions, as a `DELETE`'s does.
+        Statement::Optimize(o) => {
+            if o.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
+        Statement::Reorg(r) => {
+            if r.where_clause.is_some() {
+                return None;
+            }
+            Vec::new()
+        }
         Statement::Update(_) | Statement::ExecuteImmediate(_) | Statement::Script(_) => {
             return None;
         }
@@ -443,7 +465,8 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::ListResource(_)
         | Statement::Undrop(_)
         | Statement::ShowDropped(_)
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
         Statement::CreateMetricView(_) => return None,
@@ -558,7 +581,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::DropView(_)
         | Statement::ListResource(_)
         // Checked by the grants themselves when they run (P3-T062).
-        | Statement::AccessControl(_) => Vec::new(),
+        | Statement::AccessControl(_)
+        // The session asks for the pipeline's owner or an admin when it runs.
+        | Statement::AlterPipeline(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
         // state: creating it needs `CREATE` on its namespace (replacing it
         // also `DROP` on it), dropping it `DROP` on it.
@@ -619,7 +644,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             if c.table.or_replace {
                 out.push(t(O::Table(&c.table.name), Drop));
             }
-            if c.table.as_query.is_some() {
+            if c.table.as_query.is_some() || c.auto_cdc.is_some() {
                 out.push(t(O::Table(&c.table.name), Modify));
             }
             out.extend(location(&c.table.location));
@@ -627,12 +652,12 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         }
         Statement::CreateFlow(f) => {
             let mut out = vec![t(O::ParentOf(&f.name), Create)];
-            out.extend(
-                f.insert
-                    .clauses
-                    .iter()
-                    .map(|c| t(O::Table(&c.name), Modify)),
-            );
+            match &f.body {
+                FlowBody::Insert(i) => {
+                    out.extend(i.clauses.iter().map(|c| t(O::Table(&c.name), Modify)));
+                }
+                FlowBody::AutoCdc(cdc) => out.push(t(O::Table(&cdc.target), Modify)),
+            }
             out
         }
         Statement::LoadData(l) => {
@@ -712,6 +737,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 }
                 AlterTableAction::AddColumns(..)
                 | AlterTableAction::DropColumns(..)
+                | AlterTableAction::ClusterBy(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }
                 | AlterTableAction::AlterColumn { .. }
@@ -725,7 +751,14 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::RenamePartition { .. }
                 | AlterTableAction::RecoverPartitions
                 | AlterTableAction::CreateRef(_)
-                | AlterTableAction::DropRef { .. } => {}
+                | AlterTableAction::DropRef { .. }
+                | AlterTableAction::ReplaceColumns(_)
+                | AlterTableAction::AlterColumns(_)
+                | AlterTableAction::PartitionField(_)
+                | AlterTableAction::WriteOrder(_)
+                | AlterTableAction::IdentifierFields(_)
+                | AlterTableAction::AddConstraint(_)
+                | AlterTableAction::DropConstraint { .. } => {}
             }
             out
         }
@@ -759,6 +792,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         Statement::Delete(d) => vec![t(O::Table(&d.table), Modify)],
         Statement::Update(u) => vec![t(O::Table(&u.table), Modify)],
         Statement::Truncate(u) => vec![t(O::Table(&u.table), Modify)],
+        Statement::Optimize(o) => vec![t(O::Table(&o.table), Modify)],
+        Statement::Reorg(r) => vec![t(O::Table(&r.table), Modify)],
         Statement::Merge(m) => {
             let mut out = vec![t(O::Table(&m.target), Modify)];
             match &m.source {

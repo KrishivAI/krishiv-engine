@@ -3,6 +3,38 @@
 
 use super::*;
 
+/// Refuses to `save` rows without columns, or with a struct column without fields at any depth of structs, in
+/// any file format (Spark 4.2.0 and 4.3.0 runs; an empty struct in an array or a map is not looked for).
+///
+/// # Errors
+/// `EMPTY_SCHEMA_NOT_SUPPORTED_FOR_DATASOURCE`.
+pub(super) fn check_not_empty(format: &str, types: &[DataType]) -> Result<(), KrishivError> {
+    fn is_empty_struct(t: &DataType) -> bool {
+        matches!(t, DataType::Struct(s) if s.fields().is_empty()
+            || s.fields().iter().any(|f| is_empty_struct(f.data_type())))
+    }
+    if !types.is_empty() && !types.iter().any(is_empty_struct) {
+        return Ok(());
+    }
+    let format = match format {
+        "parquet" => "Parquet",
+        "orc" => "ORC",
+        "json" => "JSON",
+        "csv" => "CSV",
+        "text" => "Text",
+        "xml" => "XML",
+        "avro" => "Avro",
+        "vortex" => "Vortex",
+        other => other,
+    };
+    Err(
+        krishiv_common::error::EmptySchemaNotSupportedForDatasource {
+            format: format.to_owned(),
+        }
+        .into(),
+    )
+}
+
 /// Whether the write overwrites dynamically: the `partitionOverwriteMode`
 /// write option (any case), else `spark.sql.sources.partitionOverwriteMode`,
 /// is `DYNAMIC`.
@@ -311,19 +343,24 @@ pub(super) async fn uses_commit_log(
     Ok(supported)
 }
 
-/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case
-/// insensitive; 0 (unlimited) when unset. Spark reads a long and limits only
-/// above 0, so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0
-/// both write one file).
+/// The `maxRecordsPerFile` write option (`FILE_SOURCE_OPTIONS`), case insensitive, else
+/// `spark.sql.files.maxRecordsPerFile`; 0 (unlimited) when neither is set. Spark reads a long and limits only above 0,
+/// so a negative value means unlimited too (Spark 4.0.0 run: -1 and 0 both write one file).
 pub(super) fn max_records_per_file(
     options: &BTreeMap<String, OptionValue>,
     format: &str,
+    config: &krishiv_common::config::Config,
 ) -> Result<u64, KrishivError> {
     let Some((key, value)) = options
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("maxRecordsPerFile"))
     else {
-        return Ok(0);
+        // `Config::set` refused a value that is not a long.
+        let conf = crate::conf::get(config, crate::conf::MAX_RECORDS_PER_FILE_CONF);
+        return Ok(conf
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(0));
     };
     let Some(raw) = value.as_plain() else {
         return Err(krishiv_common::error::KrishivInvalidFormatOptionValue {

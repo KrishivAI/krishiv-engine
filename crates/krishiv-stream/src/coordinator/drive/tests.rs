@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! S4 §10 T1-T7: the epoch-batched and triggered drivers on a fake clock and a scripted loop.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::future::{BoxFuture, FutureExt};
@@ -23,11 +23,28 @@ struct Env {
     progress: Mutex<Vec<Progress>>,
     warns: Mutex<Vec<String>>,
     infos: Mutex<Vec<String>>,
+    /// The first epoch, counted from 1, that is refused.
+    refuse_from: Option<u32>,
+    asked: AtomicU32,
     /// Milliseconds the clock moves on after each reading.
     creep_ms: i64,
 }
 
 impl DriverEnv for Env {
+    fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {
+        let asked = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let refused = self.refuse_from.is_some_and(|first| asked >= first);
+        std::future::ready(if refused {
+            Err(krishiv_common::error::InternalError {
+                message: "refused between epochs".to_owned(),
+            }
+            .into())
+        } else {
+            Ok(())
+        })
+        .boxed()
+    }
+
     fn now_ms(&self) -> i64 {
         self.now.fetch_add(self.creep_ms, Ordering::SeqCst)
     }
@@ -103,6 +120,11 @@ struct Script {
     /// A `Stop` is read during the step with this index.
     stop_at: Option<usize>,
     stops: u32,
+    /// A `Stop` ends the wait with this index before what it waits for is done.
+    cut_wait: Option<usize>,
+    waits: usize,
+    /// The run is recovering from a fall-back until this many steps have run.
+    recovering_for: usize,
 }
 
 impl Script {
@@ -119,6 +141,9 @@ impl Script {
             closes: 0,
             stop_at: None,
             stops: 0,
+            cut_wait: None,
+            waits: 0,
+            recovering_for: 0,
         }
     }
 }
@@ -150,6 +175,10 @@ impl EpochRunner for Script {
         self.replay
     }
 
+    fn is_recovering(&self) -> bool {
+        self.at < self.recovering_for
+    }
+
     fn set_bound(&mut self, bound: CutBound) {
         self.bounds.push(bound);
     }
@@ -157,9 +186,17 @@ impl EpochRunner for Script {
     fn available_now_targets<'a>(
         &'a mut self,
         wrapped: &'a BTreeSet<SourceId>,
+        _at_us: i64,
     ) -> LocalBoxFuture<'a, Result<Option<Offsets>, KrishivError>> {
         self.wrapped_asked.push(wrapped.clone());
         std::future::ready(Ok(Some(Offsets::new()))).boxed_local()
+    }
+
+    fn last_rows(&self) -> EpochRows {
+        EpochRows {
+            rows_in: 2,
+            rows_out: 1,
+        }
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -170,8 +207,12 @@ impl EpochRunner for Script {
         &'a mut self,
         sleep: BoxFuture<'a, ()>,
     ) -> LocalBoxFuture<'a, Result<Option<()>, KrishivError>> {
+        let cut = self.cut_wait == Some(self.waits);
+        self.waits += 1;
         Box::pin(async move {
-            sleep.await;
+            if !cut {
+                sleep.await;
+            }
             Ok(Some(()))
         })
     }
@@ -286,6 +327,21 @@ fn t3_idle_ticks_sleep_the_polling_delay_and_report_progress_every_interval() {
         })
         .collect();
     assert_eq!(idle, [(EpochId(1), 10_000), (EpochId(1), 20_000)]);
+    let rows: Vec<EpochRows> = env
+        .progress()
+        .into_iter()
+        .filter_map(|p| match p {
+            Progress::Epoch { rows, .. } => Some(rows),
+            Progress::Idle { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [EpochRows {
+            rows_in: 2,
+            rows_out: 1,
+        }]
+    );
 }
 
 /// T4 (S4 §3.1, GOLD-S `4.once_file_maxFiles1`: one batch of all 9 rows): `Once` sets the bound
@@ -336,6 +392,27 @@ fn t4_once_after_an_undurable_record_runs_only_that_record() {
                 .to_owned()
         ]
     );
+    assert_eq!(script.closes, 1);
+}
+
+/// After a fall-back a `Once` run does not end on a replayed record: it goes on until the epoch
+/// that takes the first checkpoint past the skipped ones has run, with all data in its cut.
+#[test]
+fn t4_once_after_a_fall_back_runs_until_it_has_recovered() {
+    let env = Env::at(0);
+    let mut script = Script::new(&env, vec![Step::Ran(5), Step::Ran(5), Step::Ran(5)]);
+    script.replay = true;
+    script.recovering_for = 2;
+    let end = run(
+        Profile::Triggered(TriggeredKind::Once),
+        DriverConf::default(),
+        &[source(0, true, Some("MaxFiles: 1"))],
+        &mut script,
+        &env,
+    );
+    assert_eq!(end, Some(DriveEnd::Terminated));
+    assert_eq!(script.starts_ms.len(), 2);
+    assert_eq!(script.bounds, vec![CutBound::All]);
     assert_eq!(script.closes, 1);
 }
 
@@ -486,6 +563,56 @@ fn a_stop_ends_the_run_after_the_step_that_read_it() {
         assert_eq!(end, Some(DriveEnd::Stopped));
         assert_eq!((script.at, script.stops, script.closes), (2, 1, 0));
     }
+}
+
+/// A `Stop` read while the check before an epoch is still waiting ends the run: the epoch does not
+/// run unchecked, and it is no internal error.
+#[test]
+fn a_stop_during_the_check_before_an_epoch_runs_no_epoch() {
+    let available_now = Profile::Triggered(TriggeredKind::AvailableNow);
+    let once = Profile::Triggered(TriggeredKind::Once);
+    for (profile, cut_wait) in [(every(0), 1), (available_now, 1), (once, 0)] {
+        let env = Env::at(0);
+        let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+        script.cut_wait = Some(cut_wait);
+        let end = run(profile, DriverConf::default(), &[], &mut script, &env);
+        assert_eq!(end, Some(DriveEnd::Stopped), "{profile:?}");
+        assert_eq!((script.at, script.stops), (cut_wait, 1), "{profile:?}");
+    }
+}
+
+/// `Trigger.Once` replays every recorded epoch after a fall-back; a `Stop` read during one of them
+/// starts no further one.
+#[test]
+fn a_stop_ends_a_once_run_between_its_replayed_epochs() {
+    let env = Env::at(0);
+    let mut script = Script::new(&env, vec![Step::Ran(0); 3]);
+    script.recovering_for = 3;
+    script.stop_at = Some(0);
+    let once = Profile::Triggered(TriggeredKind::Once);
+    let end = run(once, DriverConf::default(), &[], &mut script, &env);
+    assert_eq!(end, Some(DriveEnd::Stopped));
+    assert_eq!((script.at, script.stops, script.closes), (1, 1, 0));
+}
+
+#[test]
+fn a_refusal_between_epochs_ends_the_query_after_the_open_group_is_committed() {
+    let env = Env {
+        refuse_from: Some(2),
+        ..Env::at(0)
+    };
+    let mut script = Script::new(&env, vec![Step::Ran(10), Step::Ran(10)]);
+    let e = block_on(drive(
+        every(1_000),
+        DriverConf::default(),
+        &[],
+        &mut script,
+        &env,
+    ))
+    .unwrap_err();
+    assert!(e.message().contains("refused between epochs"), "{e}");
+    assert_eq!(script.starts_ms.len(), 1);
+    assert_eq!(script.closes, 1);
 }
 
 #[test]

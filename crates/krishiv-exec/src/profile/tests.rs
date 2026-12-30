@@ -700,6 +700,7 @@ fn schema_matches_the_writer() {
     // The optional members are written only when not 0.
     all.memory.scan_unreserved_peak = 1;
     all.memory.scan_revoked = 1;
+    all.memory.python_worker_peak = 1;
     let mut profile = QueryProfile::new(&plan(with_facts()), all, true);
     profile.hints = vec![Hint {
         code: HintCode::Spill,

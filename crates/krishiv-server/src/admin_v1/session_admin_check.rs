@@ -363,6 +363,10 @@ mod tests {
             CatalogType::Memory
         }
 
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "a test double: a second build is a test bug"
+        )]
         fn build(
             &self,
             _: &CatalogDecl,

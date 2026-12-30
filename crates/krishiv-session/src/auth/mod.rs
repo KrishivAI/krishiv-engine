@@ -34,10 +34,10 @@ mod denials;
 mod der;
 mod impersonation;
 #[cfg_attr(
-    all(not(feature = "oidc"), not(test)),
+    not(feature = "oidc"),
     expect(
-        dead_code,
-        reason = "only the router's shape test, `Alg` and `is_name` are used without the `oidc` verifier"
+        unused_imports,
+        reason = "only the router's shape test, `Alg` and the format-character and name rules are used without the `oidc` verifier"
     )
 )]
 mod jose;
@@ -70,8 +70,6 @@ mod assertion_tests;
 #[cfg(test)]
 mod impersonation_tests;
 #[cfg(test)]
-mod jose_tests;
-#[cfg(test)]
 #[cfg(feature = "oidc")]
 mod mcp_auth_tests;
 #[cfg(test)]
@@ -82,6 +80,8 @@ mod mcp_issuer_tests;
 mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
+#[cfg(test)]
+mod oidc_config_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_http_tests;
@@ -106,7 +106,7 @@ pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
 pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 #[cfg(feature = "oidc")]
 pub use mcp::{McpCaller, McpIssuer};
 #[cfg(feature = "oidc")]
@@ -385,6 +385,10 @@ pub struct Authenticated {
     /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
     /// that the platform's access check confirms.
     pub program: Option<ConfirmedProgram>,
+    /// Whether the operator lets this impersonated caller work with data only
+    /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
+    /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
+    pub data_only: bool,
 }
 
 impl Authenticated {
@@ -400,6 +404,7 @@ impl Authenticated {
             read_only: false,
             no_paths: false,
             program: None,
+            data_only: false,
         }
     }
 
@@ -414,6 +419,13 @@ impl Authenticated {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
+    #[must_use]
+    pub fn with_data_only(mut self, data_only: bool) -> Self {
+        self.data_only = data_only;
         self
     }
 

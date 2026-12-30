@@ -25,7 +25,11 @@ mod session_admin_check;
 #[cfg(feature = "session")]
 mod session_admin_config;
 #[cfg(feature = "session")]
+mod session_admin_diagnostics;
+#[cfg(feature = "session")]
 mod session_admin_load;
+#[cfg(feature = "session")]
+mod session_admin_pipelines;
 #[cfg(feature = "session")]
 mod session_admin_revocations;
 #[cfg(feature = "session")]
@@ -60,19 +64,25 @@ pub use pb::{
     CacheLoad, CancelQueriesByTagRequest, CancelQueriesByTagResponse, CancelQueryRequest,
     CancelQueryResponse, Capability, CheckStatementRequest, CheckStatementResponse, ClassLoad,
     ConfigEntry, ConfigProblem, DrainRequest, DrainResponse, DrainStatus, GetCapabilitiesRequest,
-    GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDrainStatusRequest,
-    GetDrainStatusResponse, GetLoadRequest, GetLoadResponse, GetReadinessRequest,
-    GetReadinessResponse, GetResourceGroupConfigRequest, GetResourceGroupConfigResponse,
-    GetVersionRequest, GetVersionResponse, KillSessionRequest, KillSessionResponse,
-    LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest, ListQueriesResponse,
+    GetCapabilitiesResponse, GetConfigRequest, GetConfigResponse, GetDiagnosticBundleRequest,
+    GetDiagnosticBundleResponse, GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest,
+    GetLoadResponse, GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest,
+    GetPipelineRunResponse, GetReadinessRequest, GetReadinessResponse,
+    GetResourceGroupConfigRequest, GetResourceGroupConfigResponse, GetVersionRequest,
+    GetVersionResponse, KillSessionRequest, KillSessionResponse, LiftRevocationRequest,
+    LiftRevocationResponse, ListPipelineRunsRequest, ListPipelineRunsResponse,
+    ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest, ListQueriesResponse,
     ListResourceGroupsRequest, ListResourceGroupsResponse, ListRevocationsRequest,
     ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse, ListStreamsRequest,
-    ListStreamsResponse, LoadHistogram, ObjectName, Query, ReadinessCheck,
-    ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
+    ListStreamsResponse, LoadHistogram, ObjectName, PausePipelineRequest, PausePipelineResponse,
+    Pipeline, PipelineMemberRun, PipelineRun, Query, ReadinessCheck, RefreshPipelineRequest,
+    RefreshPipelineResponse, ReloadResourceGroupConfigRequest, ReloadResourceGroupConfigResponse,
     ReplaceResourceGroupConfigRequest, ReplaceResourceGroupConfigResponse, ResourceGroup,
-    ResumeServingRequest, ResumeServingResponse, Revocation, RevokeCredentialsRequest,
-    RevokeCredentialsResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
-    StatementContext, StatementObject, Stream, ValidateResourceGroupConfigRequest,
+    ResumePipelineRequest, ResumePipelineResponse, ResumeServingRequest, ResumeServingResponse,
+    Revocation, RevokeCredentialsRequest, RevokeCredentialsResponse, RunPipelineRequest,
+    RunPipelineResponse, Session, SetConfigDefaultsRequest, SetConfigDefaultsResponse,
+    SetLogLevelRequest, SetLogLevelResponse, StatementContext, StatementObject,
+    StopPipelineRequest, StopPipelineResponse, Stream, ValidateResourceGroupConfigRequest,
     ValidateResourceGroupConfigResponse,
 };
 
@@ -82,7 +92,7 @@ mod tests;
 /// The revision of this surface: an integer that grows whenever the descriptor snapshot changes
 /// (design §6.3; `cargo xtask admin-api` requires the increase). `GetVersion` returns it and
 /// `system.capabilities` carries it in the `("surface", "admin.v1", <revision>, ..)` row.
-pub const ADMIN_V1_REVISION: i64 = 6;
+pub const ADMIN_V1_REVISION: i64 = 11;
 
 /// Whether the surface is still `preview` (design D8): until the first release that ships it a
 /// non-additive change is possible.
@@ -434,6 +444,33 @@ pub trait AdminApi: Send + Sync + 'static {
         unsupported("CheckStatement")
     }
 
+    /// Runs every member of a pipeline, to the end of the run. Its owner, or `Manage`.
+    fn refresh_pipeline(
+        &self,
+        _call: &Call,
+        _request: RefreshPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RefreshPipelineResponse>> {
+        unsupported("RefreshPipeline")
+    }
+
+    /// `GetDiagnosticBundle` (OB6).
+    fn get_diagnostic_bundle(
+        &self,
+        _call: &Call,
+        _request: GetDiagnosticBundleRequest,
+    ) -> BoxFuture<'_, AdminResult<GetDiagnosticBundleResponse>> {
+        unsupported("GetDiagnosticBundle")
+    }
+
+    /// `SetLogLevel` (OB8).
+    fn set_log_level(
+        &self,
+        _call: &Call,
+        _request: SetLogLevelRequest,
+    ) -> BoxFuture<'_, AdminResult<SetLogLevelResponse>> {
+        unsupported("SetLogLevel")
+    }
+
     /// `RevokeCredentials` (HTTP-E24).
     fn revoke_credentials(
         &self,
@@ -477,6 +514,78 @@ pub trait AdminApi: Send + Sync + 'static {
         _request: ListStreamsRequest,
     ) -> BoxFuture<'_, AdminResult<ListStreamsResponse>> {
         unsupported("ListStreams")
+    }
+
+    /// `ListPipelines`.
+    fn list_pipelines(
+        &self,
+        _call: &Call,
+        _request: ListPipelinesRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelinesResponse>> {
+        unsupported("ListPipelines")
+    }
+
+    /// `GetPipeline`.
+    fn get_pipeline(
+        &self,
+        _call: &Call,
+        _request: GetPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineResponse>> {
+        unsupported("GetPipeline")
+    }
+
+    /// `ListPipelineRuns`.
+    fn list_pipeline_runs(
+        &self,
+        _call: &Call,
+        _request: ListPipelineRunsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRunsResponse>> {
+        unsupported("ListPipelineRuns")
+    }
+
+    /// `GetPipelineRun`.
+    fn get_pipeline_run(
+        &self,
+        _call: &Call,
+        _request: GetPipelineRunRequest,
+    ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
+        unsupported("GetPipelineRun")
+    }
+
+    /// `RunPipeline`.
+    fn run_pipeline(
+        &self,
+        _call: &Call,
+        _request: RunPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<RunPipelineResponse>> {
+        unsupported("RunPipeline")
+    }
+
+    /// `StopPipeline`.
+    fn stop_pipeline(
+        &self,
+        _call: &Call,
+        _request: StopPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<StopPipelineResponse>> {
+        unsupported("StopPipeline")
+    }
+
+    /// `PausePipeline`.
+    fn pause_pipeline(
+        &self,
+        _call: &Call,
+        _request: PausePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<PausePipelineResponse>> {
+        unsupported("PausePipeline")
+    }
+
+    /// `ResumePipeline`.
+    fn resume_pipeline(
+        &self,
+        _call: &Call,
+        _request: ResumePipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
+        unsupported("ResumePipeline")
     }
 }
 

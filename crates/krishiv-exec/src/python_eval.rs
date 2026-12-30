@@ -109,10 +109,12 @@ pub struct UdfCallSpec {
     pub return_arrow: ArrowType,
 }
 
-/// Refuses a VARIANT, at any depth, as the input of a Python function: the
-/// function would get its raw bytes, not a `VariantVal`, and give a wrong
-/// result with no error. Every [`UdfRuntime`] calls it for each column it
-/// hands to Python.
+/// Refuses a VARIANT, at any depth, as the input of a Python function that
+/// does not convert it to a `VariantVal`: the function would get its raw
+/// bytes and give a wrong result with no error. Scalar UDFs convert it and do
+/// not call this, the iterator kinds included; a [`UdfRuntime`] calls it for
+/// each column of a map, grouped, cogrouped or table function and of an
+/// `analyze`.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type that is or holds a variant.
@@ -151,6 +153,16 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
             version: spec.version.to_string(),
         }
         .into())
+    }
+
+    /// Prepares several grouped-aggregate calls over one grouping as one call, so
+    /// they run on one worker. The result has one column per spec, in order.
+    /// `None` when this runtime keeps one call per aggregate.
+    fn prepare_grouped_aggs(
+        &self,
+        _specs: &[crate::python_relation::RelationCallSpec],
+    ) -> Result<Option<Arc<dyn crate::python_relation::PreparedRelationUdf>>> {
+        Ok(None)
     }
 
     /// Runs a Python table function's static `analyze` for one call

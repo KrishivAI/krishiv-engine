@@ -25,6 +25,8 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod views;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,10 +46,13 @@ use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
-    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
-    TableIdent, TableInfo, TableMeta,
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
+    CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
+    TableChange, TableIdent, TableInfo, TableMeta,
 };
+
+pub use views::CallerViews;
+pub(crate) use views::RecordedView;
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -252,11 +257,26 @@ impl ScopedStores {
             Arc<dyn krishiv_io::CredentialSource>,
         )>,
     ) -> Arc<dyn PathLocator> {
-        let mut registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-            .with_cache_scope(cache_scope);
-        for (scope, source) in sources {
-            registry = registry.with_source(scope, source);
-        }
+        self.scoped_paths(cache_scope, |mut registry| {
+            for (scope, source) in sources {
+                registry = registry.with_source(scope, source);
+            }
+            registry
+        })
+    }
+
+    /// [`paths`](Self::paths) with the scopes `configure` registers, for one that does not sign
+    /// with a credential source.
+    #[must_use]
+    pub fn scoped_paths(
+        &self,
+        cache_scope: krishiv_io::CacheScope,
+        configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
+    ) -> Arc<dyn PathLocator> {
+        let registry = configure(
+            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+                .with_cache_scope(cache_scope),
+        );
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -363,9 +383,14 @@ pub trait CallerSoftDelete: Send + Sync {
 }
 
 /// The write half of a declared catalog (UC-8), with the caller of each call: the part of
-/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
 /// declared catalog refuses them by name.
 pub trait CallerWrite: Send + Sync {
+    /// Whether tables created here keep `NOT NULL` whatever `USING` says
+    /// ([`CatalogWrite::keeps_not_null`]).
+    fn keeps_not_null(&self) -> bool {
+        false
+    }
     /// As [`CatalogWrite::create_namespace`], for `caller`.
     fn create_namespace<'a>(
         &'a self,
@@ -381,6 +406,18 @@ pub trait CallerWrite: Send + Sync {
         namespace: &'a [String],
         cascade: bool,
     ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
+    /// a namespace, as by default. The declared catalog then refuses the statement by name.
+    fn alter_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        changes: &'a [NamespaceChange],
+    ) -> Option<BoxFuture<'a, Result<(), KrishivError>>> {
+        let _ = (caller, namespace, changes);
+        None
+    }
 
     /// As [`CatalogWrite::create_table`], for `caller`.
     fn create_table<'a>(
@@ -409,6 +446,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 
     /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        None
+    }
+
+    /// The metric views, when the catalog keeps them. The default keeps none.
+    fn as_views(&self) -> Option<&dyn CallerViews> {
         None
     }
 
@@ -602,6 +644,10 @@ impl CallerCatalog for ServerIdentity {
         self.0
             .as_soft_delete()
             .map(|_| self as &dyn CallerSoftDelete)
+    }
+
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        self.0.as_views().map(|_| self as &dyn CallerViews)
     }
 
     fn load_table<'a>(
@@ -905,6 +951,8 @@ pub(crate) struct DeclaredLoads {
     inputs: Option<QueryInputs>,
     loaded: Mutex<BTreeMap<DeclaredKey, Arc<dyn DeclaredTable>>>,
     opened: Mutex<BTreeMap<DeclaredKey, Arc<dyn TableProvider>>>,
+    /// The names that are no table, with the metric view each is (`None`: neither).
+    views: Mutex<views::RecordedViews>,
 }
 
 /// A query's scan inputs, before the server-mode confinement is applied (it is built on the
@@ -1029,6 +1077,7 @@ impl Catalog for DeclaredCatalog {
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
+                self.record_view(id, form.case_sensitive).await?;
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
@@ -1062,6 +1111,10 @@ impl Catalog for DeclaredCatalog {
         // lookup must not do: the calls below refuse when it does not.
         Some(self)
     }
+
+    fn as_views(&self) -> Option<&dyn CatalogViews> {
+        Some(self)
+    }
 }
 
 impl DeclaredCatalog {
@@ -1081,6 +1134,14 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
+    fn keeps_not_null(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::keeps_not_null))
+    }
+
     fn create_namespace<'a>(
         &'a self,
         namespace: &'a [String],
@@ -1097,10 +1158,19 @@ impl CatalogWrite for DeclaredCatalog {
 
     fn alter_namespace<'a>(
         &'a self,
-        _namespace: &'a [String],
-        _changes: &'a [NamespaceChange],
+        namespace: &'a [String],
+        changes: &'a [NamespaceChange],
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move { Err(self.refuse("ALTER SCHEMA")) })
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("ALTER SCHEMA"));
+            };
+            match w.alter_namespace(&self.1, namespace, changes) {
+                Some(altered) => altered.await,
+                None => Err(self.refuse("ALTER SCHEMA")),
+            }
+        })
     }
 
     fn drop_namespace<'a>(
@@ -1510,6 +1580,8 @@ pub(crate) struct DeclaredView {
     check: Option<Arc<CheckNotes>>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
+    /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
+    records: Option<String>,
 }
 
 impl Default for DeclaredView {
@@ -1521,6 +1593,7 @@ impl Default for DeclaredView {
             inbound: None,
             check: None,
             loads: Arc::default(),
+            records: None,
         }
     }
 }
@@ -1549,6 +1622,7 @@ impl DeclaredView {
             inbound,
             check: None,
             loads: Arc::default(),
+            records: None,
         }
     }
 
@@ -1556,6 +1630,18 @@ impl DeclaredView {
     pub(crate) fn for_check(mut self, check: Option<Arc<CheckNotes>>) -> Self {
         self.check = check;
         self
+    }
+
+    /// This view with `name` as the catalog behind the `system.jobs` names (E10).
+    pub(crate) fn with_records(mut self, name: Option<String>) -> Self {
+        self.records = name;
+        self
+    }
+
+    /// That catalog as this view's principal sees it: `None` when the setting is unset, or names
+    /// a catalog that is not declared or is hidden.
+    pub(crate) fn records(&self) -> Option<Arc<dyn Catalog>> {
+        self.catalog(self.records.as_deref()?)
     }
 
     /// Whether what a declared catalog's tables read is confined to the server's roots and
@@ -1656,6 +1742,13 @@ impl crate::Session {
             inbound,
         )
         .for_check(self.state.check.clone())
+        .with_records(
+            self.state
+                .runtime
+                .config
+                .get(&krishiv_common::config::SYSTEM_CATALOG)
+                .and_then(|v| v.as_str().map(str::to_owned)),
+        )
     }
 
     /// Records how the session's latest RPC authenticated and the user token it carried (an

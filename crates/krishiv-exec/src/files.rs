@@ -68,9 +68,10 @@ mod left_out;
 mod local_url;
 mod nanos_pin;
 mod path_filters;
+mod sink_log;
 mod user_schema;
 mod windows_path;
-use inference::scanned_files;
+use inference::{merge_file_schemas, no_duplicate_columns, scanned_files};
 use left_out::{LeftOut, committed_file_missing, gave_up, may_pass};
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
@@ -534,6 +535,10 @@ impl FileReads {
         // (`recursiveFileLookup` keeps reading every directory, as before.)
         mode.skip_foreign_dirs = known.is_some() && mode.base.is_none() && !mode.recursive;
         mode.skip_all_dirs = mode.skip_foreign_dirs && !partitioned;
+        // Spark reads a sink log only for one path that is no glob.
+        mode.sink_log = !partitioned
+            && matches!(paths, [p] if p.as_plain().is_some_and(|t| !krishiv_io::partition::glob::has_glob(&local_text(t))))
+            && self.honours_sink_logs();
         // Spark checks the paths before the format.
         let mut listed: Vec<Listed> = Vec::new();
         let mut roots: Vec<(StoreId, Path, String)> = Vec::new();
@@ -750,14 +755,18 @@ impl FileReads {
                 };
                 merged = Some(match merged {
                     None => one,
-                    Some(m) => merge_schemas(&m, &one, case_sensitive)?,
+                    Some(m) => merge_file_schemas(format.name(), &m, &one, case_sensitive)?,
                 });
             }
-            merged.ok_or_else(|| {
+            let merged = merged.ok_or_else(|| {
                 KrishivError::from(UnableToInferSchema {
                     format: display_name(format.name()),
                 })
-            })?
+            })?;
+            if format.name() == "vortex" {
+                no_duplicate_columns(&merged, case_sensitive)?;
+            }
+            merged
         } else {
             match krishiv_io::infer_schema_cached(
                 format.as_ref(),
@@ -1053,6 +1062,7 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            sink_log: false,
             // Under one log the listing above counted the files of every match already.
             left_out: if under_log {
                 Arc::default()
@@ -1116,6 +1126,7 @@ impl FileReads {
             logged: None,
             skip_foreign_dirs: false,
             skip_all_dirs: false,
+            sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
             left_out: Arc::default(),
         })
@@ -1302,6 +1313,11 @@ impl FileReads {
             None if committed.is_some() => Vec::new(),
             None => return not_found(),
         };
+        // The output of Spark's streaming file sink: the files its log lists.
+        let sunk = match (&committed, &inherited) {
+            (None, None) if mode.sink_log => Box::pin(self.sink_log_files(at, &listed)).await?,
+            _ => None,
+        };
         // The listed files of the log that are there, as it names them.
         let mut seen: HashSet<&str> = HashSet::new();
         let first_out = out.len();
@@ -1349,6 +1365,15 @@ impl FileReads {
                     continue;
                 };
                 seen.insert(rel);
+            } else if let Some(files) = &sunk {
+                let rel = below
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !files.contains(&rel) {
+                    continue;
+                }
             }
             let dirs = below.len().saturating_sub(1);
             let names: Vec<String> = below[..dirs]
@@ -1430,22 +1455,25 @@ impl FileReads {
 /// caused by `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` naming that column's types
 /// (Spark's `SchemaMergeUtils`).
 fn merge_schemas(a: &SchemaRef, b: &SchemaRef, case_sensitive: bool) -> Result<SchemaRef> {
-    let refused = |x: &FieldRef, y: &FieldRef| {
-        let sql = |s: &SchemaRef| {
-            let t = arrow_schema::DataType::Struct(s.fields().clone());
-            sql_type(&arrow_schema::Field::new("s", t, true))
-        };
-        KrishivError::from(CannotMergeSchemas {
-            left: sql(a),
-            right: sql(b),
-        })
-        .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
-    };
+    let refused = |x: &FieldRef, y: &FieldRef| schemas_refused(a, b, x, y);
     let fields = merge_fields(a.fields(), b.fields(), case_sensitive, &refused)?;
     Ok(Arc::new(arrow_schema::Schema::new_with_metadata(
         fields,
         a.metadata().clone(),
     )))
+}
+
+/// `CANNOT_MERGE_SCHEMAS` for `a` and `b`, caused by the types of their columns `x` and `y`.
+fn schemas_refused(a: &SchemaRef, b: &SchemaRef, x: &FieldRef, y: &FieldRef) -> KrishivError {
+    let sql = |s: &SchemaRef| {
+        let t = arrow_schema::DataType::Struct(s.fields().clone());
+        sql_type(&arrow_schema::Field::new("s", t, true))
+    };
+    KrishivError::from(CannotMergeSchemas {
+        left: sql(a),
+        right: sql(b),
+    })
+    .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
 }
 
 /// The merged columns of `a` and `b`. `refused` words the error of a column
@@ -1595,6 +1623,8 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
+    sink_log: bool,
     /// The data files this listing leaves out because the commit log does not list them.
     left_out: Arc<LeftOut>,
 }
@@ -1892,6 +1922,7 @@ fn display_name(format: &str) -> String {
         "json" => "JSON".to_owned(),
         "csv" => "CSV".to_owned(),
         "text" => "Text".to_owned(),
+        "vortex" => "Vortex".to_owned(),
         other => other.to_owned(),
     }
 }

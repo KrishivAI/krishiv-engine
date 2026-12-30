@@ -35,7 +35,7 @@ impl SessionMode {
     /// Whether the session is restricted at all: the changes of its own state, client code and
     /// the bookkeeping calls of a restricted session are refused.
     pub(crate) fn restricted(self) -> bool {
-        matches!(self, Self::ReadOnly | Self::NoPaths)
+        !matches!(self, Self::Full | Self::Check)
     }
 
     /// Whether the session only reads.
@@ -76,6 +76,7 @@ pub(super) struct SessionParts {
     pub(super) functions: Option<Arc<dyn FunctionRegistry>>,
     pub(super) admission: Option<Arc<dyn AdmissionController>>,
     pub(super) mode: SessionMode,
+    pub(super) data_only: bool,
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
     pub(super) check: Option<Arc<crate::catalog_registry::CheckNotes>>,
 }

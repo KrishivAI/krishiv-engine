@@ -9,13 +9,13 @@
 //! `await`.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use krishiv_common::error::{
     KrishivError, KrishivServerDraining, KrishivStatementTooMany, KrishivStatementTooManyKeys,
 };
-use krishiv_session::Session;
+use krishiv_session::{QueryId, Session};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -55,6 +55,8 @@ pub(crate) const MAX_KEYS_PER_CALLER: usize = 100_000;
 #[derive(Debug)]
 struct Keyed {
     id: String,
+    /// Who sent the key: the slot is shared by everyone under one cap, the answer is not.
+    owner: SessionOwner,
     fingerprint: u64,
     at: Instant,
 }
@@ -97,7 +99,12 @@ pub(crate) struct Record {
     state: watch::Sender<Snapshot>,
     /// Set once by a cancel; every await of the running statement watches it.
     cancel: watch::Sender<bool>,
-    session: Mutex<Option<Session>>,
+    /// The running statement's session, and whether it is a kept one.
+    session: Mutex<Option<(Session, bool)>>,
+    /// A kept session's id and server-side id (NB-E1).
+    kept: OnceLock<(String, String)>,
+    /// `relation` or `command` (NB-E4), once known.
+    kind: OnceLock<&'static str>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,8 +134,8 @@ impl Record {
 
     /// Records the session the statement runs in, so a cancel can interrupt it. Returns false
     /// when a cancel was already asked (the caller stops).
-    pub(crate) fn attach_session(&self, session: &Session) -> bool {
-        *lock(&self.session) = Some(session.clone());
+    pub(crate) fn attach_session(&self, session: &Session, kept: bool) -> bool {
+        *lock(&self.session) = Some((session.clone(), kept));
         !self.cancel_requested()
     }
 
@@ -143,10 +150,47 @@ impl Record {
             return;
         }
         self.cancel.send_replace(true);
+        self.interrupt();
+    }
+
+    /// Interrupts the queries of the statement's session: all of a session of its own, only this
+    /// statement's in a kept one.
+    pub(crate) fn interrupt(&self) {
         let session = lock(&self.session).clone();
-        if let Some(s) = session {
-            s.interrupt_all();
+        match session {
+            Some((s, false)) => {
+                s.interrupt_all();
+            }
+            Some((s, true)) => {
+                if let Ok(id) = QueryId::parse(&self.operation_id()) {
+                    s.cancel(&id);
+                }
+            }
+            None => {}
         }
+    }
+
+    /// The statement id written as a UUID: its queries' operation id in a kept session.
+    pub(crate) fn operation_id(&self) -> String {
+        let part = |from, to| self.id.get(from..to).unwrap_or_default();
+        format!(
+            "{}-{}-{}-{}-{}",
+            part(0, 8),
+            part(8, 12),
+            part(12, 16),
+            part(16, 20),
+            part(20, 32)
+        )
+    }
+
+    /// Records the kept session every answer about this statement names.
+    pub(crate) fn set_kept(&self, ids: (String, String)) {
+        let _ = self.kept.set(ids);
+    }
+
+    /// Records whether the statement is a query or a command.
+    pub(crate) fn set_kind(&self, kind: &'static str) {
+        let _ = self.kind.set(kind);
     }
 
     fn update(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -205,7 +249,7 @@ impl Record {
             (State::Succeeded, Some(rows)) => json!({ "rows": rows }),
             _ => Value::Null,
         };
-        json!({
+        let mut object = json!({
             "statement_id": self.id,
             "state": s.state.as_str(),
             "created_at": rfc3339(self.created_at),
@@ -214,7 +258,16 @@ impl Record {
             "error": s.error.as_ref().map(ErrorBody::to_json),
             "manifest": manifest,
             "result": result,
-        })
+            "statement_kind": self.kind.get(),
+        });
+        if let (Some((id, server)), Some(map)) = (self.kept.get(), object.as_object_mut()) {
+            map.insert("session_id".to_owned(), Value::from(id.as_str()));
+            map.insert(
+                "server_side_session_id".to_owned(),
+                Value::from(server.as_str()),
+            );
+        }
+        object
     }
 }
 
@@ -261,7 +314,7 @@ pub(crate) fn query_id(id: &str) -> String {
 struct Inner {
     records: HashMap<String, Arc<Record>>,
     active: HashMap<SessionOwner, usize>,
-    /// By [`SessionOwner::statement_key`]: a person's key and their app's are different keys.
+    /// By [`SessionOwner::key_owner`]: a person's key and their app's are different keys.
     keyed: HashMap<(SessionOwner, String), Keyed>,
     /// Live keys per caller, for [`MAX_KEYS_PER_CALLER`].
     key_counts: HashMap<SessionOwner, usize>,
@@ -326,11 +379,13 @@ impl Registry {
     ) -> Result<Admitted, KrishivError> {
         let mut inner = lock(&self.inner);
         let cap = owner.cap_key();
-        let slot = (owner.statement_key(), key.to_owned());
+        let slot = (owner.key_owner(), key.to_owned());
         if let Some(first) = inner.keyed.get(&slot) {
             if now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL {
                 let id = first.id.clone();
-                if first.fingerprint != fingerprint {
+                if first.fingerprint != fingerprint
+                    || first.owner.statement_key() != owner.statement_key()
+                {
                     return Ok(Admitted::Conflict);
                 }
                 return Ok(match inner.records.get(&id).cloned() {
@@ -347,11 +402,12 @@ impl Registry {
             }
             .into());
         }
-        let record = self.admit_locked(&mut inner, owner, format)?;
+        let record = self.admit_locked(&mut inner, owner.clone(), format)?;
         inner.keyed.insert(
             slot,
             Keyed {
                 id: record.id.clone(),
+                owner,
                 fingerprint,
                 at: now,
             },
@@ -371,11 +427,12 @@ impl Registry {
         now: Instant,
     ) -> Option<Admitted> {
         let inner = lock(&self.inner);
-        let first = inner.keyed.get(&(owner.statement_key(), key.to_owned()))?;
+        let first = inner.keyed.get(&(owner.key_owner(), key.to_owned()))?;
         if now.saturating_duration_since(first.at) >= IDEMPOTENCY_TTL {
             return None;
         }
-        if first.fingerprint != fingerprint {
+        if first.fingerprint != fingerprint || first.owner.statement_key() != owner.statement_key()
+        {
             return Some(Admitted::Conflict);
         }
         Some(match inner.records.get(&first.id).cloned() {
@@ -429,6 +486,8 @@ impl Registry {
             state,
             cancel: watch::Sender::new(false),
             session: Mutex::new(None),
+            kept: OnceLock::new(),
+            kind: OnceLock::new(),
         });
         *inner.active.entry(key).or_default() += 1;
         inner.records.insert(id, Arc::clone(&record));
@@ -538,7 +597,8 @@ impl Registry {
             return None;
         }
         if let Some(there) = inner.records.get(id) {
-            return Some((Arc::clone(there), false, Vec::new()));
+            return (there.owner.statement_key() == owner.statement_key())
+                .then(|| (Arc::clone(there), false, Vec::new()));
         }
         let now = Instant::now();
         let format = stored.manifest.format;
@@ -558,6 +618,9 @@ impl Registry {
             state,
             cancel: watch::Sender::new(false),
             session: Mutex::new(None),
+            // Not stored: the kept session ended with the process that ran the statement.
+            kept: OnceLock::new(),
+            kind: OnceLock::new(),
         });
         inner.records.insert(id.to_owned(), Arc::clone(&record));
         let forgotten = self.count_finished(&mut inner, record.owner.cap_key(), id.to_owned());
@@ -719,6 +782,36 @@ mod tests {
         );
         let _ = r.sweep(now + IDEMPOTENCY_TTL, Duration::MAX);
         assert!(lock(&r.inner).key_counts.is_empty());
+    }
+
+    #[test]
+    fn a_statement_belongs_to_the_full_caller_not_to_its_cap() {
+        let r = Registry::new(5);
+        let writable = owner("alice");
+        let mut reading = Authenticated::new(
+            Principal::new("alice", PrincipalKind::User),
+            Some(Role::Operator),
+            Method::Token,
+        );
+        reading.read_only = true;
+        let read_only = SessionOwner::of(&reading);
+        assert_eq!(writable.cap_key(), read_only.cap_key());
+        let now = Instant::now();
+        let Ok(Admitted::New(a)) =
+            r.admit_keyed(writable.clone(), Format::ArrowStream, "k", 1, now)
+        else {
+            panic!("a new key admits");
+        };
+        assert!(r.get(&a.id, &writable).is_some());
+        assert!(r.get(&a.id, &read_only).is_none());
+        assert!(matches!(
+            r.peek_keyed(&read_only, "k", 1, now),
+            Some(Admitted::Conflict)
+        ));
+        assert!(matches!(
+            r.admit_keyed(read_only, Format::ArrowStream, "k", 1, now),
+            Ok(Admitted::Conflict)
+        ));
     }
 
     #[test]

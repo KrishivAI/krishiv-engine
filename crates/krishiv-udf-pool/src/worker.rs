@@ -30,6 +30,8 @@ use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
 use crate::memory::{IdleBytes, reserve};
+pub(crate) mod stateful;
+
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -564,10 +566,16 @@ impl Worker {
     }
 
     /// Sends `frame`, the answer to a [`TaskEvent::Want`].
-    pub(crate) fn send_frame(&mut self, frame: &Frame) -> Result<(), KrishivError> {
+    pub(crate) fn send_frame(
+        &mut self,
+        frame: &Frame,
+        takes_variant: bool,
+    ) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {
-                refuse_variant(batch)?;
+                if !takes_variant {
+                    refuse_variant(batch)?;
+                }
                 // Without its frame the task cannot go on: the worker is not reused.
                 self.frame_memory = reserve(self.charge.as_ref(), batch_bytes(batch))
                     .inspect_err(|_| self.healthy = false)?;
@@ -786,8 +794,8 @@ fn drain_stderr(
                 let text = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
                 tracing::debug!(
                     pid = pid.as_raw_nonzero().get(),
-                    "Python UDF worker: {}",
-                    text.trim_end()
+                    output = %text.trim_end(),
+                    "Python UDF worker output"
                 );
                 let mut kept = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.push_str(&text);

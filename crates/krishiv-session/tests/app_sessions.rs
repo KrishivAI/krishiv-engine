@@ -55,7 +55,7 @@ impl Fixture {
             dir.path().join("wh").to_str().unwrap(),
         );
         for (k, v) in config {
-            rt = rt.config(k, v);
+            rt = rt.config(*k, *v);
         }
         let base = Session::builder()
             .runtime(rt.build().unwrap())
@@ -82,7 +82,7 @@ fn it_reads_and_writes_rows_and_keeps_its_own_state() {
     assert_eq!(ok(&f.app, "SELECT * FROM t"), 2);
     assert_eq!(ok(&f.app, "SELECT * FROM v"), 2);
     ok(&f.app, "INSERT INTO t VALUES (3, 'z')");
-    ok(&f.app, "INSERT OVERWRITE t SELECT * FROM t WHERE a > 1");
+    ok(&f.app, "INSERT OVERWRITE t VALUES (2, 'y'), (3, 'z')");
     assert_eq!(ok(&f.person, "SELECT * FROM t"), 2);
     ok(&f.app, "SET spark.sql.shuffle.partitions = 3");
     ok(&f.app, "CREATE TEMPORARY VIEW mine AS SELECT 1 AS one");
@@ -108,7 +108,7 @@ fn a_statement_that_changes_the_catalog_is_refused() {
         "CREATE OR REPLACE VIEW v AS SELECT 1 AS one",
         "CREATE SCHEMA s",
         "DROP SCHEMA default",
-        "GRANT SELECT ON TABLE t TO `bob`",
+        "GRANT SELECT ON TABLE t TO USER:bob",
         "TRUNCATE TABLE t",
         "ANALYZE TABLE t COMPUTE STATISTICS",
         "CLEAR CACHE",
@@ -260,7 +260,9 @@ fn a_new_session_keeps_the_app() {
 /// Refused by the app rules or the read-only mode, whichever is asked first.
 fn is_refusal_of_either(s: &Session, sql: &str) {
     let e = run(s, sql).expect_err(sql);
-    assert_eq!(e.error_class().name(), MODE, "{sql}: {e}");
+    let class = e.error_class().name();
+    let read_only = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    assert!(class == MODE || class == read_only, "{sql}: {e}");
 }
 
 #[cfg(feature = "delta")]

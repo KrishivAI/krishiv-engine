@@ -12,7 +12,7 @@ mod fragment;
 mod split;
 mod stages;
 
-pub use deal::TableDealer;
+pub use deal::{ScanDealer, TableDealer};
 pub use fragment::{Stage, StageInput, fragment, streaming_scans};
 pub use split::{plan_data_schemas, published_marks, split_nested_loops};
 pub use stages::{

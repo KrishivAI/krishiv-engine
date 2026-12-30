@@ -475,6 +475,14 @@ fn a_column_mapped_table_takes_comments_and_new_columns() {
     let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
     assert_eq!(read, [vec![Some("1".to_owned()), Some("a1".to_owned())]]);
     // A new column takes the next id and a fresh physical name (D4).
+    let max_id = |meta: &Value| -> i64 {
+        meta["configuration"]["delta.columnMapping.maxColumnId"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = max_id(action(&latest_meta(&log(&dir)), "metaData").unwrap());
     run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap();
     let commits = log(&dir);
     let meta = action(&commits.last().unwrap().1, "metaData")
@@ -493,16 +501,8 @@ fn a_column_mapped_table_takes_comments_and_new_columns() {
             .is_some_and(|n| n.starts_with("col-")),
         "{extra}"
     );
-    assert_eq!(
-        extra["metadata"]["delta.columnMapping.id"]
-            .as_i64()
-            .unwrap(),
-        meta["configuration"]["delta.columnMapping.maxColumnId"]
-            .as_str()
-            .unwrap()
-            .parse::<i64>()
-            .unwrap()
-    );
+    assert_eq!(max_id(&meta), before + 1);
+    assert_eq!(extra["metadata"]["delta.columnMapping.id"], before + 1);
 }
 
 /// A nested column name is a Delta table's: any other table refuses it by name.
@@ -637,4 +637,37 @@ fn new_column_names_and_nullability_are_checked_as_delta_spark_checks_them() {
         action(&last, "commitInfo").unwrap()["operationParameters"]["column"],
         r#"{"name":"`s.z`","type":"integer","nullable":true,"metadata":{"comment":"dotted"}}"#
     );
+}
+
+/// A new type or position of a column is refused by name; it must not run as another change
+/// (`DROP NOT NULL`) of the column.
+#[test]
+fn a_column_type_or_position_change_is_refused_and_leaves_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE ty (id INT NOT NULL, v INT NOT NULL) USING delta LOCATION '{}'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let before = log(&dir);
+    for change in [
+        "ALTER COLUMN v TYPE BIGINT",
+        "ALTER COLUMN v FIRST",
+        "ALTER COLUMN id AFTER v",
+        "CHANGE COLUMN v v INT COMMENT 'c'",
+        "REPLACE COLUMNS (id INT)",
+    ] {
+        let error = run(&s, &format!("ALTER TABLE ty {change}")).unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+            "{change}: {error}"
+        );
+    }
+    assert_eq!(log(&dir), before);
 }

@@ -25,6 +25,8 @@
 //! future, as the file catalog is "local and cheap" (ADR 0037).
 
 mod functions;
+#[cfg(feature = "mv-store")]
+mod mvs;
 mod store;
 mod write;
 
@@ -172,7 +174,7 @@ impl SqliteCatalog {
         if self.case_sensitive {
             text.to_owned()
         } else {
-            text.to_lowercase()
+            krishiv_types::fold_name(text)
         }
     }
 

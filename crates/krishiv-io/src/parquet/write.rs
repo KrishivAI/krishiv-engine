@@ -496,6 +496,7 @@ fn plain_field(field: &FieldRef) -> FieldRef {
         DataType::Struct(c) => DataType::Struct(c.iter().map(plain_field).collect()),
         DataType::List(e) => DataType::List(plain_field(e)),
         DataType::LargeList(e) => DataType::LargeList(plain_field(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(plain_field(e), *n),
         DataType::Map(e, sorted) => DataType::Map(plain_field(e), *sorted),
         t => t.clone(),
     };
@@ -527,7 +528,9 @@ fn writer(
             .fields()
             .iter()
             .any(|f| super::variant::holds_variant(f.data_type()));
-    if !spatial.is_empty() || annotate_variant {
+    // So is a UUID's 16 bytes' `UUID` annotation.
+    let annotate_uuid = schema.fields().iter().any(|f| super::uuid::holds_uuid(f));
+    if !spatial.is_empty() || annotate_variant || annotate_uuid {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(schema)
@@ -537,6 +540,7 @@ fn writer(
         } else {
             descr
         };
+        let descr = super::uuid::annotate(descr, schema.fields())?;
         options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
     }
     let mut properties = properties.clone();
