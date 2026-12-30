@@ -73,7 +73,7 @@ tracing = { workspace = true, features = ["std"], optional = true }
 [dev-dependencies]
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"] }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [[test]]
 name = "mysql_live"

@@ -387,6 +387,12 @@ impl Session for MySqlSession {
                 })
                 .await?;
                 self.in_transaction = true;
+            } else {
+                // A server may start its sessions without autocommit, and no COMMIT follows here.
+                self.on(self.statement_limit(), async |conn| {
+                    conn.query_drop("SET autocommit = 1").await
+                })
+                .await?;
             }
             Ok(())
         })

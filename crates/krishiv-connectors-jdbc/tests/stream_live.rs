@@ -519,5 +519,8 @@ async fn a_user_who_cannot_create_the_mark_table_is_told_the_statements() {
         .await
         .unwrap();
     let txn = stage(&sink, 1, &named(&[(1, "x")])).await;
-    commit(&sink, table, 1, None, vec![txn]).await.unwrap();
+    let outcome = commit(&sink, table, 1, None, vec![txn]).await.unwrap();
+    assert_eq!(outcome, StreamCommitOutcome::Committed);
+    let read = format!("SELECT id::text, name FROM {table}");
+    assert_eq!(sql(&[&read]).await, texts(&[&[Some("1"), Some("x")]]));
 }

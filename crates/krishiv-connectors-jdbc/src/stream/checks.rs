@@ -88,6 +88,15 @@ pub enum CheckError {
         /// The statement that creates the index.
         sql: String,
     },
+    /// A deferrable constraint covers the key.
+    #[error(
+        "the table {table} has a deferrable unique constraint on the columns of upsertKey, and \
+         the server refuses ON CONFLICT on such a key; drop that constraint or choose another key"
+    )]
+    KeyDeferrable {
+        /// The table.
+        table: String,
+    },
     /// An index on the key takes different texts for one.
     #[error(
         "the table {table} has a unique index on the columns of upsertKey with a \
@@ -236,6 +245,8 @@ struct UniqueIndex {
     nulls_not_distinct: bool,
     /// Whether every collation of the index takes only equal texts for one.
     deterministic: bool,
+    /// Whether it is checked at once; `ON CONFLICT` refuses one that may wait.
+    immediate: bool,
 }
 
 const RELATION: &str = "SELECT c.oid::text, n.nspname::text, c.relname::text, c.relkind::text, \
@@ -260,13 +271,13 @@ const COLUMNS: &str = "SELECT a.attname::text, \
 // One row per column of an index. `indnullsnotdistinct` came with PostgreSQL 15.
 const INDEXES: &str = "SELECT i.indexrelid::text, a.attname::text, \
      coalesce(pg_catalog.to_jsonb(i) ->> 'indnullsnotdistinct', 'false'), \
-     coalesce(l.collisdeterministic, true)::text \
+     coalesce(l.collisdeterministic, true)::text, i.indimmediate::text \
      FROM pg_catalog.pg_index i \
      CROSS JOIN LATERAL unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY \
      AS k(attnum, coll, place) \
      JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
      LEFT JOIN pg_catalog.pg_collation l ON l.oid = k.coll \
-     WHERE i.indrelid = $1::text::oid AND i.indisunique AND i.indisvalid AND i.indimmediate \
+     WHERE i.indrelid = $1::text::oid AND i.indisunique AND i.indisvalid \
      AND i.indpred IS NULL AND i.indexprs IS NULL AND k.place <= i.indnkeyatts \
      ORDER BY i.indexrelid, k.place";
 
@@ -467,13 +478,19 @@ fn check_index(
             columns == key
         })
         .peekable();
-    if found.peek().is_none() {
+    if !found.clone().any(|index| index.immediate) {
         return Err(CheckError::KeyNotUnique {
             table: relation.quoted(),
             sql,
         });
     }
-    // The server takes every matching index for the conflict, so none may join two keys.
+    // The server takes every matching index for the conflict, so none may be deferrable.
+    if found.clone().any(|index| !index.immediate) {
+        return Err(CheckError::KeyDeferrable {
+            table: relation.quoted(),
+        });
+    }
+    // And none may join two keys.
     if found.clone().any(|index| !index.deterministic) {
         return Err(CheckError::KeyCollation {
             table: relation.quoted(),
@@ -678,11 +695,19 @@ async fn mark_fault(
             "has columns that a mark table does not have".to_owned(),
         ));
     }
-    let keyed = unique_indexes(session, &oid).await?.iter().any(|index| {
-        let mut columns: Vec<&str> = index.columns.iter().map(String::as_str).collect();
-        columns.sort_unstable();
-        columns == ["scope", "sink_id"]
-    });
+    let indexes = unique_indexes(session, &oid).await?;
+    let on_key: Vec<&UniqueIndex> = indexes
+        .iter()
+        .filter(|index| {
+            let mut columns: Vec<&str> = index.columns.iter().map(String::as_str).collect();
+            columns.sort_unstable();
+            columns == ["scope", "sink_id"]
+        })
+        .collect();
+    let keyed = on_key.iter().any(|index| index.immediate);
+    if keyed && on_key.iter().any(|index| !index.immediate) {
+        return Ok(Some("has a deferrable constraint on its key".to_owned()));
+    }
     let not_null = catalog
         .iter()
         .filter(|column| matches!(column.name.as_str(), "scope" | "sink_id"))
@@ -776,6 +801,7 @@ async fn unique_indexes(
                     columns: vec![column],
                     nulls_not_distinct: flag(row, 2)?,
                     deterministic: flag(row, 3)?,
+                    immediate: flag(row, 4)?,
                 },
             )),
         }

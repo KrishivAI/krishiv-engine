@@ -78,6 +78,11 @@ fn a_nanosecond_timestamp_is_sent_as_a_datetime2() {
     let column = ColumnType::TimestampNanos(9);
     let data = text_as("2024-01-01 00:00:00.123456", &column).unwrap();
     assert!(data.starts_with("DateTime2(Some("), "{data}");
+    let read = timestamp("2024-01-01 00:00:00.123456").unwrap();
+    assert_eq!(read.time().increments(), 1_234_560);
+    assert_eq!(read.time().scale(), 7);
+    // Days since 0001-01-01.
+    assert_eq!(read.date().days(), 738_885);
 }
 
 #[test]

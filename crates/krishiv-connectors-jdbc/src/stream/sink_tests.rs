@@ -612,7 +612,7 @@ async fn a_restart_applies_a_prepared_group_from_its_files() {
     first.commit(group(1, None), vec![done]).await.unwrap();
     let prepared = stage(&first, 2, Some(large(2))).await;
     drop(first);
-    let before = server.with(|database| database.applied.len());
+    let before = server.with(|database| database.applied.clone());
 
     let second = run(&server, &store, "second").await;
     let keep = [prepared.clone()];
@@ -631,7 +631,10 @@ async fn a_restart_applies_a_prepared_group_from_its_files() {
     key.recovered_set_has_files = true;
     let outcome = second.commit(key, vec![prepared]).await.unwrap();
     assert_eq!(outcome, StreamCommitOutcome::Committed);
-    assert!(server.with(|database| database.applied.len()) > before);
+    let added = server.with(|database| database.applied[before.len()..].to_vec());
+    assert_eq!(added, before, "the statements of one such group, once");
+    let epoch = server.with(|database| database.mark.clone().unwrap().epoch);
+    assert_eq!(epoch.as_deref(), Some("2"));
 
     let next = stage_in(&second, 1, 3, Some(large(3))).await;
     second.commit(group(3, Some(2)), vec![next]).await.unwrap();

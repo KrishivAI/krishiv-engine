@@ -358,8 +358,13 @@ fn other_values_are_sent_as_spark_does() {
                     // Spark's own code fails on a null pointer here; the value has one meaning, so it is sent.
                     (None, Ok(_)) if name == "array<timestamp_ntz>" => {}
                     // The server refuses the uneven array and the zero byte.
-                    (None, Ok(_))
-                        if matches!(literal, "array(array(1), array(2, 3))" | "'nul\\0'") => {}
+                    (None, Ok(sent)) if literal == "'nul\\0'" => {
+                        assert_eq!(format!("{sent:?}"), "Str(\"nul\\0\")", "{at}");
+                    }
+                    (None, Ok(sent)) if literal == "array(array(1), array(2, 3))" => {
+                        let uneven = r#"Text("{{\"1\"},{\"2\",\"3\"}}")"#;
+                        assert_eq!(format!("{sent:?}"), uneven, "{at}");
+                    }
                     (None, Err(_)) => {}
                     _ => panic!("{at}: {sent:?} {value}"),
                 }
@@ -388,7 +393,8 @@ fn wall(literal: &str) -> (i64, i64) {
 }
 
 /// The microseconds since the epoch of a date, time and offset such as `2024-01-02 03:04:05+05:30`.
-fn instant(text: &str) -> Option<i64> {
+fn instant(text: &str) -> Option<(i64, bool)> {
+    let before = text.ends_with(" BC");
     let text = text.strip_suffix(" BC").unwrap_or(text);
     let (day, rest) = text.split_once(' ')?;
     let (time, offset) = rest.split_at(rest.rfind(['+', '-'])?);
@@ -412,7 +418,8 @@ fn instant(text: &str) -> Option<i64> {
     }
     let fraction: i64 = format!("{fraction:0<6}").parse().ok()?;
     let days = days_from_civil(*day.first()?, *day.get(1)?, *day.get(2)?);
-    Some(days * MICROS_PER_DAY + (seconds(time)? - east) * 1_000_000 + fraction)
+    let micros = days * MICROS_PER_DAY + (seconds(time)? - east) * 1_000_000 + fraction;
+    Some((micros, before))
 }
 
 /// Compares each date and time of `entry` with the parameter Spark sent; how many it compared.

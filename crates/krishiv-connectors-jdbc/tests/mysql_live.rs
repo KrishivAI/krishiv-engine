@@ -12,7 +12,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arrow_array::{
     ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
@@ -283,11 +283,27 @@ async fn one_text_is_one_statement_and_a_missing_table_is_known() {
     assert_eq!(error.number(), Some(1064), "{error}");
     let names = session.columns("SELECT 1 AS a, 2 AS `B`").await.unwrap();
     assert_eq!(names, ["a", "B"]);
+    // The server is willing and the table is there. A session prepares every statement, and
+    // the server refuses this one in that protocol, so it never asks for the file.
+    for statement in [
+        "SET GLOBAL local_infile = 1",
+        "DROP TABLE IF EXISTS no_file",
+        "CREATE TABLE no_file (line text)",
+    ] {
+        session.run(statement).await.unwrap();
+    }
     let error = session
-        .run("LOAD DATA LOCAL INFILE '/etc/hostname' INTO TABLE no_such")
+        .run("LOAD DATA LOCAL INFILE '/etc/hostname' INTO TABLE no_file")
         .await
         .unwrap_err();
-    assert!(!error.to_string().contains("krishiv"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "This command is not supported in the prepared statement protocol yet"
+    );
+    let mut other = dial(&url()).await.unwrap();
+    check(&mut other, "SELECT count(*) = 0 FROM no_file")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -295,12 +311,14 @@ async fn one_text_is_one_statement_and_a_missing_table_is_known() {
 async fn a_statement_past_its_limit_is_stopped_on_the_server() {
     let mut session = dial(&url()).await.unwrap();
     session.limit(1).await.unwrap();
-    let start = Instant::now();
-    session
+    let error = session
         .run("SELECT SLEEP(60) /* past its limit */")
         .await
         .unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(
+        error.to_string(),
+        "the statement ran longer than its time limit and was cancelled"
+    );
     let mut other = dial(&url()).await.unwrap();
     let running = "SELECT count(*) = 0 FROM information_schema.processlist \
          WHERE info LIKE 'SELECT SLEEP(60)%'";

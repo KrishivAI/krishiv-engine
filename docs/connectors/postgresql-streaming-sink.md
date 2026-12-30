@@ -54,15 +54,20 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 
 ## The key
 
-`upsertKey` needs both of these, checked before the first row:
+`upsertKey` needs all of these, checked before the first row:
 
 - **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count. The columns must be
-  `NOT NULL`, or the index `NULLS NOT DISTINCT` (PostgreSQL 15 and later). Otherwise: `KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`, with the statement that creates one.
+  Without such an index the start fails with
+  `KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE` and the statement that creates one. A deferrable constraint on the same columns is refused even beside a usable index.
+- **A key that holds no NULL, or an index that compares NULLs.** The columns must be `NOT NULL`, or the index `NULLS NOT DISTINCT` (PostgreSQL 15 and later).
+  Otherwise the start fails with a JDBC error that holds the `CREATE UNIQUE INDEX ... NULLS NOT DISTINCT` statement.
 - **A query that is unique by the key**, such as an aggregation grouped by it. In `update` mode the key must be exactly
   such a set, for example all the grouping columns and no others: with a wider key, a changed row would be a new row of the target and the old one would stay. Otherwise: `KRISHIV_STREAM_SINK_KEY_UNPROVEN`. With
   `allowUnprovenKey` the query starts, and when two tasks write the same key in one commit, **which of the two rows stays is not defined**.
 
 A column type that could turn two keys into one is refused for a key, for example a `numeric` with a smaller scale than the query's column.
+A `string` key on a `uuid`, `char(n)` or `varchar(n)` column is accepted, although the server takes some different texts for one value there
+(the case of a UUID, trailing spaces). The query's uniqueness does not cover that; make such keys canonical in the query.
 
 ## Column types
 
@@ -98,7 +103,8 @@ first start if it may. If it may not, it fails with `KRISHIV_STREAM_SINK_MARK_TA
 table's owner to run. One mark table serves any number of queries.
 
 - **Do not delete mark rows of a query that still runs.** The next commit would fail with `KRISHIV_STREAM_COMMIT_MARK_LOST`, because the sink could no
-  longer tell whether its rows are in the table. The same happens when the database is restored from an older backup.
+  longer tell whether its rows are in the table. The same happens when the database is restored from an older backup. This is checked only for a commit that a
+  restart recovered and that holds rows: a new commit over an older mark is applied and moves the mark forward, so rows lost with the restore stay lost.
 - **Back up and restore both tables together.**
 - `TRUNCATE` of the target is not noticed: the query goes on and does not write the older rows again.
 - Row-level security is not checked. A policy that hides rows from the user can make an upsert fail.

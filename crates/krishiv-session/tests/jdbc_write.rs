@@ -200,10 +200,21 @@ fn a_private_address_is_not_dialled_when_the_runtime_denies_them() {
     let s = Session::builder().runtime(runtime).build().unwrap();
     server.refuses(&s, |w| w);
     let port = server.0.local_addr().unwrap().port();
-    for url in [
-        format!("jdbc:mysql://127.0.0.1:{port}/d?user=u&password={PASSWORD}"),
-        format!("jdbc:sqlserver://127.0.0.1:{port};user=u;password={PASSWORD}"),
+    for (url, shown) in [
+        (
+            format!("jdbc:mysql://127.0.0.1:{port}/d?user=u&password={PASSWORD}"),
+            format!("mysql://127.0.0.1:{port}/d"),
+        ),
+        (
+            format!("jdbc:sqlserver://127.0.0.1:{port};user=u;password={PASSWORD}"),
+            format!("sqlserver://127.0.0.1:{port}/"),
+        ),
     ] {
-        server.refuses(&s, |w| w.option("url", &url));
+        let error = server.refuses(&s, |w| w.option("url", &url));
+        let expected = format!(
+            "[FAILED_JDBC.CONNECTION] Failed JDBC {shown} on the operation: \
+             Couldn't connect to the database SQLSTATE: HV000"
+        );
+        assert_eq!(error.to_string(), expected);
     }
 }

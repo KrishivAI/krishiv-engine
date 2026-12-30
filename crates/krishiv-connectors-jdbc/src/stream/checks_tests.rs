@@ -71,7 +71,7 @@ impl Catalog {
         Self {
             target: vec![row(&[TARGET_OID, "public", "events", "r", "p"])],
             columns: vec![column("id", "int8", true), column("name", "text", false)],
-            indexes: vec![row(&["7", "id", "false", "true"])],
+            indexes: vec![row(&["7", "id", "false", "true", "true"])],
             mark_columns: mark_columns(),
             ..Self::default()
         }
@@ -109,8 +109,8 @@ impl Transactions for Catalog {
             COLUMNS => self.columns.clone(),
             INDEXES if value == MARK_OID => {
                 vec![
-                    row(&["9", "scope", "false", "true"]),
-                    row(&["9", "sink_id", "false", "true"]),
+                    row(&["9", "scope", "false", "true", "true"]),
+                    row(&["9", "sink_id", "false", "true", "true"]),
                 ]
             }
             INDEXES => self.indexes.clone(),
@@ -195,6 +195,13 @@ async fn check(
     target(catalog, &wanted).await
 }
 
+fn assert_target(target: &Target, key: &[usize], delete: Option<usize>) {
+    let written: Vec<_> = target.written.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(written, ["id", "name"]);
+    assert_eq!(target.key_fields(), key);
+    assert_eq!(target.delete, delete);
+}
+
 #[tokio::test]
 async fn a_good_target_gives_its_columns_and_key() {
     let target = check(&mut Catalog::new(), &fields(), &["id"])
@@ -239,7 +246,8 @@ async fn columns_that_cannot_be_written_are_refused() {
     let refused = check(&mut catalog, &fields(), &["id"]).await;
     assert!(matches!(refused, Err(CheckError::Required(name)) if name == "must"));
     catalog.set("must", 7, "true");
-    assert!(check(&mut catalog, &fields(), &["id"]).await.is_ok());
+    let target = check(&mut catalog, &fields(), &["id"]).await.unwrap();
+    assert_target(&target, &[0], Some(2));
 
     let mut other = fields();
     other[1] = field("name", ColumnType::Binary, true);
@@ -254,14 +262,38 @@ async fn the_key_needs_its_own_unique_index() {
 
     let mut catalog = Catalog::new();
     // Unique by (id, name) says nothing about id alone.
-    catalog.indexes.push(row(&["8", "id", "false", "true"]));
-    catalog.indexes.push(row(&["8", "name", "false", "true"]));
+    catalog
+        .indexes
+        .push(row(&["8", "id", "false", "true", "true"]));
+    catalog
+        .indexes
+        .push(row(&["8", "name", "false", "true", "true"]));
     catalog.indexes.remove(0);
     let refused = check(&mut catalog, &fields(), &["id"]).await;
     let Err(CheckError::KeyNotUnique { sql, .. }) = refused else {
         panic!("{refused:?}");
     };
     assert_eq!(sql, "CREATE UNIQUE INDEX ON \"public\".\"events\" (\"id\")");
+}
+
+#[tokio::test]
+async fn a_deferrable_constraint_on_the_key_is_refused() {
+    let mut catalog = Catalog::new();
+    catalog
+        .indexes
+        .push(row(&["8", "id", "false", "true", "false"]));
+    let refused = check(&mut catalog, &fields(), &["id"]).await;
+    assert!(
+        matches!(refused, Err(CheckError::KeyDeferrable { .. })),
+        "{refused:?}"
+    );
+    // Alone, it is no index the sink can use.
+    catalog.indexes.remove(0);
+    let refused = check(&mut catalog, &fields(), &["id"]).await;
+    assert!(
+        matches!(refused, Err(CheckError::KeyNotUnique { .. })),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
@@ -273,8 +305,9 @@ async fn a_key_that_may_be_null_needs_an_index_that_compares_nulls() {
         panic!("{refused:?}");
     };
     assert!(sql.ends_with("NULLS NOT DISTINCT"));
-    catalog.indexes = vec![row(&["7", "id", "true", "true"])];
-    assert!(check(&mut catalog, &fields(), &["id"]).await.is_ok());
+    catalog.indexes = vec![row(&["7", "id", "true", "true", "true"])];
+    let target = check(&mut catalog, &fields(), &["id"]).await.unwrap();
+    assert_target(&target, &[0], Some(2));
 }
 
 #[tokio::test]
@@ -312,7 +345,8 @@ async fn each_right_the_sink_uses_is_asked_for() {
     // Rows that are only inserted need neither UPDATE nor DELETE nor an index.
     catalog.set("name", 9, "false");
     catalog.indexes.clear();
-    assert!(check(&mut catalog, &fields()[..2], &[]).await.is_ok());
+    let target = check(&mut catalog, &fields()[..2], &[]).await.unwrap();
+    assert_target(&target, &[], None);
 }
 
 #[test]
@@ -352,7 +386,8 @@ async fn the_mark_table_is_created_once() {
     assert_eq!(name, "\"public\".\"krishiv_sink_marks\"");
     assert_eq!(catalog.log, ["BEGIN", &mark::create_text(&name), "COMMIT"]);
     catalog.log.clear();
-    marks(&mut catalog, Some("ops.marks")).await.unwrap();
+    let again = marks(&mut catalog, None).await.unwrap();
+    assert_eq!(again, name);
     assert_eq!(catalog.log, ["BEGIN", "COMMIT"]);
 }
 
@@ -404,7 +439,9 @@ async fn a_table_of_another_form_is_not_a_mark_table() {
 async fn no_index_on_the_key_may_take_two_keys_for_one() {
     let mut catalog = Catalog::new();
     // A deterministic index beside it does not help: the server takes both.
-    catalog.indexes.push(row(&["8", "id", "false", "false"]));
+    catalog
+        .indexes
+        .push(row(&["8", "id", "false", "false", "true"]));
     let refused = check(&mut catalog, &fields(), &["id"]).await;
     assert!(
         matches!(refused, Err(CheckError::KeyCollation { .. })),

@@ -18,8 +18,8 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray as _;
+use arrow_array::{Array as _, RecordBatch};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::ArrowError;
@@ -35,6 +35,7 @@ use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt as _};
 use super::group::{Rows, RowsError, Transactions};
 use super::statement::{Counts, StatementError, Statements};
 use crate::clock::{Clock, SparkLine};
+use crate::write::transaction::MAX_INSERT_BYTES;
 
 /// The format version this module writes.
 pub const FORMAT: u8 = 1;
@@ -619,6 +620,7 @@ impl StagedRows {
         let mut counts = Counts::default();
         let mut held: Vec<RecordBatch> = Vec::new();
         let mut held_rows = 0;
+        let mut held_bytes = 0;
         let wanted = |epoch: u64| above.is_none_or(|above| epoch > above);
         for (_, txn) in self.txns.iter().filter(|(epoch, _)| wanted(*epoch)) {
             for chunk in &txn.chunks {
@@ -635,10 +637,12 @@ impl StagedRows {
                         .and_then(|read| left.checked_sub(read))
                         .ok_or_else(|| staged(&ROWS))?;
                     let other = |last: &RecordBatch| last.schema_ref() != batch.schema_ref();
-                    if held_rows >= self.gather || held.last().is_some_and(other) {
+                    let full = held_rows >= self.gather || held_bytes >= MAX_INSERT_BYTES;
+                    if full || held.last().is_some_and(other) {
                         self.apply(session, &mut held, &mut counts).await?;
-                        held_rows = 0;
+                        (held_rows, held_bytes) = (0, 0);
                     }
+                    held_bytes += bytes_of(&batch);
                     held_rows += batch.num_rows();
                     held.push(batch);
                 }
@@ -651,6 +655,15 @@ impl StagedRows {
         *self.counts.lock().unwrap_or_else(PoisonError::into_inner) = counts;
         Ok(())
     }
+}
+
+/// The bytes of the rows themselves, not of the buffers they are slices of.
+fn bytes_of(batch: &RecordBatch) -> usize {
+    batch
+        .columns()
+        .iter()
+        .map(|column| column.to_data().get_slice_memory_size().unwrap_or(0))
+        .sum()
 }
 
 const ROWS: StageError = StageError::Damaged("a chunk has another number of rows");

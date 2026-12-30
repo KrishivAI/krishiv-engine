@@ -26,6 +26,10 @@ enum Fault {
     Staged,
     /// The connection ends at the `COMMIT`; the flag says whether the server stored it.
     Cut(bool),
+    /// The `ROLLBACK` gets no answer.
+    Rollback,
+    /// The `COMMIT` is stored and its answer never comes.
+    Silent,
 }
 
 /// A database of one mark, with one fault for each session that is opened.
@@ -122,6 +126,10 @@ impl Transactions for Fake {
 
     fn commit(&mut self) -> BoxFuture<'_, Result<(), CommitError>> {
         Box::pin(async {
+            if matches!(self.fault, Fault::Silent) {
+                self.database.lock().unwrap().epoch = self.epoch;
+                std::future::pending::<()>().await;
+            }
             let cut = matches!(self.fault, Fault::Cut(_));
             if !matches!(self.fault, Fault::Cut(false)) {
                 self.database.lock().unwrap().epoch = self.epoch;
@@ -135,7 +143,8 @@ impl Transactions for Fake {
     }
 
     fn rollback(&mut self) -> BoxFuture<'_, Result<(), ServerError>> {
-        Box::pin(async { Ok(()) })
+        let lost = matches!(self.fault, Fault::Rollback);
+        Box::pin(async move { if lost { Err(error(None)) } else { Ok(()) } })
     }
 }
 
@@ -266,6 +275,13 @@ async fn a_stored_commit_without_an_answer_is_not_written_twice() {
     assert_eq!((writes, epoch), (1, Some(5)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_commit_whose_answer_never_comes_is_given_up_and_settled() {
+    let (done, opened, writes, epoch) = run(&[Fault::Silent]).await;
+    assert_eq!(done.unwrap().outcome, Outcome::Committed);
+    assert_eq!((opened, writes, epoch), (2, 1, Some(5)));
+}
+
 #[tokio::test]
 async fn a_lost_commit_is_written_again() {
     let (done, _, writes, epoch) = run(&[Fault::Cut(false)]).await;
@@ -291,6 +307,15 @@ async fn an_open_outcome_is_reported_as_open() {
         let (done, ..) = run(&[cut, Fault::Lock("42501")]).await;
         assert!(matches!(done, Err(GiveUp::Unknown(_))), "{done:?}");
     }
+}
+
+/// A mark that holds the group does not settle the outcome as "not stored", whatever fails next.
+#[tokio::test]
+async fn a_failed_rollback_of_a_stored_group_leaves_it_open() {
+    let faults = [Fault::Cut(true), Fault::Rollback, Fault::Lock("42501")];
+    let (done, opened, writes, _) = run(&faults).await;
+    assert!(matches!(done, Err(GiveUp::Unknown(_))), "{done:?}");
+    assert_eq!((opened, writes), (3, 1));
 }
 
 /// The rows are written only when the mark, under its lock, was below the group.

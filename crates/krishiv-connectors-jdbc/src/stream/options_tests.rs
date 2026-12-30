@@ -75,8 +75,11 @@ fn what_needs_a_key_is_refused_without_one() {
     ] {
         assert_eq!(parse(&[(name, value)]), Err(wanted));
     }
-    assert!(parse(&[("onLostCommitMark", "skip")]).is_ok());
-    assert!(parse(&[("allowUnprovenKey", "false")]).is_ok());
+    let skip = parse(&[("onLostCommitMark", "skip")]).unwrap();
+    assert_eq!(skip.on_lost_mark, OnLostMark::Skip);
+    let proven = parse(&[("allowUnprovenKey", "false")]).unwrap();
+    assert!(!proven.allow_unproven_key);
+    assert!(proven.key.is_empty());
 }
 
 #[test]

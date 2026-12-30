@@ -294,12 +294,33 @@ fn modes_run_the_statements_spark_runs() {
         "cascade",
         "column types",
     ];
+    // Recorded and not compared here. A step that is added to the file has to be put in one list.
+    const PENDING: [&str; 11] = [
+        "a table that is there",
+        "a column the table lacks",
+        "a plain column the table lacks",
+        "a column in another case",
+        "no rows",
+        "isolation NONE",
+        "isolation READ_UNCOMMITTED",
+        "isolation READ_COMMITTED",
+        "isolation REPEATABLE_READ",
+        "isolation SERIALIZABLE",
+        "session init",
+    ];
     let fields = [
         field("id", Some(ColumnType::Long), false),
         field("a`b", Some(ColumnType::String), false),
     ];
     for (release, text) in &RELEASES[1..] {
         let steps = recorded(text, "modes");
+        for step in &steps {
+            let name = step["name"].as_str().unwrap();
+            assert!(
+                STEPS.contains(&name) || PENDING.contains(&name),
+                "{release:?}: {name}"
+            );
+        }
         for name in STEPS {
             let step = steps.iter().find(|step| step["name"] == name).unwrap();
             assert!(

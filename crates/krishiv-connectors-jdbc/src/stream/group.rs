@@ -17,6 +17,10 @@ use super::mark::{
 use crate::write::encode::Parameter;
 use crate::write::session::{CommitError, ServerError};
 
+/// The longest wait for the answer to a `COMMIT`: without one a lost answer on a connection that
+/// stays open is waited for for ever. The next attempt reads the mark, so giving up early is safe.
+const COMMIT_WAIT: Duration = Duration::from_secs(300);
+
 /// The settings of one transaction. They end with it, so a pooler may give the connection away.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -94,7 +98,8 @@ pub enum Failure {
         /// The server's answer.
         #[source]
         error: ServerError,
-        /// Whether the mark was read under its lock, so an earlier commit is known not to be there.
+        /// Whether the mark was read under its lock and showed that no earlier commit is there.
+        /// It is `false` as well when the mark already holds the group.
         mark_read: bool,
     },
     /// No answer to the `COMMIT`: the rows and the mark are both there, or neither is.
@@ -166,8 +171,8 @@ impl MarkRow<'_> {
         let format = FORMAT.to_string();
         // Another run's insert of the same row makes this one wait until that run has ended.
         let insert = format!(
-            "INSERT INTO {table} (scope, sink_id, format, query_id, target_oid, target_name, writer, token) \
-             VALUES ($1, $2, $3::smallint, $4::uuid, $5::oid, $6, $7, $8::bigint) \
+            "INSERT INTO {table} (scope, sink_id, format, query_id, target_oid, target_name, writer, token, epoch) \
+             VALUES ($1, $2, $3::smallint, $4::uuid, $5::oid, $6, $7, $8::bigint, NULL) \
              ON CONFLICT (scope, sink_id) DO NOTHING"
         );
         let values = [
@@ -219,10 +224,11 @@ impl MarkRow<'_> {
         &self,
         session: &mut dyn Transactions,
         set: &str,
+        and: &str,
         values: &[Option<&str>],
     ) -> Result<(), Failure> {
         let text = format!(
-            "UPDATE {} SET {set} WHERE scope = $1 AND sink_id = $2 RETURNING scope",
+            "UPDATE {} SET {set} WHERE scope = $1 AND sink_id = $2 {and} RETURNING scope",
             self.table
         );
         let changed = session.ask(&text, values).await.map_err(after)?.len();
@@ -231,7 +237,8 @@ impl MarkRow<'_> {
         } else {
             // A trigger or a rule on the mark table can do this. Without the mark no row may stay.
             Err(Failure::Table(format!(
-                "the update of the mark changed {changed} rows and not one"
+                "the update of the mark changed {changed} rows and not one; the target table may \
+                 have been dropped and created again"
             )))
         }
     }
@@ -258,6 +265,7 @@ impl MarkRow<'_> {
             &mut *session,
             "epoch = CASE WHEN query_id = $3::uuid THEN epoch END, query_id = $3::uuid, writer = $4, \
              token = $5::bigint",
+            "",
             &[
                 Some(&owner.scope),
                 Some(&owner.sink_id),
@@ -291,7 +299,8 @@ impl MarkRow<'_> {
         let mark = self.lock(&mut *session).await?;
         match decide(&mark, self.owner, self.lineage, group, on_lost)? {
             Step::Done => {
-                session.rollback().await.map_err(after)?;
+                // `before`: the group is stored, so an unanswered COMMIT of it stays unsettled.
+                session.rollback().await.map_err(before)?;
                 return Ok((session, Outcome::Already));
             }
             Step::MarkOnly => {}
@@ -312,6 +321,8 @@ impl MarkRow<'_> {
             &mut *session,
             "epoch = $3::bigint, query_id = $4::uuid, target_oid = $5::oid, target_name = $6, writer = $7, \
              token = $8::bigint, committed_at = now()",
+            // The rows went to the table by name; the write holds its lock until the COMMIT.
+            "AND $6::text::pg_catalog.regclass = $5::oid",
             &[
                 Some(&owner.scope),
                 Some(&owner.sink_id),
@@ -331,7 +342,18 @@ impl MarkRow<'_> {
 }
 
 async fn end(mut session: Session) -> Result<Session, Failure> {
-    match session.commit().await {
+    let answer = tokio::time::timeout(COMMIT_WAIT, session.commit())
+        .await
+        .unwrap_or_else(|_| {
+            let text = "the server did not answer the COMMIT";
+            Err(CommitError::Unknown(ServerError::new(
+                text.to_owned(),
+                None,
+                None,
+                text,
+            )))
+        });
+    match answer {
         Ok(()) => Ok(session),
         Err(CommitError::RolledBack(error)) => Err(after(error)),
         Err(CommitError::Unknown(error)) => Err(Failure::Unknown(error)),
