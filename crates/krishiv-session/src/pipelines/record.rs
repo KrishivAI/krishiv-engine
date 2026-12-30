@@ -265,6 +265,17 @@ impl From<MemberKind> for StoredKind {
     }
 }
 
+impl From<StoredKind> for MemberKind {
+    fn from(kind: StoredKind) -> Self {
+        match kind {
+            StoredKind::MaterializedView => Self::MaterializedView,
+            StoredKind::StreamingTable => Self::StreamingTable,
+            StoredKind::TemporaryView => Self::TemporaryView,
+            StoredKind::Sink => Self::Sink,
+        }
+    }
+}
+
 /// A stored [`Surface`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -454,6 +465,12 @@ pub(crate) struct PipelineDeployment {
     pub(crate) surface: StoredSurface,
     pub(crate) engine_version: String,
     pub(crate) source_locations: Vec<StoredLocation>,
+    /// The id the client gave the deploy that made this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deploy_id: Option<String>,
+    /// The version the client expected to replace, 0 for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_parent_version: Option<u64>,
 }
 
 /// The version of a document, read before the rest of it.

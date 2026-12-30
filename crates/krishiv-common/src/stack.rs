@@ -39,6 +39,13 @@ pub fn inherited() -> Option<Inherited> {
     INHERITED.with(|c| c.borrow().clone())
 }
 
+/// The stack of a thread that runs whole queries: 64 MiB, or 16 MiB in release builds.
+pub const BIG_STACK: usize = if cfg!(debug_assertions) {
+    64 << 20
+} else {
+    16 << 20
+};
+
 /// Runs `f` on a new thread with a 64 MiB stack (16 MiB in release
 /// builds), waiting for it; `None` when no thread can be started. A panic
 /// in `f` is resumed on the calling thread.
@@ -51,16 +58,11 @@ pub fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
 /// # Errors
 /// The operating system's error for the thread it refused.
 pub fn try_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    let size = if cfg!(debug_assertions) {
-        64 << 20
-    } else {
-        16 << 20
-    };
     let inherited = inherited();
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("krishiv-deep".to_owned())
-            .stack_size(size)
+            .stack_size(BIG_STACK)
             .spawn_scoped(scope, move || {
                 INHERITED.with(|c| *c.borrow_mut() = inherited);
                 f()

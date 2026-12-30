@@ -403,8 +403,8 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
         StreamDedupPlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
         StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-        StreamJoinType, StreamLimitPlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-        StreamWindowOutput, StreamWindowPlan,
+        StreamJoinType, StreamLimitPlan, StreamSourcePlan, StreamSymmetricJoinPlan,
+        StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -547,6 +547,17 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 args: Vec::new(),
             }),
             vec![0],
+        ),
+        (
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: ReadSource::Table {
+                    name: vec!["t".to_owned()],
+                    options: std::collections::BTreeMap::new(),
+                    time_travel: None,
+                },
+                output: Vec::new(),
+            }),
+            Vec::new(),
         ),
     ];
     let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));

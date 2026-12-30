@@ -1,0 +1,38 @@
+[package]
+name = "krishiv-connectors-kinesis"
+description = "Amazon Kinesis Data Streams connector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-cast.workspace = true
+arrow-schema.workspace = true
+bytes = { workspace = true, features = ["std"] }
+futures = { workspace = true, features = ["alloc"] }
+krishiv-aws = { path = "../krishiv-aws", version = "=0.3.0" }
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
+krishiv-memory = { path = "../krishiv-memory", version = "=0.3.0" }
+krishiv-store = { path = "../krishiv-store", version = "=0.3.0", features = ["cloud"] }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+md5.workspace = true
+prost = { workspace = true, features = ["derive", "std"] }
+reqwest = { workspace = true, features = ["http2", "rustls"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
