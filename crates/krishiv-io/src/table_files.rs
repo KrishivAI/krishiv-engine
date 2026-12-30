@@ -20,7 +20,8 @@ use object_store::path::Path;
 use crate::avro::{AvroDecoder, AvroMetadata, AvroOptions};
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
-    Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, Splittable, UnitPlan,
+    Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity, MetadataNeeds,
+    Splittable, UnitPlan,
 };
 use crate::io::{ByteRange, FileRef, IoContext, StoreId};
 use crate::options::{FormatOptions, OptionSchema};
@@ -130,6 +131,9 @@ impl FileFormat for IcebergFiles {
         c.self_describing = true;
         c.row_index = true;
         c.selection = true;
+        // Row indexes come from the block index or the stripe footers, and
+        // `plan_units` keeps only the units with a selected row.
+        c.random_access = Some(Granularity::Unit);
         c
     }
 
@@ -164,11 +168,18 @@ impl FileFormat for IcebergFiles {
         split: &ByteRange,
         req: &ScanRequest,
     ) -> FormatResult<UnitPlan> {
-        match kind_of(m) {
-            TableFileKind::Parquet => ParquetFormat.plan_units(m, split, req),
-            TableFileKind::Avro => AvroFormat.plan_units(m, split, req),
-            TableFileKind::Orc => OrcFormat.plan_units(m, split, req),
+        let mut plan = match kind_of(m) {
+            TableFileKind::Parquet => return ParquetFormat.plan_units(m, split, req),
+            TableFileKind::Avro => AvroFormat.plan_units(m, split, req)?,
+            TableFileKind::Orc => OrcFormat.plan_units(m, split, req)?,
+        };
+        if let Some(rows) = &req.selection {
+            plan.units.retain(|u| {
+                let end = u.first_row.saturating_add(u.rows);
+                !rows.within(u.first_row..end).is_empty()
+            });
         }
+        Ok(plan)
     }
 
     fn open<'a>(

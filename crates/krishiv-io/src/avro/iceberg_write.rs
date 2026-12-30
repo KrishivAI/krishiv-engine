@@ -23,6 +23,19 @@ use crate::schema_map::FIELD_ID_KEY;
 /// The property holding a column's name when Avro cannot spell it.
 const FIELD_NAME: &str = "iceberg-field-name";
 
+/// The comments of the columns of a position delete file, by their reserved
+/// ids (Java's `MetadataColumns`).
+const DELETE_DOCS: [(i32, &str); 2] = [
+    (
+        2_147_483_546,
+        "Path of a file in which a deleted row is stored",
+    ),
+    (
+        2_147_483_545,
+        "Ordinal position of a deleted row in the data file",
+    ),
+];
+
 /// Java's `Avro.WriteBuilder` codec of `write.avro.compression-codec` and
 /// `write.avro.compression-level`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,16 +143,22 @@ fn record_fields(fields: &[FieldRef], named: &mut HashSet<String>) -> FormatResu
         .iter()
         .map(|f| {
             let name = avro_name(f.name());
+            let id = id_of(f)?;
             let mut out = Map::new();
             out.insert("name".to_owned(), J::from(name.as_str()));
             out.insert("type".to_owned(), optional(f, named)?);
+            let doc = f.metadata().get(crate::COLUMN_DOC_KEY).map(String::as_str);
+            let reserved = || DELETE_DOCS.iter().find(|(of, _)| *of == id).map(|d| d.1);
+            if let Some(doc) = doc.or_else(reserved) {
+                out.insert("doc".to_owned(), doc.into());
+            }
             if f.is_nullable() {
                 out.insert("default".to_owned(), J::Null);
             }
             if name != *f.name() {
                 out.insert(FIELD_NAME.to_owned(), J::from(f.name().as_str()));
             }
-            out.insert("field-id".to_owned(), id_of(f)?.into());
+            out.insert("field-id".to_owned(), id.into());
             Ok(J::Object(out))
         })
         .collect()

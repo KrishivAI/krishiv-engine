@@ -125,8 +125,8 @@ pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{
-    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
-    initial_default, scalar_column,
+    ARROW_EXTENSION_KEY, COLUMN_DOC_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION,
+    default_text, initial_default, scalar_column,
 };
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};

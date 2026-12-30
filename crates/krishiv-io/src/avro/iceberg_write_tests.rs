@@ -149,14 +149,14 @@ fn header_schema(bytes: &[u8]) -> J {
     serde_json::from_slice(&header(bytes)["avro.schema"]).unwrap()
 }
 
-/// The Avro files under `folder` of the golden table `name`.
+/// The Avro or ORC files under `folder` of the golden table `name`.
 fn golden(name: &str, folder: &str) -> Vec<Vec<u8>> {
     fn walk(dir: &FsPath, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
                 walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "avro") {
+            } else if p.extension().is_some_and(|x| x == "avro" || x == "orc") {
                 out.push(p);
             }
         }
@@ -210,6 +210,90 @@ fn a_position_delete_file_has_the_schema_java_writes() {
         return;
     }
     panic!("no delete file");
+}
+
+/// A column's comment is the field's `doc`, at the top and in a struct.
+#[test]
+fn comments_are_docs() {
+    let doc = |f: Field, id: i32, text: &str| {
+        f.with_metadata(HashMap::from([
+            (FIELD_ID_KEY.to_owned(), id.to_string()),
+            (crate::COLUMN_DOC_KEY.to_owned(), text.to_owned()),
+        ]))
+    };
+    let inner: Fields = vec![doc(Field::new("x", DataType::Int64, true), 2, "inner")].into();
+    let schema: SchemaRef = Arc::new(Schema::new(vec![
+        doc(Field::new("s", DataType::Struct(inner), false), 1, "outer"),
+        with_id(Field::new("n", DataType::Int64, false), 3),
+    ]));
+    let j = schema_json(&schema).unwrap();
+    assert_eq!(j["fields"][0]["doc"], "outer");
+    assert_eq!(j["fields"][0]["type"]["fields"][0]["doc"], "inner");
+    assert!(j["fields"][1].get("doc").is_none(), "{j}");
+}
+
+/// Rows by position, as row-level writes read them: the same rows as a whole
+/// scan gives, from only the blocks or stripes that hold them.
+#[test]
+fn rows_are_taken_by_position() {
+    let env = Env::new();
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    for (table, kind) in [
+        ("avro_blocks", TableFileKind::Avro),
+        ("orc_blocks", TableFileKind::Orc),
+    ] {
+        let format = IcebergFiles::all(kind);
+        env.rt.block_on(async {
+            let path = Path::from(table);
+            let bytes = golden(table, "data").remove(0);
+            env.store.put(&path, bytes.into()).await.unwrap();
+            let meta = env.store.head(&path).await.unwrap();
+            let file = FileRef::from_meta(StoreId::new(STORE), &meta);
+            let m = env
+                .io
+                .read_metadata(format.as_ref(), &file, MetadataNeeds::default(), &o)
+                .await
+                .unwrap();
+            let split = ByteRange::whole(file.size);
+            let mut req = ScanRequest::all(m.schema());
+            let all = format.plan_units(m.as_ref(), &split, &req).unwrap().units;
+            assert!(all.len() > 1, "{table}: {} units", all.len());
+            let last = all.last().unwrap();
+            let rows = [last.first_row, last.first_row + last.rows - 1];
+            req.selection = Some(crate::RowSelection::from_ranges(
+                rows.iter().map(|r| *r..r + 1),
+            ));
+            let plan = format.plan_units(m.as_ref(), &split, &req).unwrap();
+            assert_eq!((plan.units.len(), plan.owned), (1, all.len()), "{table}");
+
+            let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+            let id = pool.register("take", None);
+            let take = crate::TakeRequest::new(
+                file,
+                m.schema(),
+                req.projection.clone(),
+                FieldMapping::FieldIdOr(WithoutFieldIds::Position),
+                rows.to_vec(),
+            );
+            let mem = Reservation::new(pool, id);
+            let mut s = crate::take(
+                format.as_ref(),
+                &env.io,
+                take,
+                &o,
+                mem,
+                ScanOptions::default(),
+            )
+            .await
+            .unwrap();
+            let mut got = 0;
+            // The stream itself checks each position.
+            while let Some(b) = s.next_batch().await.unwrap() {
+                got += b.num_rows();
+            }
+            assert_eq!(got, if last.rows == 1 { 1 } else { 2 }, "{table}");
+        });
+    }
 }
 
 #[test]

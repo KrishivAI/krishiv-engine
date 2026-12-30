@@ -123,6 +123,13 @@ fn prim<T: ArrowPrimitiveType>(array: &ArrayRef, row: usize) -> T::Native {
     array.as_primitive::<T>().value(row)
 }
 
+/// Whether `items` is the record of an Iceberg map's entries: two fields with
+/// ids. (The parser drops the array's `logicalType`.)
+fn is_iceberg_entry(items: &AvroSchema) -> bool {
+    matches!(items, AvroSchema::Record(r) if r.fields.len() == 2
+        && r.fields.iter().all(|f| f.custom_attributes.contains_key("field-id")))
+}
+
 /// The count-prefixed block of the elements `start..end` of `values`
 /// (nothing but the closing zero block when empty), as an array's items.
 ///
@@ -361,9 +368,7 @@ fn put_scalar(
             out.extend_from_slice(v);
         }
         // Iceberg's map, its entries as they are stored (`iceberg::normalised`).
-        (AvroSchema::Array(a), DataType::Map(_, _))
-            if a.attributes.get("logicalType").and_then(|l| l.as_str()) == Some("map") =>
-        {
+        (AvroSchema::Array(a), DataType::Map(_, _)) if is_iceberg_entry(&a.items) => {
             let map = array.as_map();
             let (start, end) = window(map.value_offsets(), row, map.entries().len())?;
             let entries: ArrayRef = Arc::new(map.entries().clone());
