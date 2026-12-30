@@ -40,6 +40,7 @@ pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
 pub(crate) mod mv_delta;
+mod mv_restore;
 pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
@@ -133,6 +134,8 @@ mod mv_fence_tests;
 mod mv_overwrite_tests;
 #[cfg(test)]
 mod mv_race_tests;
+#[cfg(test)]
+mod mv_restore_tests;
 #[cfg(test)]
 mod mv_schema_tests;
 #[cfg(test)]

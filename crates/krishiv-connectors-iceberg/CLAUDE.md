@@ -50,6 +50,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `row_level.rs` `IcebergRowLevel`, copy-on-write DELETE/UPDATE/MERGE as Spark's `SparkWrite` CoW
 - `row_delta.rs` merge-on-read DELETE/UPDATE/MERGE as Spark's `SparkPositionDeltaWrite`
 - `mor_sink.rs` the `Sink` of a merge-on-read statement
+- `mv_restore.rs` a stream sink's table put back to an earlier snapshot, one commit with the mark and the writer token
 - `delete_write.rs` the delete files: `dv_puffin`, `dv_file`, `write_position_deletes`, `partition_struct`
 - `sink.rs` `IcebergWriteSink`, an append as `krishiv-exec`'s `FileWriteSink`
 - `deletes.rs` reads each position delete file once per scan and each DV by range, into one `RowSelection` per data file
