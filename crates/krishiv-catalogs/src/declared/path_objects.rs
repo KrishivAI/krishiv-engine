@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome};
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_io::{IoContext, PutIfAbsent, StoreId};
+use krishiv_io::{FileRef, IoContext, PutIfAbsent, StoreId};
 use krishiv_session::catalog_registry::ScanInputs;
 
 use super::hadoop_commit::{file_name, refusal};
@@ -139,7 +139,8 @@ struct Current {
     version: u64,
     /// Its metadata file's name.
     name: String,
-    size: u64,
+    /// The file as the store listed it: its size and version.
+    file: FileRef,
 }
 
 impl TableFiles {
@@ -188,8 +189,8 @@ impl TableFiles {
             if let Some(meta) = self.io.head(&at.store, &at.path).await? {
                 return Ok(Some(Current {
                     version,
+                    file: FileRef::from_meta(at.store, &meta),
                     name,
-                    size: meta.size,
                 }));
             }
         }
@@ -357,15 +358,18 @@ pub(super) async fn find(
         policy: &*policy,
         max_bytes,
     };
-    if current.size > max_bytes {
+    if current.file.size > max_bytes {
         return Err(reader.too_large(&files.relation));
     }
-    let at = files.locate(&current.name)?;
+    // A range read of the listed version, so a file replaced by a larger one
+    // after the listing is refused instead of being collected whole.
+    let whole = 0..current.file.size;
     let bytes = files
         .io
-        .get_object(&at.store, &at.path)
+        .get_ranges(&current.file, std::slice::from_ref(&whole))
         .await?
-        .ok_or_else(|| files.failure("its metadata file no longer exists".to_owned()))?;
+        .pop()
+        .unwrap_or_default();
     let metadata = reader.parse(&bytes, &files.relation)?;
     Ok(Some(ObjectTable {
         found: Found {
