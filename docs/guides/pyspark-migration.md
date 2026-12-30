@@ -11,14 +11,15 @@ DataFrames and `pyspark.sql.functions`-style functions behave as in Spark. This 
 The tables below are generated from the compatibility data, so they cannot drift from it.
 
 Krishiv needs Python 3.11 or newer, the floor of the Spark 4.3 Python client; the examples here run on 3.11 to 3.14.
+A job that moves to the embedded `krishiv` API removes every `import pyspark` and `from pyspark...` import: its examples import `krishiv` and `krishiv.sql` instead. A Spark Connect client (`krishiv.start_local()`, see the embedded Connect guide) keeps its `pyspark-client` imports. An error that names `pyspark` in an embedded job means the code still imports PySpark; the error comes from that package, not from Krishiv.
 
 ## Step 1: install and switch the session
 
 ```bash
-pip install "krishiv[pyarrow]"
+pip install krishiv
 ```
 
-`collect()` and `toArrow()` return Arrow data, so the `pyarrow` extra is needed for them.
+`collect()` and `toArrow()` return Arrow data; pyarrow is installed with the package.
 
 ```python
 import krishiv
@@ -32,7 +33,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 ## Step 2: find the functions your code calls
 
-Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
+Search your project for the function names in the tables below. `krishiv check-compat` automates this search (see [check-compat](check-compat.md)).
 
 ## Spark functions Krishiv does not run yet (8)
 
@@ -124,6 +125,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [Row filters and column masks (Krishiv extension)](../concepts/known-differences.md#row-filters-and-column-masks-krishiv-extension) |
+| [`SparkContext` and `SparkConf` are stand-ins](../concepts/known-differences.md#sparkcontext-and-sparkconf-are-stand-ins) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |
@@ -147,19 +149,19 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)](../concepts/known-differences.md#undrop-and-show--dropped-krishiv-extensions) |
-| [Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)](../concepts/known-differences.md#delta-lakes-sql-vacuum-describe-history-describe-detail) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
 | [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)](../concepts/known-differences.md#delta-lakes-sql-vacuum-describe-history-describe-detail) |
 | [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs
 
 Krishiv has three deployment modes: embedded (in your Python process, as above), single-node and distributed.
-Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, is in development: 0.2 has the server's web UI and admin API, not Spark Connect. See [Deployment](deploy.md).
+Single-node, one `krishiv server` process that PySpark and other clients reach over Spark Connect, runs today; distributed does not yet. See [Deployment](../deploy/index.md).
 
 ## Step 3: check the result
 

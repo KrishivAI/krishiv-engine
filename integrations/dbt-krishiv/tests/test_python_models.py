@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pandas as pd
 import pyarrow as pa
@@ -55,6 +56,10 @@ class FakeSession:
         self.interrupted = threading.Event()
         self.interrupts = 0
         self.stopped = False
+        self.tags = []
+
+    def addTag(self, tag):
+        self.tags.append(tag)
 
     def table(self, name):
         self.calls.append(f"table({name})")
@@ -283,6 +288,8 @@ def fake_server(monkeypatch, spark):
     statements = []
 
     class Flight:
+        adbc_statement = SimpleNamespace(set_options=lambda **_: None)
+
         def cursor(self):
             return self
 

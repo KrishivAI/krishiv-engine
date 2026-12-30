@@ -213,8 +213,15 @@ impl DataFrame {
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
         // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
-        // persisted frame reads the cached data.
+        // persisted frame reads the cached data. Nor is a JDBC load: its view is expanded and
+        // analyzed again by each query, so the access policy is asked each time.
+        #[cfg(feature = "jdbc")]
+        let of_server = matches!(&self.plan.node,
+            PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
+        #[cfg(not(feature = "jdbc"))]
+        let of_server = false;
         if !global
+            && !of_server
             && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
             && !self.persisted(&analysis.analyzed).await
         {

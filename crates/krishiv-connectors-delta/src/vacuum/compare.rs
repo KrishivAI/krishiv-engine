@@ -135,6 +135,9 @@ impl Sorter {
             self.query.config().clone(),
             Arc::clone(self.query.pool()),
         );
+        if let Some(budget) = self.query.core_budget() {
+            child.set_core_budget(Arc::clone(budget));
+        }
         let stream = self.runner.execute(node, Arc::clone(&child)).await?;
         let parent = Arc::clone(&self.query);
         let stream = stream
@@ -400,6 +403,7 @@ pub(super) fn rows_schema() -> SchemaRef {
         Field::new("path", DataType::Utf8, false),
         Field::new("is_dir", DataType::Boolean, false),
         Field::new("size", DataType::UInt64, false),
+        Field::new("young", DataType::Boolean, false),
     ]))
 }
 
@@ -453,6 +457,7 @@ struct GroupRow {
     path: String,
     is_dir: bool,
     size: u64,
+    young: bool,
 }
 
 fn rows_batch(rows: &[GroupRow]) -> Result<RecordBatch, KrishivError> {
@@ -462,6 +467,7 @@ fn rows_batch(rows: &[GroupRow]) -> Result<RecordBatch, KrishivError> {
         )),
         Arc::new(BooleanArray::from_iter(rows.iter().map(|r| Some(r.is_dir)))),
         Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.size))),
+        Arc::new(BooleanArray::from_iter(rows.iter().map(|r| Some(r.young)))),
     ];
     RecordBatch::try_new(rows_schema(), columns)
         .map_err(|e| internal(&format!("VACUUM grouping batch: {e}")))
@@ -550,6 +556,7 @@ pub(super) async fn emit_rows(
                 path: entry.path.as_ref().to_owned(),
                 is_dir: true,
                 size: 0,
+                young: entry.modified_ms >= cut_ms,
             });
         } else if entry.modified_ms < cut_ms {
             if origin == Origin::Listing {
@@ -558,6 +565,7 @@ pub(super) async fn emit_rows(
                         path: parent.as_ref().to_owned(),
                         is_dir: true,
                         size: 0,
+                        young: false,
                     });
                 }
             }
@@ -565,6 +573,7 @@ pub(super) async fn emit_rows(
                 path: entry.path.as_ref().to_owned(),
                 is_dir: false,
                 size: entry.size,
+                young: false,
             });
         }
         Ok(())
@@ -624,7 +633,7 @@ pub(super) async fn merge(
 ) -> Result<Vec<Doomed>, KrishivError> {
     let mut valid = ValidCursor::new(valid);
     let mut doomed = Vec::new();
-    let mut group: Option<(String, u64, bool, u64)> = None;
+    let mut group: Option<(String, u64, bool, u64, bool)> = None;
     let mut last: Option<String> = None;
     while let Some(batch) = rows.next().await {
         let batch = batch?;
@@ -634,6 +643,7 @@ pub(super) async fn merge(
             .column(2)
             .as_primitive_opt::<arrow_array::types::UInt64Type>()
             .ok_or_else(|| internal("VACUUM grouping sort: size is not UInt64"))?;
+        let young = batch.column(3).as_boolean();
         for (i, path) in paths.into_iter().enumerate() {
             if let Some(prev) = &last
                 && prev.as_str() > path.as_str()
@@ -642,7 +652,7 @@ pub(super) async fn merge(
             }
             last = Some(path.clone());
             match group.as_mut() {
-                Some((p, count, _, size)) if *p == path => {
+                Some((p, count, _, size, _)) if *p == path => {
                     *count += 1;
                     *size = size.saturating_add(sizes.value(i));
                 }
@@ -650,7 +660,7 @@ pub(super) async fn merge(
                     if let Some(done) = group.take() {
                         settle(done, &mut valid, &mut doomed).await?;
                     }
-                    group = Some((path, 1, dirs.value(i), sizes.value(i)));
+                    group = Some((path, 1, dirs.value(i), sizes.value(i), young.value(i)));
                 }
             }
         }
@@ -664,7 +674,7 @@ pub(super) async fn merge(
 }
 
 async fn settle(
-    (path, count, is_dir, size): (String, u64, bool, u64),
+    (path, count, is_dir, size, young): (String, u64, bool, u64, bool),
     valid: &mut ValidCursor,
     doomed: &mut Vec<Doomed>,
 ) -> Result<(), KrishivError> {
@@ -673,6 +683,7 @@ async fn settle(
             path: sorted_path(&path)?,
             is_dir,
             size,
+            young,
         });
     }
     Ok(())

@@ -23,7 +23,8 @@ check compares one engine's record (JSON files in `OUT`, never committed) with t
    `identity(x)`).
 2. `roundtrip_tests::krishiv_meets_spark_tables`: Krishiv reads each table as Spark did, then appends (two drivers,
    a NULL id), runs a copy-on-write `DELETE` of a row in a Spark file carrying Spark's deletes, an `UPDATE` of a
-   Spark row in another Spark file carrying deletes and of a Krishiv row, then on `mor2`/`mor3` a merge-on-read
+   Spark row in another Spark file carrying deletes and of a Krishiv row (not on `mor3`: a v3 merge-on-read
+   `UPDATE` is refused), then on `mor2`/`mor3` a merge-on-read
    `DELETE` of a Spark row and a Krishiv row (position delete files on v2, DVs on v3) and on `mor2` a merge-on-read
    `UPDATE`, and appends again; each step records its rows and live delete files; its last metadata becomes the
    Hadoop catalog's next version.

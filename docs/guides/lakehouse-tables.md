@@ -106,7 +106,8 @@ and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` t
 for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
-and the other tables it reads keep read credentials. A catalog that answers with remote signing instead of credentials is refused
+and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
+through the catalog's signer under vended storage; writing it or running a procedure on it is refused
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
@@ -204,6 +205,28 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `fast_forward` | `branch`, `to` | none |
 | `ancestors_of` | `snapshot_id` | none |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
+| `register_table` | `metadata_file` (required) | none |
+| `cherrypick_snapshot` | `snapshot_id` (required) | none |
+| `publish_changes` | `wap_id` (required) | none |
+| `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
+
+`cherrypick_snapshot` applies one snapshot's changes to the `main` branch, and `publish_changes` does the same for the
+snapshot that was staged with that `wap.id`. If the snapshot follows the current one, `main` moves to it. Otherwise its
+changes are copied into a new snapshot, which works for an append and for a dynamic partition overwrite; any other
+snapshot is refused. A snapshot that was already applied is refused too, so running the call again adds no rows twice.
+
+`add_files` registers the Parquet, ORC or Avro files of a folder (``source_table => '`parquet`.`s3://lake/raw/orders`'``) or
+of a table where they are; it copies and deletes nothing. The target and the source then share the files, so do not run
+`expire_snapshots` or `remove_orphan_files` on the target while the source is still in use. With an access policy, the
+caller also needs `SELECT` on the source: on the folder's path, or on the table. A table with a row filter or a column
+mask is refused as a source.
+
+`migrate` replaces a table of the session catalog in place, so in a declared Iceberg catalog it is refused with Spark's
+error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
+
+`snapshot`, which makes a new Iceberg table over the files of a session catalog table, checks its arguments and is then
+refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
+leaves nothing behind.
 
 `compute_table_stats` reads one snapshot (the current one, unless `snapshot_id` names another) and stores the number of
 distinct values of each column in a statistics file, which the optimizer then uses to order joins. Without `columns` it
@@ -238,6 +261,15 @@ On a format version 3 table the call differs from Iceberg's Java library in two 
 - If another writer adds a deletion vector to one of those data files while the call runs, the commit is refused with
   `KRISHIV_ICEBERG_COMMIT_CONFLICT`. Run the call again.
 
+`register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
+row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same
+metadata as two tables that are both written to. The table must not exist yet. Where the server confines paths to allowed
+prefixes, every path the metadata reaches must be inside them. With an access policy, the caller needs `MANAGE` on the
+cluster, `CREATE` on the namespace and `SELECT` on the path of the metadata file. Grants, row filters and column masks
+belong to a table's name: the new name has none of those set on another table over the same files. The call asks the
+catalog for no vended credentials: where paths are confined, the engine reads the files with its own storage
+credentials, and otherwise it reads none. `metadata_file` must be an absolute path or a URL.
+
 `convert_equality_deletes` turns the equality delete files of a table, which streaming writers such as Flink write, into
 deletion vectors. It is a Krishiv extension: Iceberg's Spark procedures have no counterpart. It needs a format version 3
 table and refuses a version 2 table. Each data file that loses rows gets one deletion vector, which also takes in the
@@ -254,7 +286,7 @@ one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COM
 commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
 `true` to pass it.
 
-Spark's other procedures (`add_files`, `register_table` and the rest) are not offered: a `CALL`
+Spark's other procedures (`create_changelog_view` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).

@@ -11,12 +11,21 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use super::{
-    ConfigEntry, ConfigValue, Scope, SettableBy, ValueType,
-    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
-    agg_top_n_bound::EXEC_AGG_TOP_N_BOUND, build_projection::EXEC_JOIN_BUILD_PROJECTION,
-    direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
-    ivm_late_retraction::IVM_LATE_RETRACTION, join_cost::JOIN_COST,
+    ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType,
+    agg_output_filter::EXEC_AGG_OUTPUT_FILTER,
+    agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
+    agg_top_n_bound::EXEC_AGG_TOP_N_BOUND,
+    build_projection::EXEC_JOIN_BUILD_PROJECTION,
+    direct_keys::EXEC_AGG_DIRECT_KEYS,
+    distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
+    ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL,
+    ivm_late_retraction::IVM_LATE_RETRACTION,
+    join_cost::JOIN_COST,
     partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    registry_pipeline::{
+        PIPELINE_DEPLOYMENT_RETENTION, PIPELINE_HISTORY_RETENTION, PIPELINE_MANAGED_STORAGE_ROOT,
+        PIPELINE_ON_DEFINITION_CHANGE,
+    },
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -281,6 +290,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
     &QUERY_MAX_SCAN_BYTES,
+    &QUERY_MAX_CORES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -326,6 +336,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_DIR,
     &WORKLOAD_RESOURCE_GROUPS_FILE,
     &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &MATERIALIZED_VIEWS_CATALOG,
     &STATEMENT_ALLOWED_ORIGINS_FILE,
     &SPILL_MAX_BYTES,
     &SPILL_COMPRESSION,
@@ -348,6 +359,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SUBSCRIBE_RETENTION,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_CONNECTOR_SDK,
+    &EXPERIMENTAL_JDBC,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -362,6 +374,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
     &STREAM_MAX_EPOCH_ATTEMPTS,
     &STREAM_CANCEL_GRACE_PERIOD,
+    &STREAM_MAX_ACTIVE_QUERIES,
+    &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+    &STREAM_AUTHORIZATION_INTERVAL,
     &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
@@ -404,7 +419,12 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_MAX_REQUEST_BYTES,
     &IO_PREFETCH_BYTES,
     &IO_LATE_MATERIALIZATION,
+    &IVM_DRIFT_CHECK_INTERVAL,
     &IVM_LATE_RETRACTION,
+    &PIPELINE_ON_DEFINITION_CHANGE,
+    &PIPELINE_DEPLOYMENT_RETENTION,
+    &PIPELINE_MANAGED_STORAGE_ROOT,
+    &PIPELINE_HISTORY_RETENTION,
     &STREAM_LATE_ROWS,
     &STREAM_FUTURE_ROWS_MAX_AHEAD,
     &STREAM_FUTURE_ROWS_ACTION,
@@ -558,6 +578,7 @@ pub static AUTO_BROADCAST_JOIN_THRESHOLD: ConfigEntry = ConfigEntry {
           `BROADCAST` hint still broadcasts.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.autoBroadcastJoinThreshold"),
 };
@@ -571,6 +592,7 @@ pub static TARGET_PARTITION_BYTES: ConfigEntry = ConfigEntry {
           and has no effect. File scans are split by `spark.sql.files.maxPartitionBytes`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -584,6 +606,7 @@ pub static EXEC_BATCH_SIZE: ConfigEntry = ConfigEntry {
           per batch, so the scheduler can switch tasks between batches.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -600,6 +623,7 @@ pub static EXEC_AGG_ROW_LAYOUT: ConfigEntry = ConfigEntry {
           keep the columnar path.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -615,6 +639,7 @@ pub static EXEC_DEBUG_PLAN_ROUND_TRIP: ConfigEntry = ConfigEntry {
           different plan, fails the query. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -631,6 +656,7 @@ pub static EXEC_JOIN_BUILD_SIDE: ConfigEntry = ConfigEntry {
           Spark's side (the right input).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -645,6 +671,7 @@ pub static EXEC_SORT_HASH_BUCKETS: ConfigEntry = ConfigEntry {
           parallel. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -659,6 +686,7 @@ pub static EXEC_JOIN_RADIX_BITS: ConfigEntry = ConfigEntry {
           the same for every value.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -676,6 +704,7 @@ pub static EXEC_JOIN_SHARED_BROADCAST_BYTES: ConfigEntry = ConfigEntry {
           other memory that precedes that fallback when the table does not fit.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -691,6 +720,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
           the same on every run. Unset, each query draws a random seed.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -704,6 +734,7 @@ pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
           accepted and has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.shuffle.partitions"),
 };
@@ -713,9 +744,10 @@ pub static NETWORK_TIMEOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.network.timeout",
     value_type: ValueType::Duration,
     default: Some(ConfigValue::Duration(Duration::from_secs(120))),
-    doc: "Default timeout for network interactions between cluster processes.",
+    doc: "No effect yet. Default timeout for network interactions between cluster processes.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.network.timeout"),
 };
@@ -741,6 +773,7 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
           1.39 GiB in 2 GiB and 4.94 GiB in 6 GiB, instead of an OOM kill.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -756,6 +789,7 @@ pub static MEMORY_RESERVATION_QUANTUM: ConfigEntry = ConfigEntry {
           spilled. `1b` disables rounding.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -771,6 +805,7 @@ pub static MEMORY_SPILL_WAIT_TIMEOUT: ConfigEntry = ConfigEntry {
           scratch memory waits for other spill writes to give it back.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -786,6 +821,7 @@ pub static MEMORY_SPILL_SCRATCH_RESERVE: ConfigEntry = ConfigEntry {
           `0` disables it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -804,6 +840,7 @@ pub static MEMORY_RELEASE_AT_QUERY_END: ConfigEntry = ConfigEntry {
           session starts its executor.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -825,6 +862,7 @@ pub static MEMORY_RESIDENT_GUARD: ConfigEntry = ConfigEntry {
           Spill I/O and arbitration rounds whose spills are exhausted are exempt from it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -844,6 +882,7 @@ pub static SESSION_MEMORY_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
 };
 
 /// Most `system.queries` rows one engine runtime keeps (design P2-E1 §5).
@@ -859,6 +898,7 @@ pub static SYSTEM_QUERIES_CAPACITY: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
 };
 
 /// The declared catalog behind the three-part `system.jobs` names (E10).
@@ -874,6 +914,7 @@ pub static SYSTEM_CATALOG: ConfigEntry = ConfigEntry {
           has no schemas.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -893,6 +934,7 @@ pub static HISTORY_PATH: ConfigEntry = ConfigEntry {
           `krishiv_history_write_failures`. When unset, nothing is stored.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -905,6 +947,7 @@ pub static COMPUTE_ID: ConfigEntry = ConfigEntry {
     doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name. With OIDC on, a set id also makes every listener accept tokens whose audience is `krishiv:cmp:<id>` (tokens bound to this compute); unset or empty, no such audience is accepted.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -917,6 +960,7 @@ pub static EVENTS_FILE_PATH: ConfigEntry = ConfigEntry {
     doc: "A path prefix for the JSON-lines event file: one event per line, schema `krishiv.event.v1`, rotated at `krishiv.events.file.maxBytes`. When unset, no file is written.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -929,6 +973,7 @@ pub static OPENLINEAGE_URL: ConfigEntry = ConfigEntry {
     doc: "The full URL OpenLineage run events are posted to, for example `https://lineage.example.com/api/v1/lineage`. `https` only, except to this machine; no credentials in it, and redirects are not followed. The names of tables, buckets and paths leave the machine. When unset, nothing is sent.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -941,6 +986,7 @@ pub static OPENLINEAGE_FILE_PATH: ConfigEntry = ConfigEntry {
     doc: "A path prefix for a file of OpenLineage run events, one JSON document per line, rotated at `krishiv.events.file.maxBytes` and kept to `krishiv.events.file.maxFiles` segments. When unset, no file is written.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -953,6 +999,7 @@ pub static OPENLINEAGE_NAMESPACE: ConfigEntry = ConfigEntry {
     doc: "The job namespace of the OpenLineage events. When unset, it is `krishiv`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -965,6 +1012,7 @@ pub static OPENLINEAGE_AUTH_HEADER_FILE: ConfigEntry = ConfigEntry {
     doc: "A file with the value of the `Authorization` header sent to `krishiv.openlineage.url`, for example `Bearer <token>`. It is read again for each event, so a rotated token needs no restart.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -977,6 +1025,7 @@ pub static EVENTS_FILE_MAX_BYTES: ConfigEntry = ConfigEntry {
     doc: "Bytes after which the event file moves on to a new segment.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -989,6 +1038,7 @@ pub static EVENTS_FILE_MAX_FILES: ConfigEntry = ConfigEntry {
     doc: "Event file segments kept; older ones are removed at rotation.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1001,6 +1051,7 @@ pub static EVENTS_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
     doc: "Most bytes of statement text a `submitted` event carries, cut at a character boundary. The text is always literal-masked first.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1013,6 +1064,7 @@ pub static EVENTS_PROGRESS_INTERVAL: ConfigEntry = ConfigEntry {
     doc: "How often each running query sends a `progress` event with its usage so far to the query event sinks. `0` sends none; other values below `1s` are refused. Without an event sink nothing is sampled.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1025,6 +1077,7 @@ pub static EXPERIMENTAL_EVENTS_HTTP: ConfigEntry = ConfigEntry {
     doc: "Experimental: post the query events of the event file to the HTTP endpoint `krishiv.events.http.endpoint`. Needs `krishiv.events.file.path` and the `events-http` feature. The wire contract may change before this key is promoted.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1037,6 +1090,7 @@ pub static EVENTS_HTTP_ENDPOINT: ConfigEntry = ConfigEntry {
     doc: "Experimental (needs `krishiv.experimental.events.http`): the full URL the event file's lines are posted to. `https` only, except `http` to a loopback address; a URL with user-info is refused.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1049,6 +1103,7 @@ pub static EVENTS_HTTP_TOKEN_FILE: ConfigEntry = ConfigEntry {
     doc: "Experimental: a file holding the bearer token of the HTTP sender; read again for each request. Required with the endpoint.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1061,6 +1116,7 @@ pub static EVENTS_HTTP_CA_FILE: ConfigEntry = ConfigEntry {
     doc: "Experimental: a PEM file of root certificates. When set, only these are trusted by the HTTP sender.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1073,6 +1129,7 @@ pub static EVENTS_HTTP_KINDS: ConfigEntry = ConfigEntry {
     doc: "Experimental: `usage` posts the `finished`, `cancelled` and `progress` events; `all` posts every event.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1085,6 +1142,7 @@ pub static EVENTS_QUEUE_CAPACITY: ConfigEntry = ConfigEntry {
     doc: "Events one event sink may hold waiting for its delivery thread. A full queue drops events (counted in the gauge `krishiv_events_dropped`) and never slows a query.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1101,6 +1159,7 @@ pub static HISTORY_LITERALS: ConfigEntry = ConfigEntry {
           way.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1114,6 +1173,7 @@ pub static HISTORY_MAX_BYTES: ConfigEntry = ConfigEntry {
           takes the store past this, the oldest files go first, so the newest queries stay.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1130,6 +1190,7 @@ pub static UI_ENABLED: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
 };
 
 /// Most bytes of a statement's text `system.queries` shows.
@@ -1143,6 +1204,7 @@ pub static SYSTEM_QUERY_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// Whether `system.queries` shows a statement's literals or masks them.
@@ -1157,6 +1219,7 @@ pub static SYSTEM_QUERY_TEXT_LITERALS: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::Security,
 };
 
 /// The longest a query may run before it is cancelled (design P2-E1 §4).
@@ -1173,6 +1236,7 @@ pub static QUERY_MAX_EXECUTION_TIME: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// The most bytes a query may read from storage before it is cancelled (AGN2).
@@ -1193,6 +1257,26 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+};
+
+/// The most cores a query may use at once.
+pub static QUERY_MAX_CORES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxCores",
+    value_type: ValueType::Int32 { min: 0 },
+    default: Some(ConfigValue::Int(0)),
+    doc: "The most cores a query may use at once. The query runs as on a machine with that many \
+          cores: it starts fewer parallel tasks and leaves the other cores to the queries beside \
+          it, so a heavy query cannot take every core from a light one. Not counted: reads from \
+          storage, planning, a connector's own blocking calls and Python worker processes. The \
+          limit is read when the query starts and holds for that one execution; each statement of \
+          a SQL script has its own, and a task on another worker has the limit for itself. `0` is \
+          no limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// Reserved for admission (design P2-E1 §4, contract E5).
@@ -1206,6 +1290,7 @@ pub static QUERY_MAX_QUEUED_TIME: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// How long a request waits for aborted queries to release memory.
@@ -1218,6 +1303,7 @@ pub static MEMORY_ABORT_RELEASE_TIMEOUT: ConfigEntry = ConfigEntry {
           covers the request, no other query is aborted. The request fails after this time.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1234,6 +1320,7 @@ pub static CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           uncached.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1262,6 +1349,7 @@ pub static CACHE_DEFAULT_STORAGE_LEVEL: ConfigEntry = ConfigEntry {
           asked; one copy is kept.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.defaultCacheStorageLevel"),
 };
@@ -1277,6 +1365,7 @@ pub static CHECKPOINT_DIR: ConfigEntry = ConfigEntry {
           checkpointed DataFrame and every frame derived from it are gone.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.checkpoint.dir"),
 };
@@ -1308,6 +1397,7 @@ pub static DETERMINISTIC_ORDER: ConfigEntry = ConfigEntry {
           default.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1317,9 +1407,10 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     key: "krishiv.experimental.ivm",
     value_type: ValueType::Bool,
     default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: incremental maintenance of materialized views.",
+    doc: "Experimental, no effect yet: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1336,6 +1427,20 @@ pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
           server mode only.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The native `jdbc` reader.
+pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.jdbc",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: lets spark.read.format(\"jdbc\") read a PostgreSQL server.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    group: ConfigGroup::Egress,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -1350,6 +1455,7 @@ pub static IO_STRICT_OPTIONS: ConfigEntry = ConfigEntry {
           ignored with a warning that suggests the closest known option.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1362,6 +1468,7 @@ pub static FILES_MAX_PARTITION_BYTES: ConfigEntry = ConfigEntry {
     doc: "Most bytes packed into one file-scan partition (Spark's split planning).",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.files.maxPartitionBytes"),
 };
@@ -1375,6 +1482,7 @@ pub static FILES_OPEN_COST_IN_BYTES: ConfigEntry = ConfigEntry {
           added per file when files are packed into scan partitions.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.files.openCostInBytes"),
 };
@@ -1388,6 +1496,7 @@ pub static FILES_MIN_PARTITION_NUM: ConfigEntry = ConfigEntry {
           `krishiv.sql.leafNodeDefaultParallelism`, else the number of worker slots.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.files.minPartitionNum"),
 };
@@ -1401,6 +1510,7 @@ pub static FILES_MAX_PARTITION_NUM: ConfigEntry = ConfigEntry {
           split size is raised so that about this many remain. Unset: no maximum.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.files.maxPartitionNum"),
 };
@@ -1414,6 +1524,7 @@ pub static BUCKETING_MAX_BUCKETS: ConfigEntry = ConfigEntry {
           with `INVALID_BUCKET_COUNT`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.sources.bucketing.maxBuckets"),
 };
@@ -1427,6 +1538,7 @@ pub static LEAF_NODE_DEFAULT_PARALLELISM: ConfigEntry = ConfigEntry {
           unset). When unset: the number of worker slots.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.leafNodeDefaultParallelism"),
 };
@@ -1441,6 +1553,7 @@ pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
           group limit); -1 turns it off. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.optimizer.windowGroupLimitThreshold"),
 };
@@ -1459,6 +1572,7 @@ pub static UNION_OUTPUT_PARTITIONING: ConfigEntry = ConfigEntry {
           Off: the union's partitions follow one another, one per input partition.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.unionOutputPartitioning"),
 };
@@ -1475,6 +1589,7 @@ pub static CONNECT_MAX_PLAN_DEPTH: ConfigEntry = ConfigEntry {
           lowered to 4096, the most the decode stack is sized for.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1489,6 +1604,7 @@ pub static LATE_FETCH_MAX_ROWS: ConfigEntry = ConfigEntry {
           kept; 0 turns it off. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1503,6 +1619,7 @@ pub static CTE_RECURSION_LEVEL_LIMIT: ConfigEntry = ConfigEntry {
           the expression overrides it.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.cteRecursionLevelLimit"),
 };
@@ -1516,6 +1633,7 @@ pub static CTE_RECURSION_ROW_LIMIT: ConfigEntry = ConfigEntry {
           query fails with RECURSION_ROW_LIMIT_EXCEEDED; -1 removes the limit.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.cteRecursionRowLimit"),
 };
@@ -1531,6 +1649,7 @@ pub static LEGACY_CODING_ERROR_ACTION: ConfigEntry = ConfigEntry {
           the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.codingErrorAction"),
 };
@@ -1546,6 +1665,7 @@ pub static LEGACY_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
           the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.javaCharsets"),
 };
@@ -1561,6 +1681,7 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
           `CAST(binary AS STRING)` ignores the setting.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.binaryOutputStyle"),
 };
@@ -1584,6 +1705,7 @@ pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
           Nanosecond timestamps (`TIMESTAMP_LTZ(p)`, `TIMESTAMP_NTZ(p)`) are checked the same way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.timeParserPolicy"),
 };
@@ -1598,6 +1720,7 @@ pub static LEGACY_STATISTICAL_AGGREGATE: ConfigEntry = ConfigEntry {
           return NULL, as Spark 4 does.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.statisticalAggregate"),
 };
@@ -1614,6 +1737,7 @@ pub static LEGACY_VIEW_SCHEMA_BINDING_MODE: ConfigEntry = ConfigEntry {
           before the modes existed (see `viewSchemaCompensation`).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.viewSchemaBindingMode"),
 };
@@ -1629,6 +1753,7 @@ pub static LEGACY_VIEW_SCHEMA_COMPENSATION: ConfigEntry = ConfigEntry {
           up-casts are allowed).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.viewSchemaCompensation"),
 };
@@ -1645,6 +1770,7 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
           `--conf` names it.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1666,6 +1792,7 @@ pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
           `bzip2`, `xz` or `zstandard` is refused.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.avro.compression.codec"),
 };
@@ -1681,6 +1808,7 @@ pub static AVRO_DATETIME_REBASE_MODE_IN_READ: ConfigEntry = ConfigEntry {
           the `datetimeRebaseMode` option is not given.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.avro.datetimeRebaseModeInRead"),
 };
@@ -1695,6 +1823,7 @@ pub static PARTITION_OVERWRITE_MODE: ConfigEntry = ConfigEntry {
           `DYNAMIC` replaces only the partition directories the write produced.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.sources.partitionOverwriteMode"),
 };
@@ -1713,6 +1842,7 @@ pub static FILES_COMMIT_PROTOCOL: ConfigEntry = ConfigEntry {
           it, whatever this is set to (`NONE` does not switch an existing log off).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1728,6 +1858,7 @@ pub static AGENT_GATE_BYTES: ConfigEntry = ConfigEntry {
           tables report no statistics runs. 0 turns the gate off.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1743,6 +1874,7 @@ pub static NDV_SAMPLING_ENABLED: ConfigEntry = ConfigEntry {
           either way. Samples are kept per file version.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1756,6 +1888,7 @@ pub static NDV_SAMPLING_ROWS: ConfigEntry = ConfigEntry {
           no larger than this is counted exactly.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1772,6 +1905,7 @@ pub static NDV_SAMPLING_TIMEOUT: ConfigEntry = ConfigEntry {
           against slow storage, so that how fast the machine is does not decide the plan.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1789,6 +1923,7 @@ pub static PRE_AGGREGATE_EXPAND: ConfigEntry = ConfigEntry {
           krishiv.optimizer.eagerAggregation. Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -1804,6 +1939,7 @@ pub static EAGER_AGGREGATION: ConfigEntry = ConfigEntry {
           Results are the same either way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };
@@ -1822,6 +1958,7 @@ pub static JOIN_ENUMERATOR: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.optimizer.joinDpLimit`.
@@ -1836,6 +1973,7 @@ pub static JOIN_DP_LIMIT: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: None,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
 };
 
 /// `krishiv.sql.optimizer.shareCteInstances`.
@@ -1851,6 +1989,7 @@ pub static SHARE_CTE_INSTANCES: ConfigEntry = ConfigEntry {
           always computed once, as Spark does: this switch does not affect them.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
 };

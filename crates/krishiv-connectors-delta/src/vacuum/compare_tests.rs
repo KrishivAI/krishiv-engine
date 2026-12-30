@@ -338,6 +338,7 @@ fn rows_batch(paths: &[&str]) -> RecordBatch {
             Arc::new(StringArray::from_iter_values(paths.iter().copied())),
             Arc::new(BooleanArray::from(vec![false; paths.len()])),
             Arc::new(UInt64Array::from(vec![1u64; paths.len()])),
+            Arc::new(BooleanArray::from(vec![false; paths.len()])),
         ],
     )
     .unwrap()

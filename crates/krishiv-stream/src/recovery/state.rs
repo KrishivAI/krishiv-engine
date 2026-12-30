@@ -28,7 +28,7 @@ use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
 
-use super::source_check::{SourceFacts, changed_sources, check_sources};
+use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
 use crate::manifest::Manifest;
 use crate::plan_check::{
@@ -375,16 +375,7 @@ impl StateStart {
         let Some(manifest) = started.restored.as_ref() else {
             return Ok(None);
         };
-        let changed = changed_sources(&self.plan.sources, manifest)?;
-        Ok((!changed.is_empty()).then(|| {
-            format!(
-                "The query continues from the offsets of checkpoint epoch {}, but they belong to \
-                 data that is gone ({}). Rows may be missed. failOnDataLoss is false, so the query \
-                 starts.",
-                manifest.epoch.0,
-                changed.join("; ")
-            )
-        }))
+        source_warning(&self.plan.sources, manifest)
     }
 
     /// The operator id each plan operator restores from; `None` for a new one.

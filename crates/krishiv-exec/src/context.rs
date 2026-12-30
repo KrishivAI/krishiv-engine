@@ -20,6 +20,7 @@ use krishiv_memory::{
 use krishiv_types::bad_record::{BadRecordMemory, BadRecords};
 
 use crate::cancel::CancellationToken;
+use crate::cores::{CoreBudget, ExtraCore};
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
@@ -105,6 +106,10 @@ pub struct ExecConfig {
     /// A pipeline group starts once every pipeline it depends on has ended,
     /// not when the whole wave before it has (`krishiv.exec.dataflowScheduling`).
     pub dataflow_scheduling: bool,
+    /// The most cores the query uses at once in one process
+    /// (`krishiv.query.maxCores`; `None`: no limit). See
+    /// [`CoreBudget`](crate::CoreBudget).
+    pub max_cores: Option<usize>,
 }
 
 /// The key-hash seed of `krishiv.deterministicOrder` when `krishiv.exec.seed`
@@ -135,6 +140,7 @@ impl Default for ExecConfig {
             union_output_partitioning: true,
             coalesce_input: true,
             dataflow_scheduling: true,
+            max_cores: None,
         }
     }
 }
@@ -203,6 +209,11 @@ impl ExecConfig {
             .get(&krishiv_common::config::EXEC_DATAFLOW_SCHEDULING)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
             .unwrap_or(false);
+        let max_cores = config
+            .get(&krishiv_common::config::QUERY_MAX_CORES)
+            .and_then(krishiv_common::config::ConfigValue::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0);
         // Under `krishiv.deterministicOrder` the key hashes are seeded too
         // (`krishiv.exec.seed` when set, else a fixed seed): spill partitions
         // follow the seeded hash, so a random seed per query would order the
@@ -228,6 +239,7 @@ impl ExecConfig {
             union_output_partitioning,
             coalesce_input,
             dataflow_scheduling,
+            max_cores,
             ..Self::default()
         }
     }
@@ -276,6 +288,9 @@ pub struct QueryContext {
     /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
     /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
     read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
+    /// The query's budget of cores (`krishiv.query.maxCores`), when it has one: made from
+    /// [`ExecConfig::max_cores`] on first use, unless it was given one.
+    core_budget: OnceLock<Arc<CoreBudget>>,
     bad_records: OnceLock<Arc<BadRecords>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
@@ -539,6 +554,7 @@ impl QueryContext {
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
             read_budget: OnceLock::new(),
+            core_budget: OnceLock::new(),
             bad_records: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
@@ -559,6 +575,29 @@ impl QueryContext {
     #[must_use]
     pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
         self.read_budget.get()
+    }
+
+    /// Gives the context another one's core budget: a part of a query that runs in a context of
+    /// its own (a stage's task, a recursive round, a shared broadcast build) stays within the one
+    /// limit of the whole query. Before anything runs in it; `false` if it had a budget.
+    pub fn set_core_budget(&self, budget: Arc<CoreBudget>) -> bool {
+        self.core_budget.set(budget).is_ok()
+    }
+
+    /// The query's core budget, when it has a limit ([`ExecConfig::max_cores`]).
+    #[must_use]
+    pub fn core_budget(&self) -> Option<&Arc<CoreBudget>> {
+        match self.config.max_cores {
+            Some(limit) => Some(self.core_budget.get_or_init(|| CoreBudget::new(limit))),
+            None => self.core_budget.get(),
+        }
+    }
+
+    /// A core for one more thread that the query starts itself, outside the executor; hold it
+    /// while the thread runs. `None` when the query's limit leaves none free now: do the work on
+    /// the threads there are.
+    pub(crate) fn try_extra_core(&self) -> Option<ExtraCore> {
+        ExtraCore::try_take(self.core_budget())
     }
 
     /// Sets where the query's tasks keep the records `onBadRecord=dead_letter`
@@ -844,10 +883,16 @@ impl QueryContext {
         listener.await;
     }
 
+    /// Whether the query finished and nothing counted by
+    /// [`blocking_started`](Self::blocking_started) is still running.
+    pub fn is_ended(&self) -> bool {
+        self.is_finished() && self.blocking.load(Ordering::Acquire) == 0
+    }
+
     /// Completes once no blocking closure of the query is running (they
     /// may hold memory; a cancelled query's closures stop at their next
     /// cancellation check).
-    pub(crate) async fn blocking_done(&self) {
+    pub async fn blocking_done(&self) {
         loop {
             let listener = self.blocking_idle.listen();
             if self.blocking.load(Ordering::Acquire) == 0 {
@@ -857,8 +902,11 @@ impl QueryContext {
         }
     }
 
-    /// Counts a blocking closure until the returned guard drops.
-    pub(crate) fn blocking_started(self: &Arc<Self>) -> InFlight {
+    /// Counts a blocking closure, or a task that can still change data after
+    /// its caller went away, until the returned guard drops.
+    /// [`blocking_done`](Self::blocking_done) waits for it.
+    #[must_use]
+    pub fn blocking_started(self: &Arc<Self>) -> InFlight {
         self.blocking.fetch_add(1, Ordering::AcqRel);
         InFlight(Arc::clone(self))
     }
@@ -1065,6 +1113,10 @@ pub struct TaskContext {
     /// closures have run on the blocking pool (the driver counts them as the
     /// operator's compute time while its step was pending).
     blocking_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// The epoch's batch time in microseconds since 1970 (UTC), for a
+    /// streaming task's operator: what `current_timestamp()` answers for
+    /// every row of the epoch. `None` in a batch query.
+    epoch_micros: Option<i64>,
     /// This task's own bad records, in place of the query's.
     bad_records: Option<Arc<BadRecords>>,
 }
@@ -1102,6 +1154,7 @@ impl TaskContext {
             partition_base: 0,
             numbering_base: 0,
             blocking_ns: Arc::default(),
+            epoch_micros: None,
             bad_records: None,
         }
     }
@@ -1119,6 +1172,21 @@ impl TaskContext {
         name: &'static str,
     ) -> Self {
         Self::new(query, executor, SpillOwner::new(), op, name)
+    }
+
+    /// The same context for the epoch whose batch time is `micros` (since
+    /// 1970, UTC): the clock of the epoch's expressions.
+    #[must_use]
+    pub fn with_epoch_time(mut self, micros: i64) -> Self {
+        self.epoch_micros = Some(micros);
+        self
+    }
+
+    /// The epoch's batch time (see [`with_epoch_time`](Self::with_epoch_time));
+    /// `None` outside a streaming epoch.
+    #[must_use]
+    pub fn epoch_time(&self) -> Option<i64> {
+        self.epoch_micros
     }
 
     /// The same context, keeping the task's bad records in `kept` instead of
@@ -1351,9 +1419,10 @@ impl TaskContext {
     }
 }
 
-/// One blocking closure in flight (dropped with the closure, or with the
-/// waiting future if the closure never started).
-pub(crate) struct InFlight(Arc<QueryContext>);
+/// One blocking closure or outliving task in flight (dropped with the
+/// closure, or with the waiting future if the closure never started).
+#[derive(Debug)]
+pub struct InFlight(Arc<QueryContext>);
 
 impl Drop for InFlight {
     fn drop(&mut self) {

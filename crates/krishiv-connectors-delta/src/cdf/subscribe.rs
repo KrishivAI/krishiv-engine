@@ -282,6 +282,8 @@ impl Subscription {
             }));
         }
         self.at.version = version;
+        // Caught up: what comes next is new, not what the consumer was away from.
+        self.resumed = false;
         Ok(None)
     }
 
@@ -338,6 +340,10 @@ impl Subscription {
 
     /// Log cleanup or `VACUUM` removed a file of a commit the consumer has not read.
     fn expired_if_gone(&self, e: KrishivError) -> KrishivError {
+        // Rolled back between the check of the latest version and the read.
+        if e.error_class() == ErrorClass::DeltaCdcStartVersionAfterLatest {
+            return refused(&self.name, "the table was rolled back");
+        }
         if matches!(
             e.error_class(),
             ErrorClass::DeltaLogFileNotFound | ErrorClass::FailedReadFileFileNotExist

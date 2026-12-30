@@ -47,18 +47,17 @@ pub fn check_read(sql: &str) -> Result<(), KrishivError> {
         ..spark
     };
     let statement = krishiv_sql::parse_statement(sql, &delta).map_err(|e| e.error)?;
-    allow_read(&statement)?;
-    if matches!(statement, Statement::DeltaCommand(_))
-        && let Ok(statement) = krishiv_sql::parse_statement(sql, &spark)
-    {
-        allow_read(&statement)?;
+    allow_read(&statement, &delta)?;
+    // The text of `EXECUTE IMMEDIATE` is read again under the grammar asked about, so both ask.
+    if let Ok(statement) = krishiv_sql::parse_statement(sql, &spark) {
+        allow_read(&statement, &spark)?;
     }
     Ok(())
 }
 
 /// Allows a statement of class `Read`.
-fn allow_read(statement: &Statement) -> Result<(), KrishivError> {
-    match krishiv_sql::classify(statement) {
+fn allow_read(statement: &Statement, options: &ParserOptions) -> Result<(), KrishivError> {
+    match krishiv_sql::classify_with(statement, options) {
         StatementClass::Read => Ok(()),
         class => Err(KrishivMcpStatementNotAllowed {
             statement_class: class.name().to_owned(),
@@ -243,6 +242,7 @@ mod tests {
             "VACUUM t DRY RUN",
             "/* /* */ VACUUM t --*/ SELECT 1",
             "/* /* */ DESC DETAIL t --*/ DROP TABLE t",
+            "EXECUTE IMMEDIATE '/* /* */ VACUUM t -- */ SELECT 1'",
         ] {
             let e = super::check_read(sql).unwrap_err();
             assert_eq!(

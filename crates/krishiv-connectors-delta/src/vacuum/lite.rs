@@ -181,7 +181,12 @@ fn commits(
 
 /// The version of a commit file's URL (`.../<20 digits>.json`), `None` for any other log file.
 pub(crate) fn commit_version(url: &Url) -> Option<u64> {
-    let name = url.path_segments()?.next_back()?;
+    let mut segments = url.path_segments()?.rev();
+    let name = segments.next()?;
+    // Only a direct child of the log: a file of the same name deeper down is no commit.
+    if segments.next() != Some("_delta_log") {
+        return None;
+    }
     let digits = name.strip_suffix(".json")?;
     if digits.len() != 20 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

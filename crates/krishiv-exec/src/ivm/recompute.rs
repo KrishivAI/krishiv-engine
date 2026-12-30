@@ -50,7 +50,8 @@ pub struct Group<'a> {
 pub struct OutputRow {
     /// The output row, as the evaluator built it.
     pub row: Vec<u8>,
-    /// `-1` (the previous row) or `+1` (the new one).
+    /// `-1` (the previous row) or `+1` (the new one); an operator with many output rows per key sums the
+    /// weights of equal rows.
     pub weight: i64,
 }
 
