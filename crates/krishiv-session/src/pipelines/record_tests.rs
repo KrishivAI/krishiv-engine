@@ -129,6 +129,8 @@ pub(crate) fn sample() -> PipelineDeployment {
             file: Some("daily.sql".to_owned()),
             line: Some(3),
         }],
+        deploy_id: None,
+        expected_parent_version: None,
     }
 }
 
