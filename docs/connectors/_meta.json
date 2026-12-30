@@ -2,6 +2,7 @@
   "index": "Connectors",
   "delta": "Delta Lake",
   "iceberg": "Apache Iceberg",
+  "hudi": "Apache Hudi",
   "iceberg-rest-catalog": "Iceberg REST catalog",
   "hive-metastore": "Hive metastore",
   "unity-catalog": "Unity Catalog",

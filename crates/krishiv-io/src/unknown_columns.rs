@@ -88,7 +88,7 @@ impl Rule<'_> {
             None => by_name(),
         };
         match self.mapping {
-            FieldMapping::ByName { .. } => by_name(),
+            FieldMapping::ByName { .. } | FieldMapping::ByNameChangedTypes => by_name(),
             FieldMapping::FieldId | FieldMapping::FieldIdOr(_) => by_id(FIELD_ID_KEY),
             FieldMapping::DeltaColumnMapping { by_id: true } => by_id(DELTA_ID),
             FieldMapping::DeltaColumnMapping { by_id: false } => {

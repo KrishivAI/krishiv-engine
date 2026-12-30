@@ -20,7 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `constants.rs` `FileConstants` and `scalar_column`
 - `stats.rs` statistics and sound `prune`
 - `options.rs` OptionSchema/FormatOptions, `onBadRecord`
-- `schema_map.rs` SchemaMapper
+- `schema_map.rs` SchemaMapper; `changed_types.rs` the type changes of `FieldMapping::ByNameChangedTypes` (Hudi)
 - `split.rs` Spark split planning
 - `scan.rs` ScanStream; `unknown_columns.rs` the opt-in failure at a file column the table schema lacks
 - `take.rs` rows by position for a late fetch: `take`, `TakeRequest`, `TakeStream`, `RowFile`

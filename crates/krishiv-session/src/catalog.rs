@@ -310,6 +310,20 @@ enum FilesKey {
     },
 }
 
+/// The slots a query's file partitions are cut for. Under `krishiv.deterministicOrder` it is a
+/// constant, never the machine's thread count: a morsel never spans a partition, so the
+/// partitions decide which rows a lane reads (T094 G1).
+pub(crate) fn partition_slots(config: &Config, parallelism: usize) -> u64 {
+    if config
+        .get(&krishiv_common::config::DETERMINISTIC_ORDER)
+        .and_then(krishiv_common::config::ConfigValue::as_bool)
+        .unwrap_or(false)
+    {
+        return 16;
+    }
+    u64::try_from(parallelism.max(1)).unwrap_or(1)
+}
+
 /// How a query opens the file tables of its scans.
 #[derive(Debug, Clone)]
 pub(crate) struct FileScans {
@@ -331,6 +345,8 @@ pub(crate) struct FileScans {
     /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
     #[cfg(feature = "jdbc")]
     pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
+    /// The Hudi tables the query reads.
+    pub(crate) hudi: Arc<crate::hudi::HudiReads>,
 }
 
 impl FileScans {
@@ -428,6 +444,12 @@ struct Scanned {
 }
 
 impl QueryCatalog {
+    /// The Hudi tables this query reads or writes.
+    #[cfg(feature = "hudi")]
+    pub(crate) fn hudi(&self) -> &crate::hudi::HudiReads {
+        &self.scans.hudi
+    }
+
     /// The query's SQL path snapshot.
     pub(crate) fn sql_path_snapshot(&self) -> Vec<Vec<String>> {
         self.path.clone()
@@ -691,21 +713,20 @@ impl QueryCatalog {
         }
     }
 
-    /// Whether any scan of `plan` reads a Delta table: every tree
+    /// Whether any scan of `plan` reads a source that `is` accepts: every tree
     /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
     /// ([`PhysNode::children`]), not only the streaming pipeline.
-    #[cfg(feature = "delta")]
-    fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
+    fn reads(&self, plan: &PhysicalPlan, is: impl Fn(&ReadSource) -> bool) -> bool {
         let mut stack: Vec<&PhysNode> = plan.roots().collect();
         while let Some(node) = stack.pop() {
             if let PhysNode::Scan(scan) = node {
-                let delta = match &scan.scan.source {
+                let found = match &scan.scan.source {
                     ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
-                        |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
+                        |t| matches!(&*t, TempTable::Files { source, .. } if is(source)),
                     ),
-                    source => crate::delta::is_delta(source),
+                    source => is(source),
                 };
-                if delta {
+                if found {
                     return true;
                 }
             }
@@ -781,8 +802,12 @@ impl QueryCatalog {
         // that reads Delta anywhere (a build side, a subquery or a shared
         // plan included, not only the streaming pipeline) leaves the driver.
         #[cfg(feature = "delta")]
-        if self.reads_delta(plan) {
+        if self.reads(plan, crate::delta::is_delta) {
             return Err(unsupported("a Delta scan in a distributed stage"));
+        }
+        // Nor the session's Hudi tables.
+        if self.reads(plan, crate::hudi::is_hudi) {
+            return Err(unsupported("a Hudi scan in a distributed stage"));
         }
         // `partitions` already holds `tasks` as a `u32`: iterating it
         // cannot fail the conversion the `tasks` range would repeat.
@@ -971,7 +996,7 @@ impl<T> Drop for AbortGuard<T> {
 
 /// Runs `work` as a task of `runtime` and waits for it; dropping the
 /// returned future aborts the task.
-async fn run_on<T: Send + 'static>(
+pub(crate) async fn run_on<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,
     work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
 ) -> Result<T, KrishivError> {
@@ -979,7 +1004,7 @@ async fn run_on<T: Send + 'static>(
     match (&mut guard.0).await {
         Ok(result) => result,
         Err(e) => Err(KrishivError::from(InternalError {
-            message: format!("reading file footers ended without a result: {e}"),
+            message: format!("opening a table's files ended without a result: {e}"),
         })),
     }
 }
@@ -1038,6 +1063,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::LateFetch { input, .. }
             | PhysNode::Window { input, .. }
             | PhysNode::WindowGroupLimit { input, .. }
+            | PhysNode::KeyedMerge { input, .. }
             | PhysNode::Aggregate { input, .. }
             | PhysNode::PythonEval { input, .. }
             | PhysNode::PythonMap { input, .. }
@@ -1570,6 +1596,9 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
+                        if crate::hudi::is_hudi(&effective) {
+                            return self.scans.hudi.provider(&effective);
+                        }
                         #[cfg(feature = "jdbc")]
                         if is_jdbc(&effective) {
                             return self.jdbc_provider(&effective);
@@ -1592,6 +1621,9 @@ impl TableProviderResolver for QueryCatalog {
             }
             #[cfg(feature = "jdbc")]
             source if is_jdbc(source) => self.jdbc_provider(source),
+            source @ ReadSource::Files { .. } if crate::hudi::is_hudi(source) => {
+                self.scans.hudi.provider(source)
+            }
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
             }

@@ -78,6 +78,8 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
+# Apache Hudi tables. Builds in this repository only (our fork of hudi-core is not on crates.io).
+hudi = ["krishiv/hudi"]
 streaming = ["krishiv/streaming"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
 vortex = ["krishiv/vortex"]
