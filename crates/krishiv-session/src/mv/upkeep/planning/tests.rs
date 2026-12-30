@@ -2,9 +2,11 @@
 //! Which errors of the planning step become a recompute.
 
 use krishiv_common::error::{
-    DeltaTableNotFound, InternalError, InternalErrorMemory, KrishivInsufficientPermissions,
-    KrishivObjectStoreAccessDenied, KrishivQueryAbortedOutOfMemory, KrishivSpillIoError,
-    KrishivUnsupportedFeature, OperationCanceled, UnableToAcquireMemory,
+    DeltaTableNotFound, InternalError, InternalErrorExecutor, InternalErrorMemory,
+    InternalErrorNetwork, InternalErrorShuffle, InternalErrorStorage,
+    KrishivInsufficientPermissions, KrishivObjectStoreAccessDenied, KrishivQueryAbortedOutOfMemory,
+    KrishivSpillIoError, KrishivUnsupportedFeature, OperationCanceled, SparkJobCancelled,
+    UnableToAcquireMemory,
 };
 
 use super::*;
@@ -59,6 +61,27 @@ fn an_error_that_is_not_of_the_plan_stops_every_mode() {
             .into(),
             InternalErrorMemory {
                 message: "m".to_owned(),
+            }
+            .into(),
+            InternalErrorExecutor {
+                message: "m".to_owned(),
+            }
+            .into(),
+            InternalErrorNetwork {
+                message: "m".to_owned(),
+            }
+            .into(),
+            InternalErrorShuffle {
+                message: "m".to_owned(),
+            }
+            .into(),
+            InternalErrorStorage {
+                message: "m".to_owned(),
+            }
+            .into(),
+            SparkJobCancelled {
+                job_id: "1".to_owned(),
+                reason: "stopped".to_owned(),
             }
             .into(),
             DeltaTableNotFound {
