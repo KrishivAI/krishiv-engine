@@ -1020,6 +1020,14 @@ SQLSTATE `42K0F`.
 The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
 ~~~
 
+## KRISHIV_PIPELINE_STALE_PARENT
+
+SQLSTATE `40001`.
+
+~~~text
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
+~~~
+
 ## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
 
 SQLSTATE `42501`.
