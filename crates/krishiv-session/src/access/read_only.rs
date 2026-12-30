@@ -37,8 +37,10 @@ pub struct ReadOnlyPolicy {
     /// no-paths session ([`Self::for_no_paths_session`]), which writes under `inner`'s grants and is
     /// refused only [`WATCHES_OTHERS`](super::no_paths::WATCHES_OTHERS) of them.
     pub(super) reads_only: bool,
-    /// A no-paths session also refuses client code: any privilege on `System("udf")`.
+    /// A no-paths and a data-only session also refuse client code: any privilege on `System("udf")`.
     pub(super) refuse_client_code: bool,
+    /// A data-only session's wrapper ([`Self::for_data_only_session`]): `Manage` is refused too.
+    pub(super) data_only: bool,
     /// A no-paths session's managed table directories, which it still lets its inner policy decide
     /// (the engine asks about them for every table it creates, writes or drops).
     pub(super) managed: Option<Arc<crate::grants::ManagedDirs>>,
@@ -64,6 +66,7 @@ impl ReadOnlyPolicy {
             refuse_paths: false,
             reads_only: true,
             refuse_client_code: false,
+            data_only: false,
             managed: None,
             refuse_history: false,
             own: OwnRefusals::default(),
@@ -89,6 +92,20 @@ impl ReadOnlyPolicy {
         Self {
             refuse_history: true,
             ..Self::for_session(inner)
+        }
+    }
+
+    /// The policy of a data-only session (`krishiv.auth.principals.<name>.impersonationDataOnly`):
+    /// `inner` decides everything, paths included, except that client code (`System("udf")`) and the
+    /// privileges `Monitor`, `Operate` and `Manage` are refused whatever the role gives. The wrappers of
+    /// the session modes go on top of this one and only take more away.
+    #[must_use]
+    pub(crate) fn for_data_only_session(inner: Arc<dyn AccessPolicy>) -> Self {
+        Self {
+            reads_only: false,
+            refuse_client_code: true,
+            data_only: true,
+            ..Self::new(inner)
         }
     }
 }
@@ -123,6 +140,8 @@ impl AccessPolicy for ReadOnlyPolicy {
                     "the session may not read the query history"
                 } else if self.reads_only {
                     "the session is read-only"
+                } else if self.data_only {
+                    "impersonationDataOnly: the session may not run client code, or monitor, operate or manage"
                 } else {
                     "the session may not use paths or client code, or see or stop other principals' work"
                 }

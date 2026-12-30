@@ -3,12 +3,17 @@
 //!
 //! Analysis does not take a slot of the workload admission controller: a client that asks for a
 //! schema while its own execution holds the last slot of its resource group would wait for itself.
-//! It has its own cap instead, and a request over it waits.
+//! It has its own cap instead, and a request over it waits. [`MAX_WAITING`] requests of a principal
+//! can wait; one more is refused as unavailable, which clients retry.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tonic::Status;
+
+/// The requests of one principal that can wait for a slot.
+const MAX_WAITING: usize = 64;
 
 /// Tenant and principal.
 type PrincipalKey = (Option<String>, String);
@@ -34,7 +39,7 @@ impl AnalysisGate {
         &self,
         tenant: Option<&str>,
         principal: String,
-    ) -> Option<OwnedSemaphorePermit> {
+    ) -> Result<OwnedSemaphorePermit, Status> {
         let slots = {
             let mut principals = self
                 .principals
@@ -42,14 +47,22 @@ impl AnalysisGate {
                 .unwrap_or_else(PoisonError::into_inner);
             // A permit and a waiter each hold the semaphore: one that only the map holds is idle.
             principals.retain(|_, s| Arc::strong_count(s) > 1);
-            Arc::clone(
-                principals
-                    .entry((tenant.map(str::to_owned), principal))
-                    .or_insert_with(|| Arc::new(Semaphore::new(self.limit))),
-            )
+            let slots = principals
+                .entry((tenant.map(str::to_owned), principal))
+                .or_insert_with(|| Arc::new(Semaphore::new(self.limit)));
+            // The map's own hold, then one for each request running or waiting.
+            if Arc::strong_count(slots) > self.limit.saturating_add(MAX_WAITING) {
+                return Err(Status::unavailable(
+                    "too many AnalyzePlan requests of this principal are waiting; retry later",
+                ));
+            }
+            Arc::clone(slots)
         };
-        // `None` only for a closed semaphore, and none is ever closed.
-        slots.acquire_owned().await.ok()
+        // Fails only for a closed semaphore, and none is ever closed.
+        slots
+            .acquire_owned()
+            .await
+            .map_err(|_| Status::internal("the analysis gate is closed"))
     }
 }
 
@@ -59,7 +72,7 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Waker};
 
-    use super::AnalysisGate;
+    use super::{AnalysisGate, MAX_WAITING};
 
     fn ready<F: Future>(f: F) -> Option<F::Output> {
         match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
@@ -86,6 +99,26 @@ mod tests {
             ready(gate.admit(None, "a".into())).is_some(),
             "a slot came back"
         );
+    }
+
+    #[test]
+    fn a_principal_has_a_bounded_number_of_waiters() {
+        let gate = AnalysisGate::new(1);
+        let held = ready(gate.admit(None, "a".into()))
+            .expect("free")
+            .expect("open");
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut waiting: Vec<_> = (0..MAX_WAITING)
+            .map(|_| Box::pin(gate.admit(None, "a".into())))
+            .collect();
+        for w in &mut waiting {
+            assert!(w.as_mut().poll(&mut cx).is_pending());
+        }
+        let refused = ready(gate.admit(None, "a".into())).expect("not waiting");
+        assert_eq!(refused.expect_err("full").code(), tonic::Code::Unavailable);
+        waiting.pop();
+        assert!(ready(gate.admit(None, "a".into())).is_none(), "waits again");
+        drop(held);
     }
 
     #[test]
