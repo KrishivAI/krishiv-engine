@@ -111,5 +111,5 @@ last). Checked by `iceberg_v0/type_write_tests.rs`. Regenerate with `tests/scrip
 statement with its result or refusal, the rows with each geo value as WKB hex and SRID, the types in the metadata, and
 the bounds and counts of the files). Spark writes geo columns to Parquet only (Avro and ORC inserts fail), and writes
 no bounds for them. An `unknown` column is missing from Parquet and ORC files and has the type `null` in Avro
-files; `ALTER COLUMN u TYPE INT` on it is refused. Regenerate with `tests/scripts/gen_iceberg_geo_goldens.py` (command in its docstring), delete the `*.crc` files, and
-replace `geo/wh/`.
+files; `ALTER COLUMN u TYPE INT` on it is refused. Regenerate with `tests/scripts/gen_iceberg_geo_goldens.py` (command
+in its docstring), delete the `*.crc` files, and replace `geo/wh/`.
