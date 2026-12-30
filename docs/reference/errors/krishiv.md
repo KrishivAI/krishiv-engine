@@ -1172,6 +1172,30 @@ SQLSTATE `42501`.
 The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
 ~~~
 
+## KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: it is named only in part. Missing or empty: <missing>. Set `krishiv.stream.writerToken`, `krishiv.stream.writerScope` and `krishiv.pipelines.requestId`, or none of them.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: its scope <scope> is not the id of the pipeline <pipeline>. A writer token is valid for one pipeline, and its scope is that pipeline's id.
+~~~
+
 ## KRISHIV_POSTGRES_CDC_FAILED
 
 SQLSTATE `58000`.
