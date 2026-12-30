@@ -68,6 +68,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/io/parquet_keys.rs` the context's `ParquetKeys`
 - `src/parquet/encryption/` Parquet modular encryption: key service, key cache, footer opening, module walk, write properties
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
+- `src/parquet/code_stage.rs` runtime filters on dictionary codes: a row selection per row group from the key's codes (off by default)
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
 - `src/orc/` ORC read, forked from orc-rust 0.9.0

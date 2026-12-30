@@ -50,6 +50,7 @@ mod runtime_filter;
 mod runtime_filter_bloom;
 mod secrets;
 mod server;
+mod sizing;
 mod spill;
 mod sql_session;
 mod state;
@@ -88,8 +89,9 @@ pub use io::{
     IO_FOOTER_READ_BYTES, IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS,
     IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES,
     IO_MULTIPART_PART_BYTES, IO_OBJECT_STORE_ALLOWED_PREFIXES, IO_PARQUET_BLOOM_FILTER_ENABLED,
-    IO_PARQUET_DICTIONARY_FILTER_ENABLED, IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES,
-    IO_REQUEST_TIMEOUT, PARQUET_ENCRYPTION_KEY_SERVICE, PARQUET_ENCRYPTION_MAX_CACHE_LIFETIME,
+    IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED, IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES, IO_REQUEST_TIMEOUT,
+    PARQUET_ENCRYPTION_KEY_SERVICE, PARQUET_ENCRYPTION_MAX_CACHE_LIFETIME,
 };
 pub use lakehouse::{
     CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
@@ -111,7 +113,7 @@ pub use optimizer::{
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
     METADATA_ANSWERS, PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET,
     ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW, TOPN_BELOW_PROJECT,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -124,6 +126,7 @@ pub use runtime_filter_bloom::*;
 pub use secrets::{SECRETS_MAX_STALE_INTERVALS, SECRETS_REFRESH_INTERVAL};
 // Every public item of `server` and `state` is a config entry.
 pub use server::*;
+pub use sizing::{AUTO_BROADCAST_JOIN_THRESHOLD, TARGET_PARTITION_BYTES};
 pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
 };
@@ -325,6 +328,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &GROUP_KEY_CODE,
     &GROUP_KEY_CODE_MULTI_DIMENSION,
     &DERIVED_KEYS_ABOVE,
+    &TOPN_BELOW_PROJECT,
     &EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
@@ -384,6 +388,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
+    &RUNTIME_FILTER_PREDICATE_TRANSFER,
     &RUNTIME_FILTER_RESIDUAL_BOUNDS,
     &RUNTIME_FILTER_SMALL_TABLE_WAIT,
     &DPP_ENABLED,
@@ -434,6 +439,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_DELIVERY,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     &IO_FOOTER_READ_BYTES,
     &IO_METADATA_CACHE_BYTES,
@@ -570,37 +576,6 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &FLIGHT_SQL_MAX_COMMAND_RESULT_BYTES,
     &FLIGHT_SQL_MAX_HANDLE_BYTES_PER_PRINCIPAL,
 ];
-
-/// The largest estimated join build broadcast without a hint (P2-T174
-/// unit 4).
-pub static AUTO_BROADCAST_JOIN_THRESHOLD: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.autoBroadcastJoinThreshold",
-    value_type: ValueType::SignedSize,
-    #[expect(clippy::cast_possible_wrap, reason = "10 MiB")]
-    default: Some(ConfigValue::Int((10 * MIB) as i64)),
-    doc: "The largest estimated size, in bytes, of a join input that is broadcast to every \
-          task without a hint. A negative value turns broadcasting by size off; a \
-          `BROADCAST` hint still broadcasts.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    group: ConfigGroup::General,
-    version_added: "0.1.0",
-    spark_alias: Some("spark.sql.autoBroadcastJoinThreshold"),
-};
-
-/// Target partition size, to replace a fixed shuffle partition count; read by nothing yet.
-pub static TARGET_PARTITION_BYTES: ConfigEntry = ConfigEntry {
-    key: "krishiv.exec.targetPartitionBytes",
-    value_type: ValueType::Size,
-    default: Some(ConfigValue::Size(128 * MIB)),
-    doc: "Target size of an exchange partition. Nothing reads it yet: the value is accepted \
-          and has no effect. File scans are split by `spark.sql.files.maxPartitionBytes`.",
-    scope: Scope::Session,
-    settable_by: SettableBy::Admin,
-    group: ConfigGroup::General,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
 
 /// Rows per execution batch.
 pub static EXEC_BATCH_SIZE: ConfigEntry = ConfigEntry {

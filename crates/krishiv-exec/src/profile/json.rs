@@ -74,6 +74,12 @@ impl QueryProfile {
                 "arch": std::env::consts::ARCH,
             },
         });
+        if let (Some(e), Some(o)) = (&self.memory_estimate, doc["query"].as_object_mut()) {
+            o.insert(
+                "memory_estimate".to_owned(),
+                super::facts_json::memory_json(e),
+            );
+        }
         if let (Some(p), Some(o)) = (&self.planning, doc.as_object_mut()) {
             o.insert("planning".to_owned(), p.clone());
         }
@@ -195,7 +201,11 @@ impl QueryProfile {
             None | Some(Value::Null) => Vec::new(),
             Some(v) => scans_of(v)?,
         };
+        let memory_estimate = q
+            .get("memory_estimate")
+            .and_then(super::facts_json::memory_of);
         Ok(Self {
+            memory_estimate,
             plan,
             metrics,
             detailed,

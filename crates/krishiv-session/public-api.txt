@@ -3799,6 +3799,7 @@ pub fn krishiv_session::DataFrame::union(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::union_by_name(&self, &Self, bool) -> Self
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::estimate(&self) -> core::result::Result<krishiv_session::Estimate, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::estimate_for(&self, core::option::Option<usize>, core::option::Option<u64>) -> core::result::Result<krishiv_session::Estimate, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::explain_for_metadata(&self, krishiv_session::ExplainMode) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::schema_for_metadata(&self) -> core::result::Result<arrow_schema::schema::SchemaRef, krishiv_common::error::KrishivError>
@@ -3929,6 +3930,11 @@ pub fn krishiv_session::EngineRuntimeBuilder::parquet_key_service(self, alloc::s
 impl core::fmt::Debug for krishiv_session::EngineRuntimeBuilder
 pub fn krishiv_session::EngineRuntimeBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::Estimate
+pub krishiv_session::Estimate::memory_drivers: usize
+pub krishiv_session::Estimate::memory_limit: core::option::Option<u64>
+pub krishiv_session::Estimate::memory_lower_bound: bool
+pub krishiv_session::Estimate::min_memory_bytes: core::option::Option<u64>
+pub krishiv_session::Estimate::peak_memory_bytes: core::option::Option<u64>
 pub krishiv_session::Estimate::plan: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::Estimate::rows: core::option::Option<u64>
 pub krishiv_session::Estimate::scan_bytes: core::option::Option<u64>
@@ -4412,6 +4418,7 @@ impl krishiv_session::Session
 pub const fn krishiv_session::Session::catalog(&self) -> krishiv_session::spark_catalog::Catalog<'_>
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::estimate_sql(&self, &str) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::Session::estimate_sql_for(&self, &str, core::option::Option<usize>, core::option::Option<u64>) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::ingest(&self, krishiv_session::IngestTarget, arrow_schema::schema::SchemaRef, impl futures_core::stream::Stream<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send + 'static) -> core::result::Result<u64, krishiv_common::error::KrishivError>
 impl krishiv_session::Session

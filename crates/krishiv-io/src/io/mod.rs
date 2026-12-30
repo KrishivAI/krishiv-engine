@@ -28,6 +28,7 @@ pub mod block_cache;
 pub mod cache;
 mod cached_secrets;
 mod coalesce;
+mod conditional;
 #[cfg(unix)]
 mod confined;
 mod directories;
@@ -471,6 +472,8 @@ pub struct IoScheduler {
     /// options for the life of the runtime, so a query does not build its client and TLS roots
     /// again (see `krishiv_store::SharedHttpClients`).
     http_clients: krishiv_store::SharedHttpClients,
+    /// The stores seen to refuse a second create ([`IoContext::require_exclusive_create`]).
+    exclusive_create: conditional::Proven,
     /// The runtime's memory root ([`Self::attach_memory`]): what work no query owns (a
     /// detached Delta checkpoint) reserves from.
     memory: std::sync::OnceLock<Arc<dyn MemoryPool>>,
@@ -538,6 +541,7 @@ impl IoScheduler {
             runtime,
             totals: IoCounters::default(),
             http_clients,
+            exclusive_create: conditional::Proven::default(),
             memory: std::sync::OnceLock::new(),
         })
     }
