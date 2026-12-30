@@ -48,6 +48,8 @@ use crate::store::{InMemoryCatalogStore, Warehouse};
 /// # Ok::<(), krishiv_common::error::KrishivError>(())
 /// ```
 pub struct EngineRuntime {
+    /// The run lock of each pipeline.
+    pub(crate) pipeline_runs: crate::pipelines::run::RunLocks,
     /// Sends `progress` events; before `history`, so it stops before the event sinks do.
     _sampler: Option<crate::progress::Sampler>,
     /// The configuration the runtime was built with, as given: every session
@@ -584,7 +586,8 @@ impl EngineRuntime {
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(FormatRegistry::with_defaults()),
+            formats: Arc::new(crate::vortex::formats()?),
+            pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),

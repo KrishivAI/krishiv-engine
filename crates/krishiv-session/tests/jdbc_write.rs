@@ -78,7 +78,13 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     assert!(error.to_string().contains("sslrootcert"), "{error}");
     let other = format!("jdbc:oracle:thin:scott/{PASSWORD}@//h/d");
     let error = server.refuses(&s, |w| w.option("url", &other));
-    assert_eq!(class(&error), unsupported, "{error}");
+    // As in Spark, where no registered driver takes the URL.
+    assert_eq!(
+        class(&error),
+        "KRISHIV_INVALID_FORMAT_OPTION_VALUE",
+        "{error}"
+    );
+    assert!(error.to_string().contains("No suitable driver"), "{error}");
 }
 
 /// Each URL is read by its own database's rules, which name what they refuse.
