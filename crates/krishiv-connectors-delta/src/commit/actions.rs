@@ -70,7 +70,7 @@ use serde_json::{Value, json};
 
 use super::column_mapping::{self, FieldInfo, Mode};
 use super::protocol::{self, Protocol};
-use super::{PartitionValues, StagedCommit};
+use super::{PartitionValues, StagedCommit, StagedRemoves};
 use crate::features::{WRITABLE, table_operation, unsupported_for_write};
 use crate::optimize::plan::Cube;
 

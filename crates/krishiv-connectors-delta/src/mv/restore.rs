@@ -353,7 +353,7 @@ fn read_files(b: &StagedRemoves) -> Result<Vec<File>, KrishivError> {
     let sizes = sizes.as_primitive::<arrow_array::types::Int64Type>();
     let vectors = top(&b.scan_rows, "deletionVector")?
         .as_struct_opt()
-        .ok_or_else(|| internal("a scan row's deletionVector is no struct"))?;
+        .ok_or_else(|| internal("a scan row's deletionVector is no struct".to_owned()))?;
     let kinds = cast(child(vectors, "storageType")?, &DataType::Utf8)?;
     let places = cast(child(vectors, "pathOrInlineDv")?, &DataType::Utf8)?;
     let offsets = cast(child(vectors, "offset")?, &DataType::Int32)?;
@@ -372,7 +372,7 @@ fn read_files(b: &StagedRemoves) -> Result<Vec<File>, KrishivError> {
     let mut out = Vec::new();
     for (i, _) in b.selection.iter().enumerate().filter(|(_, s)| **s) {
         if paths.is_null(i) || sizes.is_null(i) {
-            return Err(internal("a live file without a path or a size"));
+            return Err(internal("a live file without a path or a size".to_owned()));
         }
         let vector = if vectors.is_valid(i) && kinds.is_valid(i) {
             let storage_type = (kinds.value(i).parse())
@@ -428,10 +428,10 @@ fn check_present(
                  vectors: the table no longer supports them"
             )));
         }
-        let data = (root.url().join(&file.path))
+        let data = (root.as_url().join(&file.path))
             .map_err(|err| internal(format!("the path {} of a file: {err}", file.path)))?;
         let vector = match &file.vector {
-            Some(v) => (v.absolute_path(root.url())).map_err(|err| from_kernel(&err, name))?,
+            Some(v) => (v.absolute_path(root.as_url())).map_err(|err| from_kernel(&err, name))?,
             None => None,
         };
         for url in [Some(data), vector].into_iter().flatten() {
