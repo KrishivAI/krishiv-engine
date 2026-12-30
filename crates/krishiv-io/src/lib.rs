@@ -66,6 +66,7 @@ mod shown_path;
 pub mod spark_sink_log;
 pub mod split;
 mod stats;
+mod table_files;
 mod take;
 pub mod text;
 pub mod text_format;
@@ -120,6 +121,7 @@ pub use options::{
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
+pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{

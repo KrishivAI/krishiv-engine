@@ -36,6 +36,7 @@ pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
+mod read_format;
 pub(crate) mod rest_commit;
 pub(crate) mod rewrite_batch;
 pub(crate) mod rolling;
@@ -95,6 +96,8 @@ mod dst_tests;
 mod evolution_tests;
 #[cfg(test)]
 mod expire_marks_tests;
+#[cfg(test)]
+mod file_format_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]

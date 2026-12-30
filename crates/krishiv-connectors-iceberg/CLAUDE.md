@@ -25,6 +25,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
+- `read_format.rs` the format a data or delete file is read with, from its manifest entry; goldens `file_format_tests.rs`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
 - `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
