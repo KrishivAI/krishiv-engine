@@ -355,12 +355,11 @@ impl Taken {
 
     fn exceeds(self, limit: &ReadLimit) -> bool {
         match limit {
-            ReadLimit::All => false,
             ReadLimit::MaxRows(max) => self.rows > *max,
             ReadLimit::MaxFiles(max) => self.files > *max,
             ReadLimit::MaxBytes(max) => self.bytes > *max,
             ReadLimit::Composite(limits) => limits.iter().any(|l| self.exceeds(l)),
-            // A limit that this version does not know does not hold anything back.
+            // `All`, and a limit this version does not know, hold nothing back.
             _ => false,
         }
     }

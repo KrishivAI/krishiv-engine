@@ -28,7 +28,7 @@ mod faults;
 const BIGINT: u32 = 20;
 
 /// The schema of a query on a table with a key `id` and these columns.
-fn schema(columns: &[(&str, u32)]) -> SchemaRef {
+pub(crate) fn schema(columns: &[(&str, u32)]) -> SchemaRef {
     let column = |name: &str, type_id, key| Column {
         name: name.to_owned(),
         key,
@@ -60,7 +60,7 @@ fn offsets(position: u64) -> BTreeMap<SplitId, SourceOffset> {
 }
 
 /// The files that outlive a reader: the slot's record and each run's spool.
-struct Place {
+pub(crate) struct Place {
     store: Arc<dyn ObjectStore>,
     runs: u32,
 }
@@ -74,7 +74,7 @@ struct Run {
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             store: Arc::new(InMemory::new()),
             runs: 0,
@@ -102,7 +102,7 @@ impl Place {
 
     /// A reader of the tables from 1 to `tables`. The first one creates the slot with all of them copied at
     /// [`START`]; later ones open its record.
-    async fn reader(
+    pub(crate) async fn reader(
         &mut self,
         tables: u32,
         confirmed: u64,

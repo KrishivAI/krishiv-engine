@@ -12,6 +12,8 @@ reach it yet, so no artifact links the crate.
   of source, and what a start makes of the target's history. It knows no table format; `History` reads one.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
+- `src/postgres/connector.rs` (tests in `connector_tests.rs`): the SDK `Connector` over one table of an attached slot;
+  a batch read is refused.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
   exported snapshot and its position, and the rows as inserts at that position.
 - `src/postgres/lsn.rs`: log positions.

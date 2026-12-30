@@ -910,4 +910,4 @@ impl StreamSource for PostgresSource {
 
 #[cfg(test)]
 #[path = "source_tests.rs"]
-mod tests;
+pub(crate) mod tests;
