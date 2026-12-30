@@ -7,7 +7,7 @@
 //!    commit marker above the newest checkpoint, the downgrade check (D5), `maxFailedStarts`
 //!    (D3), then for each candidate its plan features, key groups and snapshot records (D5), the
 //!    plan (D1, D2), `maxAncestors` (D3), the fall-back conditions and the replay. A start refused
-//!    here writes nothing.
+//!    here writes nothing. Then a store that does not refuse a second create is refused.
 //! 2. It creates the next log slot as a `start` entry. A slot already taken starts over; another
 //!    start above it means this one was replaced.
 //! 3. It writes `generations/<g>` with the verify depth it owes (D4), chooses again on the final
@@ -347,6 +347,8 @@ async fn attempt<C: StartChecks + Sync>(
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,
         });
+        // Every file from here on relies on it, and nothing is written yet.
+        log.require_exclusive_create().await?;
         let before = std::mem::replace(wrote, true);
         if !log.create_entry(look.slot, &look.header, &body).await? {
             *wrote = before;
