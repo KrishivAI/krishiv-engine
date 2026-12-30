@@ -484,8 +484,8 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
         };
         KrishivError::from(KrishivStreamCommitMarkLost {
             table: self.catalog.name(),
-            query_id: self.sink.query_id.to_owned(),
-            sink_id: self.sink.sink_id.to_owned(),
+            query: self.sink.query_id.to_owned(),
+            sink: self.sink.sink_id.to_owned(),
             group: list(epochs),
             stored: "not found".to_owned(),
             expected: list(epochs),

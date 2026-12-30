@@ -1721,7 +1721,7 @@ Batch <batch> of streaming source <sourceId> has columns that cannot be added to
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The table <table> no longer says whether group <group> of the query <queryId> was committed by the sink <sinkId>: the newest mark in the table is <stored>, but group <expected> was committed. Nothing was committed. Restart once with the sink option "onLostCommitMark": "commit" adds the files that the table does not hold (rows can be duplicated if such files were compacted), "skip" drops them (rows are lost if they were not in the table).
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint expects group <expected>. The rows may be in the table already, so group <group> was not committed. The table or its mark was restored, replaced or changed by hand. Check the table, then restart once with the sink option onLostCommitMark: skip leaves the group out (rows are lost if the table does not hold them); commit writes it (a table format adds only the files that the table does not hold, so rows are doubled only if such files were compacted; a JDBC table needs an upsertKey).
 ~~~
 
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
@@ -1810,6 +1810,30 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_UNPROVEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway.
+~~~
+
+## KRISHIV_STREAM_SINK_MARK_TABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED
