@@ -26,6 +26,8 @@ use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
+mod exchange;
+
 const WRITER: WriterId = WriterId([3; 16]);
 
 /// The slot of the run's `start` entry; its checkpoints take the ones above it.
@@ -122,7 +124,8 @@ impl Setup {
         let tasks = self.tasks.iter().enumerate().map(|(at, task)| {
             let (q, e) = (Arc::clone(&query), Arc::clone(&executor));
             LocalTask {
-                source: self.reads.get(at).copied().unwrap_or(SourceId(0)),
+                input: LocalInput::Source(self.reads.get(at).copied().unwrap_or(SourceId(0))),
+                output: LocalOutput::Sink,
                 ctx: StreamTaskContext {
                     released: Default::default(),
                     query: QueryId(7),
@@ -200,10 +203,15 @@ pub(crate) fn sink_id() -> SinkId {
 }
 
 pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
-    loop_over(io, &[SourceId(0)])
+    loop_over(io, &[SourceId(0)], vec![task_id(0), task_id(1)], Vec::new())
 }
 
-fn loop_over<'a>(io: &'a LocalIo, sources: &[SourceId]) -> EpochBatchedLoop<'a> {
+fn loop_over<'a>(
+    io: &'a LocalIo,
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+) -> EpochBatchedLoop<'a> {
     EpochBatchedLoop::new(
         io,
         io,
@@ -220,12 +228,12 @@ fn loop_over<'a>(io: &'a LocalIo, sources: &[SourceId]) -> EpochBatchedLoop<'a> 
                     name: None,
                 })
                 .collect(),
-            tasks: vec![task_id(0), task_id(1)],
+            tasks,
             limit: ReadLimit::SourceDefault,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
-            aligned_tasks: Vec::new(),
+            aligned_tasks,
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
         },
@@ -292,7 +300,12 @@ async fn one_epoch_reads_two_sources_and_the_manifest_holds_both() {
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
     let io = setup.start(Arc::new(sink)).unwrap();
-    let mut run = loop_over(&io, &[SourceId(0), SourceId(1)]);
+    let mut run = loop_over(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+    );
 
     setup.source.add(rows(&[1, 2])).unwrap();
     second.add(rows(&[10])).unwrap();
@@ -329,7 +342,12 @@ async fn a_split_given_to_a_task_of_another_source_fails_the_epoch() {
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
     let io = setup.start(Arc::new(sink)).unwrap();
-    let mut run = loop_over(&io, &[SourceId(0), SourceId(1)]);
+    let mut run = loop_over(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+    );
     setup.source.add(rows(&[1])).unwrap();
     second.add(rows(&[10])).unwrap();
     let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();

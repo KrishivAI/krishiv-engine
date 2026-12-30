@@ -4,7 +4,8 @@
 //! manifest and the sink commit are made here. [`LocalQuery::start`] opens every task's sink writer
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
-//! A task reads one source; a query may have several. Stateless chains only: an ack with state,
+//! A task reads one source, of which a query may have several, or the rows other tasks send it over
+//! a hash exchange. Stateless chains only: an ack with state,
 //! watermarks or a staged sink transaction is refused, since this writer would leave them out of the
 //! manifest.
 
@@ -19,7 +20,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::StreamFrame;
+use krishiv_exec::exchange::stream::{LocalStreamChannel, StreamFrame};
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
 use krishiv_types::stream::{
@@ -43,11 +44,14 @@ use crate::sink::{
 use crate::source::{ReadLimit, ReadUnit, StreamSource};
 use crate::task::{
     AckKind, AckSink, BarrierStep, ControlInput, EpochContexts, EpochSourceInput, FrameOutput,
-    SourceControl, Stage, StreamTask, WatermarkFrom,
+    SourceControl, Stage, StreamTask, WatermarkFrom, channel_config,
 };
 
+mod exchange;
 mod sources;
 
+use self::exchange::{Edges, TaskInput, TaskOutput};
+pub use self::exchange::{LocalInput, LocalOutput};
 use self::sources::LocalSources;
 
 fn internal(message: String) -> KrishivError {
@@ -63,8 +67,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct LocalTask {
     /// The task's identity, generation and confs.
     pub ctx: StreamTaskContext,
-    /// The source the task reads: one of [`LocalQuery::sources`].
-    pub source: SourceId,
+    /// What it reads: one of [`LocalQuery::sources`], or exchange edges.
+    pub input: LocalInput,
+    /// Where its rows go.
+    pub output: LocalOutput,
     /// The operators, source side first; never empty.
     pub stages: Vec<Stage>,
     /// Makes each stage's execution context per epoch.
@@ -75,7 +81,8 @@ impl std::fmt::Debug for LocalTask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalTask")
             .field("task", &self.ctx.task)
-            .field("source", &self.source)
+            .field("input", &self.input)
+            .field("output", &self.output)
             .field("stages", &self.stages.len())
             .finish_non_exhaustive()
     }
@@ -152,7 +159,7 @@ impl LocalQuery {
     ///
     /// # Errors
     /// No source or task, the same one twice, a task of a source the query does not have or a source
-    /// no task reads, a clock that cannot time a sleep, an operator that cannot
+    /// no task reads, exchange edges that do not fit together, a clock that cannot time a sleep, an operator that cannot
     /// run in a streaming task, or the sink's error from opening a writer. No task runs then.
     pub fn start(self) -> Result<LocalIo, KrishivError> {
         self.clock.prepare().map_err(KrishivError::from)?;
@@ -160,7 +167,12 @@ impl LocalQuery {
             return Err(internal("a streaming query needs a task".to_owned()));
         }
         let sources = LocalSources::new(self.sources)?;
-        let read: BTreeSet<SourceId> = self.tasks.iter().map(|task| task.source).collect();
+        let read: BTreeSet<SourceId> = (self.tasks.iter())
+            .filter_map(|task| match task.input {
+                LocalInput::Source(source) => Some(source),
+                LocalInput::Edges(_) => None,
+            })
+            .collect();
         for source in &read {
             sources.get(*source)?;
         }
@@ -170,44 +182,69 @@ impl LocalQuery {
                 unread.0
             )));
         }
+        let mut ids = BTreeSet::new();
+        if let Some(twice) = self.tasks.iter().find(|task| !ids.insert(task.ctx.task)) {
+            return Err(internal(format!(
+                "streaming task {:?} is listed twice",
+                twice.ctx.task
+            )));
+        }
+        let edges = Edges::of(&self.tasks)?;
+        // The confs are the run's: every task has the same.
+        let config = (self.tasks.first()).map(|task| channel_config(&task.ctx.conf));
+        let channel = LocalStreamChannel::new(config.transpose()?.unwrap_or_default());
         let (events, inbox) = unbounded();
         let mut ready = Vec::with_capacity(self.tasks.len());
         let mut controls = BTreeMap::new();
         for LocalTask {
             ctx,
-            source,
+            input,
+            output,
             stages,
             contexts,
         } in self.tasks
         {
             let (id, generation) = (ctx.task, ctx.generation);
-            let (control, messages) = unbounded();
-            if controls.insert(id, control).is_some() {
-                return Err(internal(format!("streaming task {id:?} is listed twice")));
-            }
             let prepared = Arc::new(Mutex::new(Vec::new()));
             let assigned = Arc::new(AtomicBool::new(true));
-            let output = SinkOutput {
-                writer: self.sink.writer(&ctx)?,
-                assigned: Arc::clone(&assigned),
-                prepared: Arc::clone(&prepared),
+            let input = match input {
+                LocalInput::Source(source) => {
+                    let (control, messages) = unbounded();
+                    controls.insert(id, control);
+                    TaskInput::Source(Box::new(EpochSourceInput::new(
+                        Arc::clone(sources.get(source)?),
+                        ControlQueue {
+                            messages,
+                            source,
+                            assigned: Arc::clone(&assigned),
+                        },
+                        Arc::clone(&self.clock),
+                    )))
+                }
+                LocalInput::Edges(from) => edges.reader(&channel, &ctx, &from)?,
+            };
+            let mut in_flight = None;
+            let output = match output {
+                LocalOutput::Sink => TaskOutput::Sink(SinkOutput {
+                    writer: self.sink.writer(&ctx)?,
+                    assigned,
+                    prepared: Arc::clone(&prepared),
+                }),
+                LocalOutput::Exchange(plan) => {
+                    in_flight = Some(ctx.exec.consumer().reservation());
+                    edges.writer(&channel, &ctx, &plan)?
+                }
             };
             let acks = LocalAcks {
                 events: events.clone(),
                 prepared,
             };
             let step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
-            let input = EpochSourceInput::new(
-                Arc::clone(sources.get(source)?),
-                ControlQueue {
-                    messages,
-                    source,
-                    assigned,
-                },
-                Arc::clone(&self.clock),
-            );
-            let task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
+            let mut task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
                 .with_acks(Box::new(acks));
+            if let Some(reservation) = in_flight {
+                task = task.with_in_flight(reservation);
+            }
             ready.push(run_task(
                 task,
                 Arc::clone(&self.query),
@@ -249,7 +286,7 @@ impl LocalQuery {
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
 /// `Closed`, after the task and its sink writer are dropped.
 fn run_task(
-    mut task: StreamTask<EpochSourceInput<ControlQueue>, BarrierStep, SinkOutput>,
+    mut task: StreamTask<TaskInput, BarrierStep, TaskOutput>,
     query: Arc<QueryContext>,
     (id, generation): (TaskId, u32),
     events: UnboundedSender<CoordinatorEvent>,

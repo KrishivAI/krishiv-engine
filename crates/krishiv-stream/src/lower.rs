@@ -22,7 +22,7 @@ use krishiv_types::stream::{QueryId, TaskId};
 
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
-use crate::local::LocalTask;
+use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::released::ReleasedThrough;
 use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
@@ -167,7 +167,8 @@ impl LoweredQuery {
                 exec: Arc::new(context(0, "StreamTask")),
                 released: run.released.clone(),
             },
-            source: self.source.id(),
+            input: LocalInput::Source(self.source.id()),
+            output: LocalOutput::Sink,
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))
                 .collect(),
