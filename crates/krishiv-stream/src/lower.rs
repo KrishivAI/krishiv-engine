@@ -35,7 +35,7 @@ use crate::aggregate::{
 };
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
-use crate::local::LocalTask;
+use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind};
 use crate::recovery::StateAssignment;
@@ -376,6 +376,8 @@ impl LoweredQuery {
                     exec: Arc::new(exec),
                     released: run.released.clone(),
                 },
+                input: LocalInput::Source(self.source.id()),
+                output: LocalOutput::Sink,
                 stages: stages.clone(),
                 contexts: self.contexts(run.clone()),
             }

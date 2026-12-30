@@ -27,6 +27,8 @@ use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
+mod exchange;
+
 const WRITER: WriterId = WriterId([3; 16]);
 
 /// The slot of the run's `start` entry; its checkpoints take the ones above it.
@@ -87,6 +89,10 @@ fn task_id(partition: u32) -> TaskId {
 
 pub(crate) struct Setup {
     pub(crate) source: Arc<MemorySource>,
+    /// A second source, which the second task then reads.
+    second: Option<Arc<MemorySource>>,
+    /// The source of each task; the first source when it names none.
+    reads: Vec<SourceId>,
     store: Arc<MemoryCheckpointStore>,
     panics: bool,
     tasks: Vec<TaskId>,
@@ -97,6 +103,8 @@ impl Setup {
     pub(crate) fn new() -> Self {
         Self {
             source: Arc::new(MemorySource::new(SourceId(0), schema())),
+            second: None,
+            reads: Vec::new(),
             store: Arc::new(MemoryCheckpointStore::new()),
             panics: false,
             start: LocalStart::default(),
@@ -114,9 +122,11 @@ impl Setup {
                 "local_test",
             ))
         };
-        let tasks = self.tasks.iter().map(|task| {
+        let tasks = self.tasks.iter().enumerate().map(|(at, task)| {
             let (q, e) = (Arc::clone(&query), Arc::clone(&executor));
             LocalTask {
+                input: LocalInput::Source(self.reads.get(at).copied().unwrap_or(SourceId(0))),
+                output: LocalOutput::Sink,
                 ctx: StreamTaskContext {
                     released: Default::default(),
                     query: QueryId(7),
@@ -148,7 +158,10 @@ impl Setup {
         executor: Arc<dyn Executor>,
     ) -> Result<LocalIo, KrishivError> {
         LocalQuery {
-            source: Arc::clone(&self.source) as Arc<dyn StreamSource>,
+            sources: std::iter::once(&self.source)
+                .chain(&self.second)
+                .map(|source| Arc::clone(source) as Arc<dyn StreamSource>)
+                .collect(),
             sink,
             sink_id: sink_id(),
             tasks,
@@ -192,6 +205,26 @@ pub(crate) fn sink_id() -> SinkId {
 }
 
 pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
+    loop_over(io, &[SourceId(0)], vec![task_id(0), task_id(1)], Vec::new())
+}
+
+fn loop_over<'a>(
+    io: &'a LocalIo,
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+) -> EpochBatchedLoop<'a> {
+    loop_reading(io, sources, tasks, aligned_tasks, BTreeMap::new())
+}
+
+/// [`loop_over`] with the source each task reads; a task that is not named takes any split.
+fn loop_reading<'a>(
+    io: &'a LocalIo,
+    sources: &[SourceId],
+    tasks: Vec<TaskId>,
+    aligned_tasks: Vec<TaskId>,
+    task_sources: BTreeMap<TaskId, SourceId>,
+) -> EpochBatchedLoop<'a> {
     EpochBatchedLoop::new(
         io,
         io,
@@ -202,16 +235,19 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
             writer: WRITER,
             start_slot: START_SLOT,
             start_header: EntryHeader::start(None, None, 1),
-            sources: vec![SourceEntry {
-                id: SourceId(0),
-                name: None,
-            }],
-            tasks: vec![task_id(0), task_id(1)],
+            sources: (sources.iter())
+                .map(|id| SourceEntry {
+                    id: *id,
+                    name: None,
+                })
+                .collect(),
+            tasks,
+            task_sources,
             limit: ReadLimit::SourceDefault,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
-            aligned_tasks: Vec::new(),
+            aligned_tasks,
             commit_retry: Duration::from_secs(60),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
@@ -262,6 +298,118 @@ async fn rows_reach_the_sink_and_the_manifest_holds_the_offsets() {
 
     io.end_tasks();
     assert!(run.wait_for_close().await);
+}
+
+/// A setup with sources 0 and 1; task 0 reads the first and task 1 the second.
+fn two_sources() -> (Setup, Arc<MemorySource>) {
+    let mut setup = Setup::new();
+    let second = Arc::new(MemorySource::new(SourceId(1), schema()));
+    setup.second = Some(Arc::clone(&second));
+    setup.reads = vec![SourceId(0), SourceId(1)];
+    (setup, second)
+}
+
+#[tokio::test]
+async fn one_epoch_reads_two_sources_and_the_manifest_holds_both() {
+    let (setup, second) = two_sources();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = loop_over(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+    );
+
+    setup.source.add(rows(&[1, 2])).unwrap();
+    second.add(rows(&[10])).unwrap();
+    let first = run.run_epoch(10, &[]).await.unwrap();
+    assert_eq!(first, EpochOutcome::Ran(EpochId(0)));
+    assert_eq!(values(&tables.rows("t")), vec![1, 2, 10]);
+
+    // Only the second source has new rows: the first keeps its offset.
+    second.add(rows(&[11])).unwrap();
+    let next = run.run_epoch(20, &[]).await.unwrap();
+    assert_eq!(next, EpochOutcome::Ran(EpochId(1)));
+    assert_eq!(values(&tables.rows("t")), vec![1, 2, 10, 11]);
+    assert_eq!(run.run_epoch(30, &[]).await.unwrap(), EpochOutcome::NoData);
+
+    let offsets = |epoch, source| -> Vec<_> {
+        (manifest(&setup, epoch).source_offsets.into_iter())
+            .filter(|(split, _)| split.source == SourceId(source))
+            .collect()
+    };
+    assert_eq!(offsets(0, 0).len(), 1);
+    assert_eq!(offsets(0, 1).len(), 1);
+    assert_eq!(offsets(0, 0), offsets(1, 0));
+    assert_ne!(offsets(0, 1), offsets(1, 1));
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+/// A task has the operators of its own source, so rows of another one must not reach it.
+#[tokio::test]
+async fn a_split_given_to_a_task_of_another_source_fails_the_epoch() {
+    let (mut setup, second) = two_sources();
+    setup.reads.reverse();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = loop_over(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+    );
+    setup.source.add(rows(&[1])).unwrap();
+    second.add(rows(&[10])).unwrap();
+    let error = run.run_epoch(10, &[]).await.unwrap_err().to_string();
+    assert!(error.contains("was given a split of source"), "{error}");
+    assert_eq!(tables.rows("t").len(), 0);
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+/// The tasks are listed in the other order than their sources, so a round-robin alone would cross them.
+#[tokio::test]
+async fn a_split_goes_to_the_task_that_reads_its_source() {
+    let (mut setup, second) = two_sources();
+    setup.reads.reverse();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = loop_reading(
+        &io,
+        &[SourceId(0), SourceId(1)],
+        vec![task_id(0), task_id(1)],
+        Vec::new(),
+        BTreeMap::from([(task_id(0), SourceId(1)), (task_id(1), SourceId(0))]),
+    );
+    setup.source.add(rows(&[1])).unwrap();
+    second.add(rows(&[10])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+    assert_eq!(values(&tables.rows("t")), vec![1, 10]);
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+#[tokio::test]
+async fn sources_and_the_tasks_that_read_them_must_match() {
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    for (second, reads, message) in [
+        (1, [0, 0], "no streaming task reads source 1"),
+        (1, [0, 7], "not source 7"),
+        (0, [0, 0], "source 0 of the streaming query is listed twice"),
+    ] {
+        let mut setup = Setup::new();
+        setup.second = Some(Arc::new(MemorySource::new(SourceId(second), schema())));
+        setup.reads = reads.map(SourceId).to_vec();
+        let error = setup.start(Arc::new(sink.clone())).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
 }
 
 /// The totals would start again at zero after a restart if the manifest left them out.

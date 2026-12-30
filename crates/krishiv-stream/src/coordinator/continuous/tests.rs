@@ -554,6 +554,7 @@ fn config() -> LoopConfig {
             name: None,
         }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),

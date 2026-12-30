@@ -876,6 +876,14 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
+## KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE
+
+SQLSTATE `40001`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -898,6 +906,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_HISTORY_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes.
 ~~~
 
 ## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
@@ -1772,6 +1788,30 @@ SQLSTATE `0A000`.
 The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
 ~~~
 
+## KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT
+
+SQLSTATE `42K09`.
+
+~~~text
+The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_TABLE_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The dynamic streaming sink stopped at table <tableName>: <reason>
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.
@@ -1874,6 +1914,14 @@ SQLSTATE `55000`.
 
 ~~~text
 The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
+~~~
+
+## KRISHIV_STREAM_STAGED_FILE_MISSING
+
+SQLSTATE `58030`.
+
+~~~text
+The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files.
 ~~~
 
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT

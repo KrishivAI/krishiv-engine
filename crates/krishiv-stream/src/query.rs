@@ -27,7 +27,7 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
-use crate::local::{LocalCancel, LocalIo, LocalQuery, LocalStart, ManifestFacts};
+use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
 use crate::manifest::Manifest;
 use crate::marker::{decode_marker, marker_path};
@@ -346,9 +346,18 @@ async fn run_generation(
         run.parallelism,
         assignment,
     )?;
-    let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
+    let mut task_sources = BTreeMap::new();
+    let mut aligned_tasks = Vec::new();
+    for task in &tasks {
+        match &task.input {
+            LocalInput::Source(source) => {
+                task_sources.insert(task.ctx.task, *source);
+            }
+            LocalInput::Edges(_) => aligned_tasks.push(task.ctx.task),
+        }
+    }
     let mut io = LocalQuery {
-        source: Arc::clone(run.lowered.source()),
+        sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
         tasks,
@@ -393,13 +402,14 @@ async fn run_generation(
             start_header: started.start_header.clone(),
             writer: log.writer(),
             sources: started.sources.clone(),
-            tasks: task_ids,
+            tasks: task_sources.keys().copied().collect(),
+            task_sources,
             limit: run.limit.clone(),
             conf,
             commit_every: cadence.commit_every,
             close_timeout: cadence.close_timeout,
             commit_retry: cadence.commit_retry,
-            aligned_tasks: Vec::new(),
+            aligned_tasks,
             previous: None,
             destructive_hold_back: true,
             released,

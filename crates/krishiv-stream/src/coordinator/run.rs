@@ -108,6 +108,9 @@ pub struct LoopConfig {
     pub start_header: EntryHeader,
     /// The live source tasks (R3).
     pub tasks: Vec<TaskId>,
+    /// The source each of them reads: a split goes only to a task of its source. A task without an
+    /// entry takes splits of any source.
+    pub task_sources: BTreeMap<TaskId, SourceId>,
     /// The tasks past the sources (operators and sinks, R4): every epoch waits for their acks
     /// too, and the close waits for their `Closed` (R16 (a)). They get no control message: their
     /// barriers come in band, and those that hold state read `released`.

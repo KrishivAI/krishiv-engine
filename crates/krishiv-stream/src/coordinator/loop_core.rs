@@ -177,7 +177,8 @@ impl<'a> LoopCore<'a> {
         retention: Retention,
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
-        let assignment = Assignment::new(config.tasks.iter().copied());
+        let assignment =
+            Assignment::new(config.tasks.iter().copied()).reading(config.task_sources.clone());
         let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
         Self {
