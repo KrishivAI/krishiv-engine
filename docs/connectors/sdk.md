@@ -49,7 +49,8 @@ With the key on, a registered connector is also reached from SQL.
 - `spark.sql.sources.default` does not name a connector: write `USING name`.
 - **Secrets are refused** in `OPTIONS`, because the catalog stores them as plain text: `secret(...)`, a key that looks like a credential and a URL that carries one. A connector's other option values are stored unencrypted. To pass a secret, use `read().format(name).option(..)`. A store setting that only an administrator may change (an endpoint, a region, an account, a key file) is refused too.
 - A connector's option values are all treated as sensitive: `DESCRIBE`, `SHOW CREATE TABLE`, `EXPLAIN` and the query history show `*********(redacted)` or the keys only.
-- Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
+- **Row filters and column masks** cannot be placed over a connector's table. A read by a principal whose `Select` the access policy answers with either is refused (`KRISHIV_INSUFFICIENT_PERMISSIONS`); column grants are asked for the whole table.
+- Refused: `CREATE TABLE ... AS SELECT`, `REPLACE TABLE`, `saveAsTable`, `PARTITIONED BY`, `CLUSTER BY`, buckets, `LOCATION` (use `OPTIONS (path ..)`), a `CONSTRAINT`, `TRUNCATE TABLE`, `ANALYZE TABLE`, `DELETE`, `UPDATE`, `MERGE` and an `INSERT` into the temporary view.
 
 ## Streams: `readStream`
 

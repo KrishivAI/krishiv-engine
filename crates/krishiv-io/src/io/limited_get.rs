@@ -33,18 +33,25 @@ impl IoContext {
         limit: u64,
     ) -> Result<ObjectUpTo> {
         let (s, lane) = self.sched.store(store)?;
-        self.metadata_request(&lane, store, path, || async {
-            let opts = GetOptions {
-                extensions: ScheduledRequest.into_extensions(),
-                ..GetOptions::default()
-            };
-            match s.get_opts(path, opts).await {
-                Ok(r) if r.meta.size > limit => Ok(ObjectUpTo::TooLarge(r.meta.size)),
-                Ok(r) => r.bytes().await.map(ObjectUpTo::Found),
-                Err(object_store::Error::NotFound { .. }) => Ok(ObjectUpTo::Missing),
-                Err(e) => Err(e),
-            }
-        })
-        .await
+        let got = self
+            .metadata_request(&lane, store, path, || async {
+                let opts = GetOptions {
+                    extensions: ScheduledRequest.into_extensions(),
+                    ..GetOptions::default()
+                };
+                match s.get_opts(path, opts).await {
+                    Ok(r) if r.meta.size > limit => Ok(ObjectUpTo::TooLarge(r.meta.size)),
+                    Ok(r) => r.bytes().await.map(ObjectUpTo::Found),
+                    Err(object_store::Error::NotFound { .. }) => Ok(ObjectUpTo::Missing),
+                    Err(e) => Err(e),
+                }
+            })
+            .await?;
+        if let ObjectUpTo::Found(bytes) = &got {
+            let read = bytes.len() as u64;
+            self.count(|c| &c.bytes_read, read);
+            self.locations.add(&lane.place, read, 0);
+        }
+        Ok(got)
     }
 }

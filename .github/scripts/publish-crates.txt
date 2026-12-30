@@ -22,6 +22,7 @@ krishiv-connectors-delta
 krishiv-connectors-jdbc
 krishiv-udf-pool
 krishiv-sql
+krishiv-ext-package
 krishiv-session
 krishiv-catalogs
 krishiv-connect

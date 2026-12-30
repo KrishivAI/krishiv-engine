@@ -797,22 +797,39 @@ impl Expander<'_> {
                 .map(|e| (e.namespace.clone(), e.name.clone())),
             declared: None,
             withheld: false,
+            connector: entry
+                .as_ref()
+                .is_some_and(|e| crate::table_commands::connector_tables::is_connector_table(e)),
         };
         self.record_read(candidate);
         // A connector's table is a read of the connector under the table's name; a time travel
-        // clause stays on the table read, which refuses it.
+        // clause stays on the table read, which refuses it. Reader options that choose a snapshot are
+        // refused here: the connector read would drop them and answer with the current rows.
         if time_travel.is_none()
             && let Some(entry) = entry
                 .as_ref()
                 .filter(|e| crate::table_commands::connector_tables::is_connector_table(e))
         {
+            if let Err(error) = super::declared::refuse_snapshot_options(name, options) {
+                // Raised once the reads are authorized: a caller who may not read the table is
+                // denied exactly as for any other read of it.
+                if self.deferred.is_none() {
+                    self.deferred_in_definer = !self.in_definer.is_empty();
+                    self.deferred = Some(error);
+                }
+                return Ok(plan);
+            }
             let read = crate::table_commands::connector_tables::table_read(entry);
             return Ok(Arc::new(
                 LogicalPlan::new(PlanNode::SubqueryAlias {
                     input: Arc::new(
                         LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin),
                     ),
-                    alias: entry.name.clone(),
+                    // The full name, so `default.t.id` resolves as for any table.
+                    alias: format!(
+                        "spark_catalog{ALIAS_PART_SEP}{}{ALIAS_PART_SEP}{}",
+                        entry.namespace, entry.name
+                    ),
                     columns: entry.columns.iter().map(|c| c.name.clone()).collect(),
                 })
                 .with_origin(plan.origin),

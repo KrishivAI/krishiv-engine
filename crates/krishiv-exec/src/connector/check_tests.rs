@@ -51,6 +51,7 @@ impl Connector for Probe {
         Box::pin(async { Err(ConnectorError::io("ticket t0p-secret was refused")) })
     }
     fn profile(&self) -> ConnectorProfile {
+        assert!(self.steps != ["boom"], "a broken profile");
         ConnectorProfile::new().with_checks(self.steps)
     }
     fn check<'a>(
@@ -210,4 +211,24 @@ fn discovery_stops_at_the_limit_and_hides_sensitive_values() {
     let names: Vec<_> = found.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["a", "***"]);
     assert_eq!(found[0].namespace, ["s"]);
+}
+
+#[test]
+fn a_url_password_with_a_slash_is_a_secret_part() {
+    let parts = super::url_secret_parts("https://user:pa/ss@host/data");
+    assert!(parts.iter().any(|p| p == "pa/ss"), "{parts:?}");
+}
+
+#[test]
+fn a_profile_that_panics_is_an_error_without_its_text() {
+    let error = futures::executor::block_on(check_connector(
+        executor(),
+        Probe::new(&["boom"]),
+        request(&[("host", "h")]),
+        LIMIT,
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("a connector panicked"), "{error}");
+    assert!(!error.contains("broken profile"), "{error}");
 }

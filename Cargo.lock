@@ -4596,6 +4596,7 @@ dependencies = [
  "proptest",
  "rustix",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4609,6 +4610,7 @@ version = "0.3.0"
 dependencies = [
  "flate2",
  "krishiv-common",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4928,6 +4930,7 @@ dependencies = [
  "futures",
  "krishiv-catalogs",
  "krishiv-common",
+ "krishiv-connect",
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-io",
@@ -4942,7 +4945,9 @@ dependencies = [
  "krishiv-udf-sandbox",
  "libmimalloc-sys",
  "mimalloc",
+ "prost",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

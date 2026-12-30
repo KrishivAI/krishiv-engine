@@ -83,6 +83,10 @@ impl Store {
             return Err(ExtensionError::invalid(name, refusal));
         }
         let folder = self.folder(name, version)?;
+        let cannot_store =
+            |e| ExtensionError::not_available(name, format!("it cannot be stored: {e}"));
+        // Held until the files are written: two installs of different files must not both pass the check below.
+        let _lock = lock(&folder, version).map_err(cannot_store)?;
         let installed = installed(&folder).map_err(|e| unreadable(name, &e))?;
         let others: Vec<_> = installed.into_iter().filter(|d| *d != digest).collect();
         if let (Some(other), false) = (others.first(), force) {
@@ -108,9 +112,7 @@ impl Store {
             }
             Ok(())
         };
-        stored().map_err(|e| {
-            ExtensionError::not_available(name, format!("it cannot be stored: {e}"))
-        })?;
+        stored().map_err(cannot_store)?;
         Ok(checked)
     }
 
@@ -129,6 +131,12 @@ impl Store {
         max_bytes: usize,
     ) -> Result<CheckedPackage, ExtensionError> {
         let folder = self.folder(name, version)?;
+        // A forced install replaces these files: read them under its lock. Best effort, so that a read-only
+        // store still loads, and nothing is created for a name that is not installed.
+        let _lock = folder
+            .is_dir()
+            .then(|| lock(&folder, version).ok())
+            .flatten();
         let expected = match installed(&folder)
             .map_err(|e| unreadable(name, &e))?
             .as_slice()
@@ -238,23 +246,21 @@ impl Store {
 ///
 /// # Errors
 /// [`ExtensionError::NotAvailable`] when there is no such package file or one of the files cannot be read.
+///
+/// The paths are the ones the caller authorized, with every link already resolved: on Linux a link met while
+/// opening them was put there since, and is refused.
 pub fn read_files(
     shown: &str,
     package: &Path,
     bundle: &Path,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), ExtensionError> {
-    let read = |path: &Path, limit: usize| {
-        // Opening a named pipe would wait for its writer.
-        match fs::metadata(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(ExtensionError::not_available(shown, e.to_string())),
-            Ok(found) if !found.is_file() => {
-                return Err(ExtensionError::not_available(shown, "it is not a file"));
-            }
-            Ok(_) => {}
-        }
-        read_limited(path, limit).map_err(|e| ExtensionError::not_available(shown, e.to_string()))
+    let read = |path: &Path, limit: usize| match open_no_links(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        file => file
+            .and_then(|file| read_open(file, limit))
+            .map(Some)
+            .map_err(|e| ExtensionError::not_available(shown, e.to_string())),
     };
     let found = read(package, max_bytes)?
         .ok_or_else(|| ExtensionError::not_available(shown, "there is no such file"))?;
@@ -287,6 +293,20 @@ fn folders(
     Ok(names)
 }
 
+/// Locks a version against other installs, in this process or another, until the returned file is dropped. The lock
+/// file is next to the version's folder and stays there.
+fn lock(folder: &Path, version: &str) -> std::io::Result<File> {
+    let parent = folder.parent().ok_or(ErrorKind::NotFound)?;
+    fs::create_dir_all(parent)?;
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(format!("{version}.lock")))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// The digests of the packages in a version's folder.
 fn installed(folder: &Path) -> std::io::Result<Vec<Digest>> {
     let entries = match fs::read_dir(folder) {
@@ -306,16 +326,94 @@ fn installed(folder: &Path) -> std::io::Result<Vec<Digest>> {
     Ok(digests)
 }
 
-/// At most `limit` bytes and one more, so that the caller sees that a file is too large without reading it all.
-fn read_limited(path: &Path, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let file = match File::open(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        file => file?,
-    };
+/// Opens `path` for reading without following a link anywhere in it (Linux 5.6 or later; older kernels are
+/// refused). Opening a named pipe does not wait for its writer.
+#[cfg(target_os = "linux")]
+fn open_no_links(path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+    let resolve = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    Ok(File::from(openat2(
+        CWD,
+        path,
+        flags,
+        Mode::empty(),
+        resolve,
+    )?))
+}
+
+/// Opens `path` for reading without following a link anywhere in it: each component is opened from its parent's
+/// handle. Opening a named pipe does not wait for its writer. Linux does this in one `openat2` call.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
+pub(crate) fn open_walking(path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    let step = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let last = step | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let mut components = path.components().peekable();
+    let mut parent: Option<std::os::fd::OwnedFd> = None;
+    while let Some(component) = components.next() {
+        let flags = if components.peek().is_none() {
+            last
+        } else {
+            step | OFlags::DIRECTORY
+        };
+        let name = component.as_os_str();
+        let opened = match &parent {
+            Some(dir) => openat(dir, name, flags, Mode::empty()),
+            None => openat(CWD, name, flags, Mode::empty()),
+        };
+        parent = Some(opened?);
+    }
+    parent
+        .map(File::from)
+        .ok_or_else(|| std::io::Error::from(ErrorKind::NotFound))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn open_no_links(path: &Path) -> std::io::Result<File> {
+    open_walking(path)
+}
+
+/// Opens `path` for reading once no component of it is a link. A link put there between the check and the open
+/// is followed.
+#[cfg(not(unix))]
+fn open_no_links(path: &Path) -> std::io::Result<File> {
+    for part in path.ancestors().filter(|part| part.parent().is_some()) {
+        if fs::symlink_metadata(part)?.file_type().is_symlink() {
+            return Err(std::io::Error::other("it is reached through a link"));
+        }
+    }
+    File::open(path)
+}
+
+/// At most `limit` bytes of an open regular file and one more, so that the caller sees that a file is too large
+/// without reading it all. The type is checked on the open handle: the path can name another file by now.
+fn read_open(file: File, limit: usize) -> std::io::Result<Vec<u8>> {
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
     let mut bytes = Vec::new();
     let limit = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
     file.take(limit).read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+/// [`read_open`] of a file of the store, whose path may run through links; `None` when there is none.
+fn read_limited(path: &Path, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    let opened = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+        open(path, flags, Mode::empty())
+            .map(File::from)
+            .map_err(std::io::Error::from)
+    };
+    #[cfg(not(unix))]
+    let opened = File::open(path);
+    match opened {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        file => read_open(file?, limit).map(Some),
+    }
 }
 
 /// Writes a file under a temporary name and renames it, so that no reader sees half of it.

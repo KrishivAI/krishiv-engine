@@ -57,6 +57,20 @@ impl Session {
         options: &BTreeMap<String, OptionValue>,
         paths: Vec<String>,
     ) -> Result<(), KrishivError> {
+        self.connector_write(df, format, mode, options, paths, false)
+            .await
+    }
+
+    /// [`Self::write_connector`]; with `dry`, every check up to the write and nothing written.
+    pub(super) async fn connector_write(
+        &self,
+        df: &DataFrame,
+        format: &str,
+        mode: SaveMode,
+        options: &BTreeMap<String, OptionValue>,
+        paths: Vec<String>,
+        dry: bool,
+    ) -> Result<(), KrishivError> {
         let analysis = df.action_analysis().await?;
         if !krishiv_common::experimental::is_enabled(&analysis.env.config, "connectorSdk") {
             return Err(KrishivExperimentalFeatureDisabled {
@@ -65,6 +79,14 @@ impl Session {
             }
             .into());
         }
+        // A server-scoped store key (a stored option, or one of this write) sends the server's own
+        // credentials where the writer says: asked before the connector is opened.
+        self.authorize_store_options(
+            krishiv_sql::StatementClass::Write,
+            &analysis.env.config,
+            options.keys().map(String::as_str),
+        )
+        .await?;
         let mode = match mode {
             SaveMode::Append | SaveMode::ErrorIfExists => WriteMode::Append,
             SaveMode::Overwrite => WriteMode::Truncate,
@@ -80,6 +102,9 @@ impl Session {
         let provider = Arc::new(ConnectorTable::new(format, opts, table));
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
+        if dry {
+            return Ok(());
+        }
 
         // The target is keyed by a write id no read can carry, so a read of the same format and
         // options (a different path) never finds this table.

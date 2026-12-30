@@ -3,7 +3,8 @@
 //! Krishiv-authored goldens of the syntax and the classes). Statements Spark parses are unchanged.
 #![expect(clippy::panic, reason = "test code")]
 
-use krishiv_sql::ast::{ExtensionSource, LoadTarget, Statement};
+use krishiv_common::error::ErrorClass;
+use krishiv_sql::ast::{ExtensionSource, LoadTarget, ScriptStatement, Statement};
 use krishiv_sql::{ParserOptions, StatementClass, classify, parse_statement};
 
 fn parse(sql: &str) -> Statement {
@@ -103,10 +104,9 @@ fn incomplete_statements_and_explain_are_syntax_errors() {
         "SHOW EXTENSIONS LIKE 'g'",
         "EXPLAIN INSTALL geo",
     ] {
-        assert!(
-            parse_statement(sql, &ParserOptions::default()).is_err(),
-            "{sql}"
-        );
+        let e = parse_statement(sql, &ParserOptions::default()).expect_err(sql);
+        assert_eq!(e.error.error_class(), ErrorClass::ParseSyntaxError, "{sql}");
+        assert_eq!(e.error.sql_state(), Some("42601"), "{sql}");
     }
 }
 
@@ -130,6 +130,18 @@ fn the_words_stay_usable_as_names() {
             "{sql}"
         );
     }
-    parse("BEGIN load: BEGIN SELECT 1; END load; END");
-    parse("BEGIN install: BEGIN SELECT 1; END install; END");
+    for label in ["load", "install"] {
+        let sql = format!("BEGIN {label}: BEGIN SELECT 1; END {label}; END");
+        let Statement::Script(script) = parse(&sql) else {
+            panic!("{sql}")
+        };
+        let [ScriptStatement::Compound(inner)] = script.body.as_slice() else {
+            panic!("{sql}: {:?}", script.body)
+        };
+        assert_eq!(inner.label.as_ref().map(|l| l.value.as_str()), Some(label));
+        let [ScriptStatement::Sql(body)] = inner.body.as_slice() else {
+            panic!("{sql}: {:?}", inner.body)
+        };
+        assert!(matches!(**body, Statement::Query(_)), "{sql}: {body:?}");
+    }
 }

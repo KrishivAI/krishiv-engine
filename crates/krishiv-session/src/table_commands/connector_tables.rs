@@ -71,7 +71,8 @@ impl Session {
     pub(super) async fn create_connector_temp_view(
         &self,
         v: &CreatePermanentView,
-        name: &str,
+        // The written name and the catalog key, which is under `global_temp` for a global view.
+        (name, key): (&str, &str),
         connector: String,
         declared: &[TableColumn],
         env: &QueryEnv,
@@ -89,9 +90,9 @@ impl Session {
             krishiv_types::Collation::UTF8_BINARY,
         );
         let case_sensitive = env.analysis.conf.case_sensitive;
-        self.state.catalog.put(name, view, case_sensitive);
+        self.state.catalog.put(key, view, case_sensitive);
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.forget_view(name, case_sensitive);
+        self.state.cache.forget_view(key, case_sensitive);
         Ok(())
     }
 
@@ -118,6 +119,8 @@ impl Session {
             (!t.partitioned_by.is_empty(), "PARTITIONED BY"),
             (!t.cluster_by.is_empty(), "CLUSTER BY"),
             (t.bucket.is_some(), "CLUSTERED BY"),
+            // The connector keeps the data, so nothing here would enforce one.
+            (super::create::has_constraint(t), "CONSTRAINT"),
             (t.location.is_some(), "LOCATION (use `OPTIONS (path ...)`)"),
             (
                 t.file_format.is_some() || t.row_format.is_some() || t.skew.is_some(),
@@ -214,6 +217,7 @@ impl Session {
         table: &CatalogTable,
         df: &DataFrame,
         target: &InsertTarget<'_>,
+        dry: bool,
     ) -> Result<(), KrishivError> {
         let mut options = read_options(&table.options);
         for (key, value) in target.sql_options {
@@ -230,7 +234,7 @@ impl Session {
         } else {
             SaveMode::Append
         };
-        self.write_connector(df, &table.provider, mode, &options, Vec::new())
+        self.connector_write(df, &table.provider, mode, &options, Vec::new(), dry)
             .await
     }
 }
