@@ -357,3 +357,21 @@ pub static EXPERIMENTAL_GROUP_KEY_CODE_FORCE: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
 };
+
+/// `krishiv.sql.optimizer.shareCteInstances`.
+pub static SHARE_CTE_INSTANCES: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.optimizer.shareCteInstances",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Compute a deterministic CTE body once per query when two or more references to it are \
+          identical after optimization and the body holds a pipeline breaker (an aggregate, join, \
+          window, sort, distinct or set operation); every reference reads the one result. A group \
+          is kept as separate copies when a runtime filter reaches one of its members. Results \
+          are the same either way. Nondeterministic CTE bodies referenced twice or more are \
+          always computed once, as Spark does: this switch does not affect them.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.1.0",
+    spark_alias: None,
+};

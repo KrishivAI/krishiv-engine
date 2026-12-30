@@ -319,14 +319,22 @@ impl Shared {
     }
 }
 
-/// The least of the trigger's limit and the option's.
+/// The smaller of the option and the trigger's row limit, none when the trigger asks for everything available.
 fn row_limit(limit: &ReadLimit, option: Option<u64>) -> Option<u64> {
-    let of_trigger = match limit {
-        ReadLimit::MaxRows(rows) => Some(*rows),
-        ReadLimit::Composite(limits) => limits.iter().filter_map(|l| row_limit(l, None)).min(),
-        ReadLimit::All | ReadLimit::MaxFiles(_) | ReadLimit::MaxBytes(_) => None,
-    };
-    of_trigger.into_iter().chain(option).min()
+    fn rows(limit: &ReadLimit) -> Option<u64> {
+        match limit {
+            ReadLimit::MaxRows(rows) => Some(*rows),
+            ReadLimit::Composite(limits) => limits.iter().filter_map(rows).min(),
+            ReadLimit::SourceDefault
+            | ReadLimit::All
+            | ReadLimit::MaxFiles(_)
+            | ReadLimit::MaxBytes(_) => None,
+        }
+    }
+    if limit.reads_all() {
+        return None;
+    }
+    rows(limit).into_iter().chain(option).min()
 }
 
 impl StreamSource for RedisSource {
