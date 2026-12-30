@@ -688,7 +688,10 @@ impl Drop for DataFileWriter {
             return;
         }
         let io = self.io.clone();
+        // A statement that is cancelled is not ended while its files go.
+        let kept = krishiv_exec::kept();
         let delete = async move {
+            let _kept = kept;
             for f in files {
                 delete_finished(&io, &f).await;
             }
@@ -1010,7 +1013,7 @@ pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayR
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
 /// struct above it is null.
-pub(super) fn value_at(
+pub(crate) fn value_at(
     chain: &[ArrayRef],
     row: usize,
 ) -> Result<Option<ScalarValue>, KrishivError> {
