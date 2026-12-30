@@ -25,9 +25,9 @@ use super::commit_tests::{Case, Fault, Foreign, INIT, MINE, OURS, When, case, ex
 use super::provider_tests::{Env, data_file, env};
 use super::scan::read_manifest_files;
 use super::validate::{
-    CHECK_ADDED_DATA, CHECK_ADDED_DELETES, CHECK_ADDED_DVS, CHECK_HISTORY, CHECK_NEW_DELETES,
-    CHECK_REMOVED, Change, Checks, Fired, History, Isolation, Judge, Validation, check, validate,
-    walk,
+    CHECK_ADDED_DATA, CHECK_ADDED_DELETES, CHECK_ADDED_DVS, CHECK_DUPLICATE, CHECK_HISTORY,
+    CHECK_NEW_DELETES, CHECK_REMOVED, Change, Checks, Fired, History, Isolation, Judge, Validation,
+    check, validate, walk,
 };
 use crate::plan::encode;
 use crate::plan::entry::{
@@ -356,6 +356,19 @@ fn another_schema_drops_the_filter() {
     // Without a planned schema the filter stays.
     let v = validation(ADDED_DATA);
     assert_eq!(check(&h, &v.under(5), &judge()), None);
+}
+
+/// `add_files`: another commit's add of the same path, not of another one.
+#[test]
+fn a_concurrent_add_of_the_same_file_conflicts() {
+    let mut v = Validation::none();
+    v.adds = BTreeSet::from(["a.parquet".to_owned()]);
+    assert!(v.runs());
+    let h = history(vec![added(2, Operation::Append, "a.parquet", 1)]);
+    let fired = check(&h, &v, &judge()).unwrap();
+    assert_eq!((fired.snapshot_id, fired.check), (Some(2), CHECK_DUPLICATE));
+    let h = history(vec![added(2, Operation::Append, "b.parquet", 1)]);
+    assert_eq!(check(&h, &v, &judge()), None);
 }
 
 #[test]
