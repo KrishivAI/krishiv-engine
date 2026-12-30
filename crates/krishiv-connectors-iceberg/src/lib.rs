@@ -17,6 +17,7 @@ pub mod rest_commit;
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
+pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::new_table::{CreateOutcome, TableDefinition, create_table};
 pub use iceberg_v0::provider::IcebergTableProvider;

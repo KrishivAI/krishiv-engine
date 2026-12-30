@@ -16,7 +16,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | yes | yes | yes | yes | no | no | yes | no |
 | AWS Glue catalogs | yes | yes | yes | yes | no | no | yes | no |
-| Kafka sources and sinks | no | no | no | no | no | no | no | no |
+| Kafka source for `readStream` (preview) | no | no | no | no | no | no | yes | no |
 | Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
 | Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
 | NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
@@ -81,9 +81,13 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 - `krishiv` crate (default features): opt-in feature `glue`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
-### Kafka sources and sinks
+### Kafka source for `readStream` (preview)
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066).
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package cannot start a streaming query yet.
+- CLI release binaries (install.sh, GitHub releases), Container image: the server cannot start a streaming query yet.
+- `cargo install krishiv-cli`: the CLI cannot start a streaming query yet.
+- `krishiv` crate (default features): opt-in feature `kafka`.
+- npm addon (`npm install krishiv`): the addon cannot start a streaming query yet.
 
 ### Amazon Kinesis sources and sinks
 

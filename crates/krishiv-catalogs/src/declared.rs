@@ -551,6 +551,8 @@ pub use unity::UnityFactory;
 #[cfg(all(test, unix))]
 mod act_as_tests;
 #[cfg(test)]
+mod alter_tests;
+#[cfg(test)]
 mod call_tests;
 #[cfg(test)]
 mod commit_events_tests;
@@ -564,6 +566,8 @@ mod convert_equality_deletes_tests;
 mod ctas_tests;
 #[cfg(test)]
 mod ddl_tests;
+#[cfg(test)]
+mod default_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -603,6 +607,8 @@ mod path_tables_tests;
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod register_tests;
 #[cfg(test)]
 mod replace_tests;
 #[cfg(test)]

@@ -82,6 +82,8 @@ mod identifier_clause;
 mod introspection;
 mod introspection_functions;
 #[cfg(feature = "jdbc")]
+mod jdbc_read;
+#[cfg(feature = "jdbc")]
 mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
@@ -130,6 +132,7 @@ mod rows_reservation;
 mod run_site;
 mod runtime;
 mod scripting;
+mod secrets;
 mod session;
 mod sessions;
 pub mod spark_catalog;
@@ -141,6 +144,8 @@ mod store;
 mod store_catalog;
 #[cfg(feature = "streaming")]
 pub mod stream;
+#[cfg(feature = "streaming")]
+pub mod stream_sources;
 #[cfg(feature = "streaming")]
 mod streaming;
 mod streams;

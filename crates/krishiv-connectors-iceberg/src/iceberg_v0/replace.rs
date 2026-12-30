@@ -55,7 +55,7 @@ impl Replacement {
         base: &IcebergMetadata,
         table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
-        Self::of(name, base.inner(), table)
+        Self::of(name, base.document(), table)
     }
 
     pub(super) fn of(
