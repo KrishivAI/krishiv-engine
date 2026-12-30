@@ -405,12 +405,6 @@ impl CallerCatalog for UnityDeclared {
                 }
                 Some(UnityRouted::Table(table)) => *table,
             };
-            if version.is_some() {
-                return Err(unsupported(format!(
-                    "time travel on the Unity catalog `{}`",
-                    self.name
-                )));
-            }
             let (mut meta, scan) = {
                 let meta = table.meta.clone();
                 let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
@@ -438,6 +432,14 @@ impl CallerCatalog for UnityDeclared {
             {
                 meta.version = Some(version);
                 meta.identity = Some(identity);
+            }
+            // A plan analysed again asks for the version it pinned: only the version the table
+            // is at now can be read, since there is no time travel here.
+            if version.is_some() && meta.version != version {
+                return Err(unsupported(format!(
+                    "time travel on the Unity catalog `{}`",
+                    self.name
+                )));
             }
             Ok(Some(LoadedDeclared::new(meta, Some(scan))))
         })

@@ -100,16 +100,24 @@ pub(super) fn loaded_in_a_query(
     dir: &Path,
     config: Config,
 ) -> TableMeta {
+    loaded_at(catalog, dir, config, None).unwrap()
+}
+
+fn loaded_at(
+    catalog: &Arc<dyn CallerCatalog>,
+    dir: &Path,
+    config: Config,
+    version: Option<TableVersion>,
+) -> Result<TableMeta, KrishivError> {
     let io = LocalIo::new(dir).unwrap();
     let config = Arc::new(config);
     let stores = ScopedStores::new(Arc::clone(&config), Arc::clone(io.io().scheduler()), "/");
     let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
     let caller = CatalogCaller::server("lake");
     let table = ident(&["db"], "t");
-    block_on(catalog.load_declared_with(&caller, &table, None, FORM, Some(inputs)))
-        .unwrap()
-        .unwrap()
-        .meta
+    let loaded =
+        block_on(catalog.load_declared_with(&caller, &table, version, FORM, Some(inputs)))?;
+    Ok(loaded.unwrap().meta)
 }
 
 /// The catalog's answer names the log version, the log's `metaData.id` and the table's root, so
@@ -142,6 +150,11 @@ fn a_delta_table_names_its_version_and_its_id() {
     assert_eq!(described.version, None);
     let meta = loaded_in_a_query(&built, &dir, Config::new());
     assert_eq!(meta.version, Some(TableVersion(0)));
+    // A plan analysed again asks for the version it pinned; another one is time travel.
+    let pinned = loaded_at(&built, &dir, Config::new(), meta.version).unwrap();
+    assert_eq!(pinned.version, meta.version);
+    let e = loaded_at(&built, &dir, Config::new(), Some(TableVersion(1))).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Node);
     let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
