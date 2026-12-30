@@ -224,6 +224,10 @@ pub(crate) struct TimestampStatistics {
     pub(crate) maximum: Option<i64>,
     pub(crate) minimum_utc: Option<i64>,
     pub(crate) maximum_utc: Option<i64>,
+    /// The nanoseconds below the millisecond, plus one; absent for the
+    /// default, 0 for the minimum and 999,999 for the maximum.
+    pub(crate) minimum_nanos: Option<i32>,
+    pub(crate) maximum_nanos: Option<i32>,
 }
 
 impl TimestampStatistics {
@@ -251,6 +255,8 @@ impl Decode for TimestampStatistics {
             2 => self.maximum = Some(r.sint64(tag, wire)?),
             3 => self.minimum_utc = Some(r.sint64(tag, wire)?),
             4 => self.maximum_utc = Some(r.sint64(tag, wire)?),
+            5 => self.minimum_nanos = Some(r.int32(tag, wire)?),
+            6 => self.maximum_nanos = Some(r.int32(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -325,6 +331,7 @@ pub(crate) struct ColumnStatistics {
     pub(crate) binary_statistics: Option<BinaryStatistics>,
     pub(crate) timestamp_statistics: Option<TimestampStatistics>,
     pub(crate) has_null: Option<bool>,
+    pub(crate) bytes_on_disk: Option<u64>,
     pub(crate) collection_statistics: Option<CollectionStatistics>,
 }
 
@@ -384,6 +391,7 @@ impl Decode for ColumnStatistics {
                     .get_or_insert_with(Default::default),
             )?,
             10 => self.has_null = Some(r.bool(tag, wire)?),
+            11 => self.bytes_on_disk = Some(r.uint64(tag, wire)?),
             12 => r.merge_message(
                 tag,
                 wire,

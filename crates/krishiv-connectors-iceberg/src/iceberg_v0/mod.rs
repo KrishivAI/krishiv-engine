@@ -63,6 +63,8 @@ mod azure_tests;
 #[cfg(test)]
 mod baseline_tests;
 #[cfg(test)]
+mod cherrypick_golden_tests;
+#[cfg(test)]
 mod commit_ingest_tests;
 #[cfg(test)]
 mod commit_tests;
@@ -120,6 +122,8 @@ mod mv_tests;
 mod mv_writer_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
+mod add_files_golden_tests;
+#[cfg(test)]
 #[cfg(unix)]
 mod oracle_tests;
 #[cfg(test)]
@@ -148,6 +152,8 @@ mod roundtrip_tests;
 mod scan_tests;
 #[cfg(test)]
 mod sink_tests;
+#[cfg(test)]
+mod snapshot_golden_tests;
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]

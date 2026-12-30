@@ -491,6 +491,7 @@ fn file_actions(staged: &[StagedRemoves]) -> Vec<crate::commit::winner::FileActi
                     path,
                     partition_values: crate::write::dml::partition_values_of(&s.scan_rows, i)
                         .unwrap(),
+                    data_change: true,
                 });
             }
         }

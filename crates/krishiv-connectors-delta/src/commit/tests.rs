@@ -849,7 +849,9 @@ fn a_remove_carries_its_path_and_partition_values() {
     let FileAction {
         path,
         partition_values,
+        data_change,
     } = &actions[0];
+    assert!(data_change);
     assert!(path.starts_with("p=a%253Db/"), "{path}");
     assert_eq!(partition_values["p"].as_deref(), Some("a=b"));
     assert_eq!(partition_values["n"].as_deref(), Some("-1"));

@@ -718,6 +718,8 @@ async fn removes_of(
                         files.push(FileAction {
                             path,
                             partition_values: partition_values_of(&scan_rows, i)?,
+                            // OPTIMIZE rewrites rows the table already holds.
+                            data_change: false,
                         });
                     }
                 }
