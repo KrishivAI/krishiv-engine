@@ -74,7 +74,7 @@ const spark = await Session.builder()
 - `token()` applies to remote sessions only; on an embedded session, `getOrCreate()` rejects it with a `KrishivError`.
 - Settings given with `config()` are applied to a remote session as it opens. If one is refused, the session is closed
   and the error is thrown, so you never hold a half-configured session.
-- `timeoutMs` is the client's per-call limit; the server's own limits (see [resource groups](resource-groups.md))
+- `timeoutMs` is the client's per-call limit; the server's own limits (see [resource groups](../deploy/resource-groups.md))
   are separate.
 
 ## Errors while streaming

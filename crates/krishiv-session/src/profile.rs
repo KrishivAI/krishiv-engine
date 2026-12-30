@@ -9,10 +9,13 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivInvalidProfileDocument};
-use krishiv_exec::planner::ExplainNode;
+use krishiv_exec::planner::{
+    ExplainNode, MemoryBasis, MemoryEstimate, MemoryTarget, operator_total,
+};
 use krishiv_exec::profile::QueryProfile;
 use serde_json::{Value, json};
 
+use crate::agent::format_gib;
 use crate::dataframe::DataFrame;
 use crate::explain_graph::{
     GraphFormat, dot_of_plan, dot_of_profile, mermaid_of_plan, mermaid_of_profile,
@@ -171,6 +174,36 @@ impl ExplainVerbose {
     }
 }
 
+/// The memory section of `EXPLAIN VERBOSE`: one line per node that holds memory and the
+/// query total for `target`; empty when no node has an estimate. An estimate made from
+/// default row counts prints `est unknown`, one with a term of unknown size `>=`.
+pub(crate) fn memory_section(tree: &ExplainNode, target: MemoryTarget) -> String {
+    fn figures(m: MemoryEstimate) -> String {
+        if m.basis != MemoryBasis::Statistics {
+            return "est unknown".to_owned();
+        }
+        let at_least = if m.lower_bound { ">= " } else { "" };
+        format!(
+            "est mem {at_least}{}, min {at_least}{} (statistics)",
+            format_gib(m.peak_bytes),
+            format_gib(m.min_bytes)
+        )
+    }
+    let Some(total) = operator_total(tree, target) else {
+        return String::new();
+    };
+    let mut out = "\n== Memory Estimate ==\n".to_owned();
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
+        if let Some(m) = node.facts.as_ref().and_then(|f| f.memory) {
+            let _ = writeln!(out, "{} {}", node.name, figures(m));
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    let _ = writeln!(out, "total {}", figures(total));
+    out
+}
+
 /// Plans with more lines than this are diffed as all-removed, all-added
 /// rather than line by line (the diff is quadratic).
 const DIFF_MAX_LINES: usize = 2000;
@@ -303,6 +336,12 @@ impl DataFrame {
                 let (substituted, _lease) = df.cache_substituted(&a)?;
                 let analyzed = substituted.as_ref().unwrap_or(&a.analyzed);
                 let (verbose, physical) = df.verbose_of(&a, analyzed).await?;
+                // A trace planning records no shape; the run's is the query's as analyzed.
+                if !a.env.command_rows {
+                    a.env
+                        .planning
+                        .set_shape(krishiv_plan::plan_shape_hash(&a.analyzed.plan));
+                }
                 let (_, mut profile) = df.run_profiled_plan(&a, &physical, false).await?;
                 profile.planning = Some(verbose.planning_value());
                 Ok(profile)
@@ -373,6 +412,8 @@ impl DataFrame {
         profile.identity = Some(identity);
         profile.planning_ns = self.session.state.queries.row_planning_ns(&log_id);
         // The same plan, metrics and thresholds the query's `system.queries` row was computed from.
+        profile.memory_estimate =
+            operator_total(&physical.explain_all(), self.session.memory_target(&a.env));
         let profile = profile.with_hints(&krishiv_exec::profile::HintSettings::from_config(
             &a.env.config,
         ));
@@ -494,7 +535,15 @@ impl DataFrame {
                     diff: String::new(),
                 }),
         );
-        for r in rules {
+        // Counts and estimates of a table read through a policy count the rows it hides (E14).
+        let guarded = analyzed.plan.root().reads_through_barrier();
+        if guarded {
+            steps.clear();
+        }
+        for mut r in rules {
+            if guarded {
+                r.note.clear();
+            }
             let plan = r.plan.to_string();
             if plan == before && r.note.is_empty() {
                 continue;

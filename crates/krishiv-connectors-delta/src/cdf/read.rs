@@ -46,6 +46,8 @@ pub struct ChangeFeed {
     start: u64,
     end: u64,
     schema: SchemaRef,
+    /// The table's `metaData.id`.
+    table_id: Arc<str>,
 }
 
 impl ChangeFeed {
@@ -89,6 +91,7 @@ impl ChangeFeed {
             start: opened.start,
             end: opened.end,
             schema: Arc::new(Schema::new(fields)),
+            table_id: opened.table_id,
         })
     }
 
@@ -119,6 +122,11 @@ impl ChangeFeed {
     #[must_use]
     pub fn end(&self) -> u64 {
         self.end
+    }
+
+    /// Which table the feed reads, at [`Self::end`].
+    pub(crate) fn identity(&self) -> krishiv_exec::planner::TableIdentity {
+        crate::table::identity_of(&self.engine, &self.table_id, self.end)
     }
 
     /// The table as errors name it.
@@ -292,6 +300,8 @@ struct Opened {
     schema: Arc<StructType>,
     start: u64,
     end: u64,
+    /// The latest snapshot's `metaData.id`.
+    table_id: Arc<str>,
 }
 
 /// The checks and the kernel's `TableChanges`, on the log pool.
@@ -343,12 +353,13 @@ fn open_on_pool(
     let end = end
         .and_then(|Resolved { version, .. }| u64::try_from(version).ok())
         .map_or(last, |end| end.min(last));
-    match TableChanges::try_new(root, e, first, Some(end)) {
+    match TableChanges::try_new(root.clone(), e, first, Some(end)) {
         Ok(changes) => Ok(Opened {
             schema: Arc::new(changes.schema().clone()),
             changes: Some(changes),
             start: first,
             end,
+            table_id: latest.table_configuration().metadata().id().into(),
         }),
         Err(err) => match err.without_backtrace() {
             KernelError::ChangeDataFeedUnsupported(_) => {
@@ -356,6 +367,15 @@ fn open_on_pool(
                     .map_err(|err| from_kernel(&err, label))?;
                 Err(missing(first, end, off.unwrap_or(end)))
             }
+            // A commit of the range left the log: the class a missing start version has above.
+            KernelError::StartVersionNotFound { .. }
+            | KernelError::MissingVersion(_)
+            | KernelError::EmptyLog => Err(DeltaLogFileNotFound {
+                version: first.to_string(),
+                checkpoint_version: "-1".to_owned(),
+                log_path: format!("{}/_delta_log", hadoop_path(&root)),
+            }
+            .into()),
             _ => Err(snapshot_error(&err, label)),
         },
     }
@@ -376,6 +396,7 @@ fn empty(latest: &Snapshot, start: u64, label: &str) -> Result<Opened, KrishivEr
         schema: Arc::new(schema),
         start,
         end: start.saturating_sub(1),
+        table_id: latest.table_configuration().metadata().id().into(),
     })
 }
 

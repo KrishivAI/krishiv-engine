@@ -4,9 +4,11 @@
 //! the generation ended), and the downgrade check of S0 §5.4 step 3 (design D5, r5).
 
 use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
+pub use krishiv_state::VerifyDepth;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
+use crate::source_ids::{SourceEntry, check_sources};
 
 /// The format version of the three generation files.
 pub const GENERATION_FORMAT_VERSION: u16 = 1;
@@ -27,16 +29,6 @@ pub enum OnCorruptCheckpoint {
     Previous,
 }
 
-/// How much of each restored state snapshot a start verifies (S0 §5.4 step 3a, design D4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifyDepth {
-    /// Every file the handle names exists with its size; footers and indexes pass their checksums.
-    Structure,
-    /// Every block.
-    Full,
-}
-
 /// `generations/<g>`: created at S0 §5.4 step 2 with what is known then (r30).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,12 +45,14 @@ pub struct GenerationStart {
     pub state_format_version: u16,
 }
 
-/// A manifest skipped by a fall-back, and why.
+/// A checkpoint entry skipped by a fall-back, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkippedManifest {
-    /// The manifest's checkpoint epoch.
-    pub epoch: u64,
+    /// The entry's log slot.
+    pub slot: u64,
+    /// The checkpoint's epoch; `None` when the entry's header cannot be read.
+    pub epoch: Option<u64>,
     /// Why it could not be used.
     pub reason: String,
 }
@@ -69,7 +63,7 @@ pub struct SkippedManifest {
 pub struct FallBack {
     /// The manifests above A that were skipped, highest first.
     pub skipped: Vec<SkippedManifest>,
-    /// The highest epoch among `manifests/` at step 3.
+    /// The newest checkpoint epoch of the log, readable or not.
     pub b_max: u64,
     /// The staged-cleanup floor.
     pub cleanup_floor: u64,
@@ -85,6 +79,12 @@ pub struct GenerationRestore {
     pub restored_from: Option<u64>,
     /// Set after a fall-back.
     pub fall_back: Option<FallBack>,
+    /// The run's sources in plan order (design D9).
+    #[serde(with = "crate::source_ids::entries")]
+    pub sources: Vec<SourceEntry>,
+    /// The id the next new source gets: ids are never given twice, so the newest `.restore` is
+    /// never deleted.
+    pub next_source_id: u32,
 }
 
 /// Why a generation ended (S0 §5.1 r28).
@@ -137,7 +137,7 @@ pub struct GenerationEnd {
 }
 
 macro_rules! file_codec {
-    ($ty:ty, $kind:expr, $suffix:expr) => {
+    ($ty:ty, $kind:expr, $suffix:expr, $check:expr) => {
         impl $ty {
             /// The file's path under the checkpoint root.
             #[must_use]
@@ -156,22 +156,33 @@ macro_rules! file_codec {
             /// Reads the file.
             ///
             /// # Errors
-            /// [`CheckpointFileError`] for a damaged file or an unreadable version.
+            /// [`CheckpointFileError`] for a damaged file, an unreadable version or a content that
+            /// contradicts itself.
             pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
                 checkpoint_file::decode(
                     $kind,
                     GENERATION_MIN_FORMAT_VERSION..=GENERATION_FORMAT_VERSION,
                     bytes,
                 )
-                .map(|(_, v)| v)
+                .and_then(|(_, v): (_, Self)| {
+                    let check: fn(&Self) -> Result<(), String> = $check;
+                    check(&v).map_err(|message| CheckpointFileError::Body {
+                        kind: $kind,
+                        message,
+                        written_by: None,
+                    })?;
+                    Ok(v)
+                })
             }
         }
     };
 }
 
-file_codec!(GenerationStart, START, "");
-file_codec!(GenerationRestore, RESTORE, ".restore");
-file_codec!(GenerationEnd, END, ".end");
+file_codec!(GenerationStart, START, "", |_| Ok(()));
+file_codec!(GenerationRestore, RESTORE, ".restore", |r| {
+    check_sources(&r.sources, Some(r.next_source_id))
+});
+file_codec!(GenerationEnd, END, ".end", |_| Ok(()));
 
 /// What a start read of one earlier generation, for [`check_downgrade`].
 #[derive(Debug, Clone, PartialEq, Eq)]

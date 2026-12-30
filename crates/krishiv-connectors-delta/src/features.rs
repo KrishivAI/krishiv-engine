@@ -26,7 +26,7 @@
 //!
 //! | Writer feature | P3 write |
 //! |---|---|
-//! | `appendOnly`, `changeDataFeed`, `columnMapping`, `deletionVectors`, `domainMetadata`, `inCommitTimestamp`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck` | yes (`columnMapping`: the writer writes physical names and Parquet field ids, [`crate::write`]) |
+//! | `appendOnly`, `changeDataFeed`, `clustering`, `columnMapping`, `deletionVectors`, `domainMetadata`, `inCommitTimestamp`, `timestampNtz`, `typeWidening`, `typeWidening-preview`, `v2Checkpoint`, `vacuumProtocolCheck` | yes (`columnMapping`: the writer writes physical names and Parquet field ids, [`crate::write`]) |
 //! | `invariants` | yes while no column carries `delta.invariants` |
 //! | `variantType`, `variantType-preview` | refused until the writer passes the Variant round trip |
 //! | anything else | refused |
@@ -116,7 +116,8 @@ impl ReadProtocol {
         }
     }
 
-    fn has(&self, feature: &str) -> bool {
+    /// Whether `feature` is in the reader or the writer features.
+    pub(crate) fn has(&self, feature: &str) -> bool {
         let any =
             |f: &Option<Vec<String>>| f.as_ref().is_some_and(|f| f.iter().any(|n| n == feature));
         any(&self.reader_features) || any(&self.writer_features)
@@ -237,6 +238,7 @@ pub const WRITABLE: &[&str] = &[
     "allowColumnDefaults",
     "appendOnly",
     "changeDataFeed",
+    "clustering",
     "columnMapping",
     "deletionVectors",
     "domainMetadata",

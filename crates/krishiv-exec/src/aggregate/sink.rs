@@ -80,7 +80,8 @@ const CHUNK: usize = 1024;
 /// buffer). A table of more than 16 state columns (32 IPC buffers,
 /// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
 /// its writes take from the pool's spill-scratch floor.
-const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
+pub(crate) const HEADROOM: usize =
+    krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a
@@ -1507,6 +1508,10 @@ impl Sink for HashAggregate {
         "HashAggregate"
     }
 
+    fn expect_single_partition(&self, single: bool) {
+        self.core.one_phase.set(single);
+    }
+
     /// `first`, `last` and the collected lists show the order of the input
     /// rows, which Spark takes partition by partition.
     fn keeps_source_order(&self) -> bool {
@@ -1776,7 +1781,9 @@ impl Sink for HashAggregate {
                 mine.merge(&r);
             }
             lock(&g.inner).runs.extend(runs);
-            l.signal.set_spillable_bytes(0);
+            // What the next step holds again stays on offer: arbitration fails at
+            // once when a full pool shows nothing to ask (#1150).
+            self.publish_spillable(l)?;
             Ok(pre + freed_own + freed_combined)
         })
     }
@@ -1913,6 +1920,15 @@ impl Source for HashAggregate {
             loop {
                 let changed = out.changed.listen();
                 match out.claim(std::mem::take(&mut finished), &l.consumer) {
+                    // It may wait for another reader: never on a worker.
+                    Claim::Chunk(piece, range) if piece.table.takes_turns() => {
+                        let guard = l.query.blocking_started();
+                        let made = run_blocking(&*l.executor, move || {
+                            let _guard = guard;
+                            piece.batch(range)
+                        });
+                        return made.await.map(Some);
+                    }
                     Claim::Chunk(piece, range) => return piece.batch(range).map(Some),
                     Claim::Done => return Ok(None),
                     Claim::Failed(e) => return Err(e),

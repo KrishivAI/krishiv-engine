@@ -178,6 +178,7 @@ pub fn dot_of_plan(root: &ExplainNode) -> String {
 ///     scans: Vec::new(),
 ///     hints: Vec::new(),
 ///     planning_ns: None,
+///     memory_estimate: None,
 /// };
 /// let text = mermaid_of_profile(&profile);
 /// assert!(text.starts_with("flowchart TD\n"));
@@ -772,6 +773,7 @@ mod tests {
             scans: Vec::new(),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         };
         let text = mermaid_of_profile(&profile);
         assert!(text.contains("Scan t"), "{text}");
@@ -825,6 +827,7 @@ mod tests {
             scans: Vec::new(),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         };
         let text = dot_of_profile(&with_sink);
         assert!(text.contains("Result:"), "{text}");
@@ -859,6 +862,7 @@ mod tests {
             scans: Vec::new(),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         };
         assert_eq!(
             mermaid_of_profile(&profile),
@@ -880,6 +884,7 @@ mod tests {
             scans: Vec::new(),
             hints: Vec::new(),
             planning_ns: None,
+            memory_estimate: None,
         };
         assert_eq!(
             mermaid_of_profile(&profile),

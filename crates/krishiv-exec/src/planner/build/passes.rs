@@ -8,7 +8,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::{AttrId, BoundColumn, LogicalPlan, Plan};
 
 use super::super::probe_select::attach_runtime_filters;
-use super::super::{PhysicalPlanner, PlanningContext};
+use super::super::{PhysicalPlanner, PlanningContext, transfer};
 use super::{Copy, Planner, internal, select};
 use crate::error::Result;
 use crate::physical::PhysicalPlan;
@@ -29,6 +29,7 @@ impl PhysicalPlanner for DefaultPlanner {
         // Planning recurses once per relation; plans nest up to
         // `krishiv_plan::MAX_DEPTH` levels.
         let run = || {
+            let root = &super::super::barrier::mark_policies(root);
             // First as a plan with its deterministic shared definitions
             // inlined per reference (as before); the groups no runtime
             // filter reaches are then planned shared (design P2-T198 3.1).
@@ -83,6 +84,7 @@ fn plan_once(
         .collect();
     let mut shared = std::mem::take(&mut planner.shared);
     planner.shared_reads.strip_dead(&mut shared);
+    let transfers = transfer::plan_steps(&mut planner, &planned.node)?;
     let fuse = planner.fuse_probe_select();
     attach_runtime_filters(
         &mut planner.scan_filters,
@@ -92,6 +94,12 @@ fn plan_once(
             .map(|s| &mut s.plan)
             .chain(std::iter::once(&mut planned.node)),
     );
+    if root.reads_through_barrier() {
+        planned.explain.drop_facts();
+        for s in &mut shared {
+            s.explain.drop_facts();
+        }
+    }
     let plan = PhysicalPlan::new(
         planned.node,
         planned.schema,
@@ -100,6 +108,7 @@ fn plan_once(
     )
     .with_shared(shared)?
     .with_warnings(planner.warnings)
-    .with_guarded(planner.guarded.into_iter().collect());
+    .with_guarded(planner.guarded.into_iter().collect())
+    .with_transfers(transfers);
     Ok((plan, shareable, planner.deferred))
 }

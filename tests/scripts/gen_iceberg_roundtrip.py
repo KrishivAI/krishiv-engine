@@ -8,7 +8,8 @@ Spark starts each table and has the last word; Krishiv works in between:
    promoted from ``int`` to ``bigint``, one renamed, unpartitioned to ``identity(x)``). It records what Spark reads
    (``SPARK-CREATE.json``).
 2. Krishiv (``roundtrip_tests::krishiv_meets_spark_tables``) reads each table, appends, runs a copy-on-write
-   ``DELETE`` and ``UPDATE`` that touch Spark's files and its own, and records its reads and snapshots
+   ``DELETE`` and ``UPDATE`` that touch Spark's files and its own (and a copy-on-write ``MERGE`` on the
+   evolved table), and records its reads and snapshots
    (``KRISHIV-RT.json``); its last metadata becomes the Hadoop catalog's next ``v<N>.metadata.json``.
 3. ``readback``: Spark reads Krishiv's result and its snapshots, time travels to each Krishiv snapshot, then runs
    merge-on-read ``DELETE``, ``UPDATE`` and ``MERGE`` on top (position deletes or DVs against Krishiv's data files)
@@ -135,7 +136,35 @@ def create(spark, wh):
             spark.sql(f"DELETE FROM {t} WHERE x = 0")
         entry["spark"] = state(spark, wh, name, version == 3)
         result[name] = entry
+    for name, props in VARIANT_TABLES.items():
+        spark.sql(f"CREATE TABLE o.db.{name} (id INT, v VARIANT) USING iceberg TBLPROPERTIES ({props})")
+        spark.sql(f"SELECT col1 AS id, parse_json(col2) AS v FROM VALUES {VARIANTS}").coalesce(1).writeTo(
+            f"o.db.{name}"
+        ).append()
+        result[name] = {"metadata": "file:" + latest_metadata(wh, name), "rows": variant_rows(spark, name)}
     return result
+
+
+# VARIANT rows of every shape, a SQL NULL and a variant null.
+VARIANTS = (
+    '(1, \'{"a": 1, "b": "x", "c": {"d": 1.5}}\'), (2, \'[1, "two", null]\'), (3, \'"s"\'), '
+    "(4, '42'), (5, 'null'), (6, NULL)"
+)
+
+
+# The second table asks its writers to shred.
+VARIANT_TABLES = {
+    "variant": "'format-version'='3'",
+    "variant_shredded": "'format-version'='3', 'write.parquet.shred-variants'='true'",
+}
+
+
+def variant_rows(spark, name):
+    # Iceberg 1.12's vectorized reader refuses a shredded `typed_value`.
+    spark.conf.set("spark.sql.iceberg.vectorization.enabled", "false")
+    rows = rows_of(spark.sql(f"SELECT id, to_json(v) AS v FROM o.db.{name} ORDER BY id, v"))
+    spark.conf.unset("spark.sql.iceberg.vectorization.enabled")
+    return rows
 
 
 def readback(spark, wh, out_dir):
@@ -163,6 +192,8 @@ def readback(spark, wh, out_dir):
         spark.sql(f"INSERT INTO {t} VALUES {values([400])}")
         entry["after"] = state(spark, wh, name, v3)
         result[name] = entry
+    for name in VARIANT_TABLES:
+        result[name] = {"rows": variant_rows(spark, name)}
     return result
 
 

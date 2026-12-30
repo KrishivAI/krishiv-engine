@@ -83,6 +83,66 @@ async fn spill_global_during_finalize() {
     }
 }
 
+/// Under a core limit (`krishiv.query.maxCores`) a run's extra writers start
+/// only on cores the query has free beside the calling thread's: none at one
+/// core, one at two. The result is unchanged.
+#[tokio::test]
+async fn extra_writers_stay_within_the_core_limit() {
+    if std::thread::available_parallelism().map_or(1, std::num::NonZero::get) < 3 {
+        return;
+    }
+    let (s, b) = grouped_input(30_000, 20_000);
+    let expected = run_rows(single(&s, &b)).await;
+    // `spill_writers` is reported only above one.
+    for (cores, writers) in [(1, 0), (2, 2)] {
+        let (_m, scope) = spill_dir();
+        let mut sp = spec(&s, vec![0], grouped_aggs(&s));
+        sp.spill = Some(scope);
+        let agg = HashAggregate::new(sp).unwrap();
+        let root = pool(1 << 30);
+        let config = ExecConfig {
+            max_cores: Some(cores),
+            ..ExecConfig::default()
+        };
+        let q = QueryContext::new(
+            QueryId(4_400),
+            WorkloadClass::Batch,
+            config,
+            root.child("q", None),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+        // The closure that spills holds a core, as on every executor a query runs on.
+        let executor = crate::cores::for_query(&executor, &q);
+        let ctx = |id, name| {
+            let e = Arc::clone(&executor);
+            TaskContext::new(Arc::clone(&q), e, SpillOwner::new(), OperatorId(id), name)
+        };
+        let sink_ctx = ctx(0, "agg");
+        let g = Sink::global_state(&*agg, &sink_ctx).unwrap();
+        for part in b.chunks(10) {
+            let mut l = Sink::local_state(&*agg, &sink_ctx, &g).unwrap();
+            for cols in part {
+                let batch = Batch::new(RecordBatch::try_new(Arc::clone(&s), cols.clone()).unwrap());
+                agg.sink(batch, &mut l, &g).unwrap();
+            }
+            agg.combine(l, &g).unwrap();
+        }
+        assert!(agg.spill_global(&g, 1, &sink_ctx).await.unwrap() > 0);
+        assert_eq!(sink_metric(&agg, "spill_writers"), writers, "{cores} cores");
+        agg.finalize(&g, &sink_ctx).await.unwrap();
+        let src = ctx(1, "src").with_dependency(Arc::clone(&g));
+        let sg = Source::global_state(&*agg, &src).unwrap();
+        let mut sl = Source::local_state(&*agg, &src, &sg).unwrap();
+        let mut out = Vec::new();
+        while let Some(b) = agg.get_data(&mut sl, &sg).await.unwrap() {
+            out.push(b);
+        }
+        assert_eq!(rows(&out), expected, "{cores} cores");
+        drop((sl, sg, src, g, sink_ctx));
+        assert_eq!(root.reserved(), 0);
+    }
+}
+
 /// Spill files under `dir`, at any depth (not the manager's lock file).
 fn files_under(dir: &std::path::Path) -> usize {
     std::fs::read_dir(dir).map_or(0, |entries| {

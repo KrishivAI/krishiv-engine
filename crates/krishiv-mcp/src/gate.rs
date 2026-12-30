@@ -15,7 +15,8 @@
 //! 3. the call's session denies every privilege but `Select` and `Browse` through the normal access
 //!    path ([`SetupLock`]), which also closes the gap between the analysis and the run (a catalog or
 //!    policy change between the two);
-//! 4. the server has no write tool.
+//! 4. the read tools never get a session that may write. The one write tool (`run_write`, HTTP only, off
+//!    by default) has sessions of its own and its own gate: [`check_write`] and [`check_write_analysis`].
 //!
 //! Cost of layer 2: the statement is analyzed twice per call (once here, once when it runs), so a
 //! denied read is also audited twice (`krishiv::audit`); acceptable at MCP's rate of one running query.
@@ -25,10 +26,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, ReadOnlyPolicy,
-    Securable, Session, StatementClass,
+    AccessDecision, AccessPolicy, AnalysisWarning, BoxFuture, PolicyVersion, Principal, Privilege,
+    ReadOnlyPolicy, Securable, Session, StatementClass,
 };
 use krishiv_sql::ParserOptions;
+use krishiv_sql::ast::Statement;
 
 /// Parses `sql` as exactly one statement and allows it only when it is a
 /// read (`EXPLAIN ANALYZE` of a write is a write).
@@ -36,9 +38,26 @@ use krishiv_sql::ParserOptions;
 /// # Errors
 /// The parse error, or `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class.
 pub fn check_read(sql: &str) -> Result<(), KrishivError> {
-    let statement =
-        krishiv_sql::parse_statement(sql, &ParserOptions::default()).map_err(|e| e.error)?;
-    match krishiv_sql::classify(&statement) {
+    let spark = ParserOptions::default();
+    // Whether the call's session reads delta-spark's statements is known only once it is built, and one
+    // text can be a Delta read there and a Spark write (or the reverse; their comments differ). So a
+    // text is let through only when every grammar that reads it calls it a read.
+    let delta = ParserOptions {
+        delta_grammar: true,
+        ..spark
+    };
+    let statement = krishiv_sql::parse_statement(sql, &delta).map_err(|e| e.error)?;
+    allow_read(&statement, &delta)?;
+    // The text of `EXECUTE IMMEDIATE` is read again under the grammar asked about, so both ask.
+    if let Ok(statement) = krishiv_sql::parse_statement(sql, &spark) {
+        allow_read(&statement, &spark)?;
+    }
+    Ok(())
+}
+
+/// Allows a statement of class `Read`.
+fn allow_read(statement: &Statement, options: &ParserOptions) -> Result<(), KrishivError> {
+    match krishiv_sql::classify_with(statement, options) {
         StatementClass::Read => Ok(()),
         class => Err(KrishivMcpStatementNotAllowed {
             statement_class: class.name().to_owned(),
@@ -55,6 +74,49 @@ pub fn check_read(sql: &str) -> Result<(), KrishivError> {
 /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming why.
 pub async fn check_analysis(session: &Session, sql: &str) -> Result<(), KrishivError> {
     session.analyze(sql).await?.check_read_only()
+}
+
+/// Whether `sql` is exactly one statement that `run_write` takes: `INSERT INTO` one table, or
+/// `CREATE TABLE ... AS SELECT` of a new managed table. What replaces data or a table (`OVERWRITE`,
+/// `REPLACE WHERE`, `OR REPLACE`), changes the target's columns or names a location is not one.
+///
+/// # Errors
+/// The parse error.
+pub fn check_write(sql: &str) -> Result<bool, KrishivError> {
+    let statement =
+        krishiv_sql::parse_statement(sql, &ParserOptions::default()).map_err(|e| e.error)?;
+    Ok(match &statement {
+        Statement::Insert(i) => {
+            i.source.is_none()
+                && matches!(&*i.clauses, [c] if !c.overwrite
+                    && !c.with_schema_evolution
+                    && c.replace_where.is_none()
+                    && c.replace_on.is_none()
+                    && c.replace_using.is_none())
+        }
+        Statement::CreateTable(t) => {
+            t.as_query.is_some()
+                && t.location.is_none()
+                && !(t.or_replace || t.replace_only || t.temporary || t.external)
+        }
+        _ => false,
+    })
+}
+
+/// Whether the analysis of `sql` in `session`, the write session of the call, is complete, is of a write
+/// and ran no user code. Privileges are checked when the statement runs.
+///
+/// # Errors
+/// The analysis error.
+pub async fn check_write_analysis(session: &Session, sql: &str) -> Result<bool, KrishivError> {
+    let analysis = session.analyze(sql).await?;
+    Ok(matches!(
+        analysis.info.class,
+        StatementClass::Write | StatementClass::Ddl
+    ) && !analysis.partial
+        && !analysis
+            .warnings
+            .contains(&AnalysisWarning::UserCodeRanAtAnalysis))
 }
 
 /// `inner` while a session is being set up (its `--data` views are
@@ -163,6 +225,32 @@ mod tests {
     fn the_gate_reads_the_default_profiles_grammar() {
         assert!(super::check_read("SELECT CAST(c AS TIME(9)) FROM t").is_ok());
         assert!(super::check_read("SELECT CAST(c AS TIMESTAMP_NTZ(6)) FROM t").is_ok());
+    }
+
+    /// delta-spark's statements: the history and the detail are reads, `VACUUM` is a write, also where
+    /// a nested comment hides either statement from one of the two grammars.
+    #[test]
+    fn the_gate_reads_both_grammars() {
+        for sql in [
+            "DESCRIBE HISTORY t LIMIT 5",
+            "DESC DETAIL '/tmp/t'",
+            "SELECT 1",
+        ] {
+            assert!(super::check_read(sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "VACUUM t DRY RUN",
+            "/* /* */ VACUUM t --*/ SELECT 1",
+            "/* /* */ DESC DETAIL t --*/ DROP TABLE t",
+            "EXECUTE IMMEDIATE '/* /* */ VACUUM t -- */ SELECT 1'",
+        ] {
+            let e = super::check_read(sql).unwrap_err();
+            assert_eq!(
+                e.error_class().name(),
+                "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+                "{sql}"
+            );
+        }
     }
 
     /// G6 review n4: the lock forwards the trait's other methods, before and after `lock`.

@@ -167,6 +167,35 @@ fn catalog_declarations_are_checked_at_startup() {
     }
 }
 
+/// `krishiv.materializedViews.catalog` opens the named SQLite file at startup; a path that cannot
+/// be opened, an empty one, or a build without the store, stops the server naming the key or the
+/// catalog.
+#[test]
+fn the_materialized_view_catalog_is_opened_at_startup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let conf =
+        |path: &std::path::Path| format!("krishiv.materializedViews.catalog={}", path.display());
+    let file = dir.path().join("views.db");
+    let err = refused(&["krishiv.materializedViews.catalog="]);
+    assert!(
+        err.contains("krishiv.materializedViews.catalog is empty"),
+        "{err}"
+    );
+    // A directory is not a database.
+    let err = refused(&[&conf(dir.path())]);
+    if cfg!(all(feature = "catalog-sql", feature = "delta")) {
+        assert!(
+            err.contains("cannot open the materialized view catalog"),
+            "{err}"
+        );
+        let _run = start_with(dir.path(), &[conf(&file)]);
+        assert!(file.is_file());
+    } else {
+        assert!(err.contains("krishiv.materializedViews.catalog"), "{err}");
+        assert!(err.contains("`catalog-sql` and `delta`"), "{err}");
+    }
+}
+
 #[test]
 fn non_loopback_requires_auth() {
     for host in ["0.0.0.0", "::"] {
@@ -969,6 +998,7 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
         format!("krishiv.auth.tokens.v.secret=file:{}", path.display()),
         "krishiv.auth.tokens.v.principal=viewer-service".to_owned(),
         "krishiv.auth.tokens.v.role=viewer".to_owned(),
+        "krishiv.server.memberId=mbr_7".to_owned(),
     ];
     let server = start_with(dir.path(), &conf);
     let none = http_get_host(&server.admin, "/api/admin/v1/version", "localhost", None);
@@ -980,7 +1010,8 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
         Some(token),
     );
     assert!(version.starts_with("HTTP/1.1 200"), "{version}");
-    assert!(version.contains("\"adminV1Revision\":\"4\""), "{version}");
+    assert!(version.contains("\"adminV1Revision\":\"9\""), "{version}");
+    assert!(version.contains("\"memberId\":\"mbr_7\""), "{version}");
     let caps = http_get_host(
         &server.admin,
         "/api/admin/v1/capabilities",
@@ -1376,6 +1407,51 @@ fn tls_serves_the_admin_listener_and_reloads_on_sighup() {
     let (leaf, answer) = tls_healthz_on(before);
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert_eq!(leaf, first, "the old connection keeps its certificate");
+    let _ = server.child.kill();
+}
+
+/// A Secret mounted by Kubernetes: `tls.crt` and `tls.key` lead through `..data` to a dated directory, and
+/// an update swaps `..data`. The new pair is served with no signal.
+#[cfg(unix)]
+#[test]
+fn tls_follows_a_swapped_kubernetes_secret() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mount = dir.path().join("tls");
+    let version = |name: &str, fixture: &str| {
+        let to = mount.join(name);
+        std::fs::create_dir_all(&to).expect("version directory");
+        std::fs::copy(tls_fixture(&format!("{fixture}.pem")), to.join("tls.crt")).expect("cert");
+        let key = to.join("tls.key");
+        std::fs::copy(tls_fixture(&format!("{fixture}.key")), &key).expect("key");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    };
+    version("..1", "server");
+    symlink("..1", mount.join("..data")).expect("..data");
+    for file in ["tls.crt", "tls.key"] {
+        symlink(format!("..data/{file}"), mount.join(file)).expect("link");
+    }
+    let conf = [
+        format!("krishiv.server.tls.certFile={}/tls.crt", mount.display()),
+        format!("krishiv.server.tls.keyFile={}/tls.key", mount.display()),
+    ];
+    let mut server = start_with(dir.path(), &conf);
+    let first = std::fs::read(tls_fixture("server.der")).expect("der");
+    assert_eq!(tls_healthz(&server.admin).0, first);
+    version("..2", "server2");
+    symlink("..2", mount.join("..data_tmp")).expect("..data_tmp");
+    std::fs::rename(mount.join("..data_tmp"), mount.join("..data")).expect("swap");
+    let second = std::fs::read(tls_fixture("server2.der")).expect("der 2");
+    // The files are looked at every 10 s. The bound only stops a hang (nextest here ends no test); it says
+    // nothing about how soon the load should happen.
+    let start = Instant::now();
+    while tls_healthz(&server.admin).0 != second {
+        assert!(
+            start.elapsed() < Duration::from_secs(300),
+            "the swapped Secret was never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = server.child.kill();
 }
 

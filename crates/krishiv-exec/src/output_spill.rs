@@ -36,6 +36,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::{ConsumerHandle, OwnerId, SpillSignal, SpillTicket, Spillable};
 
 use crate::context::{InFlight, OperatorId, QueryContext, TaskContext};
+use crate::cores::uncapped;
 use crate::error::Result;
 use crate::executor::Executor;
 use crate::sync::{Event, Mutex, lock};
@@ -171,8 +172,11 @@ impl OutputSpill {
             // no blocking work and finished, and the task would then hold
             // the output (and its memory) past the query's end.
             let in_flight = self.query.blocking_started();
+            // Past the query's core limit, whose cores closures may hold for
+            // longer than the arbitrator waits for this task to begin. The
+            // task only orders the writes, and each of them takes a core.
             drop(crate::console::spawn_named(
-                &self.executor,
+                uncapped(&self.executor),
                 &self.query,
                 self.query.class(),
                 &crate::console::io_task_name("spill"),
@@ -370,6 +374,35 @@ mod tests {
         assert!(now.idle());
         now.set_idle(false);
         assert!(!now.idle());
+    }
+
+    /// A query's core limit does not hold its hooks back: closures may keep
+    /// every core for longer than the arbitrator waits for an answer.
+    #[tokio::test(start_paused = true)]
+    async fn an_output_spills_while_its_query_has_no_core_free() {
+        let pool = TreePool::new(&MemoryConfig::default());
+        let query = QueryContext::new(
+            QueryId(3),
+            WorkloadClass::Batch,
+            ExecConfig {
+                max_cores: Some(1),
+                ..ExecConfig::default()
+            },
+            pool.child("q", None),
+        );
+        let executor: Arc<dyn Executor> =
+            TokioExecutor::deterministic(1).unwrap_or_else(|e| unreachable!("{e}"));
+        let executor = crate::cores::for_query(&executor, &query);
+        let (hook, _consumer) = OutputSpill::register_for(&query, &executor, OperatorId(1), "o");
+        let output = Arc::new(fake(Ok(100), false));
+        let weak: Weak<dyn SpillUnread> = Arc::downgrade(&output) as Weak<Fake>;
+        hook.attach(weak);
+        let core = query.try_extra_core();
+        assert!(core.is_some() && query.try_extra_core().is_none());
+        let wait = std::time::Duration::from_secs(2);
+        let freed = tokio::time::timeout(wait, hook.request_spill(10)).await;
+        assert_eq!(freed.ok(), Some(100));
+        drop(core);
     }
 
     #[test]
