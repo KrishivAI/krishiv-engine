@@ -225,9 +225,36 @@ message Node {
     StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
     StreamAggregateNode stream_recompute_groups = 42;
+    // feature: nested_loop_split
+    UnmatchedBuildNode unmatched_build = 43;
+    // feature: stream_join_v1
+    StreamSymmetricJoinNode stream_symmetric_join = 49;
+    // feature: stream_dedup_v1
+    StreamDedupNode stream_dedup = 44;
+    // feature: stream_limit_v1
+    StreamLimitNode stream_limit = 45;
+    // feature: stream_topn_v1
+    StreamTopNNode stream_top_n = 46;
+    // feature: stream_window_v1
+    StreamWindowNode stream_window = 48;
     // feature: stream_source
-    StreamSourceNode stream_source = 43;
+    StreamSourceNode stream_source = 51;
   }
+}
+
+// feature: nested_loop_split
+// The build rows of a split nested-loop join, chosen by the OR of the
+// bitmaps its local tasks published: a leaf reading the join's broadcast
+// exchange again, in exchange order.
+message UnmatchedBuildNode {
+  uint64 marks = 1;
+  JoinType join_type = 2;
+  // The join's broadcast build exchange.
+  uint64 exchange = 3;
+  // The join's probe columns (Arrow IPC `Schema` flatbuffer).
+  bytes probe_schema = 4;
+  // The exchange's columns (Arrow IPC `Schema` flatbuffer).
+  bytes build_schema = 5;
 }
 
 // feature: table_write
@@ -303,6 +330,13 @@ message RowLevelWriteRequest {
   // feature: table_write_base
   // As `TableWriteRequest.read`.
   ReadContext read = 9;
+  // feature: table_write_conflict
+  // The resolved condition the commit's conflict check reads (an expression table index);
+  // absent: every row was read. Never without `conflict_columns`.
+  optional uint32 conflict_filter = 10;
+  // feature: table_write_conflict
+  // The target's columns as `conflict_filter` reads them, matched by id, under the table's names.
+  repeated BoundColumn conflict_columns = 11;
 }
 
 // feature: table_write_base
@@ -444,6 +478,196 @@ message StreamDistinctNode {
   repeated uint64 keys = 3;
   // A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
   repeated uint64 args = 4;
+}
+
+// feature: stream_join_v1
+// Which rows a stream join emits (Spark's join type; neither side is built).
+enum StreamJoinType {
+  STREAM_JOIN_TYPE_UNSPECIFIED = 0;
+  STREAM_JOIN_TYPE_INNER = 1;
+  STREAM_JOIN_TYPE_LEFT_OUTER = 2;
+  STREAM_JOIN_TYPE_RIGHT_OUTER = 3;
+  STREAM_JOIN_TYPE_FULL_OUTER = 4;
+  STREAM_JOIN_TYPE_LEFT_SEMI = 5;
+}
+
+// feature: stream_join_v1
+// A key column of one side, or a field of its struct column (a window's start
+// or end).
+message StreamJoinColumn {
+  uint64 column = 1;
+  optional uint64 field = 2;
+}
+
+// feature: stream_join_v1
+// One equality; both sides have the type.
+message StreamJoinKey {
+  StreamJoinColumn left = 1;
+  StreamJoinColumn right = 2;
+  DataType data_type = 3;
+  // `<=>`.
+  bool null_safe = 4;
+}
+
+// feature: stream_join_v1
+// One side's event time.
+message StreamJoinTime {
+  uint64 column = 1;
+  // The column is a window, whose end is the event time.
+  bool window = 2;
+  // The side declares a watermark: its late rows are dropped.
+  bool late = 3;
+  // A row with a NULL event time is kept.
+  bool keep_null = 4;
+}
+
+// feature: stream_join_v1
+// One end of a time range, as an offset from the other side's event time.
+message StreamJoinEnd {
+  sint64 offset_us = 1;
+  // The end itself is outside the range.
+  bool strict = 2;
+}
+
+// feature: stream_join_v1
+// The event times of one side a row of the other can match; an absent end is
+// unbounded.
+message StreamJoinRange {
+  StreamJoinEnd lower = 1;
+  StreamJoinEnd upper = 2;
+}
+
+// feature: stream_join_v1
+message StreamJoinTimeBound {
+  StreamJoinRange left = 1;
+  StreamJoinRange right = 2;
+}
+
+// feature: stream_join_v1
+message StreamJoinSide {
+  uint32 input = 1;
+  StreamJoinTime time = 2;
+  // The `ON` conjuncts over this side alone.
+  Residual predicate = 3;
+}
+
+// feature: stream_join_v1
+// The join of two append-only streams (S13). It has at least one key; a bound
+// that reads event times needs `time` on both sides.
+message StreamSymmetricJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  StreamJoinType join_type = 2;
+  StreamJoinSide left = 3;
+  StreamJoinSide right = 4;
+  repeated StreamJoinKey keys = 5;
+  oneof bound {
+    // The position among `keys` of the one that is both sides' event time.
+    uint64 key = 6;
+    StreamJoinTimeBound time = 7;
+  }
+  // Conjuncts over the left columns, then the right columns.
+  Residual residual = 8;
+}
+
+// feature: stream_dedup_v1
+// One column of a stream deduplication's key: an input column, or a field of a struct column (a window's start or end).
+message StreamDedupKey {
+  uint64 column = 1;
+  optional uint64 field = 2;
+  DataType data_type = 3;
+}
+
+// feature: stream_dedup_v1
+// The event time of a stream deduplication's input.
+message StreamDedupTime {
+  uint64 column = 1;
+  // The column is a window (`struct<start, end>`), whose end is the event time.
+  bool window = 2;
+}
+
+// feature: stream_dedup_v1
+// `dropDuplicates` or `dropDuplicatesWithinWatermark` of an append-only stream (0.4 P4-T032).
+message StreamDedupNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // At least one.
+  repeated StreamDedupKey keys = 3;
+  // Absent: the input has no watermark, so no row is late.
+  StreamDedupTime time = 4;
+  // Present: `dropDuplicatesWithinWatermark` with this watermark delay (at least 0), which needs `time`.
+  optional sint64 within_watermark_us = 5;
+}
+
+// feature: stream_limit_v1
+// `LIMIT n` of an append-only stream: the first rows to arrive over the query's life (0.4 P4-T034).
+message StreamLimitNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  uint64 limit = 3;
+}
+
+// feature: stream_topn_v1
+// What a stream top-N emits at a barrier.
+enum StreamTopNOutput {
+  STREAM_TOP_N_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_TOP_N_OUTPUT_CHANGELOG = 1;
+  // Every partition's rows, whole.
+  STREAM_TOP_N_OUTPUT_COMPLETE = 2;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_TOP_N_OUTPUT_APPEND = 3;
+}
+
+// feature: stream_topn_v1
+// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
+message StreamTopNNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // Empty: the whole input is one partition.
+  repeated StreamDedupKey partition_by = 3;
+  // At least one.
+  repeated SortKey order_by = 4;
+  RankLikeFunction function = 5;
+  // At least 1.
+  uint64 limit = 6;
+  // The input may take rows back. Needs `time`.
+  bool retracts = 7;
+  // The partition column whose event time closes a partition. Absent: no partition closes.
+  StreamDedupTime time = 8;
+  StreamTopNOutput output = 9;
+}
+
+// feature: stream_window_v1
+// What a stream window emits at a barrier.
+enum StreamWindowOutput {
+  STREAM_WINDOW_OUTPUT_UNSPECIFIED = 0;
+  // The changes since the last barrier, as weighted rows.
+  STREAM_WINDOW_OUTPUT_CHANGELOG = 1;
+  // A partition's rows once, when the watermark closes it.
+  STREAM_WINDOW_OUTPUT_APPEND = 2;
+}
+
+// feature: stream_window_v1
+// Window functions over the partitions of a stream (0.4 P4-T034): the input's columns, then one per function.
+message StreamWindowNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  uint32 input = 2;
+  // At least the column of `time`.
+  repeated StreamDedupKey partition_by = 3;
+  // Empty if the functions need no order.
+  repeated SortKey order_by = 4;
+  // At least one.
+  repeated WindowFunctionPlan functions = 5;
+  // The input may take rows back.
+  bool retracts = 6;
+  // The partition column whose event time closes a partition. Required.
+  StreamDedupTime time = 7;
+  StreamWindowOutput output = 8;
 }
 
 // feature: observe
@@ -707,6 +931,8 @@ message SubqueryPlan {
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes data_type = 3;
   uint32 plan = 4;
+  // ignorable: a reader that skips it raises the same errors without their SQL position.
+  optional SqlSpan site = 5;
 }
 
 enum SubqueryValueKind {
@@ -1141,6 +1367,11 @@ enum AggregateFunction {
   // `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
   // feature: approx_top_k_aggregates
   AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE = 73;
+  // feature: product_aggregate
+  AGGREGATE_FUNCTION_PRODUCT = 74;
+  // `mode` of a struct or an array that the call makes: how is in `mode_value`.
+  // feature: mode_built_values
+  AGGREGATE_FUNCTION_MODE_BUILT = 75;
 }
 
 enum AggregateInput {
@@ -1209,6 +1440,30 @@ message AggregateExpr {
   // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
   // combine without one).
   int32 top_k_max_items = 24;
+  // feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
+  // In preorder: each entry is followed by its parts.
+  repeated ModeValue mode_value = 25;
+}
+
+// feature: mode_built_values
+enum ModeValueKind {
+  MODE_VALUE_KIND_UNSPECIFIED = 0;
+  // Not a struct or an array, or one read from a column.
+  MODE_VALUE_KIND_READ = 1;
+  // A literal struct or array.
+  MODE_VALUE_KIND_LITERAL = 2;
+  // A struct or an array made of `parts`.
+  MODE_VALUE_KIND_PARTS = 3;
+}
+
+// How the value of a `mode` is made in its call: Spark hashes a struct or an
+// array it has just made otherwise than one it reads. One entry of
+// `AggregateExpr.mode_value`; a flat table, so decoding does not recurse.
+// feature: mode_built_values
+message ModeValue {
+  ModeValueKind kind = 1;
+  // How many parts follow, one a field or an element; 0 unless PARTS.
+  uint32 parts = 2;
 }
 
 // The call of a session aggregate UDF: its implementation by name and
@@ -1407,6 +1662,14 @@ message NestedLoopJoinNode {
   uint32 build = 2;
   JoinType join_type = 3;
   optional Residual residual = 4;
+  // feature: nested_loop_split
+  // The local half of a split join: the build-match bitmap it publishes
+  // instead of emitting build rows.
+  optional uint64 marks = 5;
+  // ignorable: the planner's probe columns of a join that returns build
+  // rows (Arrow IPC `Schema` flatbuffer); a reader without it learns them
+  // by instantiating.
+  optional bytes probe_schema = 6;
 }
 
 message JoinFilter {
@@ -1530,7 +1793,7 @@ message Partitioning {
 
 message HashPartitioning {
   repeated uint64 keys = 1;
-  // feature: key_group_hash (when not UNPINNED)
+  // feature: key_group_hash (V1), key_group_hash_v2 (V2)
   // The routing function. Absent in plans written before it was named.
   HashScheme scheme = 2;
 }
@@ -1544,6 +1807,10 @@ enum HashScheme {
   // Key-group ranges of the routing hash H_kg version 1: XXH64, seed 0, of
   // the normalized key bytes, folded over several key columns.
   HASH_SCHEME_KEY_GROUP_V1 = 1;
+  // feature: key_group_hash_v2
+  // Version 2: version 1, bit for bit, on the keys version 1 covers, and also
+  // TIME, array, map and struct keys. Written only for such a key.
+  HASH_SCHEME_KEY_GROUP_V2 = 2;
 }
 
 message RangePartitioning {
@@ -1812,6 +2079,15 @@ message PythonUdfFunction {
   // Spark's `PythonEvalType` code.
   int32 eval_type = 3;
   bool thread_safe = 4;
+  // The names of the call's arguments, one per argument (unset for one
+  // passed by position); empty when every argument is positional.
+  // feature: python_udf_named_args
+  repeated PythonUdfArgName arg_names = 5;
+}
+
+// feature: python_udf_named_args
+message PythonUdfArgName {
+  optional string name = 1;
 }
 
 // A Spark type.

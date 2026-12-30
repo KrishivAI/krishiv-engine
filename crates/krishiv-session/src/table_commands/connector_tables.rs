@@ -190,6 +190,7 @@ impl Session {
             created_ms: now_ms(),
             root: self.warehouse_dir()?,
             view: None,
+            created_with_path: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,

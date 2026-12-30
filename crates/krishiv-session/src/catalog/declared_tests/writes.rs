@@ -472,3 +472,49 @@ fn an_append_save_as_table_of_a_missing_declared_table_is_a_create() {
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
     assert!(log(&lake).is_empty());
 }
+
+/// `TRUNCATE TABLE` is a `DELETE` without a condition, which this table does not take; a
+/// `PARTITION` clause is refused before the table is asked. Neither writes anything.
+#[test]
+fn truncating_a_declared_table_goes_the_way_of_delete() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    let message = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        message("TRUNCATE TABLE lake.db.w"),
+        message("DELETE FROM lake.db.w")
+    );
+    let refused = message("TRUNCATE TABLE lake.db.w PARTITION (x = 1)");
+    assert!(
+        refused.contains("TRUNCATE TABLE ... PARTITION in a declared catalog"),
+        "{refused}"
+    );
+    assert!(log(&lake).is_empty());
+}
+
+/// A declared table's write leaves its column mapping on its history row, as any write does (LN-E2).
+#[test]
+fn an_insert_into_a_declared_table_records_its_column_lineage() {
+    use krishiv_plan::analyzer::lineage::{Leaf, Transform};
+
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    run(&s, "SET krishiv.lineage.columns.enabled = true");
+    block_on(s.sql("INSERT INTO lake.db.w SELECT x + 1 FROM lake.db.t")).unwrap();
+    let rows = s.state.runtime.history.snapshot(None);
+    let mapped = rows.last().unwrap().column_lineage.as_deref().unwrap();
+    let [x] = mapped.columns.as_slice() else {
+        panic!("{mapped:?}");
+    };
+    assert_eq!((x.name.as_str(), x.transform), ("x", Transform::Expression));
+    let leaves: Vec<&Leaf> = x.sources.iter().map(|s| &s.leaf).collect();
+    let [Leaf::Table { name, column }] = leaves.as_slice() else {
+        panic!("{leaves:?}");
+    };
+    assert_eq!(name.join("."), "lake.db.t");
+    assert_eq!(column, "x");
+}

@@ -5,7 +5,9 @@
 use std::sync::LazyLock;
 
 use crate::error::Result;
-use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
+use crate::options::{
+    FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec, on_bad_record_spec,
+};
 use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
 use krishiv_kernels::csv::{Eol, Unescaped};
 pub(crate) use krishiv_kernels::csv::{ParseMode as Mode, Syntax};
@@ -113,6 +115,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("comment", "Lines starting with this character are skipped.");
         to_boolean("multiLine", Some(false), "Records may span lines (the file is read whole).");
         mode_spec();
+        on_bad_record_spec();
         conf("columnNameOfCorruptRecord", OptionKind::String, OptionDefault::Str("_corrupt_record"), "spark.sql.columnNameOfCorruptRecord", "The column that receives malformed records in PERMISSIVE mode.");
         string("nullValue", "The text that reads and writes as NULL (default empty).");
         string("nanValue", "The text of NaN (default `NaN`).");

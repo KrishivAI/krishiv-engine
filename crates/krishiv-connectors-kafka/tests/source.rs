@@ -314,7 +314,7 @@ async fn latest_offset_honours_max_offsets_per_trigger() {
         &[("subscribe", "t"), ("maxOffsetsPerTrigger", "20")],
     );
     let until = limited
-        .latest_offset(&start, &ReadLimit::All)
+        .latest_offset(&start, &ReadLimit::SourceDefault)
         .await
         .expect("latest");
     let total: i64 = until.values().map(decode).sum();
@@ -545,7 +545,7 @@ async fn available_now_reads_in_limited_batches_up_to_its_targets() {
     fill(&broker, "t", 0, 5).await;
     for expected in [[5, 15], [10, 30], [10, 30]] {
         at = source
-            .latest_offset_until(&at, &ReadLimit::All, &targets)
+            .latest_offset_until(&at, &ReadLimit::SourceDefault, &targets)
             .await
             .expect("next batch");
         assert_eq!(ends(&at), expected);
@@ -555,7 +555,7 @@ async fn available_now_reads_in_limited_batches_up_to_its_targets() {
     let start = BTreeMap::from([(split("t-0"), offset(2)), (split("t-1"), offset(3))]);
     let only = BTreeMap::from([(split("t-0"), offset(4))]);
     let until = source
-        .latest_offset_until(&start, &ReadLimit::All, &only)
+        .latest_offset_until(&start, &ReadLimit::SourceDefault, &only)
         .await
         .expect("next batch");
     assert_eq!(ends(&until), [4, 3]);
@@ -580,7 +580,7 @@ async fn available_now_leaves_a_rest_below_the_minimum() {
     // The first batch never waits; the 4 records it leaves are too few for a second one.
     for _ in 0..2 {
         at = source
-            .latest_offset_until(&at, &ReadLimit::All, &targets)
+            .latest_offset_until(&at, &ReadLimit::SourceDefault, &targets)
             .await
             .expect("next batch");
         assert_eq!(at.values().map(decode).collect::<Vec<_>>(), [9, 27]);
@@ -1496,7 +1496,11 @@ async fn starting_timestamps_find_the_first_record_at_or_after_them() {
 
     let late = ("startingTimestamp", "4000");
     let e = start(global(&[late]), "t-0").await.expect_err("no match");
-    assert_eq!(class(&e), ErrorClass::KrishivInvalidFormatOptionValue);
+    assert_eq!(
+        class(&e),
+        ErrorClass::KrishivInvalidFormatOptionValue,
+        "{e}"
+    );
     let expected = "No offset matched from request of topic-partition t-0 and timestamp 4000.";
     assert!(e.message().contains(expected), "{e}");
     let latest = ("startingOffsetsByTimestampStrategy", "latest");
@@ -1528,12 +1532,34 @@ async fn a_batch_below_the_minimum_waits() {
         &broker,
         &[("subscribe", "t"), ("minOffsetsPerTrigger", "3")],
     );
-    let all = ReadLimit::All;
+    let all = ReadLimit::SourceDefault;
     assert_eq!(end_of(&source, 0, &all).await, 2, "the first never waits");
     fill(&broker, "t", 0, 2).await;
     assert_eq!(end_of(&source, 2, &all).await, 2, "2 new offsets wait");
     fill(&broker, "t", 0, 1).await;
     assert_eq!(end_of(&source, 2, &all).await, 5, "3 new offsets go");
+}
+
+/// `Trigger.Once` asks for everything available: neither `maxOffsetsPerTrigger` nor
+/// `minOffsetsPerTrigger` holds (Spark's `KafkaMicroBatchStream.latestOffset`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_everything_available_ignores_the_limits() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    fill(&broker, "t", 0, 9).await;
+    let source = source(
+        &broker,
+        &[
+            ("subscribe", "t"),
+            ("minOffsetsPerTrigger", "5"),
+            ("maxOffsetsPerTrigger", "6"),
+        ],
+    );
+    let own = ReadLimit::SourceDefault;
+    assert_eq!(end_of(&source, 0, &own).await, 6, "the maximum holds");
+    assert_eq!(end_of(&source, 6, &own).await, 6, "3 new offsets wait");
+    assert_eq!(end_of(&source, 6, &ReadLimit::All).await, 9, "no minimum");
+    assert_eq!(end_of(&source, 0, &ReadLimit::All).await, 9, "no maximum");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1549,10 +1575,10 @@ async fn a_batch_waits_no_longer_than_the_delay() {
             ("maxTriggerDelay", "1ms"),
         ],
     );
-    assert_eq!(end_of(&source, 0, &ReadLimit::All).await, 1);
+    assert_eq!(end_of(&source, 0, &ReadLimit::SourceDefault).await, 1);
     fill(&broker, "t", 0, 1).await;
     tokio::time::sleep(Duration::from_millis(5)).await;
-    assert_eq!(end_of(&source, 1, &ReadLimit::All).await, 2);
+    assert_eq!(end_of(&source, 1, &ReadLimit::SourceDefault).await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

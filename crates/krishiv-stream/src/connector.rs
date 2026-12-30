@@ -121,6 +121,7 @@ fn offsets_from_sdk(
 
 fn limit_to_sdk(limit: &ReadLimit) -> sdk::ReadLimit {
     match limit {
+        ReadLimit::SourceDefault => sdk::ReadLimit::SourceDefault,
         ReadLimit::All => sdk::ReadLimit::All,
         ReadLimit::MaxRows(n) => sdk::ReadLimit::MaxRows(*n),
         ReadLimit::MaxFiles(n) => sdk::ReadLimit::MaxFiles(*n),

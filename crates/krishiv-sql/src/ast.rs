@@ -169,6 +169,8 @@ pub enum Statement {
     AlterView(Box<AlterView>),
     /// `ALTER DATABASE|SCHEMA|NAMESPACE name ...`.
     AlterNamespace(AlterNamespace),
+    /// `ALTER PIPELINE ... OWNER TO`.
+    AlterPipeline(AlterPipeline),
     /// `INSERT INTO|OVERWRITE ...`, or `FROM ... INSERT INTO ... INSERT
     /// INTO ...` (a multi-table insert).
     Insert(Box<Insert>),
@@ -214,6 +216,10 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// `OPTIMIZE table ...` (Delta Lake).
+    Optimize(Box<Optimize>),
+    /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
+    Reorg(Box<Reorg>),
     /// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (a Krishiv extension).
     InstallExtension(InstallExtension),
     /// `LOAD [EXTENSION] ..` (ADR 0064).
@@ -253,6 +259,7 @@ impl Statement {
             Self::AlterTable(a) => a.span,
             Self::AlterView(a) => a.span,
             Self::AlterNamespace(a) => a.span,
+            Self::AlterPipeline(a) => a.span,
             Self::Insert(i) => i.span,
             Self::Delete(d) => d.span,
             Self::Update(u) => u.span,
@@ -275,6 +282,8 @@ impl Statement {
             Self::AccessControl(a) => a.span,
             Self::Undrop(u) => u.span,
             Self::ShowDropped(s) => s.span,
+            Self::Optimize(o) => o.span,
+            Self::Reorg(r) => r.span,
             Self::InstallExtension(i) => i.span,
             Self::LoadExtension(l) => l.span,
             Self::ShowExtensions(s) => s.span,
@@ -286,7 +295,7 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessControl {
     /// The command, names as written.
-    pub command: krishiv_plan::analyzer::access_control::AccessCommand,
+    pub command: krishiv_common::access_control::AccessCommand,
     /// Source text.
     pub span: Span,
 }

@@ -38,6 +38,8 @@ const IDLE_FIRST: u8 = 2;
 #[derive(Debug, Default)]
 struct UnitSource {
     opened: Mutex<Vec<(String, u32)>>,
+    /// A split whose readers take this long to open.
+    slow: Mutex<Option<(String, Duration)>>,
 }
 
 impl StreamSource for UnitSource {
@@ -95,8 +97,24 @@ impl StreamSource for UnitSource {
             events,
             done: false,
             index: unit.index,
+            gaps: (unit.index == AFTER_A_GAP)
+                .then(|| gap_before(split(&unit.split.0)))
+                .into_iter()
+                .collect(),
         });
-        Box::pin(async move { Ok(reader) })
+        let wait = self
+            .slow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(split, _)| *split == unit.split.0.to_string())
+            .map(|(_, wait)| *wait);
+        Box::pin(async move {
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+            }
+            Ok(reader)
+        })
     }
     fn combine_positions(
         &self,
@@ -119,11 +137,23 @@ impl StreamSource for UnitSource {
     }
 }
 
+/// The index of a unit whose reader finds a gap of two records before it.
+const AFTER_A_GAP: u32 = 7;
+
+fn gap_before(split: SourceSplit) -> crate::SourceGap {
+    crate::SourceGap {
+        split,
+        from: SourceOffset::new(1, b"gap"),
+        missing: Some(2),
+    }
+}
+
 /// Plays its events; its position is `[index, done]`. Cancel-safe.
 struct UnitReader {
     events: VecDeque<SplitEvent>,
     done: bool,
     index: u32,
+    gaps: Vec<crate::SourceGap>,
 }
 
 impl SplitReader for UnitReader {
@@ -140,6 +170,10 @@ impl SplitReader for UnitReader {
 
     fn position(&self) -> SourceOffset {
         SourceOffset::new(1, &[u8::try_from(self.index).unwrap(), u8::from(self.done)])
+    }
+
+    fn take_gaps(&mut self) -> Vec<crate::SourceGap> {
+        std::mem::take(&mut self.gaps)
     }
 }
 
@@ -232,6 +266,19 @@ fn position(index: u8) -> SourceOffset {
     SourceOffset::new(1, &[index, 1])
 }
 
+/// A gap that a unit's reader finds is in the cut of the epoch it read, and in no other.
+#[tokio::test]
+async fn a_readers_gap_is_in_its_epochs_cut() {
+    let (mut input, _source) = input([
+        start_epoch(1, vec![unit("a", AFTER_A_GAP, 1, UNIT_END)]),
+        start_epoch(2, vec![unit("a", 8, 1, UNIT_END)]),
+        SourceControl::End,
+    ]);
+    let (_, cuts) = drain(&mut input).await.unwrap();
+    let gaps: Vec<_> = cuts.into_iter().map(|cut| cut.gaps).collect();
+    assert_eq!(gaps, [vec![gap_before(split("a"))], vec![], vec![]]);
+}
+
 /// T5, the input: three units in two epochs are all read, each to its end, in order; the input
 /// emits each `Barrier(e)` itself, and its cut holds each unit's end.
 #[tokio::test]
@@ -267,10 +314,12 @@ async fn t5_epoch_batched_source_reads_every_unit_and_emits_its_barriers() {
             SourceCut {
                 positions: vec![with(u0, position(0)), with(u1, position(0))],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(u2, position(1))],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut::default(),
         ]
@@ -352,7 +401,7 @@ fn barrier_request(epoch: u64) -> SourceControl {
 }
 
 /// R3 continuous: a `BarrierRequest` becomes `Barrier(e)` then `EpochStart(e+1)`, a `Release` is
-/// kept, `End` is `End`; a closed channel ends the frames.
+/// kept, `End` is `End` and the last frame.
 #[tokio::test]
 async fn continuous_control_turns_barrier_requests_into_frames() {
     let mut control = ContinuousControl::new(Messages(
@@ -368,10 +417,42 @@ async fn continuous_control_turns_barrier_requests_into_frames() {
     assert_eq!(frames, ["barrier1", "start2", "barrier2", "start3", "end"]);
     assert_eq!(control.released_through(), Some(EpochId(1)));
     assert!(format!("{control:?}").contains("last_epoch: Some(EpochId(2))"));
+    assert!(control.next().await.unwrap().is_none(), "nothing after End");
+}
+
+/// A control channel that closes before `End` lost its coordinator: the task fails, it does not
+/// end as if its input were complete.
+#[tokio::test]
+async fn continuous_control_closed_before_end_is_an_error() {
+    let mut control = ContinuousControl::new(Messages([barrier_request(1)].into()));
+    let err = drain(&mut control).await.unwrap_err();
+    assert!(err.to_string().contains("closed before End"), "{err}");
+}
+
+/// A replay planned after a fall-back skips epochs the task never sees: the request that closes
+/// epoch 1 opens epoch 4, and the next one closes epoch 4.
+#[tokio::test]
+async fn continuous_control_follows_a_planned_replay_gap() {
+    let over_the_gap = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::EpochOnly,
+        next: context(4),
+        units: Vec::new(),
+        at_units_end: true,
+    };
+    let mut control = ContinuousControl::new(Messages(
+        [over_the_gap, barrier_request(4), SourceControl::End].into(),
+    ))
+    .starting_at(context(1));
+    let (frames, _) = drain(&mut control).await.unwrap();
+    assert_eq!(
+        frames,
+        ["start1", "barrier1", "start4", "barrier4", "start5", "end"]
+    );
 }
 
 /// The continuous protocol errors: a `StartEpoch`, an epoch that does not grow, a `next` that is
-/// not the epoch after.
+/// not a later epoch, a request that does not close the epoch `next` opened.
 #[tokio::test]
 async fn continuous_control_protocol_violations_are_internal_errors() {
     for (messages, needle) in [
@@ -387,11 +468,15 @@ async fn continuous_control_protocol_violations_are_internal_errors() {
             vec![SourceControl::BarrierRequest {
                 epoch: EpochId(1),
                 kind: BarrierKind::Checkpoint,
-                next: context(3),
+                next: context(1),
                 units: Vec::new(),
                 at_units_end: false,
             }],
-            "(next EpochId(3))",
+            "(next EpochId(1))",
+        ),
+        (
+            vec![barrier_request(1), barrier_request(3)],
+            "BarrierRequest EpochId(3)",
         ),
     ] {
         let mut control = ContinuousControl::new(Messages(messages.into()));
@@ -492,8 +577,10 @@ fn task_context(partition: u32) -> StreamTaskContext {
             partition,
         },
         generation: 1,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: crate::ReleasedThrough::default(),
         exec: exec_context(&q),
     }
 }
@@ -613,6 +700,7 @@ async fn t6_an_ended_source_task_acks_its_position_at_end() {
         .into(),
         done: false,
         index: 0,
+        gaps: Vec::new(),
     };
     let barrier = StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(1),
@@ -698,8 +786,8 @@ async fn yield_now() {
     .await;
 }
 
-/// A control script: `Some(message)` is ready, `None` waits a few milliseconds of real time (a
-/// dropped wait still uses its entry up).
+/// A control script: `Some(message)` is ready, `None` waits 5 ms (a dropped wait still
+/// uses its entry up). The tests pause tokio's time, which [`clock`] reads too, so no wait is real.
 struct Script(VecDeque<Option<SourceControl>>);
 
 impl ControlInput for Script {
@@ -738,7 +826,7 @@ fn continuous_input(
 /// R2 task side: the start's units are all read in the first epoch; a unit a `BarrierRequest`
 /// assigns is opened after the `EpochStart` that follows it, so its rows fall in that epoch, and
 /// from then on its position is in every cut; a split that ended is in one cut, then dropped.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_next_epoch() {
     let (a, b, c) = (
         unit("a", 0, 2, UNIT_END),
@@ -781,14 +869,17 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
             SourceCut {
                 positions: vec![with(a.clone()), with(b)],
                 ended_splits: vec![split("b")],
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a.clone()), with(c.clone())],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(a), with(c)],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
         ]
     );
@@ -801,7 +892,7 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
 
 /// An idle unit waits its backoff alone: another unit is read meanwhile; the idle unit's
 /// watermark hint is kept (the lowest over the units that gave one).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_idle_unit_does_not_hold_up_the_others() {
     let script = after(20, barrier_request(1)).chain(after(0, SourceControl::End));
     let (input, _) = continuous_input(
@@ -817,9 +908,71 @@ async fn an_idle_unit_does_not_hold_up_the_others() {
     assert_eq!(input.watermark_hint_us(), Some(5));
 }
 
+/// A slow open holds up neither the open units nor the control input: rows of `a` arrive while
+/// `c` opens. The next barrier waits for `c`, so its cut has `c`'s position.
+#[tokio::test(start_paused = true)]
+async fn a_slow_open_does_not_hold_up_the_open_units_and_the_next_barrier_waits_for_it() {
+    let c = unit("c", 0, 3, UNIT_END);
+    let request = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::Checkpoint,
+        next: context(2),
+        units: vec![c],
+        at_units_end: false,
+    };
+    let script = after(0, request)
+        .chain(after(0, SourceControl::Release { epoch: EpochId(1) }))
+        .chain(after(8, barrier_request(2)))
+        .chain(after(0, SourceControl::End));
+    let (input, source) = continuous_input(vec![unit("a", 0, 2, IDLE_FIRST)], script);
+    *source.slow.lock().unwrap() = Some(("c".into(), Duration::from_millis(200)));
+    let mut input = input.with_idle_backoff(Duration::from_millis(10));
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    let at = |name: &str| frames.iter().position(|f| f == name).unwrap();
+    assert!(at("start2") < at("data[0, 1]"), "{frames:?}");
+    assert!(at("data[0, 1]") < at("barrier2"), "{frames:?}");
+    let has_c = |cut: &SourceCut| cut.positions.iter().any(|(s, _, _)| *s == split("c"));
+    assert_eq!(
+        cuts.iter().map(has_c).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    assert_eq!(input.released_through(), Some(EpochId(1)));
+}
+
+/// A `next` dropped while a unit's reader opens (an edge that loses a race) loses no unit: the
+/// next call opens the same unit again, and the epoch's cut still holds it.
+#[tokio::test(start_paused = true)]
+async fn a_next_dropped_while_a_reader_opens_loses_no_unit() {
+    let (a, b) = (unit("a", 0, 2, UNIT_END), unit("b", 0, 3, UNIT_END));
+    let (mut input, source) = input([
+        start_epoch(1, vec![a.clone(), b.clone()]),
+        SourceControl::End,
+    ]);
+    *source.slow.lock().unwrap() = Some(("a".into(), Duration::from_millis(200)));
+    let (_, frame) = input.next().await.unwrap().unwrap();
+    assert_eq!(name(&frame), "start1");
+
+    let dropped = tokio::time::timeout(Duration::from_millis(10), input.next()).await;
+    assert!(dropped.is_err(), "the reader of `a` was still opening");
+    assert_eq!(*source.opened.lock().unwrap(), [("a".to_owned(), 0)]);
+
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    assert_eq!(frames, ["data[0, 1]", "data[0, 1, 2]", "barrier1", "end"]);
+    let read: Vec<_> = cuts[0].positions.iter().map(|(s, _, _)| s).collect();
+    assert_eq!(read, [&a.0, &b.0]);
+    assert_eq!(
+        *source.opened.lock().unwrap(),
+        [
+            ("a".to_owned(), 0),
+            ("a".to_owned(), 0),
+            ("b".to_owned(), 0)
+        ]
+    );
+}
+
 /// Nothing is read before the first `EpochStart`, and a task without units still starts and
 /// ends each epoch.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_continuous_input_without_units_follows_its_control() {
     let script = after(2, barrier_request(1)).chain(after(0, SourceControl::End));
     let (mut input, source) = continuous_input(Vec::new(), script);
@@ -831,7 +984,7 @@ async fn a_continuous_input_without_units_follows_its_control() {
 
 /// The protocol errors: a start unit or an assigned unit of another source, a request that does
 /// not close the open epoch.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn continuous_input_protocol_violations_are_internal_errors() {
     let (s, u) = unit("a", 0, 1, UNIT_END);
     let foreign = (
@@ -868,7 +1021,7 @@ async fn continuous_input_protocol_violations_are_internal_errors() {
 /// ended, though it arrives before any row; its cut holds each unit's end, then the units that
 /// ended are dropped; the unit it assigns is read from the next epoch on. A timer's request
 /// (`false`) closes the epoch at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
     let (a, b, c) = (
         unit("a", 0, 3, UNIT_END),
@@ -902,14 +1055,17 @@ async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
             SourceCut {
                 positions: vec![with(a), with(b)],
                 ended_splits: vec![split("b")],
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c.clone())],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
             SourceCut {
                 positions: vec![with(c)],
                 ended_splits: Vec::new(),
+                gaps: Vec::new(),
             },
         ]
     );

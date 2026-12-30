@@ -68,6 +68,45 @@ pub fn is_sensitive_key(key: &str) -> bool {
     hit || WORDS.contains(&word.as_str()) || STEMS.iter().any(|s| joined.contains(s))
 }
 
+/// Whether a data path holds a credential: a password in its userinfo (`s3://user:secret@bucket/x`) or a
+/// credential parameter (`?access_token=..`, `&X-Amz-Signature=..`, in any letter case), as redaction names them.
+///
+/// Narrower than the redaction of [`super::OptionValue::from_user`], which hides whatever may be a credential: this
+/// one decides a refusal, so an Azure `container@account` authority, an `@` in an object name and the glob `?`
+/// are not credentials.
+#[must_use]
+pub fn path_has_credential(path: &str) -> bool {
+    if let Some((scheme, rest)) = path.split_once("://")
+        && is_scheme(scheme)
+    {
+        let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let authority = percent_decoded(authority);
+        let password = match authority.rsplit_once('@') {
+            Some((user, _)) => user.contains(':'),
+            // A password with a raw `/` ends the authority early: what follows the `:` is then no port.
+            None => {
+                // The colons of a bracketed IPv6 host are not the port's.
+                let port_part = authority
+                    .strip_prefix('[')
+                    .and_then(|host| host.split_once(']'))
+                    .map_or(&*authority, |(_, after)| after);
+                tail.contains('@')
+                    && port_part
+                        .split_once(':')
+                        .is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()))
+            }
+        };
+        if password {
+            return true;
+        }
+    }
+    path.split(SEPARATORS).skip(1).any(|param| {
+        param
+            .split_once('=')
+            .is_some_and(|(name, _)| is_secret_param(name))
+    })
+}
+
 /// Characters that start a parameter.
 const SEPARATORS: [char; 4] = ['?', '&', ';', '#'];
 

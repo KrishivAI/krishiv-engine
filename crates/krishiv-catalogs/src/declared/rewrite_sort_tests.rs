@@ -148,7 +148,6 @@ fn shown(order: i64, mut ids: Vec<Option<i64>>, ordered: bool) -> (i64, Vec<Opti
 /// What Krishiv refuses that Spark runs or fails in its own way, with what its error names.
 fn refused(name: &str) -> Option<&'static str> {
     Some(match name {
-        "zorder.two" | "zorder.one" | "zorder.mixed" | "zorder.unknown-column" => "zorder",
         "where.subquery" => "subquery",
         // Spark fails the first in its filter translation, the second on a field of its own.
         "where.nan" => "Cannot convert Spark filter",

@@ -163,6 +163,24 @@ pub fn check_streaming(
     Ok(())
 }
 
+/// Refuses, by name, a relation the analyzer keeps as written over a stream and that has no streaming form yet
+/// (`Distinct` and `SetOp`): the optimizer takes resolved plans, which hold neither.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for the first one found.
+pub fn refuse_kept_for_stream(plan: &LogicalPlan) -> Result<(), AnalysisError> {
+    let kept = first(plan, &|p| {
+        matches!(p.node, PlanNode::Distinct { .. } | PlanNode::SetOp { .. })
+    });
+    match kept {
+        Some(p) => Err(unsupported(
+            format!("{} in a streaming query", node_name(p)),
+            p.origin,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Spark's untyped streaming refusal.
 fn refused(msg: impl Into<String>, origin: Origin) -> AnalysisError {
     AnalysisError::new(LegacyErrorTemp3102 { msg: msg.into() }, origin)

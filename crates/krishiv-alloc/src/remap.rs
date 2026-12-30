@@ -180,7 +180,8 @@ fn advise(p: *mut c_void, size: usize) {
 
 /// [`advise`] with the huge-page choice given (tests pass both).
 fn advise_if(p: *mut c_void, size: usize, huge: bool) {
-    if size >= HUGE && huge {
+    // Miri has no `madvise`, and the advice changes no memory.
+    if size >= HUGE && huge && !cfg!(miri) {
         // SAFETY: `p..p+size` is a mapping this module owns; advice only
         // changes how the kernel backs it, and a failure leaves it as it was.
         let _ = unsafe { rustix::mm::madvise(p, size, Advice::LinuxHugepage) };
@@ -242,7 +243,10 @@ mod tests {
 
     use super::Remap;
 
-    const T: usize = 1 << 20;
+    // Miri interprets every byte written and read, one at a time (at 512 KiB
+    // these tests took over 30 minutes): smaller blocks, still several pages,
+    // same resizes.
+    const T: usize = if cfg!(miri) { 1 << 14 } else { 1 << 20 };
     static A: Remap<System, T> = Remap(System);
 
     fn fill(p: *mut u8, n: usize) {
@@ -276,7 +280,11 @@ mod tests {
             // and inside a mapping the kernel lists.
             if n >= T {
                 assert_eq!(p as usize % super::PAGE, 0, "{n} bytes are a mapping");
-                assert!(vm_flags(p as usize).is_some(), "{n} bytes are a mapping");
+                // Miri has no `/proc`.
+                assert!(
+                    cfg!(miri) || vm_flags(p as usize).is_some(),
+                    "{n} bytes are a mapping"
+                );
             }
             fill(p, n);
             layout = Layout::from_size_align(n, 8).unwrap();
@@ -290,6 +298,7 @@ mod tests {
     const TOO_BIG: usize = isize::MAX as usize - super::PAGE;
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri stops on a size no machine has")]
     fn a_failed_mremap_keeps_the_mapping() {
         let layout = Layout::from_size_align(2 * T, 8).unwrap();
         // SAFETY: a valid non-zero layout.
@@ -305,6 +314,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri stops on a size no machine has")]
     fn a_failed_map_keeps_the_small_block() {
         let layout = Layout::from_size_align(T / 2, 8).unwrap();
         // SAFETY: a valid non-zero layout.
@@ -363,8 +373,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "reads /proc and needs madvise")]
     fn huge_pages_follow_the_choice() {
-        const { assert!(4 * T >= super::HUGE) };
+        const { assert!(cfg!(miri) || 4 * T >= super::HUGE) };
         let thp = std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists();
         let layout = Layout::from_size_align(4 * T, 8).unwrap();
         // SAFETY: a valid non-zero layout.

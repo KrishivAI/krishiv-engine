@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,16 +22,17 @@ use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
-use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
+use crate::data_loss::SourceGap;
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::record::{decode_record, record_path};
 use crate::sink::{
@@ -78,8 +80,6 @@ pub struct ManifestFacts {
     pub query_id: QueryId,
     /// The run's generation.
     pub generation: u32,
-    /// The run's writer id.
-    pub writer: WriterId,
     /// The version of the key-group hash.
     pub key_group_hash: u32,
     /// The number of key groups.
@@ -97,8 +97,6 @@ pub struct ManifestFacts {
 pub struct LocalStart {
     /// The offsets of the newest durable manifest.
     pub offsets: Offsets,
-    /// The splits that ended, from the same manifest.
-    pub ended_splits: BTreeSet<SourceSplit>,
     /// The newest group the sink is known to hold.
     pub committed_through: Option<EpochId>,
     /// The epoch of the manifest the run restored: a commit up to it is a recovered one (S0 §5.4
@@ -167,8 +165,10 @@ impl LocalQuery {
                 return Err(internal(format!("streaming task {id:?} is listed twice")));
             }
             let prepared = Arc::new(Mutex::new(Vec::new()));
+            let assigned = Arc::new(AtomicBool::new(true));
             let output = SinkOutput {
                 writer: self.sink.writer(&ctx)?,
+                assigned: Arc::clone(&assigned),
                 prepared: Arc::clone(&prepared),
             };
             let acks = LocalAcks {
@@ -178,7 +178,7 @@ impl LocalQuery {
             let step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
             let input = EpochSourceInput::new(
                 Arc::clone(&self.source),
-                ControlQueue(messages),
+                ControlQueue { messages, assigned },
                 Arc::clone(&self.clock),
             );
             let task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
@@ -206,9 +206,9 @@ impl LocalQuery {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
                     offsets: self.start.offsets,
-                    ended_splits: self.start.ended_splits,
                     committed_through: self.start.committed_through,
                     open: BTreeMap::new(),
+                    epoch_facts: None,
                 }),
             },
             source: self.source,
@@ -267,17 +267,29 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 
 /// A task's control messages.
 #[derive(Debug)]
-struct ControlQueue(UnboundedReceiver<SourceControl>);
+struct ControlQueue {
+    messages: UnboundedReceiver<SourceControl>,
+    /// Whether the task's current epoch has a read unit, for its [`SinkOutput`]. The input reads
+    /// the next control message only after it gave out the epoch's barrier.
+    assigned: Arc<AtomicBool>,
+}
 
 impl ControlInput for ControlQueue {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<SourceControl>, KrishivError>> {
-        Box::pin(async move { Ok(self.0.next().await) })
+        Box::pin(async move {
+            let control = self.messages.next().await;
+            if let Some(SourceControl::StartEpoch { units, .. }) = &control {
+                self.assigned.store(!units.is_empty(), Ordering::Release);
+            }
+            Ok(control)
+        })
     }
 }
 
 /// The end of a task's chain: rows go to the sink's writer, a barrier prepares its transaction.
 struct SinkOutput {
     writer: Box<dyn StreamSinkWriter>,
+    assigned: Arc<AtomicBool>,
     prepared: Arc<Mutex<Vec<PreparedTxn>>>,
 }
 
@@ -287,7 +299,11 @@ impl FrameOutput for SinkOutput {
             match frame {
                 StreamFrame::Data(batch) => self.writer.write(&batch).await,
                 StreamFrame::Barrier(barrier) => {
-                    let txn = self.writer.prepare(barrier.epoch).await?;
+                    let txn = if self.assigned.load(Ordering::Acquire) {
+                        self.writer.prepare(barrier.epoch).await?
+                    } else {
+                        self.writer.prepare_unassigned(barrier.epoch).await?
+                    };
                     lock(&self.prepared).push(txn);
                     Ok(())
                 }
@@ -328,10 +344,16 @@ impl LocalCancel {
     pub fn cancel(&self) {
         let _ = self.0.unbounded_send(CoordinatorEvent::Cancel);
     }
+
+    /// Asks the loop to stop after the epoch it runs, as a stop between two triggers does.
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
+        let _ = self.0.unbounded_send(CoordinatorEvent::Stop);
+    }
 }
 
 /// The coordinator's transport and checkpoint store for a query in this process. Dropping it aborts
-/// the tasks that still run.
+/// the tasks that still run without waiting for them; [`Self::stop_tasks`] waits.
 pub struct LocalIo {
     source: Arc<dyn StreamSource>,
     store: Arc<dyn CheckpointStore>,
@@ -373,6 +395,18 @@ impl LocalIo {
         for control in self.controls.values() {
             // A task that already closed has dropped its queue.
             let _ = control.unbounded_send(SourceControl::End);
+        }
+    }
+
+    /// Aborts the tasks that still run and waits until each is gone. A task stops at its next await,
+    /// so a sink writer inside a call of the user's is waited for however long the call takes.
+    pub async fn stop_tasks(&mut self) {
+        for handle in &self.handles {
+            handle.abort();
+        }
+        for handle in std::mem::take(&mut self.handles) {
+            // A failure was already reported as `TaskLost`; the rest is the abort itself.
+            let _ended = handle.await;
         }
     }
 
@@ -551,6 +585,46 @@ impl CoordinatorIo for LocalIo {
         self.source.combine_positions(split.split.clone(), units)
     }
 
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        _epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            self.check_source(source)?;
+            let by_split = self.by_split(offsets)?;
+            self.source.committed(&by_split).await
+        })
+    }
+
+    fn committed_is_destructive(&self, source: SourceId) -> bool {
+        self.source.id() == source && self.source.committed_is_destructive()
+    }
+
+    /// `None` also for a cut of another source or one that names another source's split.
+    fn head(&self, source: SourceId, cut: &Offsets) -> Option<Offsets> {
+        self.check_source(source).ok()?;
+        let cut = self.by_split(cut).ok()?;
+        self.source.head(&cut).map(|head| self.with_source(head))
+    }
+
+    fn reached(&self, split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        split.source == self.source.id() && self.source.reached(&split.split, at, head)
+    }
+
+    fn take_gaps(&self, source: SourceId) -> Vec<SourceGap> {
+        if source == self.source.id() {
+            self.source.take_gaps()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
+        lock(&self.writer.state).epoch_facts = Some((epoch, facts.clone()));
+    }
+
     /// The writer, for a batch-scoped sink: the user's function runs before the manifest.
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.writer
@@ -592,7 +666,7 @@ impl CheckpointStore for LocalIo {
             }
             let outcome = self.store.put_if_absent(path, bytes).await?;
             if path.starts_with("epochs/") && !path.ends_with(".cut.json") {
-                self.remember_record(path, bytes)?;
+                self.remember_record(path, bytes).await?;
             }
             Ok(outcome)
         })
@@ -620,51 +694,68 @@ impl LocalIo {
             .insert(path.to_owned());
     }
 
-    /// Takes the end offsets out of an epoch record. The loop does this through
+    /// Takes the end offsets out of an epoch record, and asks the source what it holds now: both go
+    /// into the manifest of that epoch. The loop does this through
     /// [`CheckpointStore::put_if_absent`]; a restart calls it for the stored record it replays,
     /// which is not written again.
     ///
     /// # Errors
-    /// Bytes that are not a record of the epoch `path` names, or a record without end offsets.
-    pub fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
-        let record = decode_record(bytes)?.body;
-        let epoch = record.context.epoch;
-        if record_path(epoch) != path {
-            return Err(internal(format!(
-                "the record at {path} is of epoch {}",
-                epoch.0
-            )));
-        }
+    /// Bytes that are not a record of the epoch `path` names, a record without end offsets, or the
+    /// source's own error when it cannot be asked.
+    pub async fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
+        let epoch = path
+            .strip_prefix("epochs/")
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|name| name.parse().ok())
+            .map(EpochId)
+            .filter(|epoch| record_path(*epoch) == path)
+            .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
+        let record = decode_record(epoch, bytes)?.body;
         let ends = record.end_offsets.ok_or_else(|| {
             internal(format!(
                 "the record of epoch {} has no end offsets",
                 epoch.0
             ))
         })?;
-        lock(&self.writer.state).records.insert(epoch, ends);
+        let closed = ClosedEpoch {
+            ends,
+            identity: self.source.identity().await?,
+            high_water: self.source.high_water().await?,
+        };
+        lock(&self.writer.state).records.insert(epoch, closed);
         Ok(())
     }
+}
+
+/// What the manifest of an epoch needs from its record and from the source.
+#[derive(Debug, Clone)]
+struct ClosedEpoch {
+    ends: Offsets,
+    /// See [`StreamSource::identity`].
+    identity: Option<SourceIdentity>,
+    /// See [`StreamSource::high_water`].
+    high_water: BTreeMap<SplitId, SourceOffset>,
 }
 
 /// What a closed epoch leaves for its group's commit.
 #[derive(Debug, Clone, Default)]
 struct OpenEpoch {
     txns: Vec<PreparedTxn>,
-    offsets: BTreeMap<SplitId, SourceOffset>,
 }
 
 #[derive(Debug)]
 struct WriterState {
-    /// End offsets of epochs whose manifest is not made yet.
-    records: BTreeMap<EpochId, Offsets>,
+    /// The epochs whose manifest is not made yet.
+    records: BTreeMap<EpochId, ClosedEpoch>,
     /// See [`LocalIo::keep_damaged_marker`].
     damaged_markers: BTreeSet<String>,
     /// The newest manifest's offsets; a split an epoch does not name keeps its own.
     offsets: Offsets,
-    ended_splits: BTreeSet<SourceSplit>,
     committed_through: Option<EpochId>,
     /// Epochs with a manifest whose group is not committed.
     open: BTreeMap<EpochId, OpenEpoch>,
+    /// What the loop told of the epoch whose manifest it makes next.
+    epoch_facts: Option<(EpochId, EpochFacts)>,
 }
 
 /// Makes the manifests and commits the sink.
@@ -739,21 +830,30 @@ fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
 }
 
 impl CheckpointWriter for LocalWriter {
-    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+    fn manifest(
+        &self,
+        epoch: EpochId,
+        acks: &[&BarrierAck],
+        ended: &BTreeSet<SourceSplit>,
+    ) -> Result<Manifest, KrishivError> {
         for ack in acks {
             check_ack(ack)?;
         }
         let mut state = lock(&self.state);
-        let ends = state
+        let closed = state
             .records
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
-        state.offsets.extend(ends);
-        state
-            .ended_splits
-            .extend(acks.iter().flat_map(|a| a.ended_splits.iter().cloned()));
+        state.offsets.extend(closed.ends);
+        let facts = state
+            .epoch_facts
+            .take()
+            .filter(|(of, _)| *of == epoch)
+            .map(|(_, facts)| facts)
+            .unwrap_or_default();
+        let source = self.source.id();
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
-        for split in &state.ended_splits {
+        for split in ended {
             ended_splits
                 .entry(split.source)
                 .or_default()
@@ -784,8 +884,22 @@ impl CheckpointWriter for LocalWriter {
             next_operator_id: self.facts.next_operator_id,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
+            source_identities: closed
+                .identity
+                .map(|identity| (source, identity))
+                .into_iter()
+                .collect(),
+            high_water: closed
+                .high_water
+                .into_iter()
+                .map(|(split, offset)| (SourceSplit { source, split }, offset))
+                .collect(),
+            late_rows: facts.late_rows,
+            future_rows: facts.future_rows,
+            bad_records: facts.bad_records,
+            source_loss: facts.source_loss,
+            data_time_us: facts.data_time_us,
         };
-        let bytes = manifest.encode(self.facts.writer)?;
         let open = OpenEpoch {
             // The carried ack of an ended task (R15) repeats the transactions of its own epoch.
             txns: acks
@@ -794,25 +908,19 @@ impl CheckpointWriter for LocalWriter {
                 .filter(|t| t.epoch == epoch)
                 .cloned()
                 .collect(),
-            offsets: state
-                .offsets
-                .iter()
-                .map(|(split, offset)| (split.split.clone(), offset.clone()))
-                .collect(),
         };
         state.open.insert(epoch, open);
-        Ok(bytes)
+        Ok(manifest)
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            let (committed_through, txns, offsets) = {
+            let (committed_through, txns) = {
                 let state = lock(&self.state);
                 let group = state.open.range(..=epoch);
                 (
                     state.committed_through,
                     group.flat_map(|(_, e)| e.txns.iter().cloned()).collect(),
-                    state.open.get(&epoch).map(|e| e.offsets.clone()),
                 )
             };
             // The function of a batch-scoped sink ran before the manifest (`BatchSinkHook::call`).
@@ -828,9 +936,7 @@ impl CheckpointWriter for LocalWriter {
                     state.committed_through = Some(epoch);
                 }
             }
-            if let Some(offsets) = offsets {
-                self.source.committed(&offsets).await?;
-            }
+            // The source is told by the loop, once the commit marker is durable.
             Ok(())
         })
     }

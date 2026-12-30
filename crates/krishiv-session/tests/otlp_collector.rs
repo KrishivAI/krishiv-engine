@@ -22,6 +22,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 /// What the collector received: (path, headers lowercased, body).
 type Requests = Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>;
 
+const OK: &str =
+    "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n";
+
 /// A collector that answers every POST with 200 and keeps the requests.
 fn collector() -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -31,13 +34,13 @@ fn collector() -> (String, Requests) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let store = Arc::clone(&store);
-            std::thread::spawn(move || serve(stream, &store));
+            std::thread::spawn(move || serve(stream, &store, OK));
         }
     });
     (url, seen)
 }
 
-fn serve(mut stream: std::net::TcpStream, store: &Requests) {
+fn serve(mut stream: std::net::TcpStream, store: &Requests, answer: &str) {
     let Ok(read) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read);
     // Keep-alive: answer requests until the client closes.
@@ -73,12 +76,28 @@ fn serve(mut stream: std::net::TcpStream, store: &Requests) {
         if let Ok(mut s) = store.lock() {
             s.push((path, headers, body));
         }
-        let ok =
-            "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n";
-        if stream.write_all(ok.as_bytes()).is_err() {
+        if stream.write_all(answer.as_bytes()).is_err() {
             return;
         }
     }
+}
+
+/// A collector that answers every POST with a 307 to `target`.
+fn redirecting_collector(target: &str) -> (String, Requests) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let seen = Requests::default();
+    let store = Arc::clone(&seen);
+    let answer = format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target}/elsewhere\r\ncontent-length: 0\r\n\r\n"
+    );
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (store, answer) = (Arc::clone(&store), answer.clone());
+            std::thread::spawn(move || serve(stream, &store, &answer));
+        }
+    });
+    (url, seen)
 }
 
 /// Waits until `pick` finds something in the requests.
@@ -115,6 +134,7 @@ fn tracing_fixture() -> &'static (OtlpTracing, Requests) {
         let mut config = OtlpConfig::new(&url);
         config.service_name = "krishiv-test".into();
         config.headers.push(("x-api-key".into(), "k".into()));
+        config.query_text = true;
         let tracing = OtlpTracing::new(&config).expect("exporter");
         let subscriber = tracing_subscriber::registry().with(tracing.layer());
         // Actions run on the session's executor threads, so the subscriber is global.
@@ -189,6 +209,59 @@ fn query_spans_reach_the_collector_with_the_database_attributes() {
         sent.iter()
             .any(|(_, h, _)| h.iter().any(|(k, v)| k == "x-api-key" && v == "k"))
     );
+}
+
+/// By default no statement text leaves the process: not the attribute, not another target's
+/// event, not the error's message.
+#[test]
+fn the_default_config_sends_no_statement_text() {
+    let (url, seen) = collector();
+    let tracing = OtlpTracing::new(&OtlpConfig::new(&url)).expect("exporter");
+    let subscriber = tracing_subscriber::registry().with(tracing.layer());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!(
+            "private.span",
+            db.query.text = "SELECT text_marker",
+            db.query.summary = "SELECT",
+            otel.status_code = "ERROR",
+            otel.status_description = "failed on status_marker",
+        );
+        span.in_scope(|| tracing::warn!("warning about event_marker"));
+    });
+    tracing.flush().expect("flush");
+    let (body, request) = wait_for(&seen, |path, body| {
+        (path == "/v1/traces")
+            .then(|| ExportTraceServiceRequest::decode(body).ok())
+            .flatten()
+            .map(|request| (body.to_vec(), request))
+    });
+    let span = request
+        .resource_spans
+        .iter()
+        .flat_map(|r| &r.scope_spans)
+        .flat_map(|s| &s.spans)
+        .find(|s| s.name == "private.span")
+        .expect("the span");
+    let value = |key: &str| {
+        span.attributes
+            .iter()
+            .find(|a| a.key == key)
+            .and_then(|a| a.value.as_ref()?.value.clone())
+    };
+    assert!(matches!(value("db.query.summary"), Some(Value::StringValue(v)) if v == "SELECT"));
+    assert!(value("db.query.text").is_none());
+    let status = span.status.as_ref().expect("an error status");
+    assert_eq!(
+        status.code,
+        opentelemetry_proto::tonic::trace::v1::status::StatusCode::Error as i32
+    );
+    assert_eq!(status.message, "");
+    assert!(span.events.is_empty(), "the warning event was kept");
+    // Nor anywhere else in the request.
+    let body = String::from_utf8_lossy(&body);
+    for gone in ["text_marker", "status_marker", "event_marker"] {
+        assert!(!body.contains(gone), "{gone} left the process");
+    }
 }
 
 /// T068 acceptance: two requests of one session, each with its own `traceparent`, produce
@@ -359,4 +432,33 @@ fn two_pushers_are_two_series() {
         assert!(Instant::now() < deadline, "saw instances {instances:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let (target, redirected) = collector();
+    let (url, seen) = redirecting_collector(&target);
+    let mut config = OtlpConfig::new(&url);
+    config.headers.push(("x-api-key".into(), "k".into()));
+
+    let session = Session::new().expect("session");
+    let pusher = OtlpMetrics::start(&config, Duration::from_millis(20), move || {
+        session.metrics()
+    })
+    .expect("pusher");
+    wait_for(&seen, |path, _| (path == "/v1/metrics").then_some(()));
+    // The drop pushes once more and joins the thread.
+    drop(pusher);
+
+    let tracing = OtlpTracing::new(&config).expect("exporter");
+    let subscriber = tracing_subscriber::registry().with(tracing.layer());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info_span!("redirected").in_scope(|| {});
+    });
+    // The refused export may or may not surface as a flush error.
+    let _ = tracing.flush();
+    wait_for(&seen, |path, _| (path == "/v1/traces").then_some(()));
+    drop(tracing);
+
+    assert_eq!(redirected.lock().expect("lock").len(), 0);
 }

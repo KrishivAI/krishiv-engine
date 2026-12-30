@@ -206,8 +206,12 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
     }
 
     fn barrier_cut(&mut self) -> SourceCut {
+        let gaps = self.reader.take_gaps();
         let Some((split, unit)) = &self.unit else {
-            return SourceCut::default();
+            return SourceCut {
+                gaps,
+                ..SourceCut::default()
+            };
         };
         let ended = std::mem::take(&mut self.split_ended);
         SourceCut {
@@ -217,6 +221,7 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
             } else {
                 Vec::new()
             },
+            gaps,
         }
     }
 }
@@ -240,7 +245,8 @@ pub enum SourceControl {
         epoch: EpochId,
         /// The barrier's kind (the record fixes it).
         kind: BarrierKind,
-        /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`.
+        /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`, or a
+        /// later one when a planned replay skips epochs.
         next: Arc<EpochContext>,
         /// Splits newly assigned to the task (R2): read from `next` on. Their starts are in
         /// `next`'s record; usually empty. Open-ended, except in a replay epoch (R10): there
@@ -363,12 +369,20 @@ impl<C: ControlInput> EpochSourceInput<C> {
                     reader,
                 } => {
                     let Some((split, unit, open)) = reader else {
-                        let Some((split, unit)) = units.pop_front() else {
+                        let Some((_, unit)) = units.front() else {
                             let barrier = *barrier;
                             self.state = EpochState::Between;
                             return Ok(Some(StreamFrame::Barrier(barrier)));
                         };
+                        // The unit leaves the queue only once its reader is open, so a dropped
+                        // `next` (a cancel) loses no unit.
                         let open = self.source.reader(unit.clone()).await?;
+                        let Some((split, unit)) = units.pop_front() else {
+                            return Err(InternalError {
+                                message: "the epoch's next unit vanished".to_owned(),
+                            }
+                            .into());
+                        };
                         *reader = Some((split, unit, open));
                         continue;
                     };
@@ -391,6 +405,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
                         SplitEvent::SplitEnd => true,
                     };
                     let position = open.position();
+                    self.cut.gaps.extend(open.take_gaps());
                     if ended && !self.cut.ended_splits.contains(split) {
                         self.cut.ended_splits.push(split.clone());
                     }
@@ -495,6 +510,7 @@ pub struct ContinuousControl<C> {
     released_through: Option<EpochId>,
     assigned: Vec<(SourceSplit, ReadUnit)>,
     at_units_end: bool,
+    ended: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -517,6 +533,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             released_through: None,
             assigned: Vec::new(),
             at_units_end: false,
+            ended: false,
         }
     }
 
@@ -550,16 +567,27 @@ impl<C: ControlInput> ContinuousControl<C> {
         if let Some(next) = self.pending.take() {
             return Ok(Some(StreamFrame::EpochStart(next)));
         }
+        if self.ended {
+            return Ok(None);
+        }
         loop {
             let Some(message) = self.control.next().await? else {
-                return Ok(None);
+                // Only `End` ends the task: read as an end, a lost coordinator would let it
+                // finish as if every row had been read.
+                return Err(InternalError {
+                    message: "stream source: the control input closed before End".to_owned(),
+                }
+                .into());
             };
             return match message {
                 SourceControl::Release { epoch } => {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
-                SourceControl::End => Ok(Some(StreamFrame::End)),
+                SourceControl::End => {
+                    self.ended = true;
+                    Ok(Some(StreamFrame::End))
+                }
                 SourceControl::StartEpoch { context, .. } => Err(InternalError {
                     message: format!(
                         "stream source: StartEpoch {:?} in the continuous profile",
@@ -576,7 +604,9 @@ impl<C: ControlInput> ContinuousControl<C> {
                 } => {
                     if self.last_epoch.is_some_and(|last| epoch <= last)
                         || self.open_epoch.is_some_and(|open| epoch != open)
-                        || epoch.next() != Some(next.epoch)
+                        // A planned replay (ADR 0085) may skip epochs: `next` only has to be later,
+                        // and the request after this one has to close it.
+                        || next.epoch <= epoch
                     {
                         return Err(InternalError {
                             message: format!(
