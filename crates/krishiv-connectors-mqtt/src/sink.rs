@@ -154,7 +154,7 @@ impl MqttWriter {
             let columns = Columns::of(batch.data(), &options)?;
             for row in 0..batch.num_rows() {
                 let message = columns.message(row, &options)?;
-                self.bytes += message.topic.len() + message.payload.len();
+                self.bytes += held(&message);
                 self.waiting.push(message);
                 if self.waiting.len() >= FLUSH_MESSAGES || self.bytes >= FLUSH_BYTES {
                     self.flush().await?;
@@ -199,6 +199,18 @@ impl StreamSinkWriter for MqttWriter {
     fn prepare(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
         self.finish(epoch).boxed()
     }
+}
+
+/// The memory a message that waits holds besides itself.
+fn held(message: &Publish) -> usize {
+    let properties = &message.properties;
+    let content_type = properties.content_type.as_ref().map_or(0, String::len);
+    let headers: usize = properties
+        .user
+        .iter()
+        .map(|(key, value)| size_of::<(String, String)>() + key.len() + value.len())
+        .sum();
+    message.topic.len() + message.payload.len() + content_type + headers
 }
 
 struct Columns {

@@ -86,7 +86,9 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+mod stream_ops;
 mod table_write;
+mod transfer;
 mod union;
 mod variant;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
@@ -98,6 +100,7 @@ mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
+pub use stream_ops::{StreamOperators, stream_operators};
 mod compile;
 mod observe;
 mod stream_join;
@@ -532,7 +535,7 @@ fn instantiate_with_schemas(
                 .values
                 .clone()
                 .unwrap_or_else(|| Arc::new(LocalValues::new())),
-            ids: node_ids(plan.roots()),
+            ids: node_ids(plan.roots().chain(plan.transfers().iter().map(|s| &s.plan))),
             shared: HashMap::new(),
             shared_plans: Arc::from(plan.shared()),
             loops: HashMap::new(),
@@ -546,10 +549,17 @@ fn instantiate_with_schemas(
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
             sorted_scans: HashMap::new(),
+            variant_predicates: HashMap::new(),
             guarded: Arc::from(plan.guarded()),
         };
+        let mut declared = HashSet::new();
         for root in plan.roots() {
-            cx.declare_filters(root)?;
+            cx.declare_filters(root, &mut declared, false)?;
+        }
+        // A transfer step reads its table under the filters that apply to it, so
+        // a step's scan names filters that the plan's own scan declared.
+        for step in plan.transfers() {
+            cx.declare_filters(&step.plan, &mut declared, true)?;
         }
         cx.take_filters()?;
         cx.build_shared()?;
@@ -578,6 +588,7 @@ fn instantiate_with_schemas(
         } else {
             built.node
         };
+        let node = cx.after_transfers(plan.transfers(), node)?;
         Ok((
             node,
             PlanSchemas {
@@ -644,6 +655,8 @@ struct Instantiation<'a> {
     partition_ordered: HashSet<ScanId>,
     /// Key-bounds cells sorted-runs aggregates hand the scans below them.
     sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
+    /// Predicates on variant request fields, from the `Filter` above each scan.
+    variant_predicates: HashMap<ScanId, Vec<krishiv_io::PushdownExpr>>,
     /// The scans below a security barrier: an error of reading one is withheld from the reader.
     guarded: Arc<[ScanId]>,
 }
@@ -1027,12 +1040,22 @@ impl Instantiation<'_> {
         Ok(())
     }
 
-    /// Declares every runtime filter a scan declares to the value service.
-    fn declare_filters(&self, n: &PhysNode) -> Result<()> {
+    /// Declares every runtime filter a scan declares to the value service and
+    /// records its id in `declared`. With `rereads` (a transfer step), an id
+    /// already there is skipped; without it, a second declaration is an error.
+    fn declare_filters(
+        &self,
+        n: &PhysNode,
+        declared: &mut HashSet<FilterId>,
+        rereads: bool,
+    ) -> Result<()> {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             if let PhysNode::Scan(s) = n {
                 for f in &s.runtime_filters {
+                    if !declared.insert(f.id) && rereads {
+                        continue;
+                    }
                     self.values
                         .declare_filter(f.id, f.column.clone(), f.key_type.clone())?;
                 }
@@ -1073,7 +1096,8 @@ impl Instantiation<'_> {
             | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => Err(internal(
+            | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamSource(_) => Err(internal(
                 "a stream plan node reached batch instantiation".to_owned(),
             )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
@@ -1184,6 +1208,10 @@ impl Instantiation<'_> {
                 predicate,
                 subqueries,
             } => {
+                if let PhysNode::Scan(s) = input.as_ref() {
+                    let found = crate::planner::field_predicates(&s.scan, predicate, self.env.ansi);
+                    self.variant_predicates.insert(s.id, found);
+                }
                 self.note_output_filter(input, layout, predicate, subqueries);
                 let bad = bad_rows(
                     &*self.worker.tables,
@@ -1586,6 +1614,11 @@ impl Instantiation<'_> {
             metadata: crate::operators::scan_metadata(&s.scan),
             sorted_bounds: self.sorted_scans.remove(&s.id),
             variant_requests: s.scan.variant_requests.clone(),
+            variant_predicates: self
+                .variant_predicates
+                .get(&s.id)
+                .cloned()
+                .unwrap_or_default(),
             ..ScanPushdowns::default()
         })?;
         Ok(source)

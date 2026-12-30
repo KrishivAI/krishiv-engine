@@ -343,7 +343,7 @@ struct Used {
 impl Used {
     fn within(&self, limit: &ReadLimit) -> bool {
         match limit {
-            ReadLimit::All => true,
+            ReadLimit::SourceDefault | ReadLimit::All => true,
             ReadLimit::MaxRows(n) => self.rows <= *n,
             ReadLimit::MaxFiles(n) => self.files <= *n,
             ReadLimit::MaxBytes(n) => self.bytes <= *n,
@@ -356,7 +356,10 @@ fn counts_rows(limit: &ReadLimit) -> bool {
     match limit {
         ReadLimit::MaxRows(_) => true,
         ReadLimit::Composite(limits) => limits.iter().any(counts_rows),
-        ReadLimit::All | ReadLimit::MaxFiles(_) | ReadLimit::MaxBytes(_) => false,
+        ReadLimit::SourceDefault
+        | ReadLimit::All
+        | ReadLimit::MaxFiles(_)
+        | ReadLimit::MaxBytes(_) => false,
     }
 }
 

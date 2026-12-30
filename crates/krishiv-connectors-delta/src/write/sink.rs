@@ -38,6 +38,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 pub(crate) use super::checkpoint::CancelOnDrop;
 #[cfg(test)]
 pub(super) use super::checkpoint::CheckpointSlot;
+use super::checkpoint::write_checksum;
 pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::committer::DeltaCommitter;
 pub(crate) use super::committer::checkpoint_if_due;
@@ -316,6 +317,8 @@ impl NewDeltaTable {
                 .engine
                 .clone()
                 .delta_blocking(move |e| -> Result<(), KrishivError> {
+                    #[cfg(test)]
+                    super::test_hooks::parked(&write_id);
                     let um = user_metadata.as_deref();
                     match plan_replace(e, &rep, &write_id, None, um, FileLimits::default())? {
                         Planned::Landed => Ok(()),
@@ -336,9 +339,11 @@ impl NewDeltaTable {
                 })
                 .await?;
         }
-        new.engine
-            .clone()
-            .delta_blocking(move |e| -> Result<(), KrishivError> {
+        let (engine, name) = (new.engine.clone(), new.name.clone());
+        let committed = engine
+            .delta_blocking(move |e| -> Result<bool, KrishivError> {
+                #[cfg(test)]
+                super::test_hooks::parked(&write_id);
                 match plan_create(
                     e,
                     &new,
@@ -347,15 +352,20 @@ impl NewDeltaTable {
                     user_metadata.as_deref(),
                     FileLimits::default(),
                 )? {
-                    Planned::Landed => Ok(()),
+                    Planned::Landed => Ok(false),
                     Planned::Ready { create, .. } => {
                         let txn = take_create(&create)?;
                         commit_create(e, txn, Vec::new(), &write_id, &new.name)
-                            .map_err(Failure::into_error)
+                            .map_err(Failure::into_error)?;
+                        Ok(true)
                     }
                 }
             })
-            .await?
+            .await??;
+        if committed {
+            write_checksum(&engine, None, 0, &name).await;
+        }
+        Ok(())
     }
 }
 
@@ -752,11 +762,11 @@ impl Drop for WriteGlobal {
             std::mem::take(&mut *self.dv_files.lock().unwrap_or_else(PoisonError::into_inner));
         if !dv_files.is_empty() {
             let engine = self.engine.clone();
-            drop(
-                self.engine
-                    .handle()
-                    .spawn(async move { delete_files(&engine, &dv_files).await }),
-            );
+            let in_flight = engine.in_flight();
+            drop(self.engine.handle().spawn(async move {
+                let _in_flight = in_flight;
+                delete_files(&engine, &dv_files).await;
+            }));
         }
     }
 }
@@ -767,7 +777,9 @@ fn abandon(engine: &DeltaEngine, writer: Arc<AsyncMutex<DriverWriter>>) {
         let size = w.reservation().size();
         w.reservation().shrink(size);
     }
+    let in_flight = engine.in_flight();
     drop(engine.handle().spawn(async move {
+        let _in_flight = in_flight;
         writer.lock().await.abort().await;
     }));
 }
@@ -1159,15 +1171,20 @@ impl Sink for DeltaWriteSink {
                     };
                     g.release_writers();
                     let (new, write_id) = (Arc::clone(new), self.write_id.clone());
+                    let name = new.name.clone();
                     let adds = std::mem::take(&mut written.adds);
-                    match g
+                    let done = match g
                         .engine
                         .delta_blocking(move |e| commit_create(e, txn, adds, &write_id, &new.name))
                         .await
                     {
                         Ok(r) => r.map(|()| self.outcome.set(outcome::landed(0, files))),
                         Err(e) => Err(Failure::Unknown(e)),
+                    };
+                    if done.is_ok() {
+                        write_checksum(&g.engine, None, 0, &name).await;
                     }
+                    done
                 }
                 Target::Replace(rep) => {
                     let taken = take_create(create).and_then(|txn| {
@@ -1236,7 +1253,9 @@ fn release_combined(
     let writer = Arc::clone(writer);
     #[cfg(test)]
     let (write_id, query) = (g.write_id.clone(), Arc::clone(&g.query));
+    let in_flight = g.engine.in_flight();
     drop(g.engine.handle().spawn(async move {
+        let _in_flight = in_flight;
         let mut w = writer.lock().await;
         #[cfg(test)]
         {
@@ -1502,7 +1521,8 @@ pub(super) fn ready(
 /// Commits a create (version 0) with `adds`, on the log pool. A lost race (`Conflicted`) or a
 /// failure reads version 0: carrying this write's id, the create landed (the answer was lost,
 /// or a retried task's first attempt committed); otherwise a lost race is
-/// `TABLE_OR_VIEW_ALREADY_EXISTS` and a failure is raised.
+/// `TABLE_OR_VIEW_ALREADY_EXISTS` and a failure is raised. The caller writes the checksum of a
+/// create that landed ([`write_checksum`]).
 pub(super) fn commit_create(
     e: &DeltaEngine,
     mut txn: Box<CreateTableTransaction>,
@@ -1526,6 +1546,7 @@ pub(super) fn commit_create(
         None => Failure::Unknown(err),
     })?;
     match (owner, failed) {
+        // The create landed although its answer was lost.
         (Some(Some(id)), _) if id == write_id => Ok(()),
         (Some(_), None) => Err(Failure::NotCommitted(
             TableOrViewAlreadyExists {

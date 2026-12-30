@@ -325,3 +325,39 @@ fn it_promises_at_least_once() {
     let sink = MqttSink::try_new(id, &options.into(), scope()).unwrap();
     assert!(matches!(sink.delivery(), Delivery::AtLeastOnceRow));
 }
+
+#[tokio::test]
+async fn the_bytes_that_wait_include_the_properties() {
+    let fake = Fake::start().await;
+    let mut writer = writer(&fake, &[TOPIC]);
+    let long = "t".repeat(LONGEST_TEXT);
+    let count = FLUSH_BYTES / LONGEST_TEXT + 1;
+    let rows = batch(vec![
+        ("value", strings(&vec![Some("v"); count])),
+        ("contentType", strings(&vec![Some(long.as_str()); count])),
+    ]);
+    writer.write(&rows).await.unwrap();
+    // Sent before the epoch ends, though the payloads alone are far below the limit.
+    assert!(!payloads(&fake).is_empty());
+}
+
+#[test]
+fn a_message_holds_its_headers_too() {
+    let message = Publish {
+        dup: false,
+        qos: Qos::AtLeastOnce,
+        retain: false,
+        topic: "ab".to_owned(),
+        id: 0,
+        properties: Properties {
+            content_type: Some("abc".to_owned()),
+            user: vec![("k".to_owned(), "value".to_owned())],
+            ..Properties::default()
+        },
+        payload: Bytes::from_static(b"1234"),
+    };
+    assert_eq!(
+        held(&message),
+        2 + 4 + 3 + 6 + size_of::<(String, String)>()
+    );
+}

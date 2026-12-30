@@ -44,6 +44,7 @@ use super::source_log::{SourceLog, SourceLogEntry};
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+use crate::sources::time_string_ms;
 
 mod sink_log;
 
@@ -196,15 +197,9 @@ impl FileSourceOptions {
         }
         let max_file_age_ms = match get("maxFileAge") {
             None => DEFAULT_MAX_FILE_AGE_MS,
-            Some(text) => parse_duration_ms(text).ok_or_else(|| {
-                invalid(
-                    "maxFileAge",
-                    text,
-                    &format!(
-                        "Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us.\nFailed to parse time string: {text}"
-                    ),
-                )
-            })?,
+            Some(text) => {
+                time_string_ms(text).map_err(|reason| invalid("maxFileAge", text, &reason))?
+            }
         };
         let clean_source = match get("cleanSource").map(|t| (t, t.to_ascii_lowercase())) {
             None => CleanSource::Off,
@@ -232,6 +227,7 @@ impl FileSourceOptions {
                 ));
             }
         };
+        check_cache_options(get("maxCachedFiles"), get("discardCachedInputRatio"))?;
         Ok(Self {
             max_files,
             max_bytes,
@@ -245,6 +241,38 @@ impl FileSourceOptions {
             path_glob: None,
         })
     }
+}
+
+/// Spark 4's two options for its cache of listed, unread files (`FileStreamOptions.scala`). The
+/// source lists the input for every batch and keeps no such cache, so a valid value changes
+/// nothing; an invalid one is refused as in Spark.
+fn check_cache_options(max_cached: Option<&str>, ratio: Option<&str>) -> Result<()> {
+    if let Some(text) = max_cached
+        && !text.parse::<i32>().is_ok_and(|n| n >= 0)
+    {
+        return Err(invalid(
+            "maxCachedFiles",
+            text,
+            &format!(
+                "Invalid value '{text}' for option 'maxCachedFiles', must be an integer greater than or equal to 0"
+            ),
+        ));
+    }
+    if let Some(text) = ratio
+        && !text
+            .trim()
+            .parse::<f32>()
+            .is_ok_and(|x| (0.0..=1.0).contains(&x))
+    {
+        return Err(invalid(
+            "discardCachedInputRatio",
+            text,
+            &format!(
+                "Invalid value '{text}' for option 'discardCachedInputRatio', must be a positive float between 0 and 1"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 impl FileSourceOptions {
@@ -627,8 +655,12 @@ impl FileSource {
             // Every file already there, whatever the limits: one left out would be read later.
             return (Some((number, entry(fresh))), true);
         }
-        let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
-        apply_limit(limit, &mut max_files, &mut max_bytes);
+        // `Trigger.Once` reads every new file whatever the options say (`ReadAllAvailable`).
+        let (mut max_files, mut max_bytes) = (None, None);
+        if !limit.reads_all() {
+            (max_files, max_bytes) = (self.options.max_files, self.options.max_bytes);
+            apply_limit(limit, &mut max_files, &mut max_bytes);
+        }
         let mut taken: Vec<FileEntry> = Vec::new();
         let mut bytes = 0u64;
         let mut exhausted = true;
@@ -859,7 +891,7 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
                 apply_limit(l, files, bytes);
             }
         }
-        ReadLimit::All | ReadLimit::MaxRows(_) => {}
+        ReadLimit::SourceDefault | ReadLimit::All | ReadLimit::MaxRows(_) => {}
     }
 }
 

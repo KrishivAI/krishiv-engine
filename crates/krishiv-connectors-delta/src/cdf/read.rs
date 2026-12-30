@@ -353,7 +353,7 @@ fn open_on_pool(
     let end = end
         .and_then(|Resolved { version, .. }| u64::try_from(version).ok())
         .map_or(last, |end| end.min(last));
-    match TableChanges::try_new(root, e, first, Some(end)) {
+    match TableChanges::try_new(root.clone(), e, first, Some(end)) {
         Ok(changes) => Ok(Opened {
             schema: Arc::new(changes.schema().clone()),
             changes: Some(changes),
@@ -367,6 +367,15 @@ fn open_on_pool(
                     .map_err(|err| from_kernel(&err, label))?;
                 Err(missing(first, end, off.unwrap_or(end)))
             }
+            // A commit of the range left the log: the class a missing start version has above.
+            KernelError::StartVersionNotFound { .. }
+            | KernelError::MissingVersion(_)
+            | KernelError::EmptyLog => Err(DeltaLogFileNotFound {
+                version: first.to_string(),
+                checkpoint_version: "-1".to_owned(),
+                log_path: format!("{}/_delta_log", hadoop_path(&root)),
+            }
+            .into()),
             _ => Err(snapshot_error(&err, label)),
         },
     }

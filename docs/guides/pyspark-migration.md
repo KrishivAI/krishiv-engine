@@ -101,6 +101,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [`VARIANT` inputs to Python functions](../concepts/known-differences.md#variant-inputs-to-python-functions) |
+| [Dynamic partition pruning in cut plans](../concepts/known-differences.md#dynamic-partition-pruning-in-cut-plans) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [Bytes of a shredded `VARIANT` read back](../concepts/known-differences.md#bytes-of-a-shredded-variant-read-back) |
 | [Shredded Iceberg `VARIANT` writes](../concepts/known-differences.md#shredded-iceberg-variant-writes) |
@@ -125,6 +126,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [Row filters and column masks (Krishiv extension)](../concepts/known-differences.md#row-filters-and-column-masks-krishiv-extension) |
+| [`SparkContext` and `SparkConf` are stand-ins](../concepts/known-differences.md#sparkcontext-and-sparkconf-are-stand-ins) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
 | [Tags and global views](../concepts/known-differences.md#tags-and-global-views) |
@@ -147,13 +149,14 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
-| [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
+| [`UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)](../concepts/known-differences.md#undrop-and-show--dropped-krishiv-extensions) |
 | [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 | [Conflicts of an Iceberg `DELETE` or `UPDATE` with a concurrent write](../concepts/known-differences.md#conflicts-of-an-iceberg-delete-or-update-with-a-concurrent-write) |
 | [Named arguments of functions that take none](../concepts/known-differences.md#named-arguments-of-functions-that-take-none) |
 | [Spark settings that are refused, or accepted without effect](../concepts/known-differences.md#spark-settings-that-are-refused-or-accepted-without-effect) |
 | [Features that the 3.5 and 4.0 profiles accept but Spark 3.5 and 4.0 refuse](../concepts/known-differences.md#features-that-the-35-and-40-profiles-accept-but-spark-35-and-40-refuse) |
 | [Plain Python UDFs with a loose return type](../concepts/known-differences.md#plain-python-udfs-with-a-loose-return-type) |
+| [Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)](../concepts/known-differences.md#delta-lakes-sql-vacuum-describe-history-describe-detail) |
 | [The native Postgres reader (not reachable yet)](../concepts/known-differences.md#the-native-postgres-reader-not-reachable-yet) |
 
 ## Where it runs

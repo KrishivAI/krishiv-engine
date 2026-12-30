@@ -63,6 +63,8 @@ use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
 mod builtins_only;
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -153,6 +155,9 @@ pub(crate) struct SessionState {
     pub(crate) policy: Arc<dyn AccessPolicy>,
     /// How the session is restricted (read-only, no-paths): `policy` is a [`crate::ReadOnlyPolicy`] of that kind.
     pub(crate) mode: SessionMode,
+    /// Whether the session is data-only ([`Session::is_data_only`]): `policy` holds that wrapper, under
+    /// the mode's own.
+    pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
@@ -212,6 +217,9 @@ pub(crate) struct SessionState {
     pub(crate) denials: std::sync::OnceLock<(Arc<crate::auth::DeniedCounts>, crate::auth::Surface)>,
     /// How the latest RPC authenticated and its user token, for delegated catalogs (P3-T067).
     pub(crate) inbound: Mutex<Option<crate::catalog_registry::Inbound>>,
+    /// The session's streaming queries (`stream/`).
+    #[cfg(feature = "streaming")]
+    pub(crate) streams: Arc<crate::stream::SessionStreams>,
 }
 
 /// Builds a [`Session`].
@@ -444,6 +452,7 @@ impl SessionBuilder {
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
+            data_only: false,
             managed: None,
         };
         // With declared catalogs an unknown default already stopped the runtime.
@@ -476,6 +485,7 @@ struct SessionParts {
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
+    data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
@@ -646,6 +656,7 @@ impl Session {
             Statement::CreateNamespace(n) => self.exec_create_namespace(&n, query).await,
             Statement::DropNamespace(n) => self.exec_drop_namespace(&n).await,
             Statement::AlterNamespace(a) => self.exec_alter_namespace(&a, query).await,
+            Statement::AlterPipeline(a) => self.exec_alter_pipeline(&a).await,
             Statement::Repair(r) => self.exec_repair(&r).await,
             Statement::Use(u) => self.exec_use(&u).await,
             Statement::Show(s) => Box::pin(self.exec_show(&s, query)).await,
@@ -707,6 +718,12 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1166,6 +1183,8 @@ impl Session {
             credential: self.state.principal.id(),
         }));
         let scans = FileScans {
+            #[cfg(feature = "jdbc")]
+            jdbc: crate::jdbc_read::JdbcReads::for_session(&self.state, &config),
             io: io.clone(),
             config: Arc::clone(&config),
             // File partitions are cut for this many slots. Under `krishiv.deterministicOrder` it
@@ -1286,7 +1305,7 @@ impl Session {
                 Arc::clone(&udtfs) as _,
             ),
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
-            files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
+            files: Some(crate::delta::SessionFiles::new(files, delta, &catalog)),
             connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
                 Arc::clone(&self.state.connectors),
                 krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
@@ -1310,6 +1329,7 @@ impl Session {
             config,
             history_hold: None,
             bad_records: None,
+            memory_target: None,
             refused,
             parser,
             analysis,
@@ -1813,7 +1833,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, env, physical),
+                start: QueryStart::capture(&self.state, env, Some(physical)),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 _running: self.state.runtime.work.run(query.class()),
@@ -1866,7 +1886,7 @@ impl Session {
                 drop(
                     self.state.runtime.executor.spawn(
                         WorkloadClass::Interactive,
-                        Box::pin(
+                        krishiv_exec::inherit(Box::pin(
                             async move {
                                 let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
@@ -1877,7 +1897,7 @@ impl Session {
                                 let _ = done_tx.send(started);
                             }
                             .instrument(tracing::Span::current()),
-                        ),
+                        )),
                     ),
                 );
                 stream_rx

@@ -43,7 +43,10 @@ async fn starts(source: &RabbitmqStreamSource) -> Result<Offsets> {
 }
 
 async fn cut(source: &RabbitmqStreamSource, start: &Offsets) -> Offsets {
-    source.latest_offset(start, &ReadLimit::All).await.unwrap()
+    source
+        .latest_offset(start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap()
 }
 
 fn of(offsets: &Offsets, split: &str) -> u64 {

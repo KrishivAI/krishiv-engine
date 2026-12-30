@@ -28,11 +28,12 @@ arrow-buffer.workspace = true
 arrow-cast.workspace = true
 # The inbox segments' bodies.
 arrow-ipc = { workspace = true, features = ["zstd"] }
+arrow-data.workspace = true
 arrow-schema.workspace = true
 # One batch per inbox segment.
 arrow-select.workspace = true
 bytes.workspace = true
-futures = { workspace = true, features = ["alloc"] }
+futures = { workspace = true, features = ["alloc", "std"] }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
 krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 # Spark's `_spark_metadata` sink log, which the file source reads through.
@@ -64,7 +65,7 @@ uuid = { workspace = true, features = ["v4"] }
 proptest = { workspace = true, features = ["std"] }
 arrow-array.workspace = true
 async-trait.workspace = true
-futures = { workspace = true, features = ["executor"] }
 krishiv-kernels = { path = "../krishiv-kernels" }
-krishiv-plan = { path = "../krishiv-plan" }
+krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
+futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
