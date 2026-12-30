@@ -758,6 +758,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
     ),
     (
+        "krishiv.stream.sinkCommitRetryTimeout",
+        &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
+    ),
+    (
         "spark.sql.legacy.statisticalAggregate",
         &LEGACY_STATISTICAL_AGGREGATE,
     ),

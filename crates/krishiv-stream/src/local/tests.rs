@@ -210,6 +210,7 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
             aligned_tasks: Vec::new(),
+            commit_retry: Duration::from_secs(60),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
         },

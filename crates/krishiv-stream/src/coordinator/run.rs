@@ -47,6 +47,7 @@ use krishiv_types::stream::{
     WatermarkId,
 };
 
+use super::commit_retry::GroupCommit;
 use super::cut::{NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
 use super::data_time::DataTime;
 use super::epoch::EpochPhase;
@@ -119,6 +120,9 @@ pub struct LoopConfig {
     pub commit_every: u32,
     /// `krishiv.stream.recovery.closeTimeout`: the longest wait for the tasks' `Closed` (R16 (a)).
     pub close_timeout: Duration,
+    /// `krishiv.stream.sinkCommitRetryTimeout`: how long a failed sink commit is repeated (zero:
+    /// never).
+    pub commit_retry: Duration,
     /// The previous generation, whose `Closed` the first manifest waits for (R16 (a)); `None` for
     /// a new query.
     pub previous: Option<PreviousGeneration>,
@@ -768,8 +772,11 @@ impl<'a> EpochBatchedLoop<'a> {
     async fn commit_group(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         self.open_in_group = 0;
         let io = self.core.io;
-        // The sinks' commit is not cut short by an event (R12): it is waited for.
-        let Some(()) = self.core.race(io.writer().commit(epoch), true).await? else {
+        let mut commit = GroupCommit::new(io, epoch, self.core.config.commit_retry);
+        let outcome = self.core.race(Box::pin(commit.outcome())).await;
+        // A commit in flight is not cut short by an event (R12): it is waited for.
+        commit.finish().await;
+        let Some(()) = outcome? else {
             return Ok(None);
         };
         // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
