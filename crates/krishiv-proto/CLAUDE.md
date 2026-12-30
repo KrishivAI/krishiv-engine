@@ -13,26 +13,37 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
   is generated from the one-method service
 - `src/sched.rs` `Sched`: the leader's decisions, pure (events and a time in, actions and records out)
 - `src/leader.rs` the leader: one task owns the state, one ordered call queue per worker, the last stage runs here.
-  `--pause-at output:2` stops it for good at a saved record (tests)
+  `--pause-at output:2` stops it for good at a saved record (tests). `--exchange pipelined` lets stages stream to each
+  other where `src/edges.rs` allows it; the event `query_exchanges` lists every exchange with the reasons
+- `src/sched/gang.rs` groups of stages joined by pipelined exchanges: all tasks start together, or start again together
+- `src/pipe.rs` `PipeExchange`: the streams of one task (`DoExchange` with credits), other exchanges go to the kept one
 - `src/journal.rs` the records a leader saves and the state a standby rebuilds from them; `src/lease.rs` how long a
   leader may give orders
 - `src/worker.rs` a worker: runs map tasks, keeps outputs on disk until the query is released, resends reports;
   `--die-holding-outputs` ends the process at a point where its outputs are needed, `--damage-output` damages one
-  committed output (tests)
+  committed output, `--fault fail|die|slow:stage.partition[:ms]` acts in the first attempt of one task (tests)
 - `src/flight.rs` `DoGet` server, `TaskExchange` (reads from the recorded locations), `PeerStream` (one stream per
   peer and task)
 - `src/store.rs` `MetaStore`, the fenced log and lease a leader needs, and `FileStore`, a stand-in on one file;
   `src/store_net.rs` the `store` mode and its client. No result about a store may be taken from the stand-in
 - `src/submit.rs` the client; `src/session.rs` tables and one process's engine; `src/task.rs` task descriptors
   (copied from krishiv-sim). `Host::cut` cuts a plan into stages and tasks, for the leader and for the edge list
-- `src/edges.rs` which exchanges may be pipelined under PRE-9's rules, with the reasons against the others; it only
-  decides, nothing runs pipelined yet. `tests/edges.rs` lists the edges of the 22 queries (`KRISHIV_PROTO_DATA`,
+- `src/edges.rs` which exchanges may be pipelined under PRE-9's rules, with the reasons against the others.
+  `tests/edges.rs` lists the edges of the 22 queries (`KRISHIV_PROTO_DATA`,
   `KRISHIV_PROTO_TEST_SLOTS`, `KRISHIV_PROTO_MAX_PARTITION_BYTES`)
 - `tests/processes.rs` starts real processes: 22 TPC-H queries at SF 0.01 on two workers equal one process,
   also when a worker or the leader dies. Its ignored `scale_*` tests run Q1, Q3 and Q18 on four workers over the data
   in `KRISHIV_PROTO_DATA` (PRE-5 step 4)
 
 ## Invariants
+- Rows of a pipelined exchange are never kept: a failure in a group starts all of its stages again with a higher
+  generation. Only the group's last stage has outputs that are recorded. A task whose stream broke reports `broken`,
+  and the leader waits a short time for the task that has the real reason.
+- An order to cancel stops the tasks given before it; the query's later tasks may run. Only a release is final.
+- After a takeover a query goes on with blocking exchanges: workers stop its tasks with streams before they say what
+  they hold.
+- Streamed rows come in no fixed order. A stage that deals its rows by their order (round robin, range) therefore reads
+  no stream; `first` or `collect_list` over a stream may differ between two runs, as in Spark after a shuffle.
 - A map output is read only from the worker, stage attempt and attempt that the leader recorded; the first committed
   attempt wins. An output that is lost (its worker, or three failed reads) is made again under a new stage attempt and
   takes the old one's place; only the lost partitions run again.

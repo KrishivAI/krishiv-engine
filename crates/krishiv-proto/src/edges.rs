@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use krishiv_exec::physical::{ExchangeId, Partitioning, PhysNode};
+use krishiv_exec::physical::{ExchangeId, Partitioning, PhysNode, PhysicalPlan, TaskSpec};
 use krishiv_scheduler::Stage;
 
 /// What a cluster has for the pipelined stages of one query.
@@ -21,6 +21,8 @@ pub struct Limits {
     pub pair_most: u64,
     /// The smallest buffer of a pair that is still of use; with less the edge stays blocking.
     pub pair_least: u64,
+    /// Whether the last stage can read streams. The prototype's leader cannot: it reads kept outputs only.
+    pub last_reads_streams: bool,
 }
 
 /// Why an edge stays blocking.
@@ -34,8 +36,13 @@ pub enum Reason {
     Subquery,
     /// More than one place reads the exchange.
     Consumers,
-    /// The reader needs the producers' rows in order.
+    /// The reader needs the producers' rows in order, or deals or samples its own rows in the order they come: a task
+    /// that runs again would then send other rows to a partition.
     Order,
+    /// The reader is the last stage and cannot take streams.
+    LastStage,
+    /// A task of the reader does not read exactly the one partition with its own number.
+    Partitions,
     /// One of the connected stages needs something that exists only when another of them has ended.
     Dependency,
     /// The connected stages have more tasks than the workers have slots.
@@ -60,6 +67,8 @@ pub struct Edge {
     pub late_rows: bool,
     /// Why it is blocking; empty for a pipelined edge.
     pub blocking: Vec<Reason>,
+    /// The buffer of each pair of tasks, the same in a whole group; 0 for a blocking edge.
+    pub pair: u64,
 }
 
 impl Edge {
@@ -74,9 +83,10 @@ impl Edge {
     }
 }
 
-/// The edges of `stages`, whose tasks are counted in `tasks` by stage id.
+/// The edges of `stages`, whose tasks are in `tasks` by stage id.
 #[must_use]
-pub fn edges(stages: &[Stage], tasks: &[u64], limits: Limits) -> Vec<Edge> {
+pub fn edges(stages: &[Stage], tasks: &[Vec<TaskSpec>], limits: Limits) -> Vec<Edge> {
+    let count = |id: usize| tasks.get(id).map_or(1, |t| t.len() as u64);
     let mut reads: BTreeMap<ExchangeId, usize> = BTreeMap::new();
     let mut filters: BTreeMap<_, usize> = BTreeMap::new();
     for stage in stages {
@@ -100,7 +110,6 @@ pub fn edges(stages: &[Stage], tasks: &[u64], limits: Limits) -> Vec<Edge> {
         }
         for input in &stage.inputs {
             needs.insert((input.stage, stage.id));
-            let count = |id: usize| tasks.get(id).copied().unwrap_or(1);
             let written = stages.iter().find(|s| s.id == input.stage);
             let mut blocking = Vec::new();
             let body = written.map(|s| match s.plan.root() {
@@ -127,8 +136,19 @@ pub fn edges(stages: &[Stage], tasks: &[u64], limits: Limits) -> Vec<Edge> {
                 Partitioning::Range { .. } => true,
                 _ => false,
             };
-            if ordered {
+            let deals = matches!(
+                stage.output,
+                Some((_, Partitioning::RoundRobin | Partitioning::Range { .. }))
+            );
+            if ordered || deals {
                 blocking.push(Reason::Order);
+            }
+            if stage.output.is_none() && !limits.last_reads_streams {
+                blocking.push(Reason::LastStage);
+            }
+            let readers = tasks.get(stage.id).map_or(&[][..], Vec::as_slice);
+            if !one_partition_each(readers, input.exchange, tasks.get(input.stage)) {
+                blocking.push(Reason::Partitions);
             }
             found.push(Edge {
                 exchange: input.exchange,
@@ -137,18 +157,32 @@ pub fn edges(stages: &[Stage], tasks: &[u64], limits: Limits) -> Vec<Edge> {
                 tasks: (count(input.stage), count(stage.id)),
                 late_rows: body.is_some_and(late_rows),
                 blocking,
+                pair: 0,
             });
         }
     }
     found.sort_by_key(|e| (e.producer, e.reader));
     // The last stage runs on the leader and takes no slot of a worker.
     let slots = |s: &Stage| match s.output {
-        Some(_) => tasks.get(s.id).copied().unwrap_or(1),
+        Some(_) => count(s.id),
         None => 0,
     };
     let slots = stages.iter().map(|s| (s.id, slots(s))).collect();
     connect(&slots, &needs, &mut found, limits);
     found
+}
+
+/// Whether task `n` of `readers` reads partition `n` of the exchange and nothing else, and every partition has a reader.
+fn one_partition_each(
+    readers: &[TaskSpec],
+    exchange: ExchangeId,
+    writers: Option<&Vec<TaskSpec>>,
+) -> bool {
+    let partitions = u32::try_from(readers.len()).ok();
+    writers.is_some_and(|w| w.iter().all(|t| t.output == partitions))
+        && readers.iter().all(|t| {
+            (t.exchanges.get(&exchange)).is_some_and(|input| input.reduce == [t.partition])
+        })
 }
 
 /// Joins the stages of each edge that has no reason against it yet, as long as the whole group keeps the rules. `slots`
@@ -197,6 +231,10 @@ fn connect(
             pairs.insert(to, buffers);
         }
     }
+    for edge in edges.iter_mut().filter(|e| e.blocking.is_empty()) {
+        let group = group.get(&edge.reader).and_then(|g| pairs.get(g));
+        edge.pair = pair_bytes(group.copied().unwrap_or(0), limits);
+    }
 }
 
 /// The buffer of one pair when a group has `pairs` of them.
@@ -234,9 +272,13 @@ fn waits_for_itself(
     false
 }
 
-/// Every node of a stage, with its shared plans.
 fn nodes(stage: &Stage) -> Vec<&PhysNode> {
-    let mut todo: Vec<&PhysNode> = stage.plan.roots().collect();
+    plan_nodes(&stage.plan)
+}
+
+/// Every node of a plan, with its shared plans.
+pub(crate) fn plan_nodes(plan: &PhysicalPlan) -> Vec<&PhysNode> {
+    let mut todo: Vec<&PhysNode> = plan.roots().collect();
     let mut out = Vec::new();
     while let Some(n) = todo.pop() {
         todo.extend(n.children());
@@ -286,6 +328,7 @@ mod tests {
         buffer_total: 1 << 30,
         pair_most: 1 << 20,
         pair_least: 64 << 10,
+        last_reads_streams: true,
     };
 
     /// Stages `0..tasks.len()`, the last one on the leader; `(producer, reader, reason)` per exchange.
@@ -295,6 +338,16 @@ mod tests {
         filters: &[(usize, usize)],
         limits: Limits,
     ) -> Vec<Vec<Reason>> {
+        let edges = run_edges(tasks, exchanges, filters, limits);
+        edges.into_iter().map(|e| e.blocking).collect()
+    }
+
+    fn run_edges(
+        tasks: &[u64],
+        exchanges: &[(usize, usize, Option<Reason>)],
+        filters: &[(usize, usize)],
+        limits: Limits,
+    ) -> Vec<Edge> {
         let last = tasks.len() - 1;
         let slots = tasks
             .iter()
@@ -310,6 +363,7 @@ mod tests {
                 tasks: (tasks[producer], tasks[reader]),
                 late_rows: false,
                 blocking: reason.into_iter().collect(),
+                pair: 0,
             })
             .collect();
         let needs = exchanges
@@ -318,7 +372,7 @@ mod tests {
             .chain(filters.iter().copied())
             .collect();
         connect(&slots, &needs, &mut edges, limits);
-        edges.into_iter().map(|e| e.blocking).collect()
+        edges
     }
 
     #[test]
@@ -348,6 +402,49 @@ mod tests {
         // The four pairs of the second edge share the total with the 16 of the first.
         let got = run(&[4, 4, 1], &[(0, 1, None), (1, 2, None)], &[], limits);
         assert_eq!(got, [vec![], vec![Reason::Buffers]]);
+    }
+
+    #[test]
+    fn both_ends_of_every_pair_of_a_group_have_the_same_buffer() {
+        let limits = Limits {
+            buffer_total: 2 << 20,
+            ..ROOMY
+        };
+        // 16 and 4 pairs share the 2 MiB; the edge that was taken first gets its size only at the end.
+        let edges = [(0, 1, None), (1, 2, None), (2, 3, Some(Reason::LastStage))];
+        let got = run_edges(&[4, 4, 1, 1], &edges, &[], limits);
+        let pairs: Vec<u64> = got.iter().map(|e| e.pair).collect();
+        assert_eq!(pairs, [(2 << 20) / 20, (2 << 20) / 20, 0]);
+    }
+
+    #[test]
+    fn each_reader_has_one_partition_of_its_own() {
+        use krishiv_exec::physical::ExchangeInput;
+        let id = ExchangeId(1);
+        let writer = |output| TaskSpec {
+            output: Some(output),
+            ..TaskSpec::whole()
+        };
+        let reader = |partition, reduce: &[u32]| {
+            let input = ExchangeInput {
+                stage_attempt: 0,
+                maps: 1,
+                reduce: reduce.to_vec(),
+            };
+            TaskSpec {
+                partition,
+                exchanges: BTreeMap::from([(id, input)]),
+                ..TaskSpec::whole()
+            }
+        };
+        let two = [reader(0, &[0]), reader(1, &[1])];
+        assert!(one_partition_each(&two, id, Some(&vec![writer(2)])));
+        assert!(!one_partition_each(&two, id, Some(&vec![writer(3)])));
+        assert!(!one_partition_each(&two, id, None));
+        let all = [reader(0, &[0, 1])];
+        assert!(!one_partition_each(&all, id, Some(&vec![writer(2)])));
+        let same = [reader(0, &[0]), reader(1, &[0])];
+        assert!(!one_partition_each(&same, id, Some(&vec![writer(1)])));
     }
 
     #[test]

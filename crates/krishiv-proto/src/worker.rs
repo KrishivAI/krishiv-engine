@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use arrow_schema::SchemaRef;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -29,6 +30,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
+use crate::edges::plan_nodes;
 use crate::events::emit;
 use crate::flight::{
     Outputs, Peers, RowSender, RowSource, RowTicket, SharedLoss, TaskExchange, send_outputs, serve,
@@ -36,9 +38,10 @@ use crate::flight::{
 };
 use crate::messages::{
     CancelTasks, Envelope, Heartbeat, HeartbeatReply, HeldOutputs, HeldQuery, HeldTask, Kind,
-    LostOutput, Node, Register, Registered, ReleaseQuery, RunStage, RunTasks, Task, TaskReport,
-    TaskReports, Term, call,
+    LostOutput, Node, Register, Registered, ReleaseQuery, RunStage, RunTasks, StagePipes, Task,
+    TaskReport, TaskReports, Term, call,
 };
+use crate::pipe::{PipeExchange, PipeInput, PipeLimits, PipeOutput, PipeScope};
 use crate::session::{Host, HostArgs};
 use crate::task::{decode_task, encode_partials};
 use crate::{Result, internal};
@@ -48,6 +51,9 @@ const HEARTBEAT: Duration = Duration::from_secs(1);
 
 /// How long a worker waits before it calls a leader again that did not answer.
 const RETRY: Duration = Duration::from_millis(250);
+
+/// How long a task waits until the tasks that read its rows are there.
+const PIPE_CONNECT: Duration = Duration::from_secs(10);
 
 /// The most task reports in one call.
 const MAX_REPORTS: usize = 256;
@@ -75,6 +81,53 @@ pub struct WorkerArgs {
     /// For tests: the first map output with rows is damaged on disk after its commit.
     #[arg(long)]
     pub damage_output: bool,
+    /// For tests: what the first attempt of one task does before it runs, `fail`, `die` (the whole process) or `slow`,
+    /// then `:stage.partition` and `:milliseconds` to wait before it. For all workers: only the one with the task acts.
+    #[arg(long)]
+    pub fault: Option<Fault>,
+}
+
+/// A fault in one task, see [`WorkerArgs::fault`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    kind: FaultKind,
+    stage: u32,
+    partition: u32,
+    wait: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FaultKind {
+    Fail,
+    Die,
+    Slow,
+}
+
+impl std::str::FromStr for Fault {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        let wrong = || format!("{text:?} is not like fail:2.0 or slow:2.0:500");
+        let mut parts = text.split(':');
+        let kind = match parts.next() {
+            Some("fail") => FaultKind::Fail,
+            Some("die") => FaultKind::Die,
+            Some("slow") => FaultKind::Slow,
+            _ => return Err(wrong()),
+        };
+        let task = parts.next().and_then(|t| t.split_once('.'));
+        let (stage, partition) = task.ok_or_else(wrong)?;
+        let wait = parts.next().unwrap_or("0");
+        if parts.next().is_some() {
+            return Err(wrong());
+        }
+        Ok(Self {
+            kind,
+            stage: stage.parse().map_err(|_| wrong())?,
+            partition: partition.parse().map_err(|_| wrong())?,
+            wait: Duration::from_millis(wait.parse().map_err(|_| wrong())?),
+        })
+    }
 }
 
 /// Runs a worker until `stop` resolves.
@@ -101,6 +154,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         reports,
         die_holding_outputs: args.die_holding_outputs,
         damage: Mutex::new(args.damage_output.then(|| args.host.dir.clone())),
+        fault: args.fault,
     });
     emit("listening", json!({ "addr": address, "mode": "worker" }));
     // Heartbeats have a thread and connections of their own, so that busy tasks cannot delay them.
@@ -198,6 +252,7 @@ struct Worker {
     die_holding_outputs: bool,
     /// See [`WorkerArgs::damage_output`]: this process's directory until an output was damaged.
     damage: Mutex<Option<PathBuf>>,
+    fault: Option<Fault>,
 }
 
 /// Changes the last byte of the first file under `dir` whose name starts with `name`; false if there is none with data.
@@ -259,8 +314,17 @@ impl Broadcasts {
 
 #[derive(Default)]
 struct Running {
+    /// The query is over here.
     cancelled: bool,
-    tasks: HashMap<TaskId, Arc<QueryContext>>,
+    /// Raised by each order to stop what runs: a task taken before it must not start after it.
+    epoch: u64,
+    tasks: HashMap<TaskId, RunningTask>,
+}
+
+struct RunningTask {
+    context: Arc<QueryContext>,
+    /// It has streams to or from other tasks, which a new leader cannot take over.
+    piped: bool,
 }
 
 /// Stage, stage attempt, partition and attempt of a task.
@@ -273,6 +337,54 @@ struct StageRun {
     common: TaskSpec,
     settings: ExecConfig,
     outputs: Arc<Outputs>,
+    pipes: Option<StageStreams>,
+}
+
+/// The pipelined exchanges of a stage in one start of its group.
+struct StageStreams {
+    generation: u32,
+    /// Bytes per pair of tasks.
+    pair: usize,
+    /// The exchanges read from streams, with their schemas.
+    inputs: Vec<(ExchangeId, SchemaRef)>,
+    /// The address of the worker of each task that reads the output; empty when the output is kept.
+    targets: Vec<String>,
+}
+
+impl StageStreams {
+    fn read(message: &RunStage, pipes: &StagePipes, plan: &PhysicalPlan) -> Result<Self> {
+        let nodes = plan_nodes(plan);
+        let schema = |exchange: u64| {
+            let found = nodes.iter().find_map(|n| match n {
+                PhysNode::ExchangeSource { id, schema, .. } if id.0 == exchange => {
+                    Some((*id, Arc::clone(schema)))
+                }
+                _ => None,
+            });
+            found.ok_or_else(|| {
+                internal(format!(
+                    "stage {} does not read exchange {exchange}",
+                    message.stage
+                ))
+            })
+        };
+        let address = |worker: &u64| {
+            let peer = message.peers.iter().find(|p| p.worker == *worker);
+            peer.map(|p| p.address.clone())
+                .ok_or_else(|| internal(format!("no address for worker {worker}")))
+        };
+        Ok(Self {
+            generation: pipes.generation,
+            pair: usize::try_from(pipes.pair)
+                .map_err(|_| internal("a stream buffer that is too large"))?,
+            inputs: pipes
+                .inputs
+                .iter()
+                .map(|&e| schema(e))
+                .collect::<Result<_>>()?,
+            targets: pipes.targets.iter().map(address).collect::<Result<_>>()?,
+        })
+    }
 }
 
 impl StageRun {
@@ -280,7 +392,11 @@ impl StageRun {
         let plan = krishiv_plan_codec::decode(&message.plan)
             .map_err(|e| internal(format!("the plan of stage {}: {e}", message.stage)))?;
         let (common, settings) = decode_task(&message.settings)?;
+        let pipes = message.pipes.as_ref();
         Ok(Self {
+            pipes: pipes
+                .map(|pipes| StageStreams::read(message, pipes, &plan))
+                .transpose()?,
             plan,
             common,
             settings,
@@ -309,12 +425,28 @@ impl Job {
         outputs
     }
 
-    fn cancel(&self) {
+    /// Stops the tasks that were given before now; later ones may run.
+    fn stop_tasks(&self) {
+        self.stop(|_| true);
+    }
+
+    fn stop(&self, which: impl Fn(&RunningTask) -> bool) {
         let mut running = lock(&self.running);
-        running.cancelled = true;
-        for query in running.tasks.values() {
-            query.cancel();
+        running.epoch += 1;
+        for task in running.tasks.values().filter(|t| which(t)) {
+            task.context.cancel();
         }
+    }
+
+    /// Stops all tasks for good.
+    fn end(&self, query: u64, streams: &StreamInputs) {
+        lock(&self.running).cancelled = true;
+        self.stop_tasks();
+        let all = PipeScope {
+            query,
+            generation: u32::MAX,
+        };
+        all.forget(streams);
     }
 }
 
@@ -325,8 +457,8 @@ impl Worker {
 
     fn forget_jobs(&self) {
         let jobs = std::mem::take(&mut *lock(&self.jobs));
-        for job in jobs.into_values() {
-            job.cancel();
+        for (query, job) in jobs {
+            job.end(query, &self.streams);
         }
     }
 
@@ -336,10 +468,18 @@ impl Worker {
         jobs.retain(|query, job| {
             let kept = keep.contains(query);
             if !kept {
-                job.cancel();
+                job.end(*query, &self.streams);
             }
             kept
         });
+    }
+
+    /// Stops the tasks with streams: a new leader does not know their group and runs its stages one by one. What the
+    /// last stage of a group has committed stays valid.
+    fn stop_piped(&self) {
+        for job in lock(&self.jobs).values() {
+            job.stop(|t| t.piped);
+        }
     }
 
     /// What this worker has of every query, for a leader that takes over.
@@ -353,13 +493,16 @@ impl Worker {
                 // Before the outputs: a task that ends in between is then in both lists, not in none.
                 let running = lock(&job.running)
                     .tasks
-                    .keys()
-                    .map(|&(stage, stage_attempt, partition, attempt)| HeldTask {
-                        stage,
-                        stage_attempt,
-                        partition,
-                        attempt,
-                    })
+                    .iter()
+                    .filter(|(_, task)| !task.piped)
+                    .map(
+                        |(&(stage, stage_attempt, partition, attempt), _)| HeldTask {
+                            stage,
+                            stage_attempt,
+                            partition,
+                            attempt,
+                        },
+                    )
                     .collect();
                 HeldQuery {
                     query,
@@ -431,6 +574,7 @@ impl Worker {
             .cloned()
             .ok_or_else(unknown)?;
         let incarnation = lock(&self.id).incarnation;
+        let epoch = lock(&job.running).epoch;
         for task in message.tasks {
             let (worker, job, stage) = (Arc::clone(self), Arc::clone(&job), stage.clone());
             let (query, stage_id, stage_attempt) =
@@ -444,12 +588,13 @@ impl Worker {
                     attempt: task.attempt,
                     ..TaskReport::default()
                 };
-                let mut lost = None;
+                let mut cause = Cause::default();
                 let result = match &stage {
                     Ok(stage) => {
-                        let run =
-                            worker.run_task(query, &job, stage, stage_attempt, &task, &mut lost);
-                        run.await
+                        let at = (stage_attempt, epoch);
+                        worker
+                            .run_task(query, &job, stage, at, &task, &mut cause)
+                            .await
                     }
                     Err(e) => Err(internal(e.clone())),
                 };
@@ -460,8 +605,9 @@ impl Worker {
                         report.partials = done.partials;
                     }
                     Err(e) => {
-                        report.last = lost.is_none() && repeats(&e);
-                        report.lost = lost;
+                        report.last = cause.lost.is_none() && repeats(&e);
+                        report.lost = cause.lost;
+                        report.broken = cause.broken;
                         let text = e.to_string();
                         // An empty error would read as success.
                         report.error = if text.is_empty() {
@@ -477,6 +623,7 @@ impl Worker {
                         "query": query, "stage": stage_id, "stage_attempt": stage_attempt,
                         "partition": report.partition, "attempt": report.attempt, "term": worker.term.known(),
                         "error": report.error, "lost_exchange": report.lost.map(|l| l.exchange),
+                        "broken": report.broken,
                     }),
                 );
                 // The receiver only goes away with the process.
@@ -486,15 +633,15 @@ impl Worker {
         Ok(())
     }
 
-    /// Runs one task; `lost` names the map output it failed on, if it was one.
+    /// Runs one task that was given at `epoch`; `cause` says what of others it failed on.
     async fn run_task(
         &self,
         query: u64,
         job: &Job,
         stage: &StageRun,
-        stage_attempt: u32,
+        (stage_attempt, epoch): (u32, u64),
         task: &Task,
-        lost: &mut Option<LostOutput>,
+        cause: &mut Cause,
     ) -> Result<Done> {
         let (mut spec, _) = decode_task(&task.spec)?;
         spec.filters.clone_from(&stage.common.filters);
@@ -518,13 +665,17 @@ impl Worker {
         let context = self.host.query(&name, config);
         {
             let mut running = lock(&job.running);
-            if running.cancelled {
-                return Err(internal("the query was cancelled"));
+            if running.cancelled || running.epoch != epoch {
+                return Err(internal("the task was cancelled"));
             }
             if running.tasks.contains_key(&id) {
                 return Err(internal("this attempt already runs here"));
             }
-            running.tasks.insert(id, Arc::clone(&context));
+            let entry = RunningTask {
+                context: Arc::clone(&context),
+                piped: stage.pipes.is_some(),
+            };
+            running.tasks.insert(id, entry);
         }
         let broadcasts = lock(&job.broadcasts).clone();
         let inputs = Arc::new(TaskExchange::new(
@@ -535,15 +686,34 @@ impl Worker {
             Arc::clone(&broadcasts.lost),
         ));
         let tables = Arc::clone(&broadcasts.tables);
-        let result = self
-            .drive(stage, &spec, &context, Arc::clone(&inputs), tables)
-            .await;
-        lock(&job.running).tasks.remove(&id);
+        let mut streams = None;
+        let result = async {
+            let mut exchange = Arc::clone(&inputs) as Arc<dyn Exchange>;
+            if let Some(pipes) = &stage.pipes {
+                let piped = self.pipe(query, pipes, &spec, &context, exchange, sink.id)?;
+                exchange = Arc::clone(&piped) as Arc<dyn Exchange>;
+                streams = Some(piped);
+            }
+            self.fault(&spec, query, &context).await?;
+            self.drive(stage, &spec, &context, exchange, tables).await
+        }
+        .await;
+        let over = {
+            let mut running = lock(&job.running);
+            running.tasks.remove(&id);
+            running.cancelled
+        };
+        if let (true, Some(pipes)) = (over, &stage.pipes) {
+            // This task may have registered its inputs after the query was forgotten here.
+            let generation = pipes.generation;
+            PipeScope { query, generation }.forget(&self.streams);
+        }
         if let Err(e) = &result {
-            *lost = inputs.lost();
+            cause.lost = inputs.lost();
+            cause.broken = streams.is_some_and(|s| s.broken());
             // An error of this task alone is not taken for the loss that another one met.
-            if lost.is_none() && !repeats(e) {
-                *lost = *lock(&broadcasts.lost);
+            if cause.lost.is_none() && !repeats(e) {
+                cause.lost = *lock(&broadcasts.lost);
             }
             let mut current = lock(&job.broadcasts);
             if Arc::ptr_eq(&current.tables, &broadcasts.tables) {
@@ -551,6 +721,14 @@ impl Worker {
             }
         }
         let (partials, bytes_read) = result?;
+        if stage.pipes.as_ref().is_some_and(|p| !p.targets.is_empty()) {
+            // Its rows are with their readers; nothing of them is kept here.
+            return Ok(Done {
+                committed: spec.attempt,
+                bytes_read,
+                partials,
+            });
+        }
         let committed = job
             .shuffle
             .committed(exchange, spec.stage_attempt)
@@ -563,6 +741,81 @@ impl Worker {
             bytes_read,
             partials,
         })
+    }
+
+    /// The exchange of a task in a group: its streams, and `kept` for all else.
+    fn pipe(
+        &self,
+        query: u64,
+        pipes: &StageStreams,
+        spec: &TaskSpec,
+        context: &Arc<QueryContext>,
+        kept: Arc<dyn Exchange>,
+        output: ExchangeId,
+    ) -> Result<Arc<PipeExchange>> {
+        let input = |(exchange, schema): &(ExchangeId, SchemaRef)| {
+            let of = spec.exchanges.get(exchange).ok_or_else(|| {
+                internal(format!("the task does not read exchange {}", exchange.0))
+            })?;
+            let [reduce] = of.reduce[..] else {
+                return Err(internal("a task with streams reads one partition"));
+            };
+            Ok(PipeInput {
+                exchange: *exchange,
+                maps: of.maps,
+                reduce,
+                schema: Arc::clone(schema),
+            })
+        };
+        let inputs = pipes.inputs.iter().map(input).collect::<Result<Vec<_>>>()?;
+        let targets = (pipes.targets.iter())
+            .map(|address| self.peers.channel(address))
+            .collect::<Result<Vec<_>>>()?;
+        let exchange = PipeExchange::new(
+            kept,
+            PipeScope {
+                query,
+                generation: pipes.generation,
+            },
+            PipeLimits {
+                pair: pipes.pair,
+                connect: PIPE_CONNECT,
+            },
+            Handle::current(),
+            Arc::clone(context.pool()),
+            &self.streams,
+            (!targets.is_empty()).then_some(PipeOutput {
+                exchange: output,
+                targets,
+            }),
+            &inputs,
+        )?;
+        Ok(Arc::new(exchange))
+    }
+
+    /// Does what the worker was started to do to this task, see [`WorkerArgs::fault`].
+    async fn fault(&self, spec: &TaskSpec, query: u64, context: &Arc<QueryContext>) -> Result<()> {
+        let first = (spec.stage_attempt, spec.attempt) == (0, 0);
+        let task = (spec.stage, spec.partition);
+        let Some(fault) = (self.fault).filter(|f| first && (f.stage, f.partition) == task) else {
+            return Ok(());
+        };
+        emit(
+            "fault",
+            json!({
+                "query": query, "stage": fault.stage, "partition": fault.partition,
+                "kind": format!("{:?}", fault.kind),
+            }),
+        );
+        tokio::select! {
+            () = tokio::time::sleep(fault.wait) => {}
+            () = context.cancelled() => return Err(internal("the task was cancelled")),
+        }
+        match fault.kind {
+            FaultKind::Fail => Err(internal("the fault that was asked for")),
+            FaultKind::Die => std::process::exit(9),
+            FaultKind::Slow => Ok(()),
+        }
     }
 
     /// Damages the output `spec` just wrote if the worker was started to damage one and it has rows.
@@ -592,7 +845,7 @@ impl Worker {
         stage: &StageRun,
         spec: &TaskSpec,
         context: &Arc<QueryContext>,
-        inputs: Arc<TaskExchange>,
+        exchange: Arc<dyn Exchange>,
         tables: Arc<BroadcastTables>,
     ) -> Result<(Vec<u8>, u64)> {
         let values = Arc::new(LocalValues::new());
@@ -600,7 +853,7 @@ impl Worker {
             .host
             .worker
             .clone()
-            .with_exchange(inputs as Arc<dyn Exchange>)
+            .with_exchange(exchange)
             .with_broadcasts(tables)
             .with_values(Arc::clone(&values) as Arc<dyn ValueService>);
         let node = instantiate_task(&stage.plan, &worker, spec)?;
@@ -628,6 +881,15 @@ impl Worker {
             reads.used(),
         ))
     }
+}
+
+/// What of other tasks a failed one met.
+#[derive(Default)]
+struct Cause {
+    /// The map output it could not read.
+    lost: Option<LostOutput>,
+    /// One of its streams broke.
+    broken: bool,
 }
 
 /// What a finished task reports.
@@ -669,7 +931,7 @@ impl Node for Control {
             Kind::CancelTasks => {
                 let message: CancelTasks = envelope.open()?;
                 if let Some(job) = worker.job(message.query) {
-                    job.cancel();
+                    job.stop_tasks();
                 }
             }
             Kind::ReleaseQuery => {
@@ -677,7 +939,7 @@ impl Node for Control {
                 // Readers that still stream keep the files until they end.
                 let job = lock(&worker.jobs).remove(&message.query);
                 if let Some(job) = job {
-                    job.cancel();
+                    job.end(message.query, &worker.streams);
                 }
                 emit(
                     "released",
@@ -841,6 +1103,7 @@ impl Link {
         let reply = self.call(&self.beats, Kind::Register, &register).await?;
         let Registered { worker, keep } = reply.open()?;
         self.worker.keep_jobs(&keep);
+        self.worker.stop_piped();
         let held = HeldOutputs {
             worker: me.worker,
             incarnation: me.incarnation,
@@ -891,6 +1154,28 @@ mod tests {
         });
         assert!(repeats(&divide));
         assert!(!repeats(&internal("a disk")));
+    }
+
+    #[test]
+    fn a_fault_names_one_task() {
+        let fault = |wait| Fault {
+            kind: FaultKind::Slow,
+            stage: 2,
+            partition: 1,
+            wait: Duration::from_millis(wait),
+        };
+        assert_eq!("slow:2.1".parse(), Ok(fault(0)));
+        assert_eq!("slow:2.1:500".parse(), Ok(fault(500)));
+        for wrong in [
+            "",
+            "slow",
+            "slow:2",
+            "stop:2.1",
+            "slow:2.1:x",
+            "slow:2.1:5:6",
+        ] {
+            assert!(wrong.parse::<Fault>().is_err(), "{wrong}");
+        }
     }
 
     #[test]

@@ -95,12 +95,34 @@ impl Process {
     }
 }
 
+impl Process {
+    /// The next event of this name of any of the processes.
+    fn any_event(processes: &mut [Self], name: &str) -> serde_json::Value {
+        let end = Instant::now() + wait();
+        while Instant::now() < end {
+            for process in &mut *processes {
+                while let Ok(event) = process.lines.try_recv() {
+                    process.seen.push(event.clone());
+                    if event["event"] == name {
+                        return event;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no process had a {name} event");
+    }
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
+
+const PIPELINED: [&str; 2] = ["--exchange", "pipelined"];
+const MANY_SLOTS: [&str; 2] = ["--slots", "8"];
 
 struct Cluster {
     root: tempfile::TempDir,
@@ -143,7 +165,15 @@ impl Cluster {
     fn start_with(workers: usize, first: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (leader, address) = leader(root.path(), "leader", &[]);
-        Self::with_leader(root, leader, address, workers, first)
+        Self::with_leader(root, leader, address, workers, first, &[])
+    }
+
+    /// Pipelined exchanges, on workers with enough slots for a group; `all` goes to every worker.
+    fn pipelined(workers: usize, all: &[&str]) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (leader, address) = leader(root.path(), "leader", &PIPELINED);
+        let all = [&MANY_SLOTS, all].concat();
+        Self::with_leader(root, leader, address, workers, &[], &all)
     }
 
     fn with_leader(
@@ -152,11 +182,12 @@ impl Cluster {
         leaders: String,
         workers: usize,
         first: &[&str],
+        all: &[&str],
     ) -> Self {
         let workers = (0..workers)
             .map(|i| {
                 let mut worker = command("worker", &root.path().join(format!("worker-{i}")));
-                worker.args(["--leader", &leaders]);
+                worker.args(["--leader", &leaders]).args(all);
                 if i == 0 {
                     worker.args(first);
                 }
@@ -209,16 +240,40 @@ impl Client {
 // Two halves of the 22 queries, each with its own cluster, so that they run at the same time.
 #[test]
 fn tpch_odd_queries_on_two_workers_equal_one_process() {
-    two_workers_equal_one_process((1..=22).step_by(2));
+    equal_one_process(&mut Cluster::start(2), (1..=22).step_by(2));
 }
 
 #[test]
 fn tpch_even_queries_on_two_workers_equal_one_process() {
-    two_workers_equal_one_process((2..=22).step_by(2));
+    equal_one_process(&mut Cluster::start(2), (2..=22).step_by(2));
 }
 
-fn two_workers_equal_one_process(queries: impl Iterator<Item = u32>) {
-    let mut cluster = Cluster::start(2);
+#[test]
+fn tpch_odd_queries_with_pipelined_exchanges_equal_one_process() {
+    pipelined_equal_one_process((1..=22).step_by(2));
+}
+
+#[test]
+fn tpch_even_queries_with_pipelined_exchanges_equal_one_process() {
+    pipelined_equal_one_process((2..=22).step_by(2));
+}
+
+fn pipelined_equal_one_process(queries: impl Iterator<Item = u32>) {
+    let mut cluster = Cluster::pipelined(2, &[]);
+    equal_one_process(&mut cluster, queries);
+    let seen = |name: &str| {
+        let events = cluster.leader.seen.iter();
+        events.filter(|e| e["event"] == name).collect::<Vec<_>>()
+    };
+    let groups = seen("stage_group");
+    let ran = groups.iter().filter(|g| g["pipelined"] == true).count();
+    assert!(ran >= 5, "too few groups ran: {groups:?}");
+    // Nothing failed, so no group started twice.
+    let again = seen("stage_regroup");
+    assert!(again.is_empty(), "{again:?}");
+}
+
+fn equal_one_process(cluster: &mut Cluster, queries: impl Iterator<Item = u32>) {
     let mut ran = [0_u32; 2];
     for q in queries {
         let name = format!("q{q:02}");
@@ -243,6 +298,94 @@ fn two_workers_equal_one_process(queries: impl Iterator<Item = u32>) {
     assert!(
         ran.iter().all(|n| *n > 0),
         "both workers ran tasks: {ran:?}"
+    );
+}
+
+fn tpch(name: &str) -> PathBuf {
+    repo().join(format!("bench/queries/tpch/{name}.sql"))
+}
+
+/// The query of the tests in which a group of stages breaks.
+const GROUPED: &str = "q18";
+
+/// A task of the first stage, and one of the last, of a group that `GROUPED` runs on `workers` workers; and the answer.
+fn grouped(workers: usize) -> ([String; 2], Vec<String>) {
+    let mut cluster = Cluster::pipelined(workers, &[]);
+    let answer = cluster.submit(GROUPED, &tpch(GROUPED), true).unwrap();
+    assert_eq!(
+        cluster.submit(GROUPED, &tpch(GROUPED), false),
+        Ok(answer.clone())
+    );
+    cluster.leader.event("query_done");
+    let mut events = cluster.leader.seen.iter();
+    let group = events.find(|e| e["event"] == "stage_group" && e["pipelined"] == true);
+    let group = group.unwrap_or_else(|| panic!("no group: {:#?}", cluster.leader.seen));
+    let stages = group["stages"].as_array().unwrap();
+    let ends = [stages.first().unwrap(), stages.last().unwrap()];
+    (ends.map(|stage| format!("{stage}.0")), answer)
+}
+
+/// Runs `GROUPED` with a fault in one task of a group; the leader's events with this name.
+fn with_fault(
+    fault: &str,
+    workers: usize,
+    answer: &[String],
+    name: &str,
+) -> Vec<serde_json::Value> {
+    let mut cluster = Cluster::pipelined(workers, &["--fault", fault]);
+    let rows = cluster.submit(GROUPED, &tpch(GROUPED), false);
+    assert_eq!(rows.as_deref(), Ok(answer), "{fault}");
+    let done = cluster.leader.event("query_done");
+    assert!(done["error"].is_null(), "{fault}: {done}");
+    let events = cluster.leader.seen.iter();
+    events.filter(|e| e["event"] == name).cloned().collect()
+}
+
+#[test]
+fn a_group_starts_again_when_one_of_its_tasks_fails() {
+    let (tasks, answer) = grouped(2);
+    for task in tasks {
+        let again = with_fault(&format!("fail:{task}:300"), 2, &answer, "stage_regroup");
+        assert_eq!(again.len(), 1, "{task}: {again:?}");
+        // The reason is the fault itself, not a stream that broke because of it.
+        let error = again[0]["error"].as_str().unwrap();
+        assert!(error.contains("the fault that was asked for"), "{error}");
+    }
+}
+
+#[test]
+fn a_group_starts_again_when_a_worker_dies() {
+    // Two workers have the slots for the group that three ran.
+    let (tasks, answer) = grouped(3);
+    for task in tasks {
+        let events = with_fault(&format!("die:{task}:300"), 3, &answer, "worker_lost");
+        assert_eq!(events.len(), 1, "{task}: {events:?}");
+    }
+}
+
+#[test]
+fn a_standby_goes_on_with_a_query_whose_group_was_running() {
+    let (tasks, answer) = grouped(2);
+    // Far longer than the takeover: the standby's workers have to stop the task.
+    let fault = format!("slow:{}:600000", tasks[0]);
+    let mut pair = Pair::start_with(
+        &PIPELINED,
+        2,
+        &[&MANY_SLOTS[..], &["--fault", &fault]].concat(),
+    );
+    let client = pair.cluster.client.clone();
+    let rows = std::thread::spawn(move || client.submit(GROUPED, &tpch(GROUPED), false));
+    Process::any_event(&mut pair.cluster.workers, "fault");
+    pair.cluster.leader.child.kill().unwrap();
+    pair.standby.event("leading");
+    assert_eq!(rows.join().unwrap(), Ok(answer));
+    let done = pair.standby.event("query_done");
+    assert!(done["error"].is_null(), "{done}");
+    let seen = |name: &str| pair.standby.seen.iter().any(|e| e["event"] == name);
+    assert!(seen("query_resumed"));
+    assert!(
+        !seen("stage_group"),
+        "a query that was taken over runs its stages one by one"
     );
 }
 
@@ -335,6 +478,11 @@ struct Pair {
 
 impl Pair {
     fn start(pause_at: &str, workers: usize) -> Self {
+        Self::start_with(&["--pause-at", pause_at], workers, &[])
+    }
+
+    /// The first leader gets `options`, every worker `all`.
+    fn start_with(options: &[&str], workers: usize, all: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut store = Command::new(BINARY);
         store
@@ -345,12 +493,12 @@ impl Pair {
             .as_str()
             .unwrap()
             .to_owned();
-        let options = ["--store", &address, "--pause-at", pause_at];
+        let options = [&["--store", &address], options].concat();
         let (mut first, one) = leader(root.path(), "leader-1", &options);
         first.event("leading");
         let (standby, two) = leader(root.path(), "leader-2", &["--store", &address]);
         Self {
-            cluster: Cluster::with_leader(root, first, format!("{one},{two}"), workers, &[]),
+            cluster: Cluster::with_leader(root, first, format!("{one},{two}"), workers, &[], all),
             standby,
             _store: store,
         }

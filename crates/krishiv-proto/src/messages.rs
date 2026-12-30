@@ -311,6 +311,26 @@ pub struct RunStage {
     /// The workers those locations name.
     #[prost(message, repeated, tag = "7")]
     pub peers: Vec<Peer>,
+    /// Which of its rows move over streams while the stages at both ends run; none for a stage that runs alone.
+    #[prost(message, optional, tag = "8")]
+    pub pipes: Option<StagePipes>,
+}
+
+/// The pipelined exchanges of a stage in one start of its group.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct StagePipes {
+    /// Which start of the group this is.
+    #[prost(uint32, tag = "1")]
+    pub generation: u32,
+    /// The buffer of one pair of tasks in bytes, the same for the whole group.
+    #[prost(uint64, tag = "2")]
+    pub pair: u64,
+    /// The exchanges its tasks read from streams.
+    #[prost(uint64, repeated, tag = "3")]
+    pub inputs: Vec<u64>,
+    /// The worker of each task that reads its output, by partition; empty when the output is kept as usual.
+    #[prost(uint64, repeated, tag = "4")]
+    pub targets: Vec<u64>,
 }
 
 /// The committed map outputs of one exchange.
@@ -432,6 +452,9 @@ pub struct TaskReport {
     /// Whether another attempt would fail in the same way.
     #[prost(bool, tag = "11")]
     pub last: bool,
+    /// Whether a stream to or from another task broke: that task may have the reason.
+    #[prost(bool, tag = "12")]
+    pub broken: bool,
 }
 
 /// A map output that a task could not read.

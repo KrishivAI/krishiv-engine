@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -171,6 +171,8 @@ pub struct PipeExchange {
     memory: Arc<dyn MemoryPool>,
     output: Option<PipeOutput>,
     sent: Arc<PipeSent>,
+    /// See [`broken`](Self::broken).
+    broken: Arc<AtomicBool>,
     sources: HashMap<ExchangeId, Source>,
 }
 
@@ -245,6 +247,7 @@ impl PipeExchange {
             memory,
             output,
             sent: Arc::default(),
+            broken: Arc::default(),
             sources,
         })
     }
@@ -253,6 +256,12 @@ impl PipeExchange {
     #[must_use]
     pub fn sent(&self) -> Arc<PipeSent> {
         Arc::clone(&self.sent)
+    }
+
+    /// Whether one of the task's streams failed. The error of the task then only says that another task went away.
+    #[must_use]
+    pub fn broken(&self) -> bool {
+        self.broken.load(Ordering::Acquire)
     }
 }
 
@@ -281,6 +290,7 @@ impl Exchange for PipeExchange {
             open: AtomicU32::new(partitions),
             queued: Mutex::default(),
             room: Notify::new(),
+            broken: Arc::clone(&self.broken),
         });
         let mut sends = JoinSet::new();
         let mut queues = Vec::with_capacity(pipe.targets.len());
@@ -320,7 +330,10 @@ impl Exchange for PipeExchange {
                 exchange.0
             )));
         }
-        Ok(Box::new(PipeReader(Arc::clone(&source.rows))))
+        Ok(Box::new(PipeReader {
+            rows: Arc::clone(&source.rows),
+            broken: Arc::clone(&self.broken),
+        }))
     }
 
     fn committed_bytes(
@@ -339,14 +352,21 @@ impl Exchange for PipeExchange {
 
 /// Reads whatever comes next from any producer, whichever map partition it was opened for: together the readers of a
 /// task return every row once.
-struct PipeReader(Arc<Rows>);
+struct PipeReader {
+    rows: Arc<Rows>,
+    broken: Arc<AtomicBool>,
+}
 
 impl ExchangeReader for PipeReader {
     fn next(&mut self) -> BoxFuture<'_, Result<ExchangeFrame>> {
         Box::pin(async move {
-            let mut rows = self.0.lock().await;
+            let mut rows = self.rows.lock().await;
             while let Some(receiver) = rows.as_mut() {
-                match receiver.recv().await? {
+                let next = receiver.recv().await;
+                if next.is_err() {
+                    self.broken.store(true, Ordering::Release);
+                }
+                match next? {
                     Some((_, StreamFrame::Data(batch))) => {
                         return Ok(ExchangeFrame::Data(batch.into_parts().0));
                     }
@@ -375,6 +395,8 @@ struct Shared {
     open: AtomicU32,
     queued: Mutex<Queues>,
     room: Notify,
+    /// The task's flag.
+    broken: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -446,6 +468,7 @@ impl Stream {
                 self.shared.open.fetch_sub(1, Ordering::AcqRel);
             }
             Err(e) => {
+                self.shared.broken.store(true, Ordering::Release);
                 let mut queued = lock(&self.shared.queued);
                 queued.failed.get_or_insert_with(|| {
                     format!("the stream to reduce partition {}: {e}", self.key.to)

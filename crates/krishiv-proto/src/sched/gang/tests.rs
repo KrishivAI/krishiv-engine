@@ -266,7 +266,13 @@ fn a_failed_task_starts_the_whole_group_again() {
     let generations: Vec<Option<u32>> = (pipes(&out).into_iter())
         .map(|(_, p)| p.map(|p| p.generation))
         .collect();
-    assert_eq!(generations, [Some(1); 4]);
+    // The failed task goes to the other worker, so each stage is on one worker and gets one order.
+    let (failed_on, partition) = (sources[1].0, sources[1].1.partition);
+    let moved = of(&again, 0)
+        .into_iter()
+        .find(|t| t.1.partition == partition);
+    assert_ne!(moved.unwrap().0, failed_on);
+    assert_eq!(generations, [Some(1); 2]);
     // Reports of the first start change nothing.
     let old = ok(&mut s, &run);
     assert_eq!((orders(&old), regroups(&old)), (vec![], vec![]));
@@ -284,10 +290,11 @@ fn a_task_that_keeps_failing_ends_the_query() {
         let out = report(&mut s, now, t, Err(Failure::Task("boom".into())));
         assert_eq!(failed(&out), None);
         now += LATER;
+        // Any event after the wait starts the group, a heartbeat too.
+        run.clear();
         for worker in [1, 2] {
-            s.handle(now, Event::Heartbeat { worker });
+            run.extend(orders(&s.handle(now, Event::Heartbeat { worker })));
         }
-        run = orders(&s.handle(now, Event::Tick));
         assert_eq!(run.len(), 2);
     }
     let out = report(

@@ -745,6 +745,13 @@ impl Sched {
         self.workers.contains_key(&worker)
     }
 
+    /// The task slots of all workers that may get tasks.
+    #[must_use]
+    pub fn slots(&self) -> u64 {
+        let workers = self.workers.iter().filter(|&(&id, _)| self.eligible(id));
+        workers.map(|(_, w)| w.slots as u64).sum()
+    }
+
     /// Whether `worker` holds outputs of a resumed query and may still
     /// register.
     #[must_use]

@@ -22,12 +22,12 @@ async fn listed(host: &Host, query: u32, slots: u64, split: u64) -> Vec<Edge> {
     let sql = std::fs::read_to_string(sql).unwrap();
     let plan = host.session.plan(&sql).await.unwrap();
     let (stages, tasks) = host.cut(&plan, 4, split).unwrap();
-    let tasks: Vec<u64> = tasks.iter().map(|t| t.len() as u64).collect();
     let limits = Limits {
         slots,
         buffer_total: 64 << 20,
         pair_most: 1 << 20,
         pair_least: 64 << 10,
+        last_reads_streams: false,
     };
     edges(&stages, &tasks, limits)
 }

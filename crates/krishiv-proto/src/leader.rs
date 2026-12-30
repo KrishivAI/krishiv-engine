@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use krishiv_exec::exchange::Exchange;
 use krishiv_exec::physical::{PhysicalPlan, TaskSpec, instantiate_task};
 use krishiv_exec::{ExecConfig, QueryContext};
-use krishiv_scheduler::{Partials, merge_partials};
+use krishiv_scheduler::{Partials, Stage, merge_partials};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
@@ -25,6 +25,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
+use crate::edges::{Edge, Limits, edges};
 use crate::events::emit;
 use crate::flight::{
     Outputs, Peers, RowSender, RowSource, RowTicket, SharedLoss, TaskExchange, end_message,
@@ -35,10 +36,10 @@ use crate::lease::Lease;
 use crate::messages::{
     CancelTasks, Envelope, Heartbeat, HeartbeatReply, HeldOutputs, HeldTask, Kind, Locations,
     LostOutput, MapLocation, Node, Peer, Register, Registered, ReleaseQuery, RunStage, RunTasks,
-    Submit, Submitted, Task, TaskReport, TaskReports, call,
+    StagePipes, Submit, Submitted, Task, TaskReport, TaskReports, call,
 };
 use crate::sched::{
-    Action, Event, Failure, Lost, MAX_BATCH, Made, Record, Sched, StageSpec, TaskKey,
+    Action, Event, Failure, Lost, MAX_BATCH, Made, Pipes, Record, Sched, StageSpec, TaskKey,
 };
 use crate::session::{Host, HostArgs};
 use crate::store::{Leadership, MetaStore, StoreError};
@@ -67,8 +68,22 @@ const RESULT_KEPT: Duration = Duration::from_secs(60);
 /// Result batches waiting for the client.
 const RESULT_QUEUE: usize = 8;
 
+/// What the streams of one group of connected stages may buffer, and what one pair of tasks gets of it.
+const PIPE_TOTAL: u64 = 64 << 20;
+const PIPE_MOST: u64 = 1 << 20;
+const PIPE_LEAST: u64 = 64 << 10;
+
 /// The longest error text in a status: it travels in the HTTP/2 trailers.
 const MAX_ERROR: usize = 2_000;
+
+/// How the stages of a query hand over their rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExchangeMode {
+    /// Every map output is written to disk, and a stage starts when those before it have ended.
+    Blocking,
+    /// Rows go straight to running tasks wherever the rules of [`crate::edges`] allow it.
+    Pipelined,
+}
 
 /// What a leader process is started with.
 #[derive(Debug, Clone, clap::Args)]
@@ -88,6 +103,14 @@ pub struct LeaderArgs {
     /// The most bytes of table files one map task reads.
     #[arg(long, env = "KRISHIV_PROTO_MAX_PARTITION_BYTES", default_value_t = 128 << 20)]
     pub max_partition_bytes: u64,
+    /// How stages hand over their rows. A query that another leader takes over goes on with blocking exchanges.
+    #[arg(
+        long,
+        value_enum,
+        env = "KRISHIV_PROTO_EXCHANGE",
+        default_value = "blocking"
+    )]
+    pub exchange: ExchangeMode,
     /// The leader's term; workers refuse calls of a lower one than they have seen.
     #[arg(long, env = "KRISHIV_PROTO_TERM", default_value_t = 1)]
     pub term: u64,
@@ -320,6 +343,10 @@ struct Prepared {
     settings: ExecConfig,
     maps: Vec<MapStage>,
     root: RootStage,
+    /// The stages with their tasks, to choose the pipelined exchanges from; none when all are to be blocking.
+    cut: Option<(Vec<Stage>, Vec<Vec<TaskSpec>>)>,
+    /// The buffer of a pair of tasks, for the stages at both ends of a pipelined exchange.
+    pairs: BTreeMap<u32, u64>,
 }
 
 /// A stage that workers run.
@@ -357,6 +384,7 @@ fn prepare(
         ));
     }
     let (mut stages, mut tasks) = host.cut(plan, args.partitions, args.max_partition_bytes)?;
+    let cut = (args.exchange == ExchangeMode::Pipelined).then(|| (stages.clone(), tasks.clone()));
     let (Some(root), Some(root_tasks)) = (stages.pop(), tasks.pop()) else {
         return Err(internal("a plan without stages"));
     };
@@ -392,6 +420,8 @@ fn prepare(
                 .ok_or_else(|| internal("a last stage without a task"))?,
             plan: root.plan,
         },
+        cut,
+        pairs: BTreeMap::new(),
     })
 }
 
@@ -651,6 +681,42 @@ fn stage_specs(prepared: &Prepared) -> (Vec<StageSpec>, Vec<u32>) {
         })
         .collect();
     (stages, writers(&prepared.root.inputs))
+}
+
+/// Lets the stages of `query` stream where the rules allow it on `slots` task slots.
+fn pipeline(query: u64, term: u64, prepared: &mut Prepared, stages: &mut [StageSpec], slots: u64) {
+    let Some((cut, tasks)) = prepared.cut.take() else {
+        return;
+    };
+    let limits = Limits {
+        slots,
+        buffer_total: PIPE_TOTAL,
+        pair_most: PIPE_MOST,
+        pair_least: PIPE_LEAST,
+        last_reads_streams: false,
+    };
+    let found = edges(&cut, &tasks, limits);
+    for edge in found.iter().filter(|e| e.pipelined()) {
+        let (Ok(from), Ok(to)) = (u32::try_from(edge.producer), u32::try_from(edge.reader)) else {
+            continue;
+        };
+        if let Some(stage) = stages.get_mut(edge.reader) {
+            stage.piped.push(from);
+            prepared.pairs.extend([(from, edge.pair), (to, edge.pair)]);
+        }
+    }
+    let line = |e: &Edge| {
+        json!({
+            "exchange": e.exchange.0, "producer": e.producer, "reader": e.reader, "tasks": [e.tasks.0, e.tasks.1],
+            "late_rows": e.late_rows, "pipelined": e.pipelined(), "pair": e.pair,
+            "reasons": e.blocking.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
+        })
+    };
+    let lines: Vec<_> = found.iter().map(line).collect();
+    emit(
+        "query_exchanges",
+        json!({ "query": query, "slots": slots, "edges": lines, "term": term }),
+    );
 }
 
 /// A worker of an earlier leader that has registered and has yet to say what it holds.
@@ -1042,7 +1108,7 @@ impl Leader {
         true
     }
 
-    fn submit(&mut self, prepared: Prepared) -> u64 {
+    fn submit(&mut self, mut prepared: Prepared) -> u64 {
         if let Some(query) = self.keys.get(&prepared.key) {
             if let Some(q) = self.queries.get_mut(query) {
                 q.heard = Instant::now();
@@ -1056,7 +1122,9 @@ impl Leader {
             submit: Some(prepared.submit.clone()),
             traceparent: prepared.traceparent.clone(),
         }));
-        let (stages, root_inputs) = stage_specs(&prepared);
+        let (mut stages, root_inputs) = stage_specs(&prepared);
+        let slots = self.sched.slots();
+        pipeline(query, self.term, &mut prepared, &mut stages, slots);
         self.open(query, prepared);
         self.step(Event::Submit {
             query,
@@ -1176,6 +1244,7 @@ impl Leader {
             Err(match lost {
                 Some(lost) => Failure::Lost(lost),
                 None if report.last => Failure::Final(report.error),
+                None if report.broken => Failure::Pipe(report.error),
                 None => Failure::Task(report.error),
             })
         };
@@ -1216,8 +1285,8 @@ impl Leader {
                 query,
                 stage,
                 stage_attempt,
-                pipes: _,
-            } => self.run_stage(worker, query, stage, stage_attempt)?,
+                pipes,
+            } => self.run_stage(worker, query, (stage, stage_attempt), pipes)?,
             Action::RunTasks { worker, tasks } => self.run_tasks(worker, &tasks),
             Action::StageDone { query, stage } => {
                 if let Some(q) = self.queries.get_mut(&query)
@@ -1229,9 +1298,10 @@ impl Leader {
                         .unwrap_or_default()
                         .into_values()
                         .collect();
-                    q.filters
-                        .filters
-                        .extend(merge_partials(&map.plan, &partials));
+                    // `Host::cut` splits no nested-loop join, so there are no bitmaps. A plan that had one would fail
+                    // here or where it reads it, never lose rows.
+                    let values = merge_partials(&map.plan, &partials)?;
+                    q.filters.filters.extend(values.filters);
                 }
             }
             // The rows wait for the records of the outputs they come from.
@@ -1273,11 +1343,12 @@ impl Leader {
         });
     }
 
-    /// The addresses of the workers named in `locations`.
-    fn peers_of(&self, locations: &[Locations]) -> Vec<Peer> {
+    /// The addresses of the workers named in `locations`, and of `readers`.
+    fn peers_of(&self, locations: &[Locations], readers: &[u64]) -> Vec<Peer> {
         let mut workers: Vec<u64> = locations
             .iter()
             .flat_map(|l| l.maps.iter().map(|m| m.worker))
+            .chain(readers.iter().copied())
             .collect();
         workers.sort_unstable();
         workers.dedup();
@@ -1292,7 +1363,13 @@ impl Leader {
             .collect()
     }
 
-    fn run_stage(&mut self, worker: u64, query: u64, stage: u32, stage_attempt: u32) -> Result<()> {
+    fn run_stage(
+        &mut self,
+        worker: u64,
+        query: u64,
+        (stage, stage_attempt): (u32, u32),
+        pipes: Option<Pipes>,
+    ) -> Result<()> {
         let Some(q) = self.queries.get(&query) else {
             return Ok(());
         };
@@ -1302,14 +1379,24 @@ impl Leader {
             .get(stage as usize)
             .ok_or_else(|| internal(format!("query {query} has no stage {stage}")))?;
         let locations = q.locations(&map.inputs);
+        let pipes = pipes.map(|pipes| StagePipes {
+            generation: pipes.generation,
+            pair: q.prepared.pairs.get(&stage).copied().unwrap_or(PIPE_LEAST),
+            inputs: (pipes.inputs.iter())
+                .filter_map(|&i| Some(q.prepared.maps.get(i as usize)?.exchange))
+                .collect(),
+            targets: pipes.targets,
+        });
+        let readers = pipes.as_ref().map_or(&[][..], |p| &p.targets);
         let message = RunStage {
             query,
             stage,
             stage_attempt,
             plan: map.encoded.clone(),
             settings: encode_task(&q.filters, &q.prepared.settings)?,
-            peers: self.peers_of(&locations),
+            peers: self.peers_of(&locations, readers),
             locations,
+            pipes,
         };
         self.order(worker, query, Kind::RunStage, &message);
         Ok(())
@@ -1363,7 +1450,7 @@ impl Leader {
             return Ok(());
         };
         let locations = q.locations(&q.prepared.root.inputs);
-        let outputs = Arc::new(Outputs::new(&locations, &self.peers_of(&locations))?);
+        let outputs = Arc::new(Outputs::new(&locations, &self.peers_of(&locations, &[]))?);
         let exchange = Arc::new(TaskExchange::new(
             None,
             query,
