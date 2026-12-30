@@ -239,8 +239,8 @@ def _encode(item: Any, keys: dict[str, int]) -> bytes:
         return bytes([(0 if item is None else 1 if item else 2) << 2])
     if isinstance(item, str):
         text = item.encode()
-        head = bytes([len(text) << 2 | 1]) if len(text) <= 63 else bytes([16 << 2]) + _le(len(text), 4)
-        return head + text
+        prefix = bytes([len(text) << 2 | 1]) if len(text) <= 63 else bytes([16 << 2]) + _le(len(text), 4)
+        return prefix + text
     if isinstance(item, int):
         for kind, width in ((3, 1), (4, 2), (5, 4), (6, 8)):
             if -(1 << (8 * width - 1)) <= item < 1 << (8 * width - 1):
