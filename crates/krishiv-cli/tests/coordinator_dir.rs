@@ -212,6 +212,22 @@ fn a_folder_that_queries_can_reach_is_refused_before_a_file_is_written() {
     assert_eq!(names(tmp.path()), before);
 }
 
+/// The server keeps the declarations of catalogs out of its configuration; the check reads them.
+#[test]
+fn a_folder_inside_the_warehouse_of_a_declared_catalog_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let lake = tmp.path().join("lake");
+    let err = refused(
+        &tmp.path().join("spill"),
+        &[
+            format!("krishiv.catalog.lake.warehouse={}", lake.display()),
+            format!("{KEY}={}", lake.join("coordinator").display()),
+        ],
+    );
+    assert!(err.contains("krishiv.catalog.lake.warehouse"), "{err}");
+    assert!(!lake.exists(), "a refused start writes nothing");
+}
+
 #[test]
 fn a_folder_with_other_files_is_refused() {
     let tmp = tempfile::tempdir().expect("tempdir");

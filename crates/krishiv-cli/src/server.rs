@@ -441,7 +441,6 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     for (k, v) in &engine {
         builder = builder.config(k, v);
     }
-    builder = builder.catalogs(catalogs);
     builder = with_mv_store(builder, &config)?;
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.
@@ -474,7 +473,8 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
             .ok_or("krishiv.connect.port is not a port number")?,
     };
     // Held until the engine is gone: the folder's lock ends with this value.
-    let coordinator = coordinator_dir::open(&config, auth.is_enabled())?;
+    let coordinator = coordinator_dir::open(&config, &catalogs, auth.is_enabled())?;
+    builder = builder.catalogs(catalogs);
     refuse_one_port_twice(args.port, connect_port)?;
     // Declared before the tokio runtime, so that it drops after it and sends the last spans.
     let telemetry = server_telemetry::install(&config)?;

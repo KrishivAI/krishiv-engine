@@ -16,6 +16,7 @@ use krishiv_common::config::{
 use krishiv_common::error::KrishivCoordinatorStartRefused;
 use krishiv_common::error::KrishivError;
 use krishiv_metadata::Coordinator;
+use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::places::{allowed_roots, overlap, resolve_links};
 
 /// Opens the cluster record of `krishiv.coordinator.dir`. `None`, and nothing
@@ -29,7 +30,11 @@ use krishiv_session::places::{allowed_roots, overlap, resolve_links};
     clippy::print_stderr,
     reason = "CLI binary: the start lines are its interface"
 )]
-pub(crate) fn open(config: &Config, authenticated: bool) -> Result<Option<Coordinator>, String> {
+pub(crate) fn open(
+    config: &Config,
+    catalogs: &CatalogSetup,
+    authenticated: bool,
+) -> Result<Option<Coordinator>, String> {
     let Some(dir) = setting(config, &COORDINATOR_DIR) else {
         println!(
             "krishiv server: no cluster record ({} is not set)",
@@ -37,7 +42,7 @@ pub(crate) fn open(config: &Config, authenticated: bool) -> Result<Option<Coordi
         );
         return Ok(None);
     };
-    let dir = checked_folder(config, dir)?;
+    let dir = checked_folder(config, catalogs, dir)?;
     if !authenticated {
         eprintln!(
             "krishiv server: warning: without authentication every client can read and write any \
@@ -65,7 +70,7 @@ pub(crate) fn open(config: &Config, authenticated: bool) -> Result<Option<Coordi
 
 /// `dir` with its links resolved, when it is apart from every folder that a
 /// query or the server itself uses.
-fn checked_folder(config: &Config, dir: &str) -> Result<PathBuf, String> {
+fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result<PathBuf, String> {
     let folder = resolved(Path::new(dir)).ok_or_else(|| {
         refused(format!(
             "the links and `..` in `{dir}` cannot be resolved; give the full path of a folder"
@@ -89,7 +94,7 @@ fn checked_folder(config: &Config, dir: &str) -> Result<PathBuf, String> {
     .filter_map(|entry| Some((entry.key, local_path(setting(config, entry)?)?)));
     for (key, other) in std::iter::once((SPILL_DIR.key, spill))
         .chain(others)
-        .chain(warehouses(config))
+        .chain(warehouses(config, catalogs))
     {
         let other = resolved(&other).ok_or_else(|| {
             refused(format!(
@@ -106,23 +111,19 @@ fn checked_folder(config: &Config, dir: &str) -> Result<PathBuf, String> {
 }
 
 /// The local warehouse folders, which statements such as `DROP DATABASE ..
-/// CASCADE` delete from. A catalog's warehouse without a `/` is a name in its
+/// CASCADE` delete from. The server keeps the declarations of its catalogs
+/// apart from `config`. A catalog's warehouse without a `/` is a name in its
 /// service and not a folder.
-fn warehouses(config: &Config) -> impl Iterator<Item = (&str, PathBuf)> {
+fn warehouses<'a>(
+    config: &'a Config,
+    catalogs: &'a CatalogSetup,
+) -> impl Iterator<Item = (&'a str, PathBuf)> {
+    const SESSION_WAREHOUSE: &str = "spark.sql.warehouse.dir";
     config
-        .explicit_unregistered()
+        .get_unregistered(SESSION_WAREHOUSE)
+        .map(|value| (SESSION_WAREHOUSE, value))
         .into_iter()
-        .filter(|(key, value)| {
-            *key == "spark.sql.warehouse.dir"
-                || (value.contains('/')
-                    && ["spark.sql.catalog.", "krishiv.catalog."]
-                        .iter()
-                        .filter_map(|prefix| key.strip_prefix(prefix))
-                        .any(|rest| {
-                            rest.split_once('.')
-                                .is_some_and(|(_, field)| field == "warehouse")
-                        }))
-        })
+        .chain(catalogs.warehouses().filter(|(_, v)| v.contains('/')))
         .filter(|(_, value)| !value.trim().is_empty())
         .filter_map(|(key, value)| Some((key, local_path(value)?)))
 }
@@ -168,6 +169,8 @@ fn refused(reason: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use krishiv_session::catalog_decl::DeclMode;
+
     use super::*;
 
     /// A configuration whose spill folder is inside `base`.
@@ -182,7 +185,11 @@ mod tests {
     }
 
     fn check(c: &Config, dir: &Path) -> Result<PathBuf, String> {
-        checked_folder(c, dir.to_str().unwrap())
+        checked_folder(
+            c,
+            &CatalogSetup::new(DeclMode::Server),
+            dir.to_str().unwrap(),
+        )
     }
 
     #[test]
@@ -250,29 +257,53 @@ mod tests {
         }
     }
 
+    /// The settings go through the server's own reading of `--conf`, which keeps
+    /// the declarations of catalogs out of the configuration.
     #[test]
     fn a_folder_that_shares_a_place_with_a_warehouse_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let used = base.join("state/used");
+        let spill = base.join("spill").to_str().unwrap().to_owned();
+        let load = |settings: &[(&str, &str)]| {
+            let conf: Vec<(String, String)> = [("krishiv.spill.dir", spill.as_str())]
+                .iter()
+                .chain(settings)
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            crate::server::load_settings(&conf).unwrap()
+        };
+        let path = used.to_str().unwrap();
+        let uri = format!("file://{path}");
         for key in [
             "spark.sql.warehouse.dir",
             "spark.sql.catalog.lake.warehouse",
             "krishiv.catalog.lake.warehouse",
+            // The prefix of a declaration counts in any letter case.
+            "Krishiv.Catalog.lake.warehouse",
         ] {
-            let c = config(&base, &[(key, &used)]);
-            for dir in [base.join("state"), used.clone(), used.join("coordinator")] {
-                let e = check(&c, &dir).unwrap_err();
-                assert!(e.contains(key), "{key}: {e}");
+            for value in [path, uri.as_str()] {
+                let s = load(&[(key, value)]);
+                let check =
+                    |dir: &Path| checked_folder(&s.config, &s.catalogs, dir.to_str().unwrap());
+                for dir in [base.join("state"), used.clone(), used.join("coordinator")] {
+                    let e = check(&dir).unwrap_err();
+                    assert!(e.contains(key), "{key}: {e}");
+                }
+                assert!(check(&base.join("state/coordinator")).is_ok(), "{key}");
             }
-            assert!(check(&c, &base.join("state/coordinator")).is_ok(), "{key}");
         }
-        // A warehouse that a catalog service knows by name is no folder.
-        let c = config(
-            &base,
-            &[("krishiv.catalog.lake.warehouse", Path::new("sales"))],
-        );
-        assert_eq!(warehouses(&c).count(), 0);
+        // A warehouse that a catalog service knows by name, or in an object
+        // store, is no folder; a repeated key has its last value.
+        let key = "krishiv.catalog.lake.warehouse";
+        for settings in [
+            &[(key, "sales")][..],
+            &[(key, "s3://bucket/sales")],
+            &[(key, path), (key, "sales")],
+        ] {
+            let s = load(settings);
+            assert_eq!(warehouses(&s.config, &s.catalogs).count(), 0);
+        }
     }
 
     #[test]
