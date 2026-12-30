@@ -7,6 +7,12 @@ mod choose;
 #[cfg(feature = "delta")]
 mod data_time;
 #[cfg(feature = "delta")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no refresh saves its state yet")
+)]
+mod pending;
+#[cfg(feature = "delta")]
 mod plan_reasons;
 #[cfg(feature = "delta")]
 mod refresh;
