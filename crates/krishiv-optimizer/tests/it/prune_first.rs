@@ -84,6 +84,7 @@ impl Statistics for Stats {
             .iter()
             .map(|&(c, ndv, lo, hi)| {
                 let stats = ColumnStats {
+                    avg_width: None,
                     source: StatSource::Provided,
                     distinct: Some(ndv),
                     nulls: Some(0),

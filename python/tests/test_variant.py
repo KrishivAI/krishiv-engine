@@ -59,6 +59,29 @@ def test_values_print_as_spark() -> None:
     assert ts.toPython() == datetime.datetime(1970, 1, 1, 0, 0, 1, 500000, tzinfo=datetime.UTC)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1.5",
+        "-0.05",
+        "123456789.123456789",
+        "-12345678901234567890.123456789",
+        "1e10",
+        "-2.5E-3",
+        "0.123456789012345678901234567890123456789",
+        "9223372036854775807",
+        "9223372036854775808",
+        "123456789012345678901234567890123456789",
+        '{"b":[1.25,-300,70000,1e3],"a":{"n":0.1}}',
+        f'"{"z" * 70}"',
+    ],
+)
+def test_parse_json_in_python_writes_the_bytes_of_the_engine(spark: SparkSession, text: str) -> None:
+    engine = spark.sql(f"SELECT parse_json('{text}') AS v").collect()[0].v
+    parsed = T.VariantVal.parseJson(text)
+    assert (parsed.value, parsed.metadata) == (engine.value, engine.metadata)
+
+
 # Values built from their bytes (empty dictionary). Expected values follow Spark's JVM ``Variant`` (``VariantUtil``,
 # SQL ``to_json``), which Krishiv's ``VariantVal`` decodes as; where PySpark 4.2.0's own ``VariantVal`` differs is in
 # docs/concepts/known-differences.md ("PySpark's ``VariantVal``").

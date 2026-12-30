@@ -182,7 +182,13 @@ impl Planner<'_> {
             } => *unsorted_map_keys_from,
             _ => None,
         };
-        self.aggregate(planned, grouping, &aggregates, unsorted)
+        self.aggregate(
+            planned,
+            grouping,
+            &aggregates,
+            unsorted,
+            Some((node, input)),
+        )
     }
 
     /// Leaves a request at the inner join under `input`, if there is one

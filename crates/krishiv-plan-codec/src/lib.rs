@@ -82,6 +82,7 @@ mod decode_variant;
 mod decode_window;
 mod encode;
 mod encode_agg;
+mod encode_explain;
 mod encode_filter;
 mod encode_mode;
 mod encode_options;
