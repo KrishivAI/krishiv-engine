@@ -294,6 +294,20 @@ fn without_extension_metadata(field: &FieldRef) -> FieldRef {
     )
 }
 
+/// Whether `field`, or a field under it, carries the variant extension name. With
+/// `variant_experimental` linked, a converter left to itself annotates such a group.
+pub(super) fn tagged(field: &FieldRef) -> bool {
+    field.extension_type_name() == Some("arrow.parquet.variant")
+        || match field.data_type() {
+            DataType::Struct(c) => c.iter().any(tagged),
+            DataType::List(e)
+            | DataType::LargeList(e)
+            | DataType::FixedSizeList(e, _)
+            | DataType::Map(e, _) => tagged(e),
+            _ => false,
+        }
+}
+
 /// `schema` without the variant extension type, at any depth, for the Parquet schema conversion:
 /// with `variant_experimental` linked the converter would annotate on its own, and
 /// [`annotate`] alone says which variant groups are annotated.

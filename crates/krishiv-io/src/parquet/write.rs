@@ -616,7 +616,10 @@ fn writer(
     let int96 = settings.timestamps == StoredTimestamp::Int96;
     let mut marked = BTreeSet::new();
     let mut properties = properties.clone();
-    if !spatial.is_empty() || has_variant || int96 {
+    // A struct that is no variant but carries the extension name (from a
+    // source file) needs the descriptor too, to stay unannotated.
+    let tagged = schema.fields().iter().any(super::variant::tagged);
+    if !spatial.is_empty() || has_variant || tagged || int96 {
         let descr = parquet::arrow::ArrowSchemaConverter::new()
             .with_coerce_types(properties.coerce_types())
             .convert(&super::variant::unmarked(schema))
