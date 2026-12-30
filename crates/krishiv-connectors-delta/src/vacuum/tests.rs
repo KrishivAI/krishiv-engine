@@ -454,7 +454,7 @@ fn a_log_path_the_disk_refuses_keeps_the_reason() {
     );
 }
 
-fn fixtures() -> std::path::PathBuf {
+pub(super) fn fixtures() -> std::path::PathBuf {
     FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-4.4.1")
 }
 
