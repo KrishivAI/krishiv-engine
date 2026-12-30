@@ -956,6 +956,14 @@ SQLSTATE `42501`.
 The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
 ~~~
 
+## KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Krishiv cannot commit safely to <location>: a second "create if absent" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does.
+~~~
+
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1724,6 +1732,14 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_LOST
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again).
+~~~
+
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
 
 SQLSTATE `0A000`.
@@ -1786,6 +1802,30 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>
+~~~
+
+## KRISHIV_STREAM_SINK_KEY_UNPROVEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway.
+~~~
+
+## KRISHIV_STREAM_SINK_MARK_TABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>
 ~~~
 
 ## KRISHIV_STREAM_SOURCE_CHANGED

@@ -1,12 +1,15 @@
 [package]
 name = "krishiv-connectors-kafka"
 description = "Kafka connector"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+publish = true
 
 [features]
 # `KafkaSourceFactory` and `KafkaSinkFactory`: `format("kafka")` of `readStream` and `writeStream` on the

@@ -23,7 +23,7 @@ use krishiv_functions::signature::SparkProfile;
 use krishiv_functions::sketch::count_min;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, Literal,
-    NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
+    LogicalPlan, NullOrdering, ResolvedExpr, ResolvedFunction, SortDirection,
 };
 
 use super::build::{Planned, Planner, column_of, internal, list, unsupported};
@@ -55,6 +55,7 @@ impl Planner<'_> {
         grouping: &Grouping,
         outputs: &[Arc<Expr>],
         unsorted_map_keys_from: Option<usize>,
+        logical: Option<(&LogicalPlan, &LogicalPlan)>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -183,6 +184,11 @@ impl Planner<'_> {
         if sorted_key.is_some() {
             detail.push_str(&format!(", sorted runs candidate: {}", list(&keys[..1])));
         }
+        // What the aggregation holds, all its phases together.
+        let memory = match logical {
+            Some((node, from)) => Some(self.aggregate_memory(node, from, &input, &single)?),
+            None => None,
+        };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
         // Instantiation fuses the phases back into one aggregation on one
@@ -264,7 +270,11 @@ impl Planner<'_> {
             },
             schema,
             layout,
-            explain: super::explain::ExplainNode::new("HashAggregate", detail, vec![input.explain]),
+            explain: super::explain::ExplainNode::new("HashAggregate", detail, vec![input.explain])
+                .with_facts(super::NodeFacts {
+                    memory,
+                    ..Default::default()
+                }),
             sites,
             placement,
         };
