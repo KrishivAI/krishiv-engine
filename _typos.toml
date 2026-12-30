@@ -5,6 +5,11 @@ extend-exclude = [
     ".github/ci-fixtures/**",
     "tests/spark-golden/**",
     "tests/fixtures/**",
+    # hex bit patterns of JDK results
+    "crates/krishiv-kernels/tests/data/trig_*.tsv",
+    # x86 mnemonics (shll) in the ported bionic assembly; generated ICU contraction table
+    "crates/krishiv-kernels/src/math/intel_trig/*.s",
+    "crates/krishiv-kernels/src/string/icu_contractions.txt",
     "docs/reference/sql/**",
     "docs/reference/errors/**",
     "docs/reference/python/**",
@@ -60,6 +65,7 @@ extend-ignore-re = [
     'git commit -pn\b',          # git's -p -n cluster, a listed gap of the commit deny rules
     '"(ECT|IST)"',               # Java's short time-zone IDs (Europe/Paris, Asia/Kolkata)
     'spark\.implicits\._',       # Spark's implicit-conversions import
+    '"earch path"',              # the tail of "search path", asserted absent in the error tests
     "'SELEC 1'",                 # a deliberately misspelled statement in the classifier tests and analyze goldens
     '"SELEC 1"',                 # the same deliberately misspelled statement in a Rust test string (connect-server execute tests)
     '"abd"',                     # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
@@ -80,6 +86,9 @@ extend-ignore-re = [
 [default.extend-identifiers]
 # mcap crate API (`notify_seeked`), not our spelling
 notify_seeked = "notify_seeked"
+# fdlibm's names, kept as the C source has them
+TWON24 = "TWON24"
+iy = "iy"
 # The ClickBench `hits` column name as the dataset spells it; the queries refer to it.
 TraficSourceID = "TraficSourceID"
 # Spark's class name (`org.apache.spark.sql.execution.streaming.CompactibleFileStreamLog`).

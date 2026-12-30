@@ -14,10 +14,13 @@ REV = "b7ec7cac7d48f314e5a49d727f97e23c34f9a88c"
 for fn in ("sin", "cos", "tan"):
     text = Path(srcdir, f"orig_{fn}.S").read_text()
     lic = re.search(r"/\*.*?\*/", text, re.S)
+    assert lic, fn
     body = text[lic.end() :]
     body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
     body = re.sub(r"//[^\n]*", "", body)
-    body = body[: re.search(r"^\s*\.data\b", body, re.M).start()]
+    data = re.search(r"^\s*\.data\b", body, re.M)
+    assert data, fn
+    body = body[: data.start()]
     labels = re.findall(r"^([A-Za-z_.][\w.]*):", body, re.M)
     tags = [x for x in labels if x.startswith("..___tag_value")]
     for t in tags:
