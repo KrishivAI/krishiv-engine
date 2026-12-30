@@ -49,14 +49,10 @@ fn keeps_one_state(node: &IvmPlan) -> bool {
         IvmOp::IncAggregate | IvmOp::RecomputeGroups(RecomputeCause::NonLinearAggregate) => {
             aggregate_is_exact(node.of())
         }
-        // Float folds, order-dependent aggregates, and windows, which choose between ties.
-        IvmOp::RecomputeGroups(_)
-        // A choice between ties.
-        | IvmOp::TopN { .. }
-        | IvmOp::DeltaAsOf
-        // The round a row is found in.
-        | IvmOp::DeltaLoop
-        | IvmOp::LoopDelta => false,
+        // The other `RecomputeGroups` (float folds, order-dependent aggregates, windows), `TopN` and `DeltaAsOf`
+        // (a choice between ties), `DeltaLoop` and `LoopDelta` (the round a row is found in), and any operator
+        // added later until it is named above.
+        _ => false,
     }
 }
 
