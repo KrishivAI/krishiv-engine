@@ -71,6 +71,7 @@ pub use runtime::{ConfSource, SessionUdfs};
 pub use source_read::PartitionRead;
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
+#[cfg(target_os = "linux")]
 pub use stateful::{SchemaParser, StatefulCallSpec};
 #[cfg(all(target_os = "linux", feature = "streaming"))]
 pub use stream_adapter::PythonStreamSource;

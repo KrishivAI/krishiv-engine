@@ -40,6 +40,7 @@ pub use python::{
 mod access;
 mod advisor;
 mod connect_client;
+mod exec_seed;
 mod io;
 mod lakehouse;
 mod lineage;
@@ -81,6 +82,7 @@ pub use connect_client::{
     PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
     REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
+pub use exec_seed::EXEC_SEED;
 pub use io::{
     BINARY_FILE_MAX_LENGTH, IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES,
     IO_CACHE_ENABLED, IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES,
@@ -711,22 +713,6 @@ pub static EXEC_JOIN_SHARED_BROADCAST_BYTES: ConfigEntry = ConfigEntry {
           other memory that precedes that fallback when the table does not fit.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
-    group: ConfigGroup::General,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// The seed of deterministic execution (tests and the golden harness).
-pub static EXEC_SEED: ConfigEntry = ConfigEntry {
-    key: "krishiv.exec.seed",
-    value_type: ValueType::Int,
-    default: None,
-    doc: "Internal, for tests: seeds the key hashes of grouped aggregations and joins and \
-          the order in which scan morsels are claimed, and runs aggregations in their \
-          deterministic mode, so that the order of groups and of unordered `LIMIT` rows is \
-          the same on every run. Unset, each query draws a random seed.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
     group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: None,
