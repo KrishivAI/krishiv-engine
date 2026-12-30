@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A server-wide cap on the bytes of request messages being decoded and handled
-//! at once (`krishiv.connect.inflightDecodeBytes`, threat T-D1).
+//! A server-wide cap on the bytes of request messages being decoded and in
+//! handler calls at once (`krishiv.connect.inflightDecodeBytes`, threat T-D1).
 //!
 //! [`DecodeBudgetLayer`] gives each request a hold that the decoder charges
 //! ([`admit`]) and that is returned when the request's handler future ends. A
-//! streaming request holds its latest message only. It does not bound the bytes
-//! tonic has buffered before the decoder sees them.
+//! streaming request holds its latest message only. For a streamed reply the
+//! handler future ends at the response head, so the cap does not bound the memory
+//! of the executions that run after it. Nor does it bound the bytes tonic has
+//! buffered before the decoder sees them.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -76,7 +78,8 @@ tokio::task_local! {
 }
 
 /// Charges a message of `len` bytes to the current request; a no-op outside
-/// [`DecodeBudgetLayer`].
+/// [`DecodeBudgetLayer`]. A spawned task is outside it: a request read there
+/// would not be charged, so decode in the handler future.
 pub(crate) fn admit(len: usize) -> Result<(), Status> {
     HOLD.try_with(|hold| hold.admit(len)).unwrap_or(Ok(()))
 }

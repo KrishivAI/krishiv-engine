@@ -21,6 +21,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `executor.rs` Executor seam + TokioExecutor
 - `idle.rs` `QueryRun` and the `krishiv-release` thread
 - `context.rs` QueryContext/TaskContext/MemoryHandle
+- `kept.rs` what blocking work holds while it runs (`keeping`, `kept`): a session action stays listed until the work ends
 - `morsel.rs` cursor + finalize countdown
 - `testing.rs` test operators
 - `numbering.rs` the partition index each operator of a `UNION ALL` group sees
