@@ -65,7 +65,7 @@ ROW_3 = (
 
 
 def as_text(spark, name: str) -> list[list]:
-    """The rows as Spark's own text, in the order of ``id`` (JSON has no NaN, and Python renders decimals its way)."""
+    """The rows as Spark's own text, by the text of ``id`` (JSON has no NaN, and Python renders decimals its way)."""
     columns = ", ".join(
         f"lower(hex({c}))" if t == "binary" else f"CAST({c} AS STRING)" for c, t in spark.table(f"o.db.{name}").dtypes
     )

@@ -360,7 +360,7 @@ fn put_scalar(
             }
             out.extend_from_slice(v);
         }
-        // Iceberg's map with a key that is not a string.
+        // Iceberg's map, its entries as they are stored (`iceberg::normalised`).
         (AvroSchema::Array(a), DataType::Map(_, _))
             if a.attributes.get("logicalType").and_then(|l| l.as_str()) == Some("map") =>
         {
@@ -368,22 +368,6 @@ fn put_scalar(
             let (start, end) = window(map.value_offsets(), row, map.entries().len())?;
             let entries: ArrayRef = Arc::new(map.entries().clone());
             put_items(out, &a.items, &entries, start, end)?;
-        }
-        // Iceberg's map with a string key, its entries as they are stored.
-        (AvroSchema::Map(m), DataType::Map(_, _)) if m.attributes.contains_key("key-id") => {
-            let map = array.as_map();
-            let (start, end) = window(map.value_offsets(), row, map.entries().len())?;
-            let (keys, values) = (map.keys(), map.values());
-            if end > start {
-                put_long(out, i64::try_from(end - start).unwrap_or(i64::MAX));
-            }
-            for i in start..end {
-                let key = str_at(keys, i)
-                    .ok_or_else(|| write_failed("a map key that is not a UTF-8 string"))?;
-                put_bytes(out, key.as_bytes());
-                put_cell(out, &m.types, values, i)?;
-            }
-            put_long(out, 0);
         }
         (AvroSchema::Array(a), DataType::List(_)) => {
             let l = array.as_list::<i32>();

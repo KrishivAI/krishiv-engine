@@ -10,6 +10,10 @@
 //! properties, so the reader goes over the schema's JSON twice: [`normalised`]
 //! before the parse and [`typed_fields`] after it.
 //!
+//! An Avro map is read as such an array too: its bytes are the same, and
+//! `apache_avro` decodes a map into a hash map, which loses the order of the
+//! entries that Spark shows.
+//!
 //! None of this applies to a plain Avro read.
 
 use std::collections::HashMap;
@@ -18,7 +22,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, BinaryViewArray, FixedSizeBinaryArray, MapArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
-use serde_json::{Map, Value as J};
+use serde_json::{Map, Value as J, json};
 
 use super::corrupt_footer;
 use super::decode::corrupt;
@@ -38,8 +42,8 @@ const PRIMITIVES: &[&str] = &[
 ];
 
 /// The schema `json` with every reference to a named type replaced by its
-/// definition under a name of its own, and with timestamps without zone as
-/// Avro's `local-` logical types.
+/// definition under a name of its own, with timestamps without zone as
+/// Avro's `local-` logical types and with maps as arrays of key/value records.
 ///
 /// Iceberg names a `fixed` type by its shape (`decimal_9_2`), so a second
 /// column of the shape is a bare name, which has no Arrow type by itself.
@@ -113,13 +117,30 @@ impl<'a> Inliner<'a> {
         };
         match kind {
             "record" | "error" | "enum" | "fixed" => self.definition(json, o, kind, space),
-            "array" | "map" => {
-                let inner = if kind == "array" { "items" } else { "values" };
+            "array" => {
                 let mut out = o.clone();
-                if let Some(schema) = o.get(inner) {
-                    out.insert(inner.to_owned(), self.schema(schema, space)?);
+                if let Some(schema) = o.get("items") {
+                    out.insert("items".to_owned(), self.schema(schema, space)?);
                 }
                 Ok(J::Object(out))
+            }
+            "map" => {
+                let Some(values) = o.get("values") else {
+                    return Err(corrupt_footer("an Avro map without values"));
+                };
+                let name = format!("t{}", self.nodes);
+                let mut key = json!({"name": "key", "type": "string"});
+                let mut value = json!({"name": "value", "type": self.schema(values, space)?});
+                for (field, id) in [(&mut key, "key-id"), (&mut value, "value-id")] {
+                    if let Some(id) = o.get(id) {
+                        field["field-id"] = id.clone();
+                    }
+                }
+                Ok(json!({
+                    "type": "array",
+                    "items": {"type": "record", "name": name, "fields": [key, value]},
+                    "logicalType": "map",
+                }))
             }
             name if !PRIMITIVES.contains(&name) => self.reference(name, space),
             _ => {
@@ -250,22 +271,6 @@ fn typed(field: Field, json: &J) -> FormatResult<Field> {
                 DataType::List(with_id(item, json, "element-id")?.into())
             }
         }
-        (Some("map"), DataType::Map(entries, sorted)) => {
-            let (DataType::Struct(kv), Some(values)) = (entries.data_type(), json.get("values"))
-            else {
-                return Ok(field);
-            };
-            let [key, value] = kv.as_ref() else {
-                return Ok(field);
-            };
-            let key = with_id(key.as_ref().clone(), json, "key-id")?;
-            let value = with_id(typed(value.as_ref().clone(), values)?, json, "value-id")?;
-            let entries = entries
-                .as_ref()
-                .clone()
-                .with_data_type(DataType::Struct(vec![key, value].into()));
-            DataType::Map(entries.into(), *sorted)
-        }
         (Some("fixed"), _)
             if logical == Some("uuid")
                 && json.get("size").and_then(J::as_i64) == Some(i64::from(UUID_WIDTH)) =>
@@ -339,8 +344,6 @@ pub(super) fn finish_map(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn normal(j: &J) -> J {
@@ -368,6 +371,27 @@ mod tests {
         assert_ne!(types[0]["name"], types[1]["name"]);
         assert_ne!(types[1]["name"], types[2]["name"]);
         assert_eq!(j["fields"][1]["field-id"], 2);
+    }
+
+    #[test]
+    fn a_map_is_an_array_of_entries() {
+        let j = normal(&json!({"type": "map", "key-id": 4, "value-id": 5, "values":
+            ["null", {"type": "map", "values": "int"}]}));
+        assert_eq!(
+            (&j["type"], &j["logicalType"]),
+            (&json!("array"), &json!("map"))
+        );
+        let (key, value) = (&j["items"]["fields"][0], &j["items"]["fields"][1]);
+        assert_eq!(
+            key,
+            &json!({"name": "key", "type": "string", "field-id": 4})
+        );
+        assert_eq!(value["field-id"], 5);
+        let inner = &value["type"][1];
+        assert_eq!(inner["logicalType"], "map");
+        assert!(inner["items"]["fields"][0].get("field-id").is_none());
+        assert_ne!(inner["items"]["name"], j["items"]["name"]);
+        assert!(normalised(r#"{"type": "map"}"#).is_err());
     }
 
     #[test]

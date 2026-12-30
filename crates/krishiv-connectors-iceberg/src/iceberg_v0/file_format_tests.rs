@@ -83,8 +83,14 @@ fn check(name: &str) {
         .map(|(i, c)| format!("{} AS c{i}", rendered(name, c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let got = s.rows(&format!("SELECT {select} FROM t ORDER BY id"));
-    assert_eq!(got, want, "{name}");
+    // The generator ordered by the text of `id`, not by its value: compare as sets of rows.
+    let sorted = |mut rows: Vec<String>| {
+        rows.sort();
+        rows
+    };
+    let got = s.rows(&format!("SELECT {select} FROM t"));
+    let want = sorted(want);
+    assert_eq!(sorted(got), want, "{name}");
     // A projection of one column may take another way through the decoder.
     for (i, c) in columns.iter().enumerate() {
         let mut got = s.rows(&format!("SELECT {} AS c FROM t", rendered(name, c)));
