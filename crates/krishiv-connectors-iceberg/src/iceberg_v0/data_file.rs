@@ -16,8 +16,11 @@
 //! deprecated properties (`write.object-storage.path`,
 //! `write.folder-storage.path`) when it writes; Krishiv honours them, as
 //! iceberg-rust does (a stated divergence). Partition directories are
-//! `name=value` pairs, URL-encoded, with each transform's human string. A
-//! table with a custom `write.location-provider.impl` (a Java class) is
+//! `name=value` pairs, URL-encoded, with each transform's human string; a
+//! `fixed` or `binary` value is base64, as Java's, where iceberg-rust prints
+//! hexadecimal ([`path_key`]). (The `partitions.<path>` summary keys, written
+//! only with `write.summary.partition-limit`, keep iceberg-rust's path: its
+//! summary collector computes them.) A table with a custom `write.location-provider.impl` (a Java class) is
 //! refused. `write.object-storage.partitioned-paths` must be a boolean
 //! (iceberg-rust's parse; Java reads anything but `true` as false).
 //!
@@ -30,9 +33,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use arrow_cast::base64::{BASE64_STANDARD, Engine};
 use iceberg::spec::{
-    DataContentType, DataFile, DataFileBuilder, DataFileFormat, Datum, Literal, PartitionKey,
-    PartitionSpec, PrimitiveType, SchemaRef, Struct, TableMetadata, Type,
+    DataContentType, DataFile, DataFileBuilder, DataFileFormat, Datum, Literal, NestedField,
+    PartitionKey, PartitionSpec, PrimitiveLiteral, PrimitiveType, Schema, SchemaRef, Struct,
+    TableMetadata, Transform, Type,
 };
 use iceberg::writer::file_writer::location_generator::{
     DefaultLocationGenerator, LocationGenerator, ObjectStorageLocationGenerator,
@@ -99,8 +104,7 @@ impl DataLocations {
         partition: &Struct,
         name: &str,
     ) -> Result<String, KrishivError> {
-        check_partition(spec, schema, partition)?;
-        let key = PartitionKey::new(spec.clone(), Arc::clone(schema), partition.clone());
+        let key = path_key(spec, schema, partition)?;
         Ok(match self {
             Self::Default(g) => g.generate_location(Some(&key), name),
             Self::ObjectStore(g) => g.generate_location(Some(&key), name),
@@ -115,6 +119,78 @@ impl DataLocations {
             Self::Default(g) => g.generate_location(None, name),
             Self::ObjectStore(g) => g.generate_location(None, name),
         }
+    }
+}
+
+/// The partition path of the tuple `partition` of `spec` over `schema`, as Java's
+/// `PartitionSpec.partitionToPath`.
+///
+/// # Errors
+/// [`check_partition`]'s.
+pub(crate) fn partition_path(
+    spec: &PartitionSpec,
+    schema: &SchemaRef,
+    partition: &Struct,
+) -> Result<String, KrishivError> {
+    Ok(path_key(spec, schema, partition)?.to_path())
+}
+
+/// The key whose iceberg-rust path is Java's path of `partition`: the tuple itself, or, when it
+/// has a `fixed` or `binary` value, the tuple of its human strings (a string prints as it is).
+fn path_key(
+    spec: &PartitionSpec,
+    schema: &SchemaRef,
+    partition: &Struct,
+) -> Result<PartitionKey, KrishivError> {
+    check_partition(spec, schema, partition)?;
+    let binary =
+        |v: Option<&Literal>| matches!(v, Some(Literal::Primitive(PrimitiveLiteral::Binary(_))));
+    if !partition.iter().any(binary) {
+        return Ok(PartitionKey::new(
+            spec.clone(),
+            Arc::clone(schema),
+            partition.clone(),
+        ));
+    }
+    let ty = spec.partition_type(schema).map_err(from_iceberg)?;
+    let texts = spec
+        .fields()
+        .iter()
+        .zip(ty.fields())
+        .zip(partition.iter())
+        .map(|((field, result), value)| {
+            value
+                .map(|v| Literal::string(java_human_string(field.transform, &result.field_type, v)))
+        })
+        .collect::<Vec<_>>();
+    let columns = (1..).zip(spec.fields()).map(|(id, field)| {
+        let string = Type::Primitive(PrimitiveType::String);
+        NestedField::optional(id, &field.name, string).into()
+    });
+    let columns = Schema::builder()
+        .with_fields(columns)
+        .build()
+        .map_err(from_iceberg)?;
+    let mut names = PartitionSpec::builder(columns.clone()).with_spec_id(spec.spec_id());
+    for field in spec.fields() {
+        names = names
+            .add_partition_field(&field.name, &field.name, Transform::Identity)
+            .map_err(from_iceberg)?;
+    }
+    let names = names.build().map_err(from_iceberg)?;
+    Ok(PartitionKey::new(
+        names,
+        Arc::new(columns),
+        Struct::from_iter(texts),
+    ))
+}
+
+/// Java's `Transform.toHumanString` of `value`: iceberg-rust's text, except that a `fixed` or
+/// `binary` value is base64 where iceberg-rust prints hexadecimal.
+pub(crate) fn java_human_string(transform: Transform, ty: &Type, value: &Literal) -> String {
+    match value {
+        Literal::Primitive(PrimitiveLiteral::Binary(b)) => BASE64_STANDARD.encode(b),
+        _ => transform.to_human_string(ty, Some(value)),
     }
 }
 
@@ -311,4 +387,24 @@ fn datum(value: &ScalarValue, p: &PrimitiveType) -> Result<Datum, KrishivError> 
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+#[cfg(test)]
+mod human_string_tests {
+    use super::*;
+
+    /// Java's `toHumanString`: the `manifests` table's partition bounds and the partition paths.
+    #[test]
+    fn binary_and_fixed_values_are_base64() {
+        let bytes = Literal::Primitive(PrimitiveLiteral::Binary(vec![0xff, 0x00, 0x01]));
+        for ty in [PrimitiveType::Binary, PrimitiveType::Fixed(3)] {
+            let ty = Type::Primitive(ty);
+            assert_eq!(java_human_string(Transform::Identity, &ty, &bytes), "/wAB");
+        }
+        let int = Type::Primitive(PrimitiveType::Int);
+        assert_eq!(
+            java_human_string(Transform::Identity, &int, &Literal::int(7)),
+            "7"
+        );
+    }
 }

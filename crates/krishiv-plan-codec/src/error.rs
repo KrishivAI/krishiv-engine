@@ -52,6 +52,35 @@ pub enum CodecError {
         /// The slot's number.
         slot: u32,
     },
+    /// The plan reads through a source that never travels in a plan: a JDBC
+    /// scan (its options hold the password) or a source without a version (a
+    /// stream source registered on the engine runtime).
+    #[error(
+        "the connector {connector} cannot be shipped in a plan: it runs only in embedded and single-process server mode"
+    )]
+    ConnectorUnavailable {
+        /// The connector's registered name.
+        connector: String,
+    },
+}
+
+impl CodecError {
+    /// The engine error of a refusal that has a Krishiv error class
+    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`); `None` for every other error.
+    #[must_use]
+    pub fn krishiv_error(&self) -> Option<krishiv_common::error::KrishivError> {
+        match self {
+            Self::ConnectorUnavailable { connector } => Some(
+                krishiv_common::error::KrishivConnectorUnavailable {
+                    connector: connector.clone(),
+                    reason: "a plan holding a connector read cannot be encoded for a worker."
+                        .to_owned(),
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// A [`CodecError::Corrupt`].

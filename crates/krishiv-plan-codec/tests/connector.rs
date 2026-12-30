@@ -382,9 +382,16 @@ fn an_unfinished_connector_is_refused_at_encode() {
             CodecError::Unsupported(text.to_owned())
         );
     };
-    refused(
-        ReadSource::connector("range", BTreeMap::new()),
-        "the connector `range` without its version (an engine bug)",
+    // Without a version (a registered stream source) a read is local only.
+    let plan = plan_of(PhysNode::Scan(connector_scan(ReadSource::connector(
+        "range",
+        BTreeMap::new(),
+    ))));
+    assert_eq!(
+        encode(&plan).unwrap_err(),
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
     );
     for name in ["", "Range"] {
         refused(

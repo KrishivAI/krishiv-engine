@@ -65,7 +65,7 @@ use crate::marker::{encode_marker, marker_path};
 use crate::propagate::StatefulOpId;
 use crate::record::{RecordHeader, encode_record, record_path};
 use crate::released::ReleasedThrough;
-use crate::source::ReadLimit;
+use crate::source::{ReadLimit, ReadUnit};
 use crate::tally::RowTally;
 use crate::task::{AckKind, SourceControl};
 
@@ -854,24 +854,33 @@ impl<'a> EpochBatchedLoop<'a> {
         self.core
             .tracker
             .inject(epoch, tasks.iter().copied().chain(aligned))?;
+        // The units of all tasks are planned together: a source may cut by the size of the epoch.
+        let mut ranges = BTreeMap::new();
+        for split in tasks
+            .iter()
+            .flat_map(|t| self.core.assignment.splits_of(*t))
+        {
+            // A split whose end did not move has nothing to read: a no-data epoch's tasks
+            // get empty `units` (R3) whatever the source would cut from an empty range.
+            if let (Some(from), Some(to)) = (starts.get(split), ends.get(split))
+                && from != to
+            {
+                ranges.insert(split.clone(), (from.clone(), to.clone()));
+            }
+        }
+        let mut planned: BTreeMap<SourceSplit, Vec<ReadUnit>> = BTreeMap::new();
+        let read = raced!(
+            self.core,
+            io.read_epoch_units(&ranges),
+            Ok(EpochOutcome::Cancelled)
+        );
+        for (split, unit) in read {
+            planned.entry(split).or_default().push(unit);
+        }
         for task in &tasks {
             let mut units = Vec::new();
-            let splits: Vec<SourceSplit> = self.core.assignment.splits_of(*task).cloned().collect();
-            for split in splits {
-                let (Some(from), Some(to)) = (starts.get(&split), ends.get(&split)) else {
-                    continue;
-                };
-                // A split whose end did not move has nothing to read: a no-data epoch's tasks
-                // get empty `units` (R3) whatever the source would cut from an empty range.
-                if from == to {
-                    continue;
-                }
-                let read = raced!(
-                    self.core,
-                    io.read_units(&split, from, Some(to)),
-                    Ok(EpochOutcome::Cancelled)
-                );
-                for unit in read {
+            for split in self.core.assignment.splits_of(*task) {
+                for unit in planned.remove(split).unwrap_or_default() {
                     units.push((split.clone(), unit));
                 }
             }
@@ -996,6 +1005,7 @@ impl<'a> EpochBatchedLoop<'a> {
             Ok(Err(EpochOutcome::Cancelled));
         let io = self.core.io;
         let sources = self.core.config.sources.clone();
+        let limit = self.core.config.limit.clone();
         // R2: list, resolve each new split's start once.
         let mut listed = Vec::new();
         for source in &sources {
@@ -1020,7 +1030,6 @@ impl<'a> EpochBatchedLoop<'a> {
         let starts = read_starts(&previous_end, &all_starts, &self.core.ended_splits);
         // The cut, per source.
         let mut ends = Offsets::new();
-        let limit = self.core.config.limit.clone();
         for source in &sources {
             let from: Offsets = starts
                 .iter()

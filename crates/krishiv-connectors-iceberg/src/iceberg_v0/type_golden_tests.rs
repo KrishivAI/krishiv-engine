@@ -25,10 +25,6 @@ fn not_parsed(name: &str) -> bool {
     NOT_PARSED_BY_ICEBERG_RUST.iter().any(|p| ty.starts_with(p))
 }
 
-/// A documented difference: Spark shows a format v3 column default as `EXISTS_DEFAULT`/`CURRENT_DEFAULT`
-/// metadata and fills missing columns from it; Krishiv refuses the table until it does both (`types.rs`).
-const REFUSED_BY_KRISHIV: &[&str] = &["column default values"];
-
 fn goldens() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/iceberg-1.12.0/types.json");
@@ -60,18 +56,6 @@ fn every_iceberg_type_maps_as_spark_maps_it() {
         let schema = parsed.unwrap_or_else(|e| panic!("{name}: {e}"));
         let ours = spark_schema(&schema);
         compared += 1;
-        if REFUSED_BY_KRISHIV.contains(&name) {
-            let e = ours.expect_err(name);
-            assert!(
-                e.to_string().contains("column default values"),
-                "{name}: {e}"
-            );
-            assert!(
-                case.get("spark").is_some(),
-                "{name}: Spark now refuses it too"
-            );
-            continue;
-        }
         match (case.get("spark"), case.get("error")) {
             (Some(spark), None) => {
                 let expected = DataType::from_json(&spark.to_string())

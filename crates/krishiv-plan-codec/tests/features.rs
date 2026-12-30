@@ -4504,6 +4504,75 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(write("csv"), inventory::env()));
 }
 
+/// A connector read without a version (a stream source registered on the runtime) is local only: encoding it
+/// fails with `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+#[test]
+fn a_connector_read_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "token".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("token", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::connector("range", options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+    let e = err.krishiv_error().unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivConnectorUnavailable
+    );
+    assert!(
+        CodecError::Corrupt("x".to_owned())
+            .krishiv_error()
+            .is_none()
+    );
+}
+
+/// A JDBC scan is refused at encode, so its password never travels in a plan (design 0.3.3 §2).
+#[test]
+fn a_jdbc_scan_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "password".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("password", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::files("JDBC", Vec::new(), options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "jdbc".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+}
+
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
