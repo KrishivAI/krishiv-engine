@@ -509,6 +509,8 @@ async fn loading_a_keys_variants_is_charged_to_the_pool() {
         ] {
             let op = StreamDistinct::new(StreamDistinctSpec {
                 schema: Arc::clone(&schema),
+                columns: vec![0],
+                group_columns: 1,
                 restore: std::mem::take(&mut snapshots),
                 ..spec(&backend)
             })

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The plain `GROUP BY` operator over epochs, barriers, restores and a full pool.
+
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, Int32Array, StringArray};

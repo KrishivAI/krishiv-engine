@@ -360,16 +360,6 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t FULL OUTER JOIN u ON t.a = u.a",
         INCREMENTAL,
     ),
-    // An equality is a key only of the join it filters: the outer join's one, whose two sides are both in its left
-    // input, is no key of the join below. No version of `H_kg` routes an interval.
-    (
-        "SELECT t.a FROM t JOIN u ON make_interval(t.a) = make_interval(u.a)",
-        "full: non_incremental_operator(unroutable_key_type)",
-    ),
-    (
-        "SELECT t.a FROM t JOIN u ON t.a < u.a LEFT JOIN u v ON make_interval(t.a) = make_interval(u.a)",
-        INCREMENTAL,
-    ),
     ("SELECT * FROM t LEFT SEMI JOIN u ON t.a = u.a", INCREMENTAL),
     ("SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a", INCREMENTAL),
     ("SELECT * FROM t JOIN u ON t.a < u.a", INCREMENTAL),

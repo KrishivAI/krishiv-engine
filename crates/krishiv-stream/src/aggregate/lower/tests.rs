@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! How a plain aggregate plan node becomes the spec of its operator, and which plans are refused.
+
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_exec::aggregate::AggregateExpr;
 use krishiv_exec::physical::{AggregatePlan, OperatorId, PhysNode, RangeNode};
