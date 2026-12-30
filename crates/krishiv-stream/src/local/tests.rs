@@ -117,6 +117,7 @@ impl Setup {
             let (q, e) = (Arc::clone(&query), Arc::clone(&executor));
             LocalTask {
                 ctx: StreamTaskContext {
+                    released: Default::default(),
                     query: QueryId(7),
                     task: *task,
                     generation: 1,
@@ -124,7 +125,6 @@ impl Setup {
                     conf: Arc::new(BTreeMap::new()),
                     key_groups: 0..128,
                     exec: context(&query, &executor, 100),
-                    released: crate::released::ReleasedThrough::default(),
                 },
                 stages: vec![Stage::Stateless(Arc::new(Pass {
                     panics: self.panics,
@@ -194,6 +194,8 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
         io,
         io,
         LoopConfig {
+            destructive_hold_back: false,
+            released: Default::default(),
             generation: 1,
             writer: WRITER,
             start_slot: START_SLOT,
@@ -203,14 +205,12 @@ pub(crate) fn new_loop(io: &LocalIo) -> EpochBatchedLoop<'_> {
                 name: None,
             }],
             tasks: vec![task_id(0), task_id(1)],
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             conf: BTreeMap::new(),
             commit_every: 1,
             close_timeout: Duration::from_secs(10),
             aligned_tasks: Vec::new(),
             previous: None,
-            destructive_hold_back: false,
-            released: crate::released::ReleasedThrough::default(),
             cancel_grace_period: Duration::from_secs(30),
         },
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
