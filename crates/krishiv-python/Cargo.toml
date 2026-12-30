@@ -25,11 +25,17 @@ name = "stream_ffi"
 path = "src/stream/tests.rs"
 doctest = false
 
+# The pyo3-free relation encoder of the ML loader plan file (ADR 0081).
+[[test]]
+name = "ml_relation"
+path = "src/ml/tests.rs"
+doctest = false
+
 [features]
 # Default wheel: one abi3 wheel for CPython >= 3.11. The free-threaded (cp314t)
 # build cannot use abi3, so it builds with
-# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp`.
-default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp"]
+# `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming`.
+default = ["abi3-py311", "mimalloc", "cloud", "ui", "delta", "catalog-iceberg-rest", "catalog-unity", "mcp", "streaming"]
 abi3-py311 = ["pyo3/abi3-py311"]
 # mimalloc is the global allocator of the extension module (P2-T012).
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -50,6 +56,13 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
+# Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
+streaming = ["krishiv-session/streaming"]
+# Vortex files (`format("vortex")`, `USING vortex`). In no published wheel yet: on Linux it needs a C++17 compiler and
+# libclang at build time.
+vortex = ["krishiv-session/vortex"]
+# `df.write.format("jdbc")` to PostgreSQL. In no wheel yet.
+jdbc = ["krishiv-session/jdbc"]
 
 [dependencies]
 arrow-array = { workspace = true, features = ["ffi"] }
@@ -58,6 +71,7 @@ arrow-data = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["ffi"] }
 krishiv-catalogs = { path = "../krishiv-catalogs", optional = true }
 krishiv-common = { path = "../krishiv-common" }
+krishiv-connect = { path = "../krishiv-connect" }
 krishiv-connect-server = { path = "../krishiv-connect-server" }
 krishiv-exec = { path = "../krishiv-exec" }
 krishiv-io = { path = "../krishiv-io" }
@@ -69,7 +83,9 @@ krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
 futures = { workspace = true, features = ["executor"] }
+prost.workspace = true
 # `extension-module` is deprecated: maturin sets PYO3_BUILD_EXTENSION_MODULE.
+serde_json.workspace = true
 pyo3 = { workspace = true, features = ["macros"] }
 # Python loads the module with dlopen. With mimalloc's default initial-exec TLS the module is marked STATIC_TLS: its
 # whole TLS block must fit glibc's small static-TLS surplus (dlopen fails with "cannot allocate memory in static TLS

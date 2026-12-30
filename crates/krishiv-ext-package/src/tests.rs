@@ -435,10 +435,33 @@ fn malformed_allow_list_entries_are_refused() {
 fn unsafe_archives_are_refused() {
     let good = || stored("a.txt", b"a");
     let named = |name: &str| zip(&[stored(name, b"a")]);
-    let mut overlapping = zip(&[good(), stored("b.txt", b"b")]);
-    // Point the second directory record at the first file, under the first file's name.
+    // The second directory record points at a whole local record inside the first file's content.
+    let inner = zip(&[stored("b.txt", b"b")]);
+    let inner = &inner[..30 + 5 + 1];
+    let mut overlapping = zip(&[stored("a.txt", inner), stored("b.txt", b"b")]);
     let second = overlapping.len() - 22 - (46 + 5);
-    overlapping[second + 42..second + 46].fill(0);
+    overlapping[second + 42..second + 46].copy_from_slice(&35_u32.to_le_bytes());
+    assert_eq!(
+        Archive::open(&overlapping).unwrap_err(),
+        "two files of the ZIP file overlap"
+    );
+    // A local record the directory does not list, before the listed file and after it.
+    let mut unlisted_first = zip(&[good(), stored("b.txt", b"b")]);
+    let directory = unlisted_first.len() - 22 - 2 * (46 + 5);
+    let second = unlisted_first[directory + 51..directory + 102].to_vec();
+    unlisted_first.splice(directory..directory + 102, second);
+    let mut unlisted_last = zip(&[good(), stored("b.txt", b"b")]);
+    let directory = unlisted_last.len() - 22 - 2 * (46 + 5);
+    unlisted_last.drain(directory + 51..directory + 102);
+    for bytes in [&mut unlisted_first, &mut unlisted_last] {
+        let end = bytes.len() - 22;
+        bytes[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        bytes[end + 12..end + 16].copy_from_slice(&51_u32.to_le_bytes());
+        assert_eq!(
+            Archive::open(bytes).unwrap_err(),
+            "the ZIP file holds bytes that its directory does not list"
+        );
+    }
     let mut trailing = zip(&[good()]);
     trailing.push(0);
     let cases = [
@@ -491,6 +514,8 @@ fn unsafe_archives_are_refused() {
             }]),
         ),
         ("overlap", overlapping),
+        ("unlisted file first", unlisted_first),
+        ("unlisted file last", unlisted_last),
         ("bytes after the end", trailing),
         ("cut short", zip(&[good()])[1..].to_vec()),
         ("empty", Vec::new()),
@@ -502,6 +527,42 @@ fn unsafe_archives_are_refused() {
             matches!(refused, Refusal::Archive(_)),
             "{what}: {refused:?}"
         );
+    }
+}
+
+/// One stored file with bit 3 set, its local sizes zero and `descriptor` after its content.
+fn with_descriptor(descriptor: &[u8]) -> Vec<u8> {
+    let mut out = zip(&[Part {
+        flags: 8,
+        ..stored("a.txt", b"a")
+    }]);
+    out[14..26].fill(0);
+    let data_end = 30 + 5 + 1;
+    out.splice(data_end..data_end, descriptor.iter().copied());
+    let end = out.len() - 22;
+    let at = u32::try_from(data_end + descriptor.len()).unwrap();
+    out[end + 16..end + 20].copy_from_slice(&at.to_le_bytes());
+    out
+}
+
+#[test]
+fn a_data_descriptor_has_to_agree_with_the_directory() {
+    let mut crc = Crc::new();
+    crc.update(b"a");
+    let values: Vec<u8> = [crc.sum(), 1, 1]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let signed = [&0x0807_4b50_u32.to_le_bytes()[..], &values].concat();
+    for descriptor in [&values, &signed] {
+        let bytes = with_descriptor(descriptor);
+        let read = Archive::open(&bytes).unwrap().read("a.txt", LIMIT);
+        assert_eq!(read.unwrap(), Some(b"a".to_vec()));
+    }
+    let mut other = signed;
+    other[8] = 2;
+    for descriptor in [&other[..], &[], &[0; 12]] {
+        assert!(Archive::open(&with_descriptor(descriptor)).is_err());
     }
 }
 
@@ -616,6 +677,40 @@ fn another_file_for_an_installed_version_needs_force() {
 }
 
 #[test]
+fn of_two_files_installed_at_once_for_one_version_one_is_refused() {
+    let first = package();
+    let second = package_with(&format!("description = \"rebuilt\"\n{MANIFEST}"));
+    for _ in 0..20 {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            [&first, &second]
+                .map(|package| {
+                    let (store, start) = (&store, &start);
+                    scope.spawn(move || {
+                        let verifier = Signed(Digest::of(package), signer());
+                        start.wait();
+                        store.install(
+                            package,
+                            Some(BUNDLE),
+                            ANY,
+                            &policy(),
+                            &verifier,
+                            LIMIT,
+                            false,
+                        )
+                    })
+                })
+                .map(|handle| handle.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let folder = home.path().join("extensions/v1/wasm/acme_geo/1.2.0");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+}
+
+#[test]
 fn a_name_never_leaves_the_store() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::new(home.path());
@@ -725,4 +820,40 @@ fn a_package_and_its_bundle_are_read_up_to_the_limit() {
     fs::create_dir(&package).unwrap();
     let folder_given = read().unwrap_err().to_string();
     assert!(folder_given.contains("not a file"), "{folder_given}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_or_a_pipe_in_place_of_a_package_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let real = root.join("real");
+    std::fs::write(&real, b"bytes").unwrap();
+    let none = root.join("none");
+
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let read = |package: &std::path::Path| crate::read_files("x", package, &none, 16);
+    assert_eq!(read(&real).unwrap(), (b"bytes".to_vec(), None));
+    assert!(read(&link).is_err());
+
+    // A link as a folder on the way is refused too, by both ways of opening.
+    let folder = root.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("real"), b"bytes").unwrap();
+    let linked_folder = root.join("linked");
+    std::os::unix::fs::symlink(&folder, &linked_folder).unwrap();
+    assert_eq!(read(&folder.join("real")).unwrap().0, b"bytes");
+    assert!(read(&linked_folder.join("real")).is_err());
+    assert!(crate::store::open_walking(&folder.join("real")).is_ok());
+    assert!(crate::store::open_walking(&linked_folder.join("real")).is_err());
+    assert!(crate::store::open_walking(&link).is_err());
+
+    let pipe = root.join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(read(&pipe).is_err());
 }

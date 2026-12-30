@@ -11,7 +11,17 @@ docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=x "postgres:$major" -c wa
 trap 'docker stop -t 2 "$name" >/dev/null' EXIT
 q() { docker exec -i "$name" psql -U postgres -XAtq -v ON_ERROR_STOP=1 "$@"; }
 # Over TCP: the image's init server listens on the socket only.
-until docker exec "$name" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 0.5; done
+ready=
+for _ in {1..120}; do
+    docker exec "$name" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && ready=1 && break
+    docker inspect "$name" >/dev/null 2>&1 || break
+    sleep 0.5
+done
+if [[ -z $ready ]]; then
+    echo "postgres:$major did not get ready" >&2
+    docker logs "$name" >&2 || true
+    exit 1
+fi
 q >/dev/null <<'SQL'
 create type mood as enum ('sad', 'ok');
 create table t (id int primary key, v text, big text, n numeric(10,2), m mood);

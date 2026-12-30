@@ -2,6 +2,7 @@
 //! Plan-building helpers: carrier casts, projections, naming, sampling and error constructors.
 
 use super::*;
+use crate::physical::StreamSourcePlan;
 
 /// The largest attribute id in `root` (expressions and subqueries
 /// included), to number the planner's own columns above it.

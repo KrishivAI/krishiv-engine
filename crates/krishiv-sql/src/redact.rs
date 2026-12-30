@@ -10,6 +10,7 @@
 //!   a `secret('scope', 'key')` reference;
 //! - in the same lists, every value when the statement is `USING` a source the engine does not
 //!   know ([`is_engine_source`]): a connector's option values are all sensitive (ADR 0065);
+//! - every value of a `WITH (...)` list of an `INSERT`, whose target may be a connector's table;
 //! - anywhere, the credential parts of a URL in a string literal or a
 //!   quoted identifier (`parquet.`s3://k:secret@b/p``), as `SecretUrl`
 //!   splits them;
@@ -20,6 +21,7 @@
 //! of query text that sinks (EXPLAIN, profiles, history, `system.*`, error
 //! contexts) accept.
 
+use crate::providers::PROVIDER_CLASSES;
 use std::ops::Range;
 
 use krishiv_common::redact::{Mark, RedactedSql};
@@ -30,12 +32,12 @@ use crate::lexer::{Sym, Token, TokenKind, is_keyword, tokenize, unescape_string,
 /// `sql` with its secrets replaced (see the module docs).
 #[must_use]
 pub fn redact_sql(sql: &str) -> RedactedSql {
-    RedactedSql::from_marks_unchecked(sql, marks(sql))
+    RedactedSql::from_marks_unchecked(sql, marks(sql, true))
 }
 
 /// The byte ranges of `sql` that [`redact_sql`] hides as secrets.
 pub(crate) fn secret_ranges(sql: &str) -> Vec<Range<usize>> {
-    marks(sql)
+    marks(sql, false)
         .into_iter()
         .filter_map(|m| match m {
             Mark::Secret(r) => Some(r),
@@ -83,14 +85,26 @@ pub fn is_engine_source(name: &str) -> bool {
         "kafka",
     ];
     let lower = name.to_lowercase();
-    lower.starts_with("org.apache.spark.sql.") || SOURCES.contains(&lower.as_str())
+    SOURCES.contains(&lower.as_str())
+        || PROVIDER_CLASSES
+            .iter()
+            .any(|(class, _)| class.eq_ignore_ascii_case(name))
 }
 
 /// Whether some `USING name` of the statement names a source the engine does not know.
+/// The name inside a `"…"` token.
+fn unquote_double(raw: &str) -> String {
+    raw.get(1..raw.len().saturating_sub(1))
+        .unwrap_or_default()
+        .replace("\"\"", "\"")
+}
+
 fn uses_foreign_source(sql: &str, code: &[&Token]) -> bool {
     let part = |t: &Token| match t.kind {
         TokenKind::Word => Some(t.span.text(sql).to_owned()),
         TokenKind::QuotedIdent => Some(unquote_ident(t.span.text(sql))),
+        // `USING "probe"` under doubleQuotedIdentifiers.
+        TokenKind::DoubleQuoted => Some(unquote_double(t.span.text(sql))),
         _ => None,
     };
     code.iter().enumerate().any(|(i, t)| {
@@ -115,7 +129,9 @@ fn uses_foreign_source(sql: &str, code: &[&Token]) -> bool {
     })
 }
 
-fn marks(sql: &str) -> Vec<Mark> {
+/// The secrets and free text of `sql`. `in_text` also marks what only the statement's text hides: an
+/// error that repeats a key of an `INSERT ... WITH` list keeps its parameters.
+fn marks(sql: &str, in_text: bool) -> Vec<Mark> {
     let toks: Vec<Token> = tokenize(sql);
     let mut marks = Vec::new();
     let code: Vec<&Token> = toks
@@ -138,6 +154,10 @@ fn marks(sql: &str) -> Vec<Mark> {
     let mut depth = 0_usize;
     // The depth of the option list being read, and what it is reading.
     let mut list: Option<usize> = None;
+    // `INSERT INTO t WITH (...)` names no source: the table may be a connector's, so its values are
+    // hidden too. `every` says so for the list being read.
+    let mut insert = false;
+    let mut every = false;
     let mut state = State::Key(Default::default());
     let finish = |state: &State, marks: &mut Vec<Mark>| {
         if let State::Value {
@@ -153,6 +173,7 @@ fn marks(sql: &str) -> Vec<Mark> {
     };
     for (i, t) in code.iter().enumerate() {
         let at_list = list == Some(depth);
+        insert |= t.kind == TokenKind::Word && is_keyword(text(t), "INSERT");
         match t.kind {
             TokenKind::Sym(Sym::LParen) => {
                 let opener = i
@@ -167,6 +188,11 @@ fn marks(sql: &str) -> Vec<Mark> {
                 depth += 1;
                 if list.is_none() && opener {
                     list = Some(depth);
+                    every = in_text
+                        && insert
+                        && i.checked_sub(1)
+                            .and_then(|j| code.get(j))
+                            .is_some_and(|p| is_keyword(text(p), "WITH"));
                     state = State::Key(Default::default());
                     continue;
                 }
@@ -194,7 +220,7 @@ fn marks(sql: &str) -> Vec<Mark> {
         match &mut state {
             State::Key(key) if at_list && t.kind == TokenKind::Sym(Sym::Eq) => {
                 state = State::Value {
-                    sensitive: all || sensitive(&key[..]),
+                    sensitive: all || every || sensitive(&key[..]),
                     start: None,
                     end: 0,
                     reference: false,
@@ -209,7 +235,7 @@ fn marks(sql: &str) -> Vec<Mark> {
             State::Key(key) if at_list => {
                 // A value written without `=`.
                 state = State::Value {
-                    sensitive: all || sensitive(&key[..]),
+                    sensitive: all || every || sensitive(&key[..]),
                     start: Some(t.span.start),
                     end: t.span.end,
                     reference: is_reference(sql, &code, i),
@@ -272,10 +298,7 @@ fn aes_key_marks(sql: &str, code: &[&Token], marks: &mut Vec<Mark>) {
             unquote_ident(t.span.text(sql))
         } else if t.kind == TokenKind::DoubleQuoted {
             // `"aes_encrypt"(...)` under doubleQuotedIdentifiers.
-            let raw = t.span.text(sql);
-            raw.get(1..raw.len().saturating_sub(1))
-                .unwrap_or_default()
-                .replace("\"\"", "\"")
+            unquote_double(t.span.text(sql))
         } else {
             t.span.text(sql).to_owned()
         };
@@ -518,6 +541,23 @@ mod bare_value_tests {
             let shown = redact_sql(sql).to_string();
             assert!(shown.contains("7041"), "{shown}");
         }
+    }
+
+    #[test]
+    fn a_double_quoted_source_name_is_unknown_too() {
+        for sql in [
+            "CREATE TABLE t USING \"probe\" OPTIONS (host 'Canary7f3a')",
+            "CREATE TABLE t USING \"acme\".source OPTIONS (host 'Canary7f3a')",
+        ] {
+            let shown = redact_sql(sql).to_string();
+            assert!(!shown.contains("Canary7f3a"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_class_under_spark_s_own_package_is_exempt_only_when_the_engine_knows_it() {
+        let shown = redact_sql("CREATE TABLE t USING org.apache.spark.sql.acme OPTIONS (n '7041')");
+        assert!(!shown.to_string().contains("7041"), "{shown}");
     }
 
     #[test]

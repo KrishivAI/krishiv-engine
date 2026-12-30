@@ -24,7 +24,7 @@ use iceberg::spec::{
 
 const FAR: i64 = i64::MAX / 4;
 
-fn clock() -> TestClock {
+pub(super) fn clock() -> TestClock {
     TestClock {
         now: AtomicI64::new(FAR),
         waits: Mutex::new(Vec::new()),
@@ -34,7 +34,7 @@ fn clock() -> TestClock {
 
 /// A v2 table with four appends and a copy-on-write delete: five snapshots, the first data file
 /// replaced by the delete.
-fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
+pub(super) fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     let t = create(env, 2, false, &[]);
     let catalog = Catalog::new(&t);
     for i in 0..4 {
@@ -47,7 +47,7 @@ fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     catalog
 }
 
-fn args(retain_last: Option<i64>) -> ExpireArgs {
+pub(super) fn args(retain_last: Option<i64>) -> ExpireArgs {
     ExpireArgs {
         older_than_ms: Some(FAR),
         retain_last,
@@ -199,7 +199,10 @@ fn a_replaced_table_stops_the_expire() {
             } else if self.unknown {
                 CommitOutcome::Unknown("503 service unavailable".to_owned())
             } else {
-                CommitOutcome::Conflict { stale: false }
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
             }
         }
         async fn load(&self, all: bool) -> Result<TableMetadata, KrishivError> {
@@ -321,7 +324,7 @@ fn retain_last_two_keeps_two_snapshots() {
 }
 
 /// The snapshot ids from the current one back to the first, newest first.
-fn chain(meta: &TableMetadata) -> Vec<i64> {
+pub(super) fn chain(meta: &TableMetadata) -> Vec<i64> {
     let mut out = Vec::new();
     let mut at = meta.current_snapshot_id();
     while let Some(id) = at {
@@ -601,6 +604,8 @@ fn an_unreached_spec_is_removed() {
 struct Refusing {
     inner: std::sync::Arc<Catalog>,
     unknown: bool,
+    /// Answer with a refusal that carries a class.
+    classed: bool,
     fail_reload: bool,
     loads: std::sync::atomic::AtomicUsize,
 }
@@ -612,10 +617,18 @@ impl CommitTable for Refusing {
     }
 
     async fn commit(&self, _: Vec<TableRequirement>, _: Vec<TableUpdate>) -> CommitOutcome {
-        if self.unknown {
+        if self.classed {
+            CommitOutcome::Refused {
+                class: "KRISHIV_LEASE_LOST".to_owned(),
+                status: 403,
+            }
+        } else if self.unknown {
             CommitOutcome::Unknown("503 service unavailable".to_owned())
         } else {
-            CommitOutcome::Conflict { stale: false }
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            }
         }
     }
 
@@ -642,6 +655,7 @@ fn refusing(catalog: std::sync::Arc<Catalog>, unknown: bool, fail_reload: bool) 
     Refusing {
         inner: catalog,
         unknown,
+        classed: false,
         fail_reload,
         loads: std::sync::atomic::AtomicUsize::new(0),
     }
@@ -689,6 +703,18 @@ fn an_unknown_spec_only_removal_is_expire_state_unknown() {
         e.error_class(),
         ErrorClass::KrishivIcebergExpireStateUnknown
     );
+}
+
+/// A refusal with a class ends the expire at once, naming the class.
+#[test]
+fn a_classed_refusal_ends_the_expire() {
+    let env = env();
+    let mut table = refusing(five_snapshots(&env), false, false);
+    table.classed = true;
+    let e = run_expire(&env, &table, &args(Some(1)));
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(table.loads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -906,7 +932,10 @@ impl CommitTable for ForeignTagFirst {
                 self.inner.commit(Vec::new(), vec![tag]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -1013,7 +1042,10 @@ impl CommitTable for GcTurnedOff {
                 self.inner.commit(Vec::new(), vec![off]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -1140,7 +1172,10 @@ impl CommitTable for StaleStart {
         let out = self.inner.commit(r, u).await;
         if self.land_first && n == 0 {
             assert!(matches!(out, CommitOutcome::Committed(_)));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         out
     }
@@ -1278,7 +1313,7 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
 }
 
 /// The files under a `file:` location, as `Table::list_under` returns them.
-fn walk_local(location: &str) -> Vec<(String, i64, String)> {
+pub(super) fn walk_local(location: &str) -> Vec<(String, i64, String)> {
     fn rec(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();

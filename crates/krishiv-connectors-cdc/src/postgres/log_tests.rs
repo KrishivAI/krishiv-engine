@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a table can read of the log, and which files may go.
 
-use futures::FutureExt;
+use std::sync::Arc;
 
+use futures::FutureExt;
+use krishiv_connector_sdk::ReadLimit;
+
+use super::super::Lsn;
+use super::super::feed::Delivery;
 use super::super::pgoutput::{Column, Relation, ReplicaIdentity};
-use super::super::rows::TableSchema;
-use super::super::segment::Segment;
+use super::super::rows::ColumnMapping;
+use super::super::segment::{Part, PartFile, Segment};
 use super::*;
 
 const BIGINT: u32 = 20;
@@ -108,6 +113,11 @@ fn a_limit_ends_at_a_segment_and_always_lets_one_through() {
         (
             ReadLimit::Composite(vec![ReadLimit::MaxRows(30), ReadLimit::MaxBytes(199)]),
             10,
+        ),
+        (ReadLimit::SourceDefault, 30),
+        (
+            ReadLimit::Composite(vec![ReadLimit::MaxRows(1), ReadLimit::All]),
+            30,
         ),
     ] {
         assert_eq!(latest(&log, 1, 0, &limit).unwrap(), end, "{limit:?}");

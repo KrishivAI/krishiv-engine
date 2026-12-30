@@ -95,7 +95,10 @@ fn an_installed_package_is_listed_in_every_session() {
     let listed = run(&s, "SHOW EXTENSIONS").unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0][..2], ["acme_geo", "1.2.0"]);
-    assert_eq!(listed[0][2].len(), 64);
+    assert_eq!(
+        listed[0][2],
+        krishiv_ext_package::Digest::of(PACKAGE).to_string()
+    );
     let other = setup.session(&[]);
     assert_eq!(run(&other, "SHOW EXTENSIONS").unwrap(), listed);
     // The same file again, also as a `file:` address, changes nothing.
@@ -497,6 +500,6 @@ mod download {
     fn plain_http_to_another_machine_is_refused() {
         let s = Setup::new().session(&[UNSIGNED]);
         let sql = "INSTALL acme_geo FROM 'http://example.com/geo.kext'";
-        assert!(run(&s, sql).is_err());
+        refused(&s, sql, "http:// paths to a host other than the loopback");
     }
 }

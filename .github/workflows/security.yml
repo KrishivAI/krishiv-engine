@@ -16,7 +16,7 @@ on:
   merge_group:
     types: [checks_requested]
   schedule:
-    - cron: "41 5 * * 2"
+    - cron: "41 5 * * *"
 
 concurrency:
   group: security-${{ github.event.pull_request.number || github.ref }}
@@ -54,6 +54,7 @@ jobs:
           # webpki-roots is the same CDLA-Permissive-2.0 root store, krafka's
           # TLS trust store (krishiv-connectors-kafka);
           # libbz2-rs-sys is bzip2-1.0.6, owner-approved for .bz2 text files).
+          # xxhash-rust is BSL-1.0 (the permissive Boost licence), reached through redis.
           # brotli-decompressor 5.x declares the legacy "BSD-3-Clause/MIT" (both
           # allowed; cargo-deny reads it as OR), which GitHub cannot parse; reached
           # through parquet's default codecs, which iceberg 0.11 turns on.
@@ -80,11 +81,23 @@ jobs:
           # Python-2.0; greenlet MIT AND PSF-2.0; regex Apache-2.0 AND CNRI-Python;
           # email-validator Unlicense; libcst Apache-2.0 AND MIT AND Python-2.0; wirerope
           # BSD-2-Clause AND BSD-2-Clause-Views. Per package: allow-licenses is unchanged.
+          # golang.org/x/exp, x/net, x/sys (tests/connect-clients/go/go.mod, test only):
+          # GitHub reports BSD-3-Clause AND LicenseRef-scancode-google-patent-license-golang
+          # (the Go patent grant). Per package: allow-licenses is unchanged.
+          # integrations/llama-index-{readers,tools}-krishiv/uv.lock (owner-approved 2026-12-25,
+          # those two lock files only): transitive packages of llama-index-core, which pip fetches
+          # from PyPI and no Krishiv artifact contains. pillow (MIT-CMU), aiohappyeyeballs,
+          # dirtyjson (MIT, AFL-3.0); it also locks greenlet and regex, excepted below.
+          # The action cannot scope by file; xtask/tests/policy.rs fails if another Python lock
+          # file locks one of them.
           allow-dependencies-licenses: >-
+            pkg:pypi/aiohappyeyeballs,
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
+            pkg:pypi/dirtyjson,
             pkg:pypi/mmh3,
             pkg:pypi/parso,
+            pkg:pypi/pillow,
             pkg:pypi/protobuf,
             pkg:pypi/sqlparse,
             pkg:pypi/text-unidecode,
@@ -104,7 +117,11 @@ jobs:
             pkg:cargo/webpki-roots,
             pkg:cargo/libbz2-rs-sys,
             pkg:cargo/brotli-decompressor,
-            pkg:githubactions/Swatinem/rust-cache
+            pkg:cargo/xxhash-rust,
+            pkg:githubactions/Swatinem/rust-cache,
+            pkg:golang/golang.org/x/exp,
+            pkg:golang/golang.org/x/net,
+            pkg:golang/golang.org/x/sys
 
   # Pull requests: read-only, fails on any finding.
   zizmor:

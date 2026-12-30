@@ -35,9 +35,13 @@ pub async fn check_connector(
     request: CheckRequest,
     limit: Duration,
 ) -> Result<Vec<CheckResult>, KrishivError> {
-    let redact = redactions(&*connector, &request);
-    let declared = connector.profile().checks;
-    let problems = option_problems(&*connector, &request);
+    let (redact, declared, problems) = guarded(|| {
+        (
+            redactions(&*connector, &request),
+            connector.profile().checks,
+            option_problems(&*connector, &request),
+        )
+    })?;
     let mut results = Vec::new();
     if let Some((message, fix)) = problems {
         results.push(CheckResult::failed("options", message, fix));
@@ -93,9 +97,14 @@ pub async fn discover_connector(
     request: DiscoverRequest,
     limit: Duration,
 ) -> Result<Vec<DiscoveredObject>, KrishivError> {
-    let name = connector.name().into_owned();
-    let redact = redactions(&*connector, &request.source);
-    if let Some((message, _)) = option_problems(&*connector, &request.source) {
+    let (name, redact, problems) = guarded(|| {
+        (
+            connector.name().into_owned(),
+            redactions(&*connector, &request.source),
+            option_problems(&*connector, &request.source),
+        )
+    })?;
+    if let Some((message, _)) = problems {
         return Err(KrishivConnectorInvalidOption {
             connector: name,
             message,
@@ -127,6 +136,13 @@ pub async fn discover_connector(
         }
     }
     Ok(found)
+}
+
+/// Runs what a connector says about itself, a panic as the internal error one in its other
+/// calls gives. The panic's own text is dropped: it may quote an option.
+fn guarded<T>(call: impl FnOnce() -> T) -> Result<T, KrishivError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .map_err(|_| internal("a connector panicked".to_owned()))
 }
 
 /// The values to remove from a connector's text: the classified secrets, the options it declares
@@ -172,6 +188,13 @@ fn option_problems(connector: &dyn Connector, request: &CheckRequest) -> Option<
             Some(v) if spec.kind == OptionKind::Integer && v.trim().parse::<i64>().is_err() => {
                 messages.push(format!("option `{name}` is not a whole number"));
                 fixes.push(format!("set `{name}` to a whole number"));
+            }
+            Some(v)
+                if spec.kind == OptionKind::Duration
+                    && krishiv_common::time_string::time_string_ms(v).is_err() =>
+            {
+                messages.push(format!("option `{name}` is not a time string"));
+                fixes.push(format!("set `{name}` to a time such as `30s`"));
             }
             _ => {}
         }

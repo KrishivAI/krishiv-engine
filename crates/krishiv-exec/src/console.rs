@@ -60,9 +60,15 @@ pub fn spawn_named(
     name: &str,
     fut: BoxFuture<'static, ()>,
 ) -> TaskHandle {
+    let fut = crate::kept::inherit(fut);
     #[cfg(all(feature = "tokio-console", tokio_unstable))]
     {
         let _ = class;
+        // Past `Executor::spawn`, so a query's core limit is applied here.
+        let fut = match executor.capped() {
+            Some(capped) => capped.gate(fut, None),
+            None => fut,
+        };
         let handle = executor.compute_handle();
         match tokio::task::Builder::new().name(name).spawn_on(fut, handle) {
             Ok(join) => TaskHandle::new(join),

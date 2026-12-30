@@ -102,6 +102,9 @@ pub trait ContextHost: Send + Sync {
     /// Add `delta` to the metric `connector.<name>`.
     fn add_metric(&self, name: &str, delta: u64);
     /// Reserve `bytes` of query memory.
+    ///
+    /// # Errors
+    /// The engine refused the reservation.
     fn reserve(&self, bytes: usize) -> Result<Lease, ConnectorError>;
     /// Compile a `java.util.regex` pattern. The error's message says what is wrong with it.
     fn java_pattern(&self, _pattern: &str) -> Result<JavaPattern, ConnectorError> {

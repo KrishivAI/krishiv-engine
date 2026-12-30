@@ -99,7 +99,7 @@ async fn a_new_partition_without_older_rows_is_settled() {
         known(&[(10, "500"), (11, "600"), (12, "700")])
     );
     assert!(!asked.contains(r#""p10""#), "an empty one is not read");
-    assert!(asked.contains("'(1,0)'") && asked.contains("'(1024,0)'"));
+    assert!(asked.contains("'(1024,0)'") && !asked.contains("'(1,0)'"));
 }
 
 #[tokio::test]
@@ -126,19 +126,32 @@ async fn a_missed_partition_is_found_until_it_is_accepted() {
 
 #[tokio::test]
 async fn what_cannot_be_told_counts_as_missed() {
-    // Too large to search, and not to be read by this user.
-    let now = [("10", "500", false, "1025"), ("11", "600", false, "1")];
-    let answers = [answer(&[&[Some("f")]]), refusal("42501")];
+    // Too large to search, and not to be read by this user, not even through the root.
+    let now = [("10", "500", false, "1025"), ("11", "600", true, "1")];
+    let answers = [
+        answer(&[&[Some("f")]]),
+        refusal("42501"),
+        answer(&[&[Some("public"), Some("root")]]),
+        refusal("42501"),
+    ];
     let (result, _) = compared(&known(&[]), &now, &answers).await;
     let missed = [attached("public.p10"), attached("public.p11")];
     assert_eq!(result.unwrap().missed, missed);
 }
 
 #[tokio::test]
-async fn a_partition_made_in_place_needs_no_right_to_read_it() {
+async fn a_partition_not_to_be_read_is_asked_through_the_root() {
     let now = [("10", "500", true, "1")];
-    let (result, _) = compared(&known(&[]), &now, &[refusal("42501")]).await;
+    let name = answer(&[&[Some("public"), Some("root")]]);
+    let answers = [refusal("42501"), name.clone(), answer(&[&[Some("f")]])];
+    let (result, asked) = compared(&known(&[]), &now, &answers).await;
     assert_eq!(result.unwrap().missed, []);
+    let through = r#"FROM "public"."root" WHERE tableoid = 10::pg_catalog.oid AND ctid"#;
+    assert!(asked.contains(through), "{asked}");
+
+    let answers = [refusal("42501"), name, answer(&[&[Some("t")]])];
+    let (result, _) = compared(&known(&[]), &now, &answers).await;
+    assert_eq!(result.unwrap().missed, [attached("public.p10")]);
 }
 
 #[tokio::test]
@@ -149,6 +162,15 @@ async fn a_partition_dropped_meanwhile_is_gone_the_next_time() {
     assert_eq!(result.missed, []);
     let (next, _) = compared(&result.settled, &[], &[]).await;
     assert_eq!(next.unwrap().missed, [gone("public.p10")]);
+}
+
+#[tokio::test]
+async fn a_partition_renamed_meanwhile_is_looked_into_again() {
+    let now = [("10", "500", false, "1")];
+    let (result, _) = compared(&known(&[]), &now, &[refusal("42P01")]).await;
+    let yes = answer(&[&[Some("t")]]);
+    let (next, _) = compared(&result.unwrap().settled, &now, &[yes]).await;
+    assert_eq!(next.unwrap().missed, [attached("public.p10")]);
 }
 
 #[tokio::test]

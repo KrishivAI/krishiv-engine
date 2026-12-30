@@ -65,12 +65,12 @@ async fn the_slot_follows_the_slowest_table() {
     add(&mut slot, "a", 100).await;
     add(&mut slot, "b", 100).await;
     slot.report("a", Lsn(300)).unwrap();
-    assert_eq!(slot.advance(), None, "b has not reported");
+    assert_eq!(slot.advance().await.unwrap(), None, "b has not reported");
     slot.report("b", Lsn(200)).unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(200)));
-    assert_eq!(slot.advance(), None, "nothing new");
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(200)));
+    assert_eq!(slot.advance().await.unwrap(), None, "nothing new");
     slot.report("b", Lsn(400)).unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(300)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(300)));
 }
 
 #[tokio::test]
@@ -83,9 +83,9 @@ async fn after_a_restart_every_table_must_report_again() {
     let mut slot = place.open(150).await.unwrap();
     assert_eq!(slot.record().confirmed, Lsn(150), "the server is ahead");
     slot.report("a", Lsn(900)).unwrap();
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
     slot.report("b", Lsn(160)).unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(160)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(160)));
 }
 
 #[tokio::test]
@@ -94,22 +94,22 @@ async fn a_joining_table_holds_the_slot_until_its_first_report() {
     let mut slot = place.create(100).await;
     add(&mut slot, "a", 100).await;
     slot.report("a", Lsn(200)).unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(200)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(200)));
     slot.join("b").await.unwrap();
     slot.report("a", Lsn(500)).unwrap();
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
     slot.copy_from("b", Lsn(400)).await.unwrap();
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
 
     // The hold survives a restart in the middle of the copy.
     let mut again = place.open(200).await.unwrap();
     again.report("a", Lsn(500)).unwrap();
-    assert_eq!(again.advance(), None);
+    assert_eq!(again.advance().await.unwrap(), None);
 
     again.attach("b").await.unwrap();
-    assert_eq!(again.advance(), None);
+    assert_eq!(again.advance().await.unwrap(), None);
     again.report("b", Lsn(450)).unwrap();
-    assert_eq!(again.advance(), Some(Lsn(450)));
+    assert_eq!(again.advance().await.unwrap(), Some(Lsn(450)));
 }
 
 #[tokio::test]
@@ -121,14 +121,18 @@ async fn a_stopped_table_holds_the_slot_and_a_detached_one_does_not() {
     slot.report("a", Lsn(300)).unwrap();
     slot.report("b", Lsn(200)).unwrap();
     slot.stop("b").await.unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(200)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(200)));
     slot.report("a", Lsn(400)).unwrap();
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
 
     slot.restart("b").await.unwrap();
-    assert_eq!(slot.advance(), None, "its old report does not count");
+    assert_eq!(
+        slot.advance().await.unwrap(),
+        None,
+        "its old report does not count"
+    );
     slot.detach("b").await.unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(400)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(400)));
     let error = slot.report("b", Lsn(500)).unwrap_err();
     assert!(matches!(error, SlotError::State { .. }), "{error}");
 }
@@ -161,11 +165,11 @@ async fn a_table_that_stops_before_it_reports_does_not_go_back_before_its_copy()
 #[tokio::test]
 async fn an_empty_set_confirms_nothing() {
     let mut slot = Place::new().create(100).await;
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
     add(&mut slot, "a", 100).await;
     slot.report("a", Lsn(200)).unwrap();
     slot.detach("a").await.unwrap();
-    assert_eq!(slot.advance(), None);
+    assert_eq!(slot.advance().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -187,7 +191,7 @@ async fn a_lower_report_lowers_the_floor() {
     add(&mut slot, "a", 100).await;
     slot.report("a", Lsn(300)).unwrap();
     slot.report("a", Lsn(200)).unwrap();
-    assert_eq!(slot.advance(), Some(Lsn(200)));
+    assert_eq!(slot.advance().await.unwrap(), Some(Lsn(200)));
 }
 
 #[tokio::test]
@@ -315,7 +319,20 @@ async fn a_second_owner_fails_to_write_and_stops_confirming() {
     let error = old.join("c").await.unwrap_err();
     assert!(matches!(error, SlotError::Store(_)), "{error}");
     assert!(!old.record().tables.contains_key("c"));
-    assert_eq!(old.advance(), None);
+    assert_eq!(old.advance().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_owner_that_was_replaced_confirms_nothing_past_the_new_table() {
+    let place = Place::new();
+    let mut slot = place.create(100).await;
+    add(&mut slot, "a", 100).await;
+    let mut old = place.open(100).await.unwrap();
+    let mut new = place.open(100).await.unwrap();
+    new.join("b").await.unwrap();
+    old.report("a", Lsn(200)).unwrap();
+    assert_eq!(old.advance().await.unwrap(), None);
+    assert_eq!(old.record().confirmed, Lsn(100));
 }
 
 #[tokio::test]
@@ -383,7 +400,7 @@ async fn a_copy_that_starts_again_keeps_its_hold() {
     slot.join("b").await.unwrap();
     slot.copy_from("b", Lsn(300)).await.unwrap();
     slot.report("a", Lsn(500)).unwrap();
-    slot.advance();
+    slot.advance().await.unwrap();
     // The copy of `b` broke off, and so did the process.
     let mut slot = place.open(100).await.unwrap();
     slot.join("b").await.unwrap();

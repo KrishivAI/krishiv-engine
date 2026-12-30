@@ -15,6 +15,10 @@
 //! krishiv.auth.oidc.allowInsecureIssuer = false                     (http:// issuer and JWKS; tests only)
 //! ```
 //!
+//! An issuer that is not a location, such as a control plane whose tokens say `iss = platform`,
+//! is accepted as a plain name (ASCII letters, digits, `.`, `_` and `-`) when `jwksUri` says where
+//! its keys are: the name is only compared with `iss`, never fetched, and there is no discovery.
+//!
 //! Besides `audience`, a token may name the compute audience `krishiv:cmp:<krishiv.compute.id>`
 //! (HQ-E11; review p2-t8-router edb10bd04 finding 2): the platform mints a token bound to one
 //! compute with it, and an engine without HQ-E11 refuses that token on its audience. The engine
@@ -96,6 +100,15 @@ impl Default for OidcConfig {
             compute_audience: None,
         }
     }
+}
+
+/// Whether an issuer is a name and not a location: without `:` and `/` it cannot be a URL. A host
+/// whose `https://` was left out is a name too; it then matches no token whose `iss` is the URL.
+fn is_plain_name(issuer: &str) -> bool {
+    !issuer.is_empty()
+        && issuer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 impl OidcConfig {
@@ -221,10 +234,12 @@ impl OidcConfig {
     }
 
     /// The location the JWK set is fetched from first: `jwksUri`, else the discovery document
-    /// `<issuer>/.well-known/openid-configuration`, whose `jwks_uri` is then used.
+    /// `<issuer>/.well-known/openid-configuration`, whose `jwks_uri` is then used. `None` for an
+    /// issuer that is a plain name.
     #[must_use]
     pub fn discovery_uri(&self) -> Option<String> {
-        self.issuer.as_deref().map(|i| {
+        let issuer = self.issuer.as_deref().filter(|i| !is_plain_name(i));
+        issuer.map(|i| {
             format!(
                 "{}/.well-known/openid-configuration",
                 i.trim_end_matches('/')
@@ -265,8 +280,9 @@ impl OidcConfig {
     }
 
     /// The checks of the values themselves: an issuer with any other OIDC key, an audience
-    /// with the issuer and not a compute audience, and `https://` locations unless `allowInsecureIssuer` (design §3.5's
-    /// fourth refusal).
+    /// with the issuer and not a compute audience, and `https://` locations unless
+    /// `allowInsecureIssuer` (design §3.5's fourth refusal). An issuer that is a plain name is no
+    /// location; it needs `jwksUri`.
     pub(crate) fn validate_values(&self) -> Result<(), KrishivError> {
         let prefix = self.prefix;
         let Some(issuer) = &self.issuer else {
@@ -299,7 +315,15 @@ impl OidcConfig {
         let https_only = format!(
             "must be an https:// URL (http:// only with {prefix}allowInsecureIssuer, for tests)"
         );
-        if !self.uri_allowed(issuer) {
+        if is_plain_name(issuer) {
+            if self.jwks_uri.is_none() {
+                return Err(invalid(
+                    &format!("{prefix}issuer"),
+                    issuer,
+                    &format!("{https_only}, or a plain name with {prefix}jwksUri set"),
+                ));
+            }
+        } else if !self.uri_allowed(issuer) {
             return Err(invalid(&format!("{prefix}issuer"), issuer, &https_only));
         }
         if let Some(uri) = &self.jwks_uri

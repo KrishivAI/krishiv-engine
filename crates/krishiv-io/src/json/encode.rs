@@ -16,6 +16,7 @@ use krishiv_kernels::datetime_pattern::Purpose;
 use krishiv_kernels::text::{java_decimal_string, java_double_string, java_float_string32};
 
 use super::convert::{encode_base64, kind_of};
+use super::layout;
 use super::options::JsonOptions;
 use crate::csv::convert::{Kind, interval_text};
 use crate::error::{FormatError, FormatResult};
@@ -437,6 +438,12 @@ impl JsonEncoder {
             }
         }
         self.text.push('}');
+        if self.o.pretty || self.o.sort_keys {
+            self.text = layout::arrange(&self.text, self.o.pretty, self.o.sort_keys);
+        }
+        if self.o.escape_non_ascii {
+            layout::escape_non_ascii(&mut self.text);
+        }
         self.line.clear();
         self.o.charset.encode(&self.text, &mut self.line);
         self.line.extend_from_slice(&self.eol());

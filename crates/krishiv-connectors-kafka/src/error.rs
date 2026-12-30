@@ -167,7 +167,9 @@ mod tests {
         for e in &errors {
             let engine = engine_error(e);
             assert_eq!(engine.error_class().name(), e.class);
-            assert_eq!(engine.sql_state(), Some(e.sqlstate.as_str()), "{}", e.class);
+            // Spark gives this condition no SQLSTATE, so the registry has none.
+            let state = (e.class != "_LEGACY_ERROR_TEMP_3206").then_some(e.sqlstate.as_str());
+            assert_eq!(engine.sql_state(), state, "{}", e.class);
             let mut given = e.parameters.clone();
             let mut rebuilt: Vec<(String, String)> = engine
                 .message_parameters()

@@ -110,6 +110,10 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "internal: array_distinct, union, intersect and except by collation keys",
     ),
     Exclusion::all(
+        "__product",
+        "internal: Spark Connect renames the DataFrame `product` to it; SQL has no `product`",
+    ),
+    Exclusion::all(
         "__window_time",
         "internal: `window_time(w)`, which the analyzer renames the calls to",
     ),
@@ -734,7 +738,7 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new("format_number", "col: ColumnOrName, d: int"),
         Row::new(
             "from_json",
-            "col: ColumnOrName, schema: Column | str, options: dict[str, str] = None",
+            "col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] = None",
         ),
         Row::new("get_json_object", "col: ColumnOrName, path: str"),
         Row::new("parse_json", "col: ColumnOrName"),

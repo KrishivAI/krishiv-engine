@@ -139,6 +139,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("aggregate_mode_regr_bit_listagg").features,
         ["mode_regr_bit_listagg_aggs"]
     );
+    assert_eq!(
+        message("aggregate_mode_built").features,
+        ["mode_built_values", "nested_types"]
+    );
     // An offset of zero is the baseline `Limit`.
     let zero = plan_of(PhysNode::Limit {
         input: Box::new(PhysNode::OneRow),
@@ -169,9 +173,25 @@ fn the_header_lists_exactly_the_features_in_use() {
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
+    assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
+    for name in ["stream_window_changes", "stream_window_append"] {
+        assert_eq!(
+            message(name).features,
+            ["stream_window_v1", "window"],
+            "{name}"
+        );
+    }
     assert_eq!(
         message("stream_exchange_global").features,
         ["stream_exchange"]
+    );
+    // The scheme is not on the wire: a reader that knows version 1 only must refuse the plan.
+    assert_eq!(
+        message("stream_exchange_nested_key").features,
+        ["key_group_hash_v2", "nested_types", "stream_exchange"]
     );
     assert_eq!(
         message("stream_exchange_source").features,
@@ -198,6 +218,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         Some(true)
     );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
+    assert_eq!(
+        message("nested_loop_split").features,
+        ["exchange_source", "join_full_outer", "nested_loop_split"]
+    );
+    assert_eq!(
+        message("unmatched_build").features,
+        ["join_build_preserved", "nested_loop_split"]
+    );
+    assert_eq!(message("aggregate_product").features, ["product_aggregate"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
         message("collated_exchange_source").features,
@@ -484,6 +513,10 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             krishiv_exec::physical::HashScheme::KeyGroupV1,
             Some(Feature::KeyGroupHash),
         ),
+        (
+            krishiv_exec::physical::HashScheme::KeyGroupV2,
+            Some(Feature::KeyGroupHashV2),
+        ),
     ] {
         assert_eq!(
             feature_of(Construct::Partitioning(
@@ -549,6 +582,14 @@ fn constructs_map_to_one_feature_or_the_baseline() {
             &krishiv_exec::aggregate::AggregateFunction::RegrR2
         )),
         Some(Feature::ModeRegrBitListaggAggs)
+    );
+    assert_eq!(
+        feature_of(Construct::AggregateFunction(
+            &krishiv_exec::aggregate::AggregateFunction::ModeBuilt {
+                value: krishiv_exec::aggregate::BuiltValue::Literal,
+            }
+        )),
+        Some(Feature::ModeBuiltValues)
     );
     assert_eq!(
         feature_of(Construct::AggregateFunction(
@@ -869,14 +910,24 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     // A reader without `stream_exchange` refuses a stream plan's exchange
-    // and its source (batch instantiation would refuse them anyway).
-    for name in ["stream_exchange", "stream_exchange_source"] {
+    // and its source (batch instantiation would refuse them anyway), and one
+    // without `stream_join_v1` a stream join, and without `stream_dedup_v1` a stream deduplication; the same for a
+    // stream limit, a stream top-N and a stream window, whose functions also need `window`.
+    for (name, features) in [
+        ("stream_exchange", &["stream_exchange"][..]),
+        ("stream_exchange_source", &["stream_exchange"][..]),
+        ("stream_join_window", &["stream_join_v1"][..]),
+        ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_topn_changes", &["stream_topn_v1"][..]),
+        ("stream_window_changes", &["stream_window_v1", "window"][..]),
+    ] {
         let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
         let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
         assert_eq!(
             err,
             CodecError::UnsupportedFeatures {
-                missing: vec!["stream_exchange".to_owned()]
+                missing: features.iter().map(|f| (*f).to_owned()).collect()
             },
             "{name}"
         );
@@ -1379,6 +1430,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
+        ("aggregate_product", "product_aggregate"),
         ("aggregate_any_value", "any_value_by_aggregates"),
         ("aggregate_max_min_by", "any_value_by_aggregates"),
     ] {
@@ -2127,6 +2179,41 @@ fn an_unknown_hash_scheme_is_corrupt() {
     corrupt(&m, "an unknown hash scheme");
 }
 
+/// Version 2 of the routing hash is a feature of its own: a reader that knows version 1 only would
+/// send the rows of one nested key to another task, so it refuses both kinds of exchange by name.
+#[test]
+fn a_reader_without_key_group_hash_v2_refuses_a_nested_routing_key() {
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::KeyGroupHashV2),
+    );
+    for name in ["exchange_hash_key_group_v2", "stream_exchange_nested_key"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["key_group_hash_v2".to_owned()]
+            },
+            "{name}"
+        );
+        assert_eq!(decode(&bytes).unwrap(), plan, "{name}");
+    }
+    // Version 1 plans stay readable by it.
+    for name in ["exchange_hash_key_group", "stream_exchange"] {
+        let (_, plan) = cases().into_iter().find(|(n, _)| n == name).unwrap();
+        let bytes = encode(&plan).unwrap();
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap(),
+            plan,
+            "{name}"
+        );
+    }
+    assert_eq!(Feature::KeyGroupHashV2.kind(), FeatureKind::Semantic);
+}
+
 /// A `Subquery` expression's `IN` values are entered when scanning for UDF
 /// calls, so a UDF hiding there still needs the feature.
 #[test]
@@ -2852,6 +2939,28 @@ fn a_python_udf_needs_its_feature() {
     );
 }
 
+/// A Python UDF call with arguments passed by name also lists
+/// `python_udf_named_args`: a reader without it refuses the plan, which it
+/// would run with the arguments in the wrong places.
+#[test]
+fn named_arguments_of_a_python_udf_need_their_feature() {
+    let message = message("python_udf_named_args");
+    assert_eq!(message.features, ["python_udf", "python_udf_named_args"]);
+    assert_eq!(Feature::PythonUdfNamedArgs.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::PythonUdfNamedArgs),
+    );
+    assert_eq!(
+        decode_with(&message.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["python_udf_named_args".to_owned()]
+        }
+    );
+}
+
 /// A plan observing metrics lists `observe`; a reader without it refuses
 /// the plan naming the feature.
 #[test]
@@ -3109,6 +3218,11 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 k,
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamSymmetricJoin(_)
+                    | pb::node::Kind::StreamDedup(_)
+                    | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamTopN(_)
+                    | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
                     | pb::node::Kind::StreamDistinct(_)
                     | pb::node::Kind::StreamRecomputeGroups(_)
@@ -3316,6 +3430,279 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// Every join type a stream join has survives the codec.
+#[test]
+fn stream_join_types_round_trip() {
+    use krishiv_exec::physical::StreamJoinType;
+    for join_type in [
+        StreamJoinType::Inner,
+        StreamJoinType::LeftOuter,
+        StreamJoinType::RightOuter,
+        StreamJoinType::FullOuter,
+        StreamJoinType::LeftSemi,
+    ] {
+        let plan = plan_of(PhysNode::StreamSymmetricJoin(Box::new(
+            inventory::stream_join_unbounded(join_type),
+        )));
+        assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+    }
+}
+
+/// A stream join no operator can run is refused both ways, by the same rule: no key, a bound that names a key it does
+/// not have, a bound by an event time a side lacks. The wire can also leave parts out, which the plan cannot.
+#[test]
+fn malformed_stream_joins_are_refused() {
+    use krishiv_exec::physical::{StreamJoinBound, StreamSymmetricJoinPlan};
+    use pb::stream_symmetric_join_node::Bound;
+    type Wire = pb::StreamSymmetricJoinNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamSymmetricJoin(j) => change(j),
+            other => panic!("not a stream join: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |mut j: StreamSymmetricJoinPlan,
+                change: fn(&mut StreamSymmetricJoinPlan),
+                expected: &str| {
+        change(&mut j);
+        let e = encode(&plan_of(PhysNode::StreamSymmetricJoin(Box::new(j)))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream join without a key";
+    wire("stream_join_time", |j| j.keys.clear(), no_key);
+    wire("stream_join_window", |j| j.keys.clear(), no_key);
+    plan(inventory::stream_join(), |j| j.keys.clear(), no_key);
+
+    let missing_key = "a stream join bounded by a key it does not have";
+    wire(
+        "stream_join_window",
+        |j| j.bound = Some(Bound::Key(2)),
+        missing_key,
+    );
+    plan(
+        inventory::stream_join_window(),
+        |j| j.bound = StreamJoinBound::Key(2),
+        missing_key,
+    );
+
+    let no_time = "a stream join bounded by an event time a side does not have";
+    wire(
+        "stream_join_time",
+        |j| j.left.as_mut().unwrap().time = None,
+        no_time,
+    );
+    wire(
+        "stream_join_window",
+        |j| j.right.as_mut().unwrap().time = None,
+        no_time,
+    );
+    plan(inventory::stream_join(), |j| j.right.time = None, no_time);
+    plan(
+        inventory::stream_join_window(),
+        |j| j.left.time = None,
+        no_time,
+    );
+
+    wire(
+        "stream_join_time",
+        |j| j.operator_id = 0,
+        "a stream operator with id 0",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 0,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.join_type = 99,
+        "an unknown stream join type",
+    );
+    wire(
+        "stream_join_time",
+        |j| j.keys[0].left = None,
+        "a stream join key without a column",
+    );
+    wire(
+        "stream_join_time",
+        |j| {
+            if let Some(Bound::Time(t)) = &mut j.bound {
+                t.right = None;
+            }
+        },
+        "a stream join's time bound without a side",
+    );
+}
+
+/// A stream deduplication no operator can run is refused both ways, by the same rule: no key, or within the watermark
+/// without an event time or with a negative delay.
+#[test]
+fn malformed_stream_dedups_are_refused() {
+    use krishiv_exec::physical::{StreamDedupKind, StreamDedupPlan};
+    type Wire = pb::StreamDedupNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamDedup(d) => change(d),
+            other => panic!("not a stream deduplication: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamDedupPlan), expected: &str| {
+        let mut d = inventory::stream_dedup_within();
+        change(&mut d);
+        let e = encode(&plan_of(PhysNode::StreamDedup(d))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_key = "a stream deduplication without a key";
+    wire("stream_dedup_window", |d| d.keys.clear(), no_key);
+    wire("stream_dedup_within", |d| d.keys.clear(), no_key);
+    plan(|d| d.keys.clear(), no_key);
+
+    let no_time = "a deduplication within the watermark without an event time";
+    wire("stream_dedup_within", |d| d.time = None, no_time);
+    plan(|d| d.time = None, no_time);
+
+    let negative = "a deduplication within the watermark with a negative delay";
+    wire(
+        "stream_dedup_within",
+        |d| d.within_watermark_us = Some(-1),
+        negative,
+    );
+    plan(
+        |d| d.kind = StreamDedupKind::WithinWatermark { delay_us: -1 },
+        negative,
+    );
+
+    wire(
+        "stream_dedup_window",
+        |d| d.operator_id = 0,
+        "a stream operator with id 0",
+    );
+}
+
+/// A stream top-N no operator can run is refused both ways, by the same rule, and a stream limit needs an operator id.
+#[test]
+fn malformed_stream_limits_and_top_ns_are_refused() {
+    use krishiv_exec::physical::{StreamTopNOutput, StreamTopNPlan};
+    type Wire = pb::StreamTopNNode;
+    let wire = |name: &str, change: fn(&mut Wire), expected: &str| {
+        let e = corrupted(name, |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    let plan = |change: fn(&mut StreamTopNPlan), expected: &str| {
+        let mut t = inventory::stream_topn();
+        change(&mut t);
+        let e = encode(&plan_of(PhysNode::StreamTopN(t))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+
+    let no_rows = "a stream top-N of no rows";
+    wire("stream_topn_global", |t| t.limit = 0, no_rows);
+    plan(|t| t.limit = 0, no_rows);
+
+    let no_order = "a stream top-N without an order";
+    wire("stream_topn_global", |t| t.order_by.clear(), no_order);
+    plan(|t| t.order_by.clear(), no_order);
+
+    let unbounded = "a stream top-N over input that takes rows back, without an event time";
+    wire("stream_topn_changes", |t| t.time = None, unbounded);
+    plan(|t| t.time = None, unbounded);
+
+    let never_closes = "a stream top-N in append mode without an event time";
+    wire("stream_topn_append", |t| t.time = None, never_closes);
+    plan(
+        |t| {
+            t.retracts = false;
+            t.time = None;
+            t.output = StreamTopNOutput::Append;
+        },
+        never_closes,
+    );
+
+    let outside = "a stream top-N whose event time is not a partition column";
+    wire("stream_topn_append", |t| t.partition_by.clear(), outside);
+    plan(|t| t.partition_by.truncate(1), outside);
+
+    let no_id = "a stream operator with id 0";
+    wire("stream_topn_append", |t| t.operator_id = 0, no_id);
+    let e = corrupted("stream_limit", |k| match k {
+        pb::node::Kind::StreamLimit(l) => l.operator_id = 0,
+        other => panic!("not a stream limit: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
+
+    for (change, expected) in [
+        (
+            (|t| t.output = 0) as fn(&mut Wire),
+            "an unknown stream top-N output",
+        ),
+        (|t| t.output = 99, "an unknown stream top-N output"),
+        (|t| t.function = 0, "an unknown rank-like function"),
+    ] {
+        let e = corrupted("stream_topn_append", |k| match k {
+            pb::node::Kind::StreamTopN(t) => change(t),
+            other => panic!("not a stream top-N: {other:?}"),
+        });
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    }
+}
+
+#[test]
+fn malformed_stream_windows_are_refused() {
+    use krishiv_exec::physical::StreamWindowPlan;
+    type Wire = pb::StreamWindowNode;
+    type OnWire = fn(&mut Wire);
+    type InPlan = fn(&mut StreamWindowPlan);
+    let wire = |change: OnWire| {
+        corrupted("stream_window_changes", |k| match k {
+            pb::node::Kind::StreamWindow(w) => change(w),
+            other => panic!("not a stream window: {other:?}"),
+        })
+    };
+    let plan = |change: InPlan| {
+        let mut w = inventory::stream_window();
+        change(&mut w);
+        encode(&plan_of(PhysNode::StreamWindow(w))).unwrap_err()
+    };
+    let cases: [(OnWire, InPlan, &str); 3] = [
+        (
+            |w| w.functions.clear(),
+            |w| w.functions.clear(),
+            "a stream window without a function",
+        ),
+        (
+            |w| w.time = None,
+            |w| w.time = None,
+            "a stream window without an event time",
+        ),
+        (
+            |w| w.partition_by.clear(),
+            |w| w.partition_by.clear(),
+            "a stream window whose event time is not a partition column",
+        ),
+    ];
+    for (on_wire, in_plan, expected) in cases {
+        assert_eq!(wire(on_wire), CodecError::Corrupt(expected.to_owned()));
+        assert_eq!(plan(in_plan), CodecError::Unsupported(expected.to_owned()));
+    }
+    assert_eq!(
+        wire(|w| w.operator_id = 0),
+        CodecError::Corrupt("a stream operator with id 0".to_owned())
+    );
+    for change in [(|w| w.output = 0) as OnWire, |w| w.output = 99] {
+        assert_eq!(
+            wire(change),
+            CodecError::Corrupt("an unknown stream window output".to_owned())
+        );
+    }
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.
@@ -3713,6 +4100,62 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
+/// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
+#[test]
+fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
+    use krishiv_exec::physical::TableWriteRequest;
+    assert_eq!(
+        Feature::TableWriteConflict.kind(),
+        FeatureKind::Optimization
+    );
+    assert_eq!(
+        feature_of(Construct::TableWriteConflict),
+        Some(Feature::TableWriteConflict)
+    );
+    let id = "table_write_conflict".to_owned();
+    assert!(message("table_write_conflict").features.contains(&id));
+    assert!(!message("table_write_row_level").features.contains(&id));
+    let case = |name: &str| cases().into_iter().find(|(n, _)| *n == name).unwrap().1;
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::TableWriteConflict),
+    );
+    let root = case("table_write_conflict");
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &older).unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec![id]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+
+    let mut node = root.root().clone();
+    let PhysNode::TableWrite {
+        request: TableWriteRequest::RowLevel(r),
+        ..
+    } = &mut node
+    else {
+        panic!("{node:?}");
+    };
+    *r = r.clone().with_conflict_filter(None, Vec::new());
+    let root = krishiv_exec::physical::PhysicalPlan::new(
+        node,
+        std::sync::Arc::clone(root.schema()),
+        root.explain().clone(),
+        root.env().clone(),
+    )
+    .with_warnings(root.warnings().to_vec());
+    let masked = encode(&root).unwrap();
+    assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
+    assert_eq!(
+        decode_with(&masked, &Limits::default(), &older).unwrap(),
+        root
+    );
+}
+
 /// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
 /// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
 #[test]
@@ -4085,6 +4528,35 @@ fn a_connector_read_is_refused_at_encode() {
     );
 }
 
+/// A JDBC scan is refused at encode, so its password never travels in a plan (design 0.3.3 §2).
+#[test]
+fn a_jdbc_scan_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "password".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("password", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::files("JDBC", Vec::new(), options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "jdbc".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+}
+
 /// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
@@ -4122,6 +4594,21 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
             CodecError::UnsupportedFeatures {
                 missing: vec![feature.to_owned()]
             },
+        );
+    }
+}
+
+#[test]
+fn an_unknown_binary_output_style_is_refused_at_encode() {
+    for style in ["hex", "HEX_DISCRETE", "nonsense", ""] {
+        let plan = plan_of_env(inventory::scan(), {
+            let mut env = inventory::env();
+            env.binary_output_style = Some(std::sync::Arc::from(style));
+            env
+        });
+        assert!(
+            matches!(to_message(&plan), Err(CodecError::Unsupported(_))),
+            "{style:?}"
         );
     }
 }

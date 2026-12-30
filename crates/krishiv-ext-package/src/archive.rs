@@ -78,13 +78,21 @@ impl<'a> Archive<'a> {
         if at != end_at {
             return Err("the ZIP directory holds more than its files".into());
         }
-        // Two entries that share bytes would make a small file unpack to a large one.
+        // Two entries that share bytes would make a small file unpack to a large one. Bytes that no entry covers
+        // may hold a file that a reader which streams the archive sees and the directory does not list.
         ranges.sort_unstable();
-        if ranges.windows(2).any(|pair| match pair {
-            [(_, first_end), (second_start, _)] => first_end > second_start,
-            _ => false,
-        }) {
-            return Err("two files of the ZIP file overlap".into());
+        let mut covered = 0;
+        for (start, end) in ranges {
+            if start < covered {
+                return Err("two files of the ZIP file overlap".into());
+            }
+            if start > covered {
+                break;
+            }
+            covered = end;
+        }
+        if covered != directory_at {
+            return Err("the ZIP file holds bytes that its directory does not list".into());
         }
         Ok(Self { entries })
     }
@@ -176,10 +184,12 @@ fn read_entry(
     let local = slice(bytes, local_at, LOCAL_LEN)?;
     let local_name_len = usize::from(u16_at(local, 26)?);
     let local_extra_len = usize::from(u16_at(local, 28)?);
-    let same_sizes = flags & SIZES_FOLLOW != 0
-        || (u32_at(local, 14)? == crc
-            && u32_at(local, 18)? == packed
-            && u32_at(local, 22)? == size);
+    // With a data descriptor the local header may leave the three values as zero.
+    let mut same_sizes = true;
+    for (field, value) in [(14, crc), (18, packed), (22, size)] {
+        let written = u32_at(local, field)?;
+        same_sizes &= written == value || (flags & SIZES_FOLLOW != 0 && written == 0);
+    }
     if u32_at(local, 0)? != 0x0403_4b50
         || u16_at(local, 6)? != flags
         || u16_at(local, 8)? != method
@@ -195,7 +205,13 @@ fn read_entry(
     )?)?;
     let data_at = local_at + LOCAL_LEN + local_name_len + local_extra_len;
     let data = slice(bytes, data_at, to_usize(packed)?)?;
-    let data_end = data_at + data.len();
+    let mut data_end = data_at + data.len();
+    if flags & SIZES_FOLLOW != 0 {
+        data_end = match descriptor_end(bytes, data_end, [crc, packed, size]) {
+            Ok(end) => end,
+            Err(_) => return refuse("has a data descriptor that differs from the directory"),
+        };
+    }
     if data_end > directory_at {
         return refuse("reaches into the ZIP directory");
     }
@@ -207,6 +223,23 @@ fn read_entry(
         data,
     };
     Ok((entry, (local_at, data_end), next))
+}
+
+/// Where the data descriptor at `at` ends, with or without its optional signature; it has to hold `values`.
+fn descriptor_end(bytes: &[u8], at: usize, values: [u32; 3]) -> Result<usize, String> {
+    let holds = |from: usize| -> Result<bool, String> {
+        let [crc, packed, size] = values;
+        Ok(u32_at(bytes, from)? == crc
+            && u32_at(bytes, from + 4)? == packed
+            && u32_at(bytes, from + 8)? == size)
+    };
+    if u32_at(bytes, at)? == 0x0807_4b50 && holds(at + 4)? {
+        return Ok(at + 16);
+    }
+    if holds(at)? {
+        return Ok(at + 12);
+    }
+    Err(cut_short())
 }
 
 /// A plain relative path: printable ASCII, `/` between parts, no empty, `.` or `..` part, no drive letter.

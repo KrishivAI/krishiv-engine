@@ -10,8 +10,12 @@ mod console;
 mod dataframe;
 mod errors;
 mod local;
+mod ml;
+mod pipelines;
 mod session;
 mod stream;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod udf;
 mod window;
 
@@ -123,6 +127,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "mcp")]
     m.add_function(wrap_pyfunction!(_mcp_main, m)?)?;
     m.add_class::<console::PyConsole>()?;
+    m.add_class::<pipelines::PyPipelineGraph>()?;
+    m.add_class::<pipelines::PyPipelineStore>()?;
     m.add_class::<stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(udf::_udf_pool_shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(_pressure_epoch, m)?)?;
@@ -139,14 +145,29 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<dataframe::PyObservation>()?;
     m.add_class::<column::PyColumn>()?;
     m.add_class::<window::PyWindowSpec>()?;
+    m.add_class::<ml::PyMlLoaderPlan>()?;
+    m.add_class::<ml::PyMlLoader>()?;
     m.add_function(wrap_pyfunction!(column::column, m)?)?;
     m.add_function(wrap_pyfunction!(column::literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::map_literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::typed_literal, m)?)?;
     m.add_function(wrap_pyfunction!(column::lambda_function, m)?)?;
     m.add_function(wrap_pyfunction!(column::call, m)?)?;
+    m.add_function(wrap_pyfunction!(column::call_distinct, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_all, m)?)?;
     m.add_function(wrap_pyfunction!(column::count_distinct_of, m)?)?;
     m.add_function(wrap_pyfunction!(column::expression, m)?)?;
+    #[cfg(feature = "streaming")]
+    {
+        m.add_class::<streaming::PyStreamingQuery>()?;
+        m.add_class::<streaming::PyStreamingQueryManager>()?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_read, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_read_table, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_is_streaming, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_interval_ms, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_start, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_stream_stop_all, m)?)?;
+        m.add_function(wrap_pyfunction!(streaming::_streams, m)?)?;
+    }
     Ok(())
 }

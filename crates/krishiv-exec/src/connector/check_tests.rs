@@ -27,6 +27,7 @@ impl Probe {
                 OptionSpec::new("host", OptionKind::String, "the server").required(),
                 OptionSpec::new("port", OptionKind::Integer, "the port"),
                 OptionSpec::new("tls", OptionKind::Bool, "use TLS"),
+                OptionSpec::new("wait", OptionKind::Duration, "how long to wait"),
                 OptionSpec::new("ticket", OptionKind::String, "the ticket").sensitive(),
             ],
             steps,
@@ -51,6 +52,7 @@ impl Connector for Probe {
         Box::pin(async { Err(ConnectorError::io("ticket t0p-secret was refused")) })
     }
     fn profile(&self) -> ConnectorProfile {
+        assert!(self.steps != ["boom"], "a broken profile");
         ConnectorProfile::new().with_checks(self.steps)
     }
     fn check<'a>(
@@ -114,7 +116,7 @@ fn bad_options_fail_the_first_step_and_no_other_runs() {
     let checked = futures::executor::block_on(check_connector(
         executor(),
         Probe::new(&["reach", "login"]),
-        request(&[("port", "x"), ("tls", "maybe")]),
+        request(&[("port", "x"), ("tls", "maybe"), ("wait", "soon")]),
         LIMIT,
     ))
     .unwrap();
@@ -126,7 +128,7 @@ fn bad_options_fail_the_first_step_and_no_other_runs() {
             ("login", CheckOutcome::NotRun),
         ]
     );
-    for part in ["`host`", "`port`", "`tls`"] {
+    for part in ["`host`", "`port`", "`tls`", "`wait` is not a time string"] {
         assert!(checked[0].message.contains(part), "{}", checked[0].message);
     }
 }
@@ -210,4 +212,24 @@ fn discovery_stops_at_the_limit_and_hides_sensitive_values() {
     let names: Vec<_> = found.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["a", "***"]);
     assert_eq!(found[0].namespace, ["s"]);
+}
+
+#[test]
+fn a_url_password_with_a_slash_is_a_secret_part() {
+    let parts = super::url_secret_parts("https://user:pa/ss@host/data");
+    assert!(parts.iter().any(|p| p == "pa/ss"), "{parts:?}");
+}
+
+#[test]
+fn a_profile_that_panics_is_an_error_without_its_text() {
+    let error = futures::executor::block_on(check_connector(
+        executor(),
+        Probe::new(&["boom"]),
+        request(&[("host", "h")]),
+        LIMIT,
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("a connector panicked"), "{error}");
+    assert!(!error.contains("broken profile"), "{error}");
 }

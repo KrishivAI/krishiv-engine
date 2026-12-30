@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod bad_record;
 mod binary_file;
 pub mod calendar_switch;
 mod commit;
@@ -39,7 +40,9 @@ pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
+mod libsvm;
 mod local_path;
+pub mod mcap;
 mod name_mapping;
 mod options;
 #[expect(
@@ -60,11 +63,13 @@ mod scan;
 mod scan_gate;
 mod schema_map;
 mod shown_path;
+pub mod spark_sink_log;
 pub mod split;
 mod stats;
 mod take;
 pub mod text;
 pub mod text_format;
+mod unknown_columns;
 mod write;
 pub mod xml;
 pub mod xml_format;
@@ -89,13 +94,14 @@ pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
     FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
-    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
-    ObjectScheme, ObjectUpTo, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent,
-    QueryIoMemory, ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry,
-    StoreSettings, Tail, VersionToken, infer_schema_cached, is_server_scoped_option,
-    parse_object_url, query_registry, register, register_with_options,
+    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
+    MAX_LOCATIONS, MetadataPins, ObjectScheme, ObjectUpTo, OnExceeded, OpenedStore, ParsedUrl,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
+    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
+    register_with_options,
 };
-pub use json::JsonFormat;
+pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.
 pub use krishiv_store::CLOUD_BUILDERS;
 /// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
@@ -107,15 +113,20 @@ pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
 #[cfg(feature = "cloud")]
 pub use krishiv_store::{PolicyConnector, Redirects, SharedHttpClients};
+pub use libsvm::LibSvmFormat;
 pub use local_path::local_object_path;
+pub use mcap::McapFormat;
 pub use options::{
-    FILE_SOURCE_OPTIONS, FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec,
-    OptionWarning,
+    FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
+    OptionSpec, OptionWarning, on_bad_record_spec,
 };
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
-pub use constants::{FileConstants, scalar_column};
+pub use constants::{
+    ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
+    initial_default, scalar_column,
+};
 pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
@@ -150,5 +161,7 @@ pub use write::{
 };
 pub use xml_format::XmlFormat;
 
+#[cfg(test)]
+mod bad_record_tests;
 #[cfg(test)]
 mod tests;

@@ -30,8 +30,8 @@ use tokio::sync::watch;
 
 use super::run::TempCheckpoint;
 use super::{
-    Hook, Inner, Phase, Signals, StopState, StreamingQuery, StreamingQueryProgress,
-    StreamingQueryStatus, WorkingFor, lock,
+    Hook, Inner, Phase, Signals, SinkProgress, SourceProgress, StopState, StreamingQuery,
+    StreamingQueryProgress, StreamingQueryStatus, WorkingFor, lock,
 };
 use crate::partitions::internal;
 use crate::session::SessionState;
@@ -84,21 +84,29 @@ impl SessionStreams {
 
     /// Stops this session's queries and admits no more. Blocks until they have ended, together for
     /// at most `limit`; one that has not ended by then keeps its stop request and is named in a
-    /// warning. A query whose own thread closes the session is not waited for.
+    /// warning. A query whose own thread closes the session is not waited for, and none is on a
+    /// current-thread tokio runtime: the wait would stop every other task of that runtime.
     pub(crate) fn close(self: &Arc<Self>, limit: Duration) {
         let queries = self.request_stops();
         let now = Instant::now();
         let deadline = now
             .checked_add(limit)
             .unwrap_or_else(|| now + Duration::from_secs(86_400));
-        for q in queries.iter().filter(|q| !q.on_own_thread()) {
-            if !q.block_ended(deadline) {
-                tracing::warn!(
-                    id = %q.id, run_id = %q.run_id,
-                    "a streaming query has not ended {} ms after its session closed",
-                    limit.as_millis()
-                );
+        let wait = || {
+            for q in queries.iter().filter(|q| !q.on_own_thread()) {
+                if !q.block_ended(deadline) {
+                    tracing::warn!(
+                        id = %q.id, run_id = %q.run_id,
+                        "a streaming query has not ended {} ms after its session closed",
+                        limit.as_millis()
+                    );
+                }
             }
+        };
+        match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::CurrentThread) => {}
+            // Not `block_in_place`: it panics in a `LocalSet`, and this runs in a `Drop`.
+            _ => wait(),
         }
         let kept = std::mem::take(&mut *lock(&self.kept));
         drop(kept);
@@ -197,7 +205,15 @@ impl Launch {
     }
 
     /// Epoch `batch_id` is committed, or, with no duration, nothing arrived for it.
-    pub(super) fn progress(&self, batch_id: u64, timestamp_ms: i64, duration_ms: Option<i64>) {
+    pub(super) fn progress(
+        &self,
+        batch_id: u64,
+        timestamp_ms: i64,
+        duration_ms: Option<i64>,
+        previous_timestamp_ms: Option<i64>,
+        source: SourceProgress,
+        sink: SinkProgress,
+    ) {
         self.0.report(StreamingQueryProgress {
             id: self.0.id.clone(),
             run_id: self.0.run_id.clone(),
@@ -205,6 +221,9 @@ impl Launch {
             timestamp_ms,
             batch_id,
             batch_duration_ms: duration_ms.unwrap_or(0),
+            previous_timestamp_ms,
+            sources: vec![source],
+            sink,
         });
         if let Some(took) = duration_ms {
             self.set_status("Waiting for next trigger", true, false);
@@ -216,16 +235,31 @@ impl Launch {
     }
 
     /// Marks the current thread as working for this query until the guard is dropped, so waits
-    /// for the query on it are refused instead of never ending (`foreach_batch`).
+    /// for the query on it are refused instead of never ending (`foreach_batch`,
+    /// `foreach`).
     pub(super) fn enter(&self) -> impl Drop + use<> {
         WorkingFor::enter(&self.0.run_id)
     }
 
     fn publish(&self, state: StreamState, error: Option<&KrishivError>) {
+        let error = error.map(|e| self.shown_cause(e));
         self.update_row(|row| {
             row.state = state;
-            row.error = error.map(|e| e.message().to_owned());
+            row.error = error;
         });
+    }
+
+    /// The text of `e` as other principals may read it in `system.streams` and the status: cut and
+    /// redacted as every error text of the `system` tables is.
+    fn shown_cause(&self, e: &KrishivError) -> String {
+        let policy = self
+            .0
+            .runtime
+            .upgrade()
+            .map_or_else(crate::system::TextPolicy::default, |rt| {
+                crate::system::TextPolicy::from_config(&rt.config)
+            });
+        policy.apply_message_with(&super::cause_text(e), e.message_parameters())
     }
 
     /// Changes this query's row of `system.streams`.
@@ -302,17 +336,20 @@ where
         started: AtomicBool::new(false),
         row: Mutex::new(row),
     });
-    if let Some(old) = admit(state, &q, true)? {
+    let operates = operates_sessions(state).await;
+    if let Some(old) = admit(state, &q, Some(operates))? {
         tracing::warn!(
             "Stopping existing streaming query [id={}, runId={}], as a new run is being started.",
             old.id,
             old.run_id
         );
         old.stop().await?;
-        admit(state, &q, false)?;
+        admit(state, &q, None)?;
     }
     let thread = std::thread::Builder::new()
-        .name(format!("krishiv-stream-{}", q.label().replace('\0', "?")));
+        .name(format!("krishiv-stream-{}", q.label().replace('\0', "?")))
+        // The thread plans and runs queries, `foreachBatch` code included.
+        .stack_size(krishiv_common::stack::BIG_STACK);
     let launch = Launch(Arc::clone(&q));
     launch.update_row(|_| {});
     let spawned = thread.spawn(move || run_thread(&launch, body));
@@ -333,12 +370,29 @@ where
     Ok(StreamingQuery(q))
 }
 
+/// Whether the session may touch the queries of other principals: an admin of the grants whose
+/// session policy allows it too, so a read-only or no-paths session of an admin may not.
+async fn operates_sessions(state: &SessionState) -> bool {
+    if !state.grants.as_ref().is_some_and(|g| g.is_admin()) {
+        return false;
+    }
+    krishiv_plan::analyzer::authorize_quietly(
+        &*state.policy,
+        &state.principal,
+        &krishiv_plan::analyzer::Securable::System("sessions".into()),
+        krishiv_plan::analyzer::Privilege::Operate,
+    )
+    .await
+    .is_ok()
+}
+
 /// Registers `q`, or returns the active run of the same id that must be stopped first (only with
-/// `replace`; without it such a run has won a race).
+/// `replace`, which says whether the session may stop another principal's run; without it such a
+/// run has won a race).
 fn admit(
     state: &SessionState,
     q: &Arc<Inner>,
-    replace: bool,
+    replace: Option<bool>,
 ) -> Result<Option<Arc<Inner>>, KrishivError> {
     let mut active = lock(&ACTIVE);
     if *lock(&q.streams.closed) {
@@ -355,14 +409,15 @@ fn admit(
     }
     let old = active.iter().find(|a| a.id == q.id).cloned();
     if let Some(old) = &old {
-        if !replace {
+        let Some(operates) = replace else {
             return Err(ConcurrentQuery {}.into());
-        }
+        };
         let wanted = state
             .conf
             .value(STOP_ACTIVE_RUN)
             .is_none_or(|v| v.trim().eq_ignore_ascii_case("true"));
-        let may = old.owner == q.owner || state.grants.as_ref().is_some_and(|g| g.is_admin());
+        // Another engine's queries are not this session's to touch, whoever asks.
+        let may = old.owner == q.owner || (operates && old.runtime.ptr_eq(&q.runtime));
         if !wanted || !may {
             return Err(KrishivStreamQueryIdActive { id: q.id.clone() }.into());
         }
@@ -437,7 +492,7 @@ fn finish(launch: &Launch, end: Result<DriveEnd, KrishivError>) {
     };
     launch.publish(state, error.as_ref());
     let message = match &error {
-        Some(e) => format!("Terminated with exception: {}", e.message()),
+        Some(e) => format!("Terminated with exception: {}", launch.shown_cause(e)),
         None => "Stopped".to_owned(),
     };
     launch.set_status(&message, false, false);

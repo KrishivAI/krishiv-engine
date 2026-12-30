@@ -67,7 +67,8 @@ fn rate_limit_saturates() {
 #[test]
 fn row_limit_takes_the_smaller() {
     assert_eq!(row_limit(None, &ReadLimit::All), None);
-    assert_eq!(row_limit(Some(5), &ReadLimit::All), Some(5));
+    assert_eq!(row_limit(None, &ReadLimit::SourceDefault), None);
+    assert_eq!(row_limit(Some(5), &ReadLimit::SourceDefault), Some(5));
     assert_eq!(row_limit(None, &ReadLimit::MaxRows(7)), Some(7));
     assert_eq!(row_limit(Some(9), &ReadLimit::MaxRows(7)), Some(7));
     let composite = ReadLimit::Composite(vec![
@@ -77,6 +78,13 @@ fn row_limit_takes_the_smaller() {
     ]);
     assert_eq!(row_limit(Some(9), &composite), Some(3));
     assert_eq!(row_limit(None, &ReadLimit::MaxFiles(2)), None);
+}
+
+#[test]
+fn everything_available_overrides_the_option() {
+    assert_eq!(row_limit(Some(5), &ReadLimit::All), None);
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxRows(4), ReadLimit::All]);
+    assert_eq!(row_limit(Some(5), &composite), None);
 }
 
 #[test]

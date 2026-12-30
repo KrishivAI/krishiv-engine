@@ -33,6 +33,8 @@ struct PlanFor {
     decisions: bool,
     /// Aggregates may be answered from table metadata (`krishiv.optimizer.metadataAnswers`).
     answers: bool,
+    /// A sort under a limit also orders by its remaining columns (`krishiv_optimizer::ivm::total_order`).
+    total_order: bool,
 }
 
 impl Session {
@@ -71,6 +73,28 @@ impl Session {
                 PlanFor {
                     decisions: true,
                     answers: true,
+                    ..PlanFor::default()
+                },
+            )
+            .await?;
+        Ok((optimized, physical))
+    }
+
+    /// As [`Self::physical_read`] for a materialized view's recompute: which of the rows tied at a
+    /// limit it keeps depends on the rows alone, as in a refresh from changes.
+    pub(crate) async fn physical_refresh(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<(Plan, Planned), KrishivError> {
+        let (optimized, physical, _) = self
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    answers: true,
+                    total_order: true,
                     ..PlanFor::default()
                 },
             )
@@ -195,6 +219,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<PhysicalPlan, KrishivError> {
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
+        krishiv_plan::analyzer::refuse_kept_for_stream(analyzed.plan.root())?;
         let optimized = krishiv_optimizer::optimize_stream(&analyzed.plan)?;
         let tables =
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
@@ -220,10 +245,16 @@ impl Session {
             inspected,
             decisions,
             answers,
+            total_order,
         }: PlanFor,
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
+        // Of the plan as analyzed: before the cache or the file-metadata binding rewrite it.
+        if !inspected && !env.command_rows {
+            env.planning
+                .set_shape(krishiv_plan::plan_shape_hash(&analyzed.plan));
+        }
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
         // never plannable (design note `P3-metric-views.md` §4).
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
@@ -253,6 +284,11 @@ impl Session {
             }
             None => analyzed,
         };
+        if crate::conf::get(&env.config, "spark.sql.crossJoin.enabled")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
+        {
+            krishiv_optimizer::check_cartesian_products(&analyzed.plan)?;
+        }
         // A planning that fails or is cancelled clears the samples' reads it kept.
         let held = env.io.clear_held_unless_bound();
         // A planning that fails or is dropped leaves no footers with the tables.
@@ -285,6 +321,11 @@ impl Session {
                     krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
                 )
                 .await?;
+            // The tables are open: which version each read of the query gets, for its `finished` event.
+            if !inspected {
+                env.used
+                    .set_identities(env.catalog.read_identities(analyzed.plan.root()));
+            }
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));
@@ -328,6 +369,10 @@ impl Session {
                 break;
             }
             (optimized, steps) = optimize()?;
+        }
+        if total_order {
+            // Last: the columns left to order by are those of the optimized sort's input.
+            optimized = Plan::try_new(krishiv_optimizer::ivm::total_order(optimized.root())?)?;
         }
         let cx = PlanningContext::new(tables, Arc::clone(&env.config))
             .with_query_start(start)
@@ -390,6 +435,12 @@ pub(crate) struct Planned {
 }
 
 impl Planned {
+    /// The plan and its footers, which the caller holds as long as it builds scans of the plan.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn into_parts(self) -> (PhysicalPlan, Vec<Arc<krishiv_io::MetadataPins>>) {
+        (self.plan, self._footers)
+    }
+
     /// The plan `f` makes of this one, with the same footers.
     pub(crate) fn map(self, f: impl FnOnce(PhysicalPlan) -> PhysicalPlan) -> Self {
         Self {

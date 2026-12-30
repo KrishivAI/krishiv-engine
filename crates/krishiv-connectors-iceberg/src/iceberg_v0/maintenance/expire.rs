@@ -13,7 +13,8 @@ use krishiv_common::error::{
     KrishivIcebergProcedureGcDisabled,
 };
 
-use super::super::commit::{CommitClock, CommitOutcome, CommitTable};
+use super::super::commit::{CommitClock, CommitOutcome, CommitTable, refused_error};
+use super::super::mv::mark_of;
 use super::super::scan::{parse_manifest, read_capped, read_manifest_files, snapshot_refs};
 use crate::plan::entry::{ContentKind, EntryStatus};
 
@@ -42,6 +43,10 @@ pub(crate) struct ExpireArgs {
     /// `max_concurrent_deletes`: how many file deletes run at once (one when absent, at most
     /// [`MAX_CONCURRENT_DELETES`]).
     pub(crate) max_concurrent_deletes: Option<usize>,
+    /// A run nobody asked for (a streaming query's own expiry): it also keeps, on every branch,
+    /// each snapshot from the head back to every streaming sink's newest commit mark, and drops
+    /// no ref. `false` is the procedure, which does what Java's does.
+    pub(crate) automatic: bool,
 }
 
 /// What an expire removes from the table's metadata.
@@ -136,7 +141,9 @@ pub(crate) fn plan(
             continue;
         }
         let Some(t) = ts(r.snapshot_id) else {
-            dropped.push(name.clone());
+            if !args.automatic {
+                dropped.push(name.clone());
+            }
             continue;
         };
         let (own_max_ref_age, _) = match &r.retention {
@@ -146,7 +153,7 @@ pub(crate) fn plan(
         let max_ref_age = own_max_ref_age.unwrap_or(defaults.max_ref_age_ms);
         // A stream's tag never ages out: a quiet table's last commit may be old, and what drops
         // the tag is the end of the stream.
-        if !is_stream_tag(name, r) && now.saturating_sub(t) > max_ref_age {
+        if !args.automatic && !is_stream_tag(name, r) && now.saturating_sub(t) > max_ref_age {
             dropped.push(name.clone());
         } else {
             kept_refs.push((name, r));
@@ -178,6 +185,13 @@ pub(crate) fn plan(
                 } else {
                     break;
                 }
+            }
+        }
+    }
+    if args.automatic {
+        for (_, r) in &kept_refs {
+            if matches!(r.retention, SnapshotRetention::Branch { .. }) {
+                retained.extend(back_to_marks(meta, r.snapshot_id));
             }
         }
     }
@@ -251,6 +265,33 @@ pub(crate) fn plan(
         plan.schemas.sort_unstable();
     }
     Ok(plan)
+}
+
+/// The snapshots from `head` back to the oldest of the sinks' newest commit marks, both
+/// included; empty when no ancestor carries a mark. All of them, not only the marked ones: a
+/// restarted sink finds its mark by parent pointers from the head, and a missing parent ends
+/// that walk as "no mark".
+fn back_to_marks(meta: &TableMetadata, head: i64) -> Vec<i64> {
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut sinks = HashSet::new();
+    let mut keep = 0;
+    let mut at = meta.snapshot_by_id(head);
+    while let Some(s) = at {
+        if !seen.insert(s.snapshot_id()) {
+            break;
+        }
+        chain.push(s.snapshot_id());
+        // The first mark of a sink on this walk is its newest one.
+        if let Some((sink, _)) = mark_of(s)
+            && sinks.insert(sink)
+        {
+            keep = chain.len();
+        }
+        at = s.parent_snapshot_id().and_then(|p| meta.snapshot_by_id(p));
+    }
+    chain.truncate(keep);
+    chain
 }
 
 fn is_stream_tag(name: &str, r: &iceberg::spec::SnapshotReference) -> bool {
@@ -860,7 +901,12 @@ pub(crate) async fn expire(
                 .await?;
                 return Ok(Expired { deleted });
             }
-            CommitOutcome::Conflict { .. } => last = "a conflicting commit".to_owned(),
+            CommitOutcome::Conflict { class, .. } => {
+                last = class.map_or_else(
+                    || "a conflicting commit".to_owned(),
+                    |c| format!("a conflicting commit, class {c}"),
+                );
+            }
             CommitOutcome::Unknown(reason) => {
                 // It may have landed: it did when the planned snapshots are gone.
                 let unknown = |reason: String| -> KrishivError {
@@ -896,6 +942,9 @@ pub(crate) async fn expire(
                 .await?;
                 return Ok(Expired { deleted });
             }
+            CommitOutcome::Refused { class, status } => {
+                return Err(refused_error(table.name(), class, status));
+            }
             CommitOutcome::Failed(e) => return Err(e),
         }
         if attempts > retries {
@@ -923,10 +972,35 @@ pub(crate) async fn expire(
     .into())
 }
 
+/// Why [`gunzipped`] refused a metadata file: a damaged file and an intact one over the limit need
+/// different answers from the user.
+#[derive(Debug)]
+pub(crate) enum GunzipError {
+    /// The data does not decompress, and why.
+    Broken(String),
+    /// It is longer than this limit, in bytes.
+    TooLarge(u64),
+}
+
+impl std::fmt::Display for GunzipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Broken(why) => write!(f, "does not decompress: {why}"),
+            Self::TooLarge(max) => write!(
+                f,
+                "decompresses past krishiv.catalog.maxMetadataBytes ({max} bytes)"
+            ),
+        }
+    }
+}
+
 /// The JSON of a gzip metadata file (`*.gz.metadata.json`, found by its magic number as
 /// iceberg-rust's `TableMetadata::read_from` does), at most `max_bytes` of it; `None` for a plain
 /// file.
-pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+///
+/// # Errors
+/// [`GunzipError`]: the data is broken, or is longer than `max_bytes`.
+pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, GunzipError> {
     use std::io::Read as _;
     if !bytes.starts_with(&[0x1f, 0x8b]) {
         return Ok(None);
@@ -935,11 +1009,9 @@ pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>,
     flate2::read::GzDecoder::new(bytes)
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)
-        .map_err(|e| format!("does not decompress: {e}"))?;
+        .map_err(|e| GunzipError::Broken(e.to_string()))?;
     if out.len() as u64 > max_bytes {
-        return Err(format!(
-            "decompresses past krishiv.catalog.maxMetadataBytes ({max_bytes} bytes)"
-        ));
+        return Err(GunzipError::TooLarge(max_bytes));
     }
     Ok(Some(out))
 }
@@ -990,7 +1062,7 @@ pub(crate) async fn checked_load_located(
     let bytes = read_capped(io, "metadata file", &location, None, max_bytes)
         .await
         .map_err(|e| refused(&location, &e.to_string()))?;
-    let json = gunzipped(&bytes, max_bytes).map_err(|e| refused(&location, &e))?;
+    let json = gunzipped(&bytes, max_bytes).map_err(|e| refused(&location, &e.to_string()))?;
     let file: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
         .map_err(|e| refused(&location, &format!("does not parse: {e}")))?;
     let ids =

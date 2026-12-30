@@ -23,10 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
-use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature,
-    UnsupportedFeatureQueryOnlyCorruptRecordColumn,
-};
+use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::{ColumnPath, FilterId, MetadataCols};
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::{
@@ -47,9 +44,8 @@ use crate::operator::{Operator, Source};
 use crate::operators::{FilterPushdown, Limit, Project, ProjectItem, ScanPushdowns, SortKey, TopN};
 use crate::physical::{
     LoopLimits, PhysNode, ProjectItemPlan, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter,
-    SharedId, SharedPlan, StreamSourcePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId,
-    Values, expand_op, filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op,
-    top_n_op,
+    SharedId, SharedPlan, SubqueryId, SubqueryPlan, SubqueryValueKind, ValueId, Values, expand_op,
+    filter_op, generate_op, project_op, replicate_op, scan_filter, sort_op, top_n_op,
 };
 use crate::values::{LocalValues, ValueService};
 
@@ -562,7 +558,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(input, order, *global)
             }
-            PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
+            PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
@@ -850,7 +846,7 @@ impl<'a> Planner<'a> {
         self.shared.push(SharedPlan {
             id,
             plan: planned.node,
-            explain: planned.explain,
+            explain: self.shared_explain(planned.explain),
             deterministic: krishiv_optimizer::plan_is_deterministic(&def),
             ordered,
         });
@@ -1080,8 +1076,10 @@ impl<'a> Planner<'a> {
     /// Plans the uncorrelated subqueries `exprs` read and replaces each by
     /// the column of its value.
     pub(crate) fn prepare(&mut self, exprs: &[&Expr]) -> Result<Prepared> {
+        // The keys hold addresses: `roots` is read here and replaced below.
+        let roots: Vec<_> = exprs.iter().map(|e| Arc::new((*e).clone())).collect();
         let mut found = Vec::new();
-        for e in exprs {
+        for e in &roots {
             subqueries(e, &mut found);
         }
         let mut by_plan: ByPlan = HashMap::new();
@@ -1091,11 +1089,8 @@ impl<'a> Planner<'a> {
             values: Vec::new(),
             explain: Vec::new(),
         };
-        for (kind, plan) in found {
-            let key = (
-                kind == SubqueryValueKind::Scalar,
-                Arc::as_ptr(&plan) as usize,
-            );
+        for f in found {
+            let (key, kind, plan, site) = (f.key, f.kind, f.plan, f.site);
             if by_plan.contains_key(&key) {
                 continue;
             }
@@ -1134,6 +1129,7 @@ impl<'a> Planner<'a> {
                 kind,
                 data_type: arrow.clone(),
                 plan: planned.node,
+                site,
             });
             prepared.values.push((
                 id.attr(),
@@ -1158,8 +1154,7 @@ impl<'a> Planner<'a> {
                 },
             );
         }
-        for e in exprs {
-            let e = Arc::new((*e).clone());
+        for e in roots {
             prepared.exprs.push(if by_plan.is_empty() {
                 e
             } else {
@@ -1251,7 +1246,7 @@ impl<'a> Planner<'a> {
             .map(|c| c.name.as_str())
             .collect();
         if !self.cx.inspect && factory.only_reads_corrupt_record(&referenced) {
-            return Err(UnsupportedFeatureQueryOnlyCorruptRecordColumn {}.into());
+            return Err(super::scan_facts::only_corrupt_record(&*factory, &table));
         }
         // Narrowed after the check above, which keeps judging the shared scan.
         let narrowed = if row_id || hidden > 0 || !self.instance_projection {

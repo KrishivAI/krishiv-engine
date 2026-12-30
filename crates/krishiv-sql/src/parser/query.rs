@@ -144,7 +144,12 @@ impl Parser<'_> {
         let ctes = self.comma_sep(|p| {
             let start = p.start();
             let name = p.name_part(true)?;
-            let columns = if p.sym_at(0, Sym::LParen) {
+            // `AS` is optional, so a parenthesis is the body when it starts a query
+            // (`WITH c (SELECT 1)`) and is not only names (`WITH c (select) AS (..)`):
+            // ANTLR's prediction.
+            let columns = if p.sym_at(0, Sym::LParen)
+                && (p.ident_list_end_at(0).is_some() || !p.query_follows(1))
+            {
                 p.ident_list()?
             } else {
                 vec![]
@@ -253,6 +258,7 @@ impl Parser<'_> {
     /// Whether `|` before token `n` is the pipe operator, not a bitwise or.
     pub(crate) fn single_pipe_word_at(&self, n: usize) -> bool {
         self.opts.single_character_pipe_operator
+            && !self.opts.spark_3_5_grammar
             && ((self.opts.spark_4_3_grammar || self.opts.asof_join) && self.kw_at(n, "ASOF")
                 || self.any_kw_at(
                     n,
@@ -559,6 +565,7 @@ impl Parser<'_> {
         };
         Ok(FromClause {
             relations,
+            ansi_relation_precedence: self.opts.ansi_relation_precedence,
             lateral_views,
             pivot,
             unpivot,
@@ -1152,7 +1159,10 @@ impl Parser<'_> {
         let start = self.start();
         // `AS (columns)`: a column list without a table name, as in
         // `VALUES (1) AS (c)`.
-        if self.kw_at(0, "AS") && self.sym_at(1, Sym::LParen) && !self.query_follows(2) {
+        if self.kw_at(0, "AS")
+            && self.sym_at(1, Sym::LParen)
+            && (self.ident_list_end_at(1).is_some() || !self.query_follows(2))
+        {
             self.pos += 1;
             let columns = self.ident_list()?;
             return Ok(Some(TableAlias {
@@ -1239,29 +1249,13 @@ impl Parser<'_> {
                 false
             };
             TableFactorKind::Unnest { args, ordinality }
+        } else if let Some(kind) = self.stream_relation()? {
+            kind
         } else {
             let name_start = self.tok(0).map_or(0, |t| t.span.start);
             let name = self.ddl_name()?;
             if self.sym_at(0, Sym::LParen) {
-                self.bump();
-                let args = self.function_args(true)?;
-                self.expect_sym(Sym::RParen)?;
-                let (name, dynamic_name) = match name {
-                    DdlName::Parts(name) => (name, None),
-                    DdlName::Dynamic(d) => {
-                        let word = Span::new(d.span.start, d.span.start + "IDENTIFIER".len());
-                        (self.identifier_word(word), Some(d))
-                    }
-                };
-                let builtin = dynamic_name.is_none()
-                    && self.opts.qualified_temp_functions
-                    && name.names_builtin();
-                TableFactorKind::TableFunction {
-                    name,
-                    dynamic_name,
-                    args,
-                    builtin,
-                }
+                self.table_function_call(name)?
             } else {
                 let at_suffix = self.at_suffix_clause(name_start)?;
                 let temporal = match (at_suffix, self.temporal_clause()?) {
@@ -1301,12 +1295,15 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.refuse_stream_clauses()?;
         // A table function takes no sample: Spark reads `TABLESAMPLE` there
         // as its alias, so `range(3) TABLESAMPLE (10 PERCENT)` fails at `10`.
         let alias = if self.kw_at(0, "TABLESAMPLE")
             && self.sym_at(1, Sym::LParen)
-            && matches!(kind, TableFactorKind::TableFunction { .. })
-        {
+            && matches!(
+                kind,
+                TableFactorKind::TableFunction { .. } | TableFactorKind::Stream(_)
+            ) {
             let alias_start = self.start();
             let name = self.any_ident()?;
             let columns = self.ident_list()?;
@@ -1324,6 +1321,41 @@ impl Parser<'_> {
             alias,
             span: self.span_from(start),
         })
+    }
+
+    /// Refuses the `CHANGES FROM` and `WATERMARK .. DELAY OF` clauses of Spark's grammar after a
+    /// relation; both words stay ordinary aliases otherwise.
+    fn refuse_stream_clauses(&mut self) -> PR<()> {
+        let clause = if self.kw_at(0, "CHANGES")
+            && self.kw_at(1, "FROM")
+            && self.any_kw_at(
+                2,
+                &["VERSION", "SYSTEM_VERSION", "TIMESTAMP", "SYSTEM_TIME"],
+            ) {
+            "the CHANGES clause"
+        } else if self.kw_at(0, "WATERMARK")
+            && (1..self.toks.len().saturating_sub(self.pos))
+                .any(|n| self.kw_at(n, "DELAY") && self.kw_at(n + 1, "OF"))
+        {
+            "the WATERMARK clause"
+        } else {
+            return Ok(());
+        };
+        if self.in_pipeline_statement() {
+            return Ok(());
+        }
+        let span = self.tok(0).map_or_else(|| self.span_from(0), |t| t.span);
+        Self::fatal(error::streaming_sql(clause, span))
+    }
+
+    /// Whether the statement defines a pipeline dataset or flow, whose own refusal Spark reports
+    /// whatever its query reads.
+    fn in_pipeline_statement(&mut self) -> bool {
+        let at = std::mem::replace(&mut self.pos, 0);
+        let pipeline = self.kw_at(0, "CREATE")
+            && (1..5).any(|n| self.any_kw_at(n, &["STREAMING", "MATERIALIZED", "FLOW"]));
+        self.pos = at;
+        pipeline
     }
 
     /// `TABLESAMPLE [SYSTEM | BERNOULLI] ([method]) [REPEATABLE (seed)]`.

@@ -2,6 +2,7 @@
 //! Small checks the statement validator shares: foldable frame bounds, partition specs and DDL labels.
 
 use super::*;
+use crate::ast::Call;
 
 /// Whether a frame bound is a value Spark can fold: literals, and
 /// operators and casts over them (no columns, calls or subqueries).
@@ -60,4 +61,19 @@ pub(super) fn ddl_label(name: &DdlName, sql: &str) -> String {
             .join("."),
         DdlName::Dynamic(name) => name.span.text(sql).to_owned(),
     }
+}
+
+/// A name part in backticks, as Spark's error parameters print it.
+pub(super) fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// A procedure's name, and each argument as the expression it is.
+pub(super) fn call(c: &Call, sql: &str, opts: ParserOptions) -> R {
+    let checker = Checker { sql, opts };
+    checker.ddl_name(&c.name)?;
+    for arg in &c.args {
+        checker.expr(&arg.expr)?;
+    }
+    Ok(())
 }

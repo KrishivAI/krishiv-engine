@@ -29,7 +29,9 @@ use arrow_schema::DataType;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUdfNotAvailable, PythonException};
-use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_eval::{
+    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
+};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::{MutexExt, PyOnceLock};
@@ -291,9 +293,20 @@ impl UdfRuntime for PyUdfRuntime {
         self.prepare_relation_call(spec)
     }
 
+    fn prepare_grouped_aggs(
+        &self,
+        specs: &[krishiv_exec::python_relation::RelationCallSpec],
+    ) -> krishiv_exec::Result<Option<Arc<dyn krishiv_exec::python_relation::PreparedRelationUdf>>>
+    {
+        self.prepare_grouped_agg_call(specs)
+    }
+
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.lookup(&spec.name, spec.version)?;
-        let runner = self.runner_conf();
+        let mut runner = self.runner_conf();
+        if let Some(names) = arg_names_conf(&spec.arg_names) {
+            runner.push((ARG_NAMES_CONF, names));
+        }
         Ok(Arc::new(Prepared {
             registered,
             declared: spec.return_arrow.clone(),
@@ -466,7 +479,7 @@ pub(super) fn from_pyarrow(
 }
 
 /// `column` as a `pyarrow.Array` (its capsules handed over).
-pub(super) fn to_pyarrow<'py>(
+pub(crate) fn to_pyarrow<'py>(
     py: Python<'py>,
     array_type: &Bound<'py, PyType>,
     column: &ArrayRef,
@@ -486,7 +499,7 @@ pub(super) fn to_pyarrow<'py>(
 /// `traceback` parameter the Python traceback ending with the exception
 /// line, as Spark 4.2.0 gives it (`research/spark-notes/python-udf-errors.md`:
 /// `PythonRunner.scala:661-670`).
-pub(super) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
+pub(crate) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
     let traceback = err
         .traceback(py)
         .and_then(|t| t.format().ok())

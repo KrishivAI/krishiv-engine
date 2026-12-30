@@ -23,9 +23,15 @@ use krishiv_types::stream::{EpochContext, EpochId, TaskId, WatermarkView};
 use super::tests::{batch, pool, query, schema, values};
 use super::{BarrierStep, EpochContexts, FrameStep, Stage, StepInput, WatermarkFrom};
 use crate::context::StreamTaskContext;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::source::ReadUnit;
 use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
+
+mod bad;
+mod future;
+mod key_load;
+mod kill;
+mod late;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -47,8 +53,10 @@ fn task(q: &Arc<QueryContext>) -> StreamTaskContext {
             partition: 3,
         },
         generation: 4,
+        writer: crate::WriterId([1; 16]),
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
+        released: crate::ReleasedThrough::default(),
         exec: exec(q, 100),
     }
 }
@@ -92,6 +100,7 @@ fn watermark(us: i64) -> StreamFrame {
 const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
+    source_gaps: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -169,9 +178,12 @@ struct Recorder {
     log: Log,
     steps: i64,
     snapshots: usize,
+    /// How often `prefetch` says it prepared only a slice.
+    slices: usize,
 }
 
 struct RecorderState {
+    prefetches: usize,
     left: i64,
     asked_memory: bool,
 }
@@ -198,6 +210,7 @@ impl Recorder {
             log: Arc::clone(log),
             steps: 0,
             snapshots: 0,
+            slices: 0,
         })
     }
     fn note(&self, what: &str) {
@@ -213,6 +226,7 @@ impl StreamStateOp for Recorder {
         self.note("open");
         Box::pin(async {
             Ok(Box::new(RecorderState {
+                prefetches: 0,
                 left: 0,
                 asked_memory: false,
             }) as LocalState)
@@ -220,11 +234,21 @@ impl StreamStateOp for Recorder {
     }
     fn prefetch<'a>(
         &'a self,
-        _input: &'a Batch,
-        _local: &'a mut LocalState,
-    ) -> BoxFuture<'a, Result<()>> {
+        _input: u32,
+        _batch: &'a Batch,
+        budget: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
         self.note("prefetch");
-        Box::pin(async { Ok(()) })
+        let s = local.downcast_mut::<RecorderState>().unwrap();
+        s.prefetches += 1;
+        let step = if s.prefetches > self.slices {
+            PrefetchStep::Ready
+        } else {
+            assert!(budget > 0, "a free pool gives a slice a budget");
+            PrefetchStep::More
+        };
+        Box::pin(async move { Ok(step) })
     }
     fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let s = local.downcast_mut::<RecorderState>().unwrap();
@@ -301,6 +325,11 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         descriptor: Arc::from(&b"p0"[..]),
     };
     let ended = [split.clone()];
+    let gaps = [crate::SourceGap {
+        split: split.clone(),
+        from: SourceOffset::new(1, b"3"),
+        missing: Some(2),
+    }];
     let at = [(split, unit, SourceOffset::new(1, b"9"))];
     s.accept(
         0,
@@ -308,6 +337,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         &StepInput {
             source_positions: &at,
             ended_splits: &ended,
+            source_gaps: &gaps,
         },
     )
     .await
@@ -328,6 +358,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
     );
     assert_eq!(ack.source_positions, at.to_vec());
     assert_eq!(ack.ended_splits, ended.to_vec());
+    assert_eq!(ack.source_gaps, gaps.to_vec());
     assert!(ack.state.is_empty() && s.take_ack().is_none());
     out.extend(feed(&mut s, start(2, 0, 0)).await.unwrap());
     out.extend(feed(&mut s, StreamFrame::Data(batch(2))).await.unwrap());
@@ -400,7 +431,7 @@ async fn in_band_watermarks_reach_the_operators_as_they_advance() {
         vec![Stage::Stateful(Recorder::new(0, &log))],
         WatermarkFrom::InBand,
     );
-    let mut out = feed(&mut s, start(1, 11, 0)).await.unwrap();
+    let mut out = feed(&mut s, start(1, 11, i64::MIN)).await.unwrap();
     out.extend(feed(&mut s, watermark(5000)).await.unwrap());
     out.extend(feed(&mut s, watermark(3000)).await.unwrap());
     out.extend(feed(&mut s, watermark(8000)).await.unwrap());
@@ -455,6 +486,9 @@ async fn epoch_start_reaches_the_last_stage_first_and_state_opens_once() {
         ]
     );
     assert_eq!(log[log.len() - 2..], ["2:start2", "0:start2"]);
+    for open in ["0:open", "2:open"] {
+        assert_eq!(log.iter().filter(|e| *e == open).count(), 1, "{open}");
+    }
 }
 
 #[tokio::test]
@@ -465,6 +499,7 @@ async fn a_watermark_emit_is_stepped_through_the_later_stages() {
         log: Arc::clone(&log),
         steps: 3,
         snapshots: 0,
+        slices: 0,
     });
     let mut s = step(
         vec![
@@ -498,6 +533,7 @@ async fn only_a_checkpoint_barrier_carries_state() {
         log: Arc::clone(&log),
         steps: 0,
         snapshots: 2,
+        slices: 0,
     });
     let mut s = step(vec![Stage::Stateful(rec)], WatermarkFrom::Record);
     feed(&mut s, start(1, 0, 0)).await.unwrap();
@@ -520,6 +556,7 @@ async fn end_mid_epoch_checkpoints_it_and_end_after_a_barrier_has_no_ack() {
         log: Arc::clone(&log),
         steps: 0,
         snapshots: 1,
+        slices: 0,
     });
     let mut s = step(
         vec![
@@ -607,14 +644,17 @@ async fn protocol_violations_are_internal_errors() {
 }
 
 /// Stateless with a flush phase: `execute` needs memory once and then finds it as credit;
-/// `flush` asks for more than the pool has (no credit, its fallback), then gives one batch.
-struct Flusher;
+/// `flush` asks for more than the pool has (no credit, its fallback), goes on `continues` times,
+/// then gives one batch.
+struct Flusher {
+    continues: u32,
+}
 
 struct FlusherState {
     reservation: Reservation,
     asked: bool,
     ended: bool,
-    flushed: u8,
+    flushed: u32,
 }
 
 impl Operator for Flusher {
@@ -660,11 +700,12 @@ impl Operator for Flusher {
         let s = local.downcast_mut::<FlusherState>().unwrap();
         assert!(s.ended);
         s.flushed += 1;
+        let batch_at = self.continues + 2;
         Box::pin(async move {
             Ok(match s.flushed {
                 1 => FlushOutput::NeedMemory { bytes: 1 << 40 },
-                2 => FlushOutput::Continue,
-                3 => FlushOutput::Batch(one(-1)),
+                n if n < batch_at => FlushOutput::Continue,
+                n if n == batch_at => FlushOutput::Batch(one(-1)),
                 _ => FlushOutput::Done,
             })
         })
@@ -676,7 +717,7 @@ async fn stateless_memory_is_reserved_as_credit_and_flush_falls_back() {
     let root: Arc<dyn MemoryPool> = pool(1 << 20);
     let q = query(Arc::clone(&root));
     let mut s = BarrierStep::new(
-        vec![Stage::Stateless(Arc::new(Flusher))],
+        vec![Stage::Stateless(Arc::new(Flusher { continues: 1 }))],
         WatermarkFrom::Record,
         task(&q),
         contexts(&q, Arc::default()),
@@ -689,4 +730,220 @@ async fn stateless_memory_is_reserved_as_credit_and_flush_falls_back() {
         .await
         .unwrap();
     assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
+}
+
+/// A long run of turns without a frame gives the runtime a turn, so a cancellation is seen.
+#[tokio::test]
+async fn a_long_flush_yields_between_its_turns() {
+    let q = query(pool(1 << 20));
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateless(Arc::new(Flusher { continues: 200 }))],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    let mut pending = 0;
+    let out = {
+        let mut step = std::pin::pin!(feed(&mut s, barrier(1, BarrierKind::EpochOnly)));
+        std::future::poll_fn(|cx| {
+            let polled = step.as_mut().poll(cx);
+            pending += u32::from(polled.is_pending());
+            polled
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(describe(&out), ["data[-1]", "barrier1"]);
+    assert!(pending >= 3, "{pending} yields in 200 turns");
+}
+
+/// A stateful barrier emit that needs `NEED` bytes (a window close bigger than its cache):
+/// `NeedMemory { bytes }` gets them in one round, and the retry's unused credit goes back to
+/// the pool once the retry asks for no more.
+struct Closer {
+    root: Arc<dyn MemoryPool>,
+    /// The pool's reserved bytes at each barrier emit.
+    seen: Arc<Mutex<Vec<usize>>>,
+}
+
+struct CloserState {
+    reservation: Reservation,
+}
+
+const NEED: usize = 4 << 20;
+
+impl StreamStateOp for Closer {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        schema()
+    }
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        let reservation = ctx.exec.consumer().reservation();
+        Box::pin(async move { Ok(Box::new(CloserState { reservation }) as LocalState) })
+    }
+    fn prefetch<'a>(
+        &'a self,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async { Ok(PrefetchStep::Ready) })
+    }
+    fn process(
+        &self,
+        _input: u32,
+        batch: &Batch,
+        _local: &mut LocalState,
+    ) -> Result<OperatorOutput> {
+        Ok(OperatorOutput::NeedMoreInput(Some(batch.clone())))
+    }
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        Box::pin(async move {
+            let EmitTrigger::Barrier(_) = trigger else {
+                return Ok(EmitStep::Done(None));
+            };
+            let s = local.downcast_mut::<CloserState>().unwrap();
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(self.root.reserved());
+            if seen.len() == 1 {
+                return Ok(EmitStep::NeedMemory { bytes: NEED });
+            }
+            // The retry uses a quarter of what it asked for.
+            s.reservation
+                .try_grow(NEED / 4)
+                .map_err(KrishivError::from)?;
+            Ok(EmitStep::Done(None))
+        })
+    }
+    fn spill<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+        _target: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+}
+
+#[tokio::test]
+async fn a_stateful_emit_gets_the_bytes_it_needs_at_once_and_returns_the_rest() {
+    let root: Arc<dyn MemoryPool> = pool(64 << 20);
+    let q = query(Arc::clone(&root));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let op = Arc::new(Closer {
+        root: Arc::clone(&root),
+        seen: Arc::clone(&seen),
+    });
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateful(op)],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    let out = feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+        .await
+        .unwrap();
+    assert_eq!(describe(&out), ["barrier1"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "one NeedMemory, one retry");
+    assert_eq!(seen[1] - seen[0], NEED, "all of it in one round");
+    assert_eq!(root.reserved() - seen[0], NEED / 4, "the rest went back");
+}
+
+/// Question 7 of the 1a review: in band after a restore, the epoch's view carries the stored
+/// watermark, so the first advance keeps rows below it late, and a watermark at or below it
+/// moves nothing.
+#[tokio::test]
+async fn in_band_starts_from_the_epochs_watermark_after_a_restore() {
+    let log = Log::default();
+    let mut s = step(
+        vec![Stage::Stateful(Recorder::new(0, &log))],
+        WatermarkFrom::InBand,
+    );
+    feed(&mut s, start(4, 11, 7000)).await.unwrap();
+    feed(&mut s, watermark(6000)).await.unwrap();
+    feed(&mut s, watermark(9000)).await.unwrap();
+    let notes = log.lock().unwrap().clone();
+    assert!(notes.contains(&"0:wm7000/9000".to_owned()), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("/6000")), "{notes:?}");
+}
+
+#[tokio::test]
+async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
+    let q = query(pool(1 << 30));
+    let log: Log = Log::default();
+    let mut op = Recorder::new(0, &log);
+    Arc::get_mut(&mut op).unwrap().slices = 1;
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateful(op)],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    log.lock().unwrap().clear();
+    let mut out = feed(&mut s, StreamFrame::Data(batch(3))).await.unwrap();
+    out.extend(
+        feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        describe(&out),
+        ["data[0, 1, 2]", "data[0, 1, 2]", "barrier1"]
+    );
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(
+        &seen[..6],
+        [
+            "0:prefetch",
+            "0:need",
+            "0:spill64",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_sliced_batch_is_prefetched_and_processed_until_ready() {
+    let log = Log::default();
+    let op = Arc::new(Recorder {
+        id: 0,
+        log: Arc::clone(&log),
+        steps: 0,
+        snapshots: 0,
+        slices: 2,
+    });
+    let mut s = step(vec![Stage::Stateful(op)], WatermarkFrom::Record);
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    log.lock().unwrap().clear();
+    let out = feed(&mut s, StreamFrame::Data(one(1))).await.unwrap();
+    assert_eq!(describe(&out), ["data[1]"; 3]);
+    let mut calls = log.lock().unwrap().clone();
+    calls.retain(|call| !call.starts_with("0:spill"));
+    // The retry for memory keeps the prefetched slice; each processed slice is followed by the
+    // next prefetch.
+    assert_eq!(
+        calls,
+        [
+            "0:prefetch",
+            "0:need",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
+        ]
+    );
 }

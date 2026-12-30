@@ -27,6 +27,7 @@ use super::krishiv_error;
 use super::pushdown::to_filter;
 use super::sink::ConnectorSink;
 use crate::context::{QueryContext, TaskContext};
+use crate::cores::uncapped;
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
 use crate::operator::Sink;
@@ -301,7 +302,8 @@ impl ContextHost for ReadHost {
         &self,
         job: Box<dyn FnOnce() + Send>,
     ) -> krishiv_connector_sdk::BoxFuture<'static, std::result::Result<(), ConnectorError>> {
-        let executor = Arc::clone(&self.executor);
+        // Not on the query's core budget: connector code may wait for the query's own tasks.
+        let executor = Arc::clone(uncapped(&self.executor));
         // Counted until the job returns, as `TaskContext::run_blocking` does: the query does not end
         // (and release what the job holds) while connector code still runs.
         let guard = self.query.blocking_started();

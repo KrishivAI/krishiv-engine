@@ -10,8 +10,8 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+use super::super::Lsn;
 use super::super::client::tests::{answer, done, refusal, signed_in};
-use super::super::lsn::Lsn;
 use super::super::slot::{ServerId, SlotKey};
 use super::*;
 
@@ -323,5 +323,22 @@ async fn a_resumed_start_takes_strays_out_of_the_record_first() {
     // Any other start changes nothing that it was not told to.
     let out = run(&mut slot, start(&reads, &[]), &[]).await;
     out.result.unwrap();
+    assert_eq!(out.sent, "");
+}
+
+#[tokio::test]
+async fn a_resumed_start_on_a_customers_publication_settles_the_record() {
+    let theirs = PublicationChoice::Provided("shop".to_owned());
+    let store = slot_of(&["a", "old"]).await;
+    let mut slot = open(&store).await;
+    let reads = [table("a")];
+    let resume = Membership {
+        permission: Permission::ResumeCreation,
+        choice: &theirs,
+        ..start(&reads, &[])
+    };
+    let out = run(&mut slot, resume, &[]).await;
+    out.result.unwrap();
+    assert!(has_left(&slot, "old") && !has_left(&slot, "a"));
     assert_eq!(out.sent, "");
 }

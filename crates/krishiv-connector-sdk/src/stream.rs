@@ -94,7 +94,11 @@ impl ReadUnit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReadLimit {
-    /// Everything available.
+    /// What the source's own options allow (Spark's `getDefaultReadLimit`), everything when they
+    /// set no limit: the limit of every trigger but `Once`.
+    SourceDefault,
+    /// Everything available, whatever the source's options say (Spark's `ReadAllAvailable`, which
+    /// `Trigger.Once` uses). It wins over the other limits of a [`Self::Composite`].
     All,
     /// At most this many rows.
     MaxRows(u64),
@@ -102,8 +106,20 @@ pub enum ReadLimit {
     MaxFiles(u64),
     /// About this many bytes.
     MaxBytes(u64),
-    /// All of these at once.
+    /// Every limit holds, unless one of them is [`Self::All`].
     Composite(Vec<ReadLimit>),
+}
+
+impl ReadLimit {
+    /// Whether everything available is read and the source ignores its own limits.
+    #[must_use]
+    pub fn reads_all(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Composite(limits) => limits.iter().any(Self::reads_all),
+            Self::SourceDefault | Self::MaxRows(_) | Self::MaxFiles(_) | Self::MaxBytes(_) => false,
+        }
+    }
 }
 
 /// What a [`SplitReader`] gives next.

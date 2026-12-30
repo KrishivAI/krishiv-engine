@@ -6,6 +6,7 @@
 pub use principal::{Principal, PrincipalKey, PrincipalKind};
 pub use sketch::SketchRef;
 
+pub mod access_control;
 pub mod checksum;
 pub mod config;
 pub mod cpu;
@@ -19,3 +20,4 @@ pub mod secret;
 pub mod sketch;
 pub mod sql_path;
 pub mod stack;
+pub mod time_string;

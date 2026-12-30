@@ -36,11 +36,7 @@ fn query(id: &str, name: Option<&str>) -> NewQuery {
 }
 
 /// A body that starts and runs until it is asked to stop.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the registry calls a body with its `Launch` by value"
-)]
-fn until_stopped(q: Launch) -> Ended {
+fn until_stopped(q: &Launch) -> Ended {
     let (tx, rx) = mpsc::channel();
     q.on_stop(move || {
         let _ = tx.send(());
@@ -63,7 +59,7 @@ fn some_error() -> KrishivError {
 }
 
 fn start(s: &Session, new: NewQuery) -> Result<StreamingQuery, KrishivError> {
-    block_on(launch(&s.state, new, until_stopped))
+    block_on(launch(&s.state, new, |q| until_stopped(&q)))
 }
 
 fn start_told(s: &Session, name: Option<&str>) -> (StreamingQuery, mpsc::Sender<Ended>) {
@@ -187,6 +183,46 @@ fn another_principal_does_not_replace_a_run() {
     block_on(old.stop()).unwrap();
 }
 
+/// A session of `name` on `rt`; `ana` is an administrator there.
+fn granted(rt: &Arc<EngineRuntime>, name: &str) -> Session {
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let policy = Arc::new(crate::grants::GrantsPolicy::new(
+        grants,
+        Arc::new(crate::AllowAll),
+        name == "ana",
+    ));
+    Session::builder()
+        .runtime(Arc::clone(rt))
+        .principal(Principal::new(name, PrincipalKind::User))
+        .access_policy(Arc::clone(&policy) as Arc<dyn crate::AccessPolicy>)
+        .grants(policy)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn an_administrator_replaces_a_run_of_the_same_runtime_only() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let other = EngineRuntime::builder().build().unwrap();
+    let id = unique();
+    let bob = granted(&rt, "bob");
+    let old = start(&bob, query(&id, None)).unwrap();
+    assert!(old.is_active());
+
+    let admin = granted(&rt, "ana");
+    let limited = admin.new_read_only_session_with_profile(admin.spark_profile());
+    for refused in [&granted(&rt, "mia"), &limited, &granted(&other, "ana")] {
+        let err = start(refused, query(&id, None)).unwrap_err();
+        assert_eq!(err.error_class(), ErrorClass::KrishivStreamQueryIdActive);
+        assert!(old.is_active());
+    }
+
+    let new = start(&admin, query(&id, None)).unwrap();
+    assert!(!old.is_active());
+    assert!(new.is_active());
+    block_on(new.stop()).unwrap();
+}
+
 #[test]
 fn starts_racing_for_one_id_leave_one_run() {
     let s = session(&[]);
@@ -294,7 +330,26 @@ fn a_failure_while_running_ends_the_query_with_stream_failed() {
 }
 
 #[test]
-fn a_panic_on_the_query_thread_is_the_querys_failure() {
+fn a_failed_query_shows_its_error_redacted_and_cut() {
+    let s = session(&[]);
+    let (q, tell) = start_told(&s, Some("fails_with_a_secret"));
+    let message = format!("password=Canary-7f3a9c, user=bob {}", "x".repeat(100_000));
+    tell.send(Err(krishiv_common::error::InternalError { message }.into()))
+        .unwrap();
+    block_on(q.await_termination()).unwrap_err();
+    let shown = [
+        q.status().message,
+        row(s.runtime(), "fails_with_a_secret").error.unwrap(),
+    ];
+    for text in shown {
+        assert!(text.contains("user=bob"), "{text}");
+        assert!(!text.contains("Canary-7f3a9c"), "{text}");
+        assert!(text.len() < 10_000, "{} bytes", text.len());
+    }
+}
+
+#[test]
+fn a_panic_on_the_query_thread_fails_the_query() {
     let s = session(&[]);
     let q = block_on(launch(
         &s.state,
@@ -341,7 +396,7 @@ fn a_hook_added_after_the_stop_request_runs_at_once() {
         block_on(launch(&state, query(&unique(), None), move |q: Launch| {
             at_body.send(()).unwrap();
             let _ = wait.recv();
-            until_stopped(q)
+            until_stopped(&q)
         }))
     });
     in_body.recv().unwrap();
@@ -368,7 +423,7 @@ fn a_wait_with_a_limit_says_whether_the_query_ended() {
 }
 
 #[test]
-fn waits_on_the_querys_own_thread_are_refused_and_stop_returns() {
+fn waits_on_the_own_thread_of_the_query_are_refused_and_stop_returns() {
     let s = session(&[]);
     let (give, take) = mpsc::channel::<StreamingQuery>();
     let (tx, rx) = mpsc::channel();
@@ -406,7 +461,7 @@ fn a_callback_thread_that_entered_the_query_counts_as_its_own() {
         query(&unique(), None),
         move |l: Launch| {
             send.send(l.clone()).unwrap();
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -429,7 +484,7 @@ fn process_all_available_waits_for_an_idle_tick_that_began_after_it() {
         query(&unique(), None),
         move |l: Launch| {
             send.send(l.clone()).unwrap();
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -473,18 +528,63 @@ fn any_termination_is_remembered_until_it_is_reset() {
     assert!(block_on(bad.await_termination()).is_err());
 }
 
+/// Goldens `recent-progress-limit-one` and `recent-progress-limit-two` (Spark 3.5.9, 4.2.0, 4.3.0).
+#[test]
+fn a_query_keeps_one_progress_fewer_than_the_limit() {
+    for (limit, kept) in [("1", &[][..]), ("2", &[2][..])] {
+        let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", limit)]);
+        let q = block_on(launch(&s.state, query(&unique(), None), |l: Launch| {
+            for batch in 0..3 {
+                l.progress(
+                    batch,
+                    1_000,
+                    Some(7),
+                    None,
+                    super::SourceProgress {
+                        description: "source".to_owned(),
+                        num_input_rows: 3,
+                    },
+                    super::SinkProgress {
+                        description: "sink".to_owned(),
+                        num_output_rows: 3,
+                    },
+                );
+            }
+            until_stopped(&l)
+        }))
+        .unwrap();
+        let batches: Vec<u64> = q.recent_progress().iter().map(|p| p.batch_id).collect();
+        assert_eq!(batches, kept, "limit {limit}");
+        assert_eq!(q.last_progress().map(|p| p.batch_id), kept.last().copied());
+        block_on(q.stop()).unwrap();
+    }
+}
+
 #[test]
 fn the_newest_progress_reports_are_kept() {
-    let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", "2")]);
+    let s = session(&[("spark.sql.streaming.numRecentProgressUpdates", "3")]);
     let q = block_on(launch(
         &s.state,
         query(&unique(), Some("reports")),
         |l: Launch| {
             l.set_plan("the plan".to_owned());
             for batch in 0..3 {
-                l.progress(batch, 1_000, Some(7));
+                l.progress(
+                    batch,
+                    1_000,
+                    Some(7),
+                    None,
+                    super::SourceProgress {
+                        description: "source".to_owned(),
+                        num_input_rows: 3,
+                    },
+                    super::SinkProgress {
+                        description: "sink".to_owned(),
+                        num_output_rows: 3,
+                    },
+                );
             }
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();
@@ -493,7 +593,7 @@ fn the_newest_progress_reports_are_kept() {
     let last = q.last_progress().unwrap();
     assert_eq!((last.batch_id, last.batch_duration_ms), (2, 7));
     assert_eq!(last.run_id, q.run_id());
-    assert_eq!(q.explain(), "the plan");
+    assert_eq!(q.explain(), "== Physical Plan ==\nthe plan");
     let row = row(s.runtime(), "reports");
     assert_eq!(row.last_progress_ms, Some(1_007));
     assert_eq!(row.epoch_latency_ms, Some(7));
@@ -546,6 +646,34 @@ fn a_session_that_closes_does_not_wait_forever() {
 }
 
 #[test]
+fn a_session_closed_on_a_current_thread_runtime_does_not_block_it() {
+    let s = session(&[]);
+    let (q, tell) = start_told(&s, None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    // The body ignores the request to stop: a wait would last the whole default time.
+    runtime.block_on(async { s.close() });
+    assert!(begun.elapsed() < Duration::from_secs(2));
+    assert!(q.is_active());
+    tell.send(Ok(DriveEnd::Cancelled)).unwrap();
+    block_on(q.await_termination()).unwrap();
+}
+
+#[test]
+fn a_session_closed_on_a_multi_thread_runtime_waits_for_its_queries() {
+    let s = session(&[]);
+    let q = start(&s, query(&unique(), None)).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async { s.close() });
+    assert!(!q.is_active());
+}
+
+#[test]
 fn stop_hooks_run_once() {
     let s = session(&[]);
     let runs = Arc::new(Mutex::new(0));
@@ -555,7 +683,7 @@ fn stop_hooks_run_once() {
         query(&unique(), None),
         move |l: Launch| {
             l.on_stop(move || *seen.lock().unwrap() += 1);
-            until_stopped(l)
+            until_stopped(&l)
         },
     ))
     .unwrap();

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The errors of this connector: the registry class, its SQLSTATE and its parameters by name, from which the engine
 //! builds the message its users see. The messages here are for a caller of the connector without the engine.
+#![cfg_attr(
+    not(feature = "postgres-cdc"),
+    expect(
+        dead_code,
+        reason = "only the position's two are used without PostgreSQL"
+    )
+)]
 
 use krishiv_connector_sdk::ConnectorError;
 

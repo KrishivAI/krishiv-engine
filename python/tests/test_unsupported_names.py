@@ -28,32 +28,20 @@ def _refused(excinfo: pytest.ExceptionInfo[UnsupportedOperationException], needl
     assert needle in str(error)
 
 
-def test_spark_context_is_refused_with_the_dataframe_way_named(spark: krishiv.SparkSession) -> None:
-    with pytest.raises(UnsupportedOperationException) as info:
-        _ = spark.sparkContext
-    _refused(info, "use the DataFrame API")
-
-
 def test_dataframe_rdd_is_refused_with_the_dataframe_way_named(spark: krishiv.SparkSession) -> None:
     with pytest.raises(UnsupportedOperationException) as info:
         _ = spark.range(3).rdd
     _refused(info, "use the DataFrame API")
 
 
-def test_spark_conf_is_refused_with_the_session_way_named() -> None:
-    with pytest.raises(UnsupportedOperationException) as info:
-        krishiv.SparkConf()
-    _refused(info, "SparkSession.builder.config")
-
-
-@pytest.mark.parametrize(("module", "needle"), [("krishiv.pandas", "toPandas"), ("krishiv.ml", "MLlib")])
+@pytest.mark.parametrize(("module", "needle"), [("krishiv.pandas", "toPandas"), ("krishiv.ml.feature", "MLlib")])
 def test_importing_an_absent_module_names_the_feature(module: str, needle: str) -> None:
     with pytest.raises(UnsupportedOperationException) as info:
         importlib.import_module(module)
     _refused(info, needle)
 
 
-@pytest.mark.parametrize("module", ["krishiv.pandas", "krishiv.ml"])
+@pytest.mark.parametrize("module", ["krishiv.pandas", "krishiv.ml.feature"])
 def test_an_absent_module_is_also_an_import_error(module: str) -> None:
     # `try: import x except ImportError` and `pkgutil.walk_packages` must treat it as absent.
     with pytest.raises(ImportError):
@@ -62,16 +50,29 @@ def test_an_absent_module_is_also_an_import_error(module: str) -> None:
     assert "krishiv.sql" in walked
 
 
+def test_mllib_names_are_refused_beside_the_loader() -> None:
+    import krishiv.ml
+
+    with pytest.raises(UnsupportedOperationException) as info:
+        exec("from krishiv.ml import Pipeline", {})
+    _refused(info, "krishiv.ml.Pipeline")
+    with pytest.raises(UnsupportedOperationException) as info:
+        _ = krishiv.ml.Pipeline
+    _refused(info, "MLlib")
+    assert not hasattr(krishiv.ml, "Pipeline")
+
+
 def test_absent_attributes_are_also_attribute_errors(spark: krishiv.SparkSession) -> None:
     # `getattr` with a default, `hasattr` and `inspect.getmembers` see a missing name, as Spark's own
     # `PySparkAttributeError` gives them.
     df = spark.range(1)
-    assert getattr(spark, "sparkContext", None) is None
+    assert getattr(df, "rdd", None) is None
     assert not hasattr(df, "rdd")
-    assert "rdd" not in dict(inspect.getmembers(df))
-    assert "sparkContext" not in dict(inspect.getmembers(spark))
+    # A streaming frame: on a batch one `getmembers` stops at `writeStream`'s AnalysisException, in Spark 4.2.0 too.
+    stream = spark.readStream.format("rate").load()
+    assert "rdd" not in dict(inspect.getmembers(stream))
     with pytest.raises(AttributeError):
-        _ = spark.sparkContext
+        _ = df.rdd
 
 
 def test_hive_and_jdbc_names_are_refused(spark: krishiv.SparkSession) -> None:

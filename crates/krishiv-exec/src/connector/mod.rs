@@ -13,7 +13,7 @@ use krishiv_common::error::{
     KrishivConnectorInvalidOption, KrishivConnectorIo, KrishivConnectorNotFound, KrishivError,
     KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretUrl, SecretValue, UrlPart};
 use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
     Secret,
@@ -262,7 +262,7 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
             }
             // A secret that is a URL also hides its own secret parts when one is quoted alone.
             for part in url_secret_parts(s) {
-                out = out.replace(part, "***");
+                out = out.replace(&part, "***");
             }
         }
     }
@@ -271,10 +271,21 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
 
 /// The password of a URL's userinfo and the values of its query, which a message may quote
 /// without the rest of the URL.
-fn url_secret_parts(url: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
+fn url_secret_parts(url: &str) -> Vec<String> {
+    // What `SecretUrl` marks: it reads a password that holds `/`, which the split below does not.
+    let marked: Vec<String> = SecretUrl::parse(url)
+        .iter()
+        .flat_map(SecretUrl::parts)
+        .filter_map(|part| match part {
+            UrlPart::Secret(s) if !s.expose_secret().is_empty() => {
+                Some(s.expose_secret().to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    let mut parts: Vec<&str> = Vec::new();
     let Some((_, rest)) = url.split_once("://") else {
-        return parts;
+        return marked;
     };
     let (authority_and_path, query) = match rest.split_once('?') {
         Some((a, q)) => (a, q.split('#').next().unwrap_or("")),
@@ -295,7 +306,9 @@ fn url_secret_parts(url: &str) -> Vec<&str> {
             parts.push(value);
         }
     }
-    parts
+    let mut all = marked;
+    all.extend(parts.into_iter().map(str::to_owned));
+    all
 }
 
 /// The analyzer's view of the registry: the key is checked first, then the connector is opened
