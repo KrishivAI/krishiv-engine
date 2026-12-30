@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<connection-fields>
+  <field name="server" label="Server" value-type="string" category="endpoint">
+    <validation-rule reg-exp="^[^\s/?#&amp;]+$"/>
+  </field>
+  <field name="port" label="Port" value-type="string" category="endpoint" default-value="15002">
+    <validation-rule reg-exp="^[0-9]+$"/>
+  </field>
+  <field name="authentication" label="Authentication" category="authentication" value-type="selection" editable="false" default-value="auth-user-pass">
+    <selection-group>
+      <option value="auth-user-pass" label="Token principal and token"/>
+    </selection-group>
+  </field>
+  <field name="username" label="Principal" category="authentication" value-type="string"/>
+  <field name="password" label="Token" category="authentication" value-type="string" secure="true"/>
+  <field name="sslmode" label="Require SSL" value-type="boolean" category="general" default-value="require">
+    <boolean-options>
+      <false-value value=""/>
+      <true-value value="require"/>
+    </boolean-options>
+  </field>
+</connection-fields>

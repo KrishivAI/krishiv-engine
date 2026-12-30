@@ -11,7 +11,7 @@ use krishiv_plan::{AttrId, Expr};
 
 use super::super::{NestedLoopPlan, ProjectItemPlan, Residual};
 use crate::error::{Result, internal};
-use crate::join::{NestedLoopJoin, NestedLoopSpec};
+use crate::join::{MarksPublisher, NestedLoopJoin, NestedLoopSpec};
 use crate::operator::{Operator, Source};
 use crate::operators::{
     Filter, Generate, NullOf, Predicate, Project, ProjectItem, PushedFilter, ReplicateRows,
@@ -41,7 +41,7 @@ pub(crate) fn compile_all(
         env: v.env,
         subqueries: v.subqueries,
     };
-    exprs.iter().map(|e| eval::compile(e, input)).collect()
+    exprs.iter().map(|e| eval::compile_root(e, input)).collect()
 }
 
 pub(super) fn compile_one(
@@ -60,7 +60,7 @@ pub(crate) fn filter_op(
     layout: &[AttrId],
     predicate: &Expr,
     v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
+) -> Result<Arc<Filter>> {
     let e = compile_one(predicate, layout, schema, v)?;
     Ok(Filter::new(Arc::clone(schema), Arc::new(Compiled(e))))
 }
@@ -117,17 +117,11 @@ pub(crate) fn generate_op(
     outer: bool,
     arg: &Expr,
     v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
+) -> Result<Arc<Generate>> {
     let e = compile_one(arg, layout, schema, v)?;
     // The argument is a column of the input, read but not carried.
     let skip = krishiv_plan::generator_arg(arg).and_then(|id| layout.iter().position(|a| *a == id));
-    Ok(Generate::try_new(
-        schema,
-        kind,
-        outer,
-        Arc::new(Compiled(e)),
-        skip,
-    )?)
+    Generate::try_new(schema, kind, outer, Arc::new(Compiled(e)), skip)
 }
 
 /// The exact window group limit `plan` over batches of `schema`.
@@ -212,6 +206,7 @@ pub(crate) fn nested_loop_join(
     j: &NestedLoopPlan,
     env: &EvalEnv,
     spill: Option<SpillScope>,
+    publish: Option<MarksPublisher>,
 ) -> Result<NestedLoopJoin> {
     NestedLoopJoin::try_new(NestedLoopSpec {
         join_type: j.join_type,
@@ -219,6 +214,7 @@ pub(crate) fn nested_loop_join(
         build_schema: Arc::clone(build),
         filter: residual(probe, build, j.residual.as_ref(), env)?,
         spill,
+        publish,
     })
 }
 

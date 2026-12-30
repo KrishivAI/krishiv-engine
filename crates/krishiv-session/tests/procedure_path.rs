@@ -238,21 +238,35 @@ fn a_denied_path_refuses_the_call_before_the_procedure_runs() {
 /// The namespace is asked first, so a caller who may not create there learns nothing of the path.
 #[test]
 fn the_path_is_asked_after_the_namespace_and_in_the_qualified_form() {
+    // A privilege that changes something is preceded by `Select` on the same securable
+    // (`krishiv_plan::analyzer::authorize`'s filtered-reader check).
+    let namespace = |log: &[(Privilege, String)]| {
+        assert!(log.len() >= 2, "{log:?}");
+        assert_eq!(log[0].0, Privilege::Select, "{log:?}");
+        assert_eq!(log[1].0, Privilege::Create, "{log:?}");
+        assert_eq!(log[0].1, log[1].1, "{log:?}");
+        assert!(
+            log[1].1.contains("lake") && !log[1].1.contains(":/"),
+            "{log:?}"
+        );
+    };
+
     let s = setup(&[]);
     s.register("'/open/./v1.metadata.json'").unwrap();
-    let paths = s.paths();
-    assert!(!paths.is_empty());
+    let log = s.log.lock().unwrap().clone();
+    namespace(&log);
+    assert_eq!(log.len(), 3, "{log:?}");
     assert!(
-        paths
-            .iter()
-            .all(|p| p.contains("file:/open/v1.metadata.json")),
-        "{paths:?}"
+        log[2].0 == Privilege::Select && log[2].1.contains("file:/open/v1.metadata.json"),
+        "{log:?}"
     );
 
     let s = setup(&["lake"]);
     let e = s.register("'/open/v1.metadata.json'").unwrap_err();
     assert_eq!(e.sql_state(), Some("42501"), "{e}");
-    assert!(s.paths().is_empty(), "{:?}", s.paths());
+    let log = s.log.lock().unwrap().clone();
+    namespace(&log);
+    assert_eq!(log.len(), 2, "{log:?}");
     assert_eq!(s.calls.load(Ordering::SeqCst), 0);
 }
 

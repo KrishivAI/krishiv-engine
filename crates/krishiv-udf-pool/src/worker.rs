@@ -28,6 +28,8 @@ use krishiv_udf_sandbox::{EXIT_SANDBOX_FAILED, SandboxError};
 use rustix::process::{Pid, PidfdFlags, Signal};
 use serde_json::{Value, json};
 
+pub(crate) mod stateful;
+
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -336,6 +338,7 @@ impl Worker {
         input: &RecordBatch,
         max: u64,
     ) -> Result<Value, KrishivError> {
+        refuse_variant(input)?;
         let (file, len) = write_input(input)
             .map_err(|e| self.server_failure(&format!("cannot pass an analyze call: {e}")))?;
         let header = json!({"t": "analyze", "udf": id, "len": len, "max": max});
@@ -525,9 +528,16 @@ impl Worker {
     }
 
     /// Sends `frame`, the answer to a [`TaskEvent::Want`].
-    pub(crate) fn send_frame(&mut self, frame: &Frame) -> Result<(), KrishivError> {
+    pub(crate) fn send_frame(
+        &mut self,
+        frame: &Frame,
+        takes_variant: bool,
+    ) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {
+                if !takes_variant {
+                    refuse_variant(batch)?;
+                }
                 let (file, len) = write_input(batch)
                     .map_err(|e| self.server_failure(&format!("cannot pass a frame: {e}")))?;
                 self.send_message(
@@ -743,8 +753,8 @@ fn drain_stderr(
                 let text = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
                 tracing::debug!(
                     pid = pid.as_raw_nonzero().get(),
-                    "Python UDF worker: {}",
-                    text.trim_end()
+                    output = %text.trim_end(),
+                    "Python UDF worker output"
                 );
                 let mut kept = tail.lock().unwrap_or_else(PoisonError::into_inner);
                 kept.push_str(&text);
@@ -764,6 +774,14 @@ fn drain_stderr(
             None
         }
     }
+}
+
+/// [`krishiv_exec::python_eval::refuse_variant_input`] for each column of `args`.
+fn refuse_variant(args: &RecordBatch) -> Result<(), KrishivError> {
+    for field in args.schema().fields() {
+        krishiv_exec::python_eval::refuse_variant_input(field.data_type())?;
+    }
+    Ok(())
 }
 
 /// `args` as an Arrow IPC stream in a sealed memfd, and its length.
@@ -1080,6 +1098,7 @@ fn spark_error(text: &str) -> Option<KrishivError> {
 mod tests {
     use super::*;
     use arrow_array::{Int64Array, StringViewArray};
+    use arrow_schema::Field;
 
     /// A 300 UDTF row the JVM refuses comes back as Spark's class; an unknown class is no error here.
     #[test]
@@ -1095,7 +1114,7 @@ mod tests {
         assert!(spark_error(r#"{"class":"NOPE","parameters":{}}"#).is_none());
         assert!(spark_error("not json").is_none());
     }
-    use arrow_schema::{Field, Schema};
+    use arrow_schema::Schema;
     use krishiv_common::error::ErrorClass;
 
     fn stream(batches: &[RecordBatch]) -> Vec<u8> {
@@ -1294,6 +1313,23 @@ mod tests {
         let mut bytes = stream(&[longs((0..1000).collect())]);
         bytes.truncate(bytes.len() / 2);
         assert!(decode_result(bytes, &DataType::Int64, 1000).is_err());
+    }
+
+    #[test]
+    fn a_variant_input_is_refused_at_any_depth() {
+        let variant = krishiv_types::DataType::Variant.to_arrow();
+        let item = Arc::new(Field::new("item", variant.clone(), true));
+        for ty in [
+            variant.clone(),
+            DataType::List(Arc::clone(&item)),
+            DataType::Struct(vec![Field::new("v", variant, true)].into()),
+        ] {
+            let schema = Arc::new(Schema::new(vec![Field::new("a", ty, true)]));
+            let batch = RecordBatch::new_empty(schema);
+            let error = refuse_variant(&batch).expect_err("refused");
+            assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        }
+        refuse_variant(&longs(vec![1])).expect("a long passes");
     }
 
     #[test]

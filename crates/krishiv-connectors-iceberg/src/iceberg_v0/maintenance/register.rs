@@ -30,17 +30,30 @@ fn refused(message: String) -> KrishivError {
 }
 
 /// The path in a call's `metadata_file` argument, with Java's texts for a `NULL` and an empty one.
+/// A relative path is refused: the access policy would be asked about it under the session's
+/// directory, and the catalog would read it under its own.
 ///
 /// # Errors
 /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a `NULL` or empty path.
 pub(in crate::iceberg_v0) fn metadata_file(args: &[ProcedureValue]) -> Result<&str, KrishivError> {
     match args.get(1) {
-        Some(ProcedureValue::String(f)) if !f.is_empty() => Ok(f),
+        Some(ProcedureValue::String(f)) if is_absolute(f) => Ok(f),
+        Some(ProcedureValue::String(f)) if !f.is_empty() => Err(refused(
+            "the argument metadata_file must be an absolute path or a URL".to_owned(),
+        )),
         Some(ProcedureValue::String(_)) => Err(refused(
             "Cannot handle an empty argument metadata_file".to_owned(),
         )),
         _ => Err(refused("Parameter 'metadata_file' is not set".to_owned())),
     }
+}
+
+/// Whether `path` starts at a root: `/a`, or a URL such as `s3://bucket/a` or `file:/a`.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/')
+        || path.split_once(':').is_some_and(|(scheme, rest)| {
+            !scheme.is_empty() && !scheme.contains('/') && rest.starts_with('/')
+        })
 }
 
 impl Maintenance {
@@ -242,6 +255,23 @@ mod tests {
                 .to_string();
             assert!(e.contains("the table is registered"), "{e}");
             assert!(e.contains(text), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_relative_metadata_file_is_refused() {
+        let call = |f: &str| {
+            let args = [
+                ProcedureValue::String("db.t".to_owned()),
+                ProcedureValue::String(f.to_owned()),
+            ];
+            metadata_file(&args).map(str::to_owned).ok()
+        };
+        for f in ["/a/v1.json", "file:/a/v1.json", "s3://b/v1.json"] {
+            assert_eq!(call(f).as_deref(), Some(f));
+        }
+        for f in ["a/v1.json", "./v1.json", "../v1.json", "file:v1.json", ""] {
+            assert_eq!(call(f), None, "{f}");
         }
     }
 }

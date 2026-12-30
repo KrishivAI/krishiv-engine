@@ -10,8 +10,12 @@ layout-disjoint, which user code never observes).
 
 from __future__ import annotations
 
+import builtins
 import sys
-from typing import final
+from collections.abc import Callable
+from os import PathLike
+from pathlib import Path
+from typing import Any, final
 
 __version__: str
 __allocator__: str
@@ -28,7 +32,11 @@ __all__ = [
     "GroupedData",
     "LocalConnectServer",
     "Observation",
+    "PipelineGraph",
+    "PipelineStore",
     "Session",
+    "StreamingQuery",
+    "StreamingQueryManager",
     "WindowSpec",
     "__allocator__",
     "__allocator_policy__",
@@ -40,6 +48,13 @@ __all__ = [
     "_pressure_epoch",
     "_spatial_crs",
     "_spatial_srid",
+    "_stream_interval_ms",
+    "_stream_is_streaming",
+    "_stream_read",
+    "_stream_read_table",
+    "_stream_start",
+    "_stream_stop_all",
+    "_streams",
     "_udf_pool_shutdown",
     "_udf_runner_conf",
     "call_distinct_function",
@@ -161,6 +176,68 @@ class Observation:
     @property
     def name(self) -> str: ...
     def get(self) -> ArrowStream: ...
+
+@final
+class PipelineGraph:
+    def __new__(
+        cls,
+        session: Session,
+        storage: str,
+        name: str,
+        catalog: str | None,
+        database: str | None,
+        configuration: dict[str, str],
+    ) -> PipelineGraph: ...
+    @staticmethod
+    def load(session: Session, path: PathLike[str]) -> PipelineGraph: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def storage(self) -> str: ...
+    @property
+    def root(self) -> Path: ...
+    def files(self) -> list[tuple[Path, str, bool]]: ...
+    def register_sql(self, name: str, text: str) -> None: ...
+    def register_table(
+        self,
+        name: str,
+        streaming: bool,
+        comment: str | None,
+        schema: tuple[str, bool] | None,
+        format: str | None,
+        partition_cols: list[str],
+        cluster_by: list[str],
+        properties: dict[str, str],
+        location: tuple[str | None, int | None],
+    ) -> None: ...
+    def register_temporary_view(
+        self, name: str, comment: str | None, location: tuple[str | None, int | None]
+    ) -> None: ...
+    def register_sink(
+        self, name: str, format: str, options: dict[str, str], location: tuple[str | None, int | None]
+    ) -> None: ...
+    def register_function_flow(
+        self, name: str, target: str, sql_conf: dict[str, str], location: tuple[str | None, int | None]
+    ) -> None: ...
+    def start(
+        self,
+        refresh: list[str],
+        full_refresh: list[str],
+        full_refresh_all: bool,
+        dry: bool,
+        force: bool,
+        on_event: Callable[[str | None, str], object] | None,
+    ) -> tuple[dict[str, Any], tuple[str, str] | None]: ...
+
+@final
+class PipelineStore:
+    def __new__(cls, session: Session) -> PipelineStore: ...
+    def list(self) -> builtins.list[dict[str, Any]]: ...
+    def status(self, by: str, value: str) -> dict[str, Any]: ...
+    def runs(self, by: str, value: str, limit: int) -> builtins.list[dict[str, Any]]: ...
+    def stop(self, by: str, value: str) -> None: ...
+    def pause(self, by: str, value: str) -> None: ...
+    def resume(self, by: str, value: str) -> None: ...
 
 @final
 class DataFrame:
@@ -316,6 +393,34 @@ class ArrowStream:
     @property
     def consumed(self) -> bool: ...
 
+_StreamProgress = tuple[str, str, str | None, int, int, int]
+
+@final
+class StreamingQuery:
+    @property
+    def id(self) -> str: ...
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def name(self) -> str | None: ...
+    @property
+    def is_active(self) -> bool: ...
+    def exception(self) -> BaseException | None: ...
+    def stop(self) -> None: ...
+    def await_termination(self, timeout_ms: int | None = None) -> bool: ...
+    def process_all_available(self) -> None: ...
+    def status(self) -> tuple[str, bool, bool]: ...
+    def recent_progress(self) -> list[_StreamProgress]: ...
+    def last_progress(self) -> _StreamProgress | None: ...
+    def explain(self) -> str: ...
+
+@final
+class StreamingQueryManager:
+    def active(self) -> list[StreamingQuery]: ...
+    def get(self, id: str) -> StreamingQuery | None: ...
+    def await_any_termination(self, timeout_ms: int | None = None) -> bool: ...
+    def reset_terminated(self) -> None: ...
+
 @final
 class AnonymousPythonUdf:
     def __new__(
@@ -335,6 +440,38 @@ def _mcp_main(data: str, allow_root: bool) -> int: ...
 def _pressure_epoch() -> int: ...
 def _spatial_crs(srid: int, geographic: bool) -> str | None: ...
 def _spatial_srid(crs: str, geographic: bool) -> int | None: ...
+def _stream_interval_ms(text: str) -> int: ...
+def _stream_is_streaming(df: DataFrame) -> bool: ...
+def _stream_read(
+    session: Session,
+    format: str | None,
+    path: str | None,
+    options: list[tuple[str, str]],
+    schema_json: str | None = None,
+    schema_ddl: str | None = None,
+) -> DataFrame: ...
+def _stream_read_table(
+    session: Session,
+    name: str,
+    options: list[tuple[str, str]],
+    schema_json: str | None = None,
+    schema_ddl: str | None = None,
+) -> DataFrame: ...
+def _stream_stop_all(queries: list[StreamingQuery], timeout_ms: int) -> None: ...
+def _stream_start(
+    df: DataFrame,
+    options: list[tuple[str, str]],
+    format: str | None = None,
+    output_mode: str | None = None,
+    query_name: str | None = None,
+    partition_by: list[str] | None = None,
+    trigger: tuple[str, int] | None = None,
+    foreach: Callable[[], object] | None = None,
+    foreach_batch: Callable[[DataFrame, int], None] | None = None,
+    path: str | None = None,
+    table: str | None = None,
+) -> StreamingQuery: ...
+def _streams(session: Session) -> StreamingQueryManager: ...
 def _udf_pool_shutdown() -> int: ...
 def _udf_runner_conf() -> dict[str, str]: ...
 

@@ -124,8 +124,13 @@ fn a_missing_name_resolves_after_the_registration() {
     let s = lake_session(&server, true);
     let e = call(&s, "SELECT id FROM lake.db.r");
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
-    result_row(&s, &sql(&table.metadata_location));
-    assert_eq!(rows(&s, "SELECT id, name FROM lake.db.r").len(), 3);
+    assert_eq!(
+        result_row(&s, &sql(&table.metadata_location)),
+        expected(&table)
+    );
+    let mut read = rows(&s, "SELECT id, name FROM lake.db.r");
+    read.sort();
+    assert_eq!(read, pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }
 
 /// The result row is the register answer's: a caller whom the catalog gives nothing on the new table

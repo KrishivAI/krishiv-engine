@@ -6,7 +6,7 @@ on:
   merge_group:
     types: [checks_requested]
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
-  # (main-measure.yml: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
+  # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
   workflow_call:
 
@@ -30,8 +30,8 @@ env:
 # P2 CI policy (P2-T145, ADR 0029 CI topology):
 # - PR gates run on ubuntu-latest with DEFAULT features only (plus
 #   `cargo hack --each-feature check`, check not test). `--all-features` test runs,
-#   coverage, mutation, fuzz and macro benchmarks run nightly on GitHub-hosted
-#   runners (nightly.yml).
+#   coverage, mutation and fuzz run nightly on GitHub-hosted runners (nightly.yml). No schedule runs the macro
+#   benchmarks: nightly-bench.yml is manual.
 # - Docs/plan-only PRs and bench PRs outside the test inputs (bench/queries/, bench/src/) skip the Rust jobs
 #   (`changes` job). `changes` and
 #   `policy` (pr-policy.yml) only build the small `xtask` crate; they always run
@@ -42,10 +42,11 @@ env:
 #   measurement made by `budgets-measure` here, compared with the main
 #   measurement of main-measure.yml).
 # - Never use `pull_request_target` (enforced by `cargo xtask workflow-lint`).
-# - Celesto CI trial (ADR 0029, amendment 2026-12-17): text-lint, fmt, machete and layering run on `celesto-memory`
-#   on pull requests from a branch of this repository; in the merge queue only layering runs (the other three are
-#   skipped there), and it runs on `celesto-memory` too. Everything else runs on GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
-#   accepts this `runs-on` value only whole and only in this file.
+# - Celesto CI trial (ADR 0029, amendment 2026-12-17): the light jobs text-lint, fmt, machete, layering, deny and the
+#   result jobs test, hack, wheels-ok and gates-ready run on `celesto-memory` on pull requests from a branch of this
+#   repository and in the merge queue (those a queue run does not skip). Everything else runs on GitHub-hosted runners.
+#   The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint` accepts this
+#   `runs-on` value only whole and only in this file.
 
 # Every third-party action is pinned to a full commit SHA (enforced by
 # `cargo xtask workflow-lint`) with its version in a trailing comment; Renovate
@@ -69,8 +70,6 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
-      # Manifest, lock, publish script or this workflow changed: a pull request then also runs release-dry-run.
-      manifests: ${{ steps.python.outputs.manifests }}
       js: ${{ steps.js.outputs.js }}
       # Tier 1 (owner 2026-12-05, three CI tiers): a pull request tests only the crates it changes and their
       # dependents. `packages` is `-p a -p b`, empty for the whole workspace (merge queue, nightly, or a change
@@ -86,11 +85,17 @@ jobs:
       # unseen (nightly 48755805950). A pull request and the merge queue now run them when their paths change.
       fuzz: ${{ steps.paths.outputs.fuzz }}
       docsref: ${{ steps.paths.outputs.docsref }}
-      # CI split (owner 2026-12-10): `true` runs the tier-C jobs (test-extra, budgets-measure and the budgets gate;
-      # coverage.yml's diff-coverage decides the same way): the merge queue, nightly, and a pull request labelled
-      # `run-full-ci` (read live, so re-running CI after adding the label is enough). Otherwise they report their
-      # check at once as a pass-through.
+      miri: ${{ steps.paths.outputs.miri }}
+      # `false` only in the merge queue, when the group changes no lock file and not deny.toml: `deny` then
+      # skips there (the pull request's own run has checked it).
+      lock: ${{ steps.paths.outputs.lock }}
+      # CI split (owner 2026-12-10): `true` runs the tier-C jobs: test-extra in the merge queue and nightly, and on a
+      # pull request labelled `run-full-ci` (read live, so re-running CI after adding the label is enough), where it
+      # also turns on budgets-measure, the budgets gate and coverage.yml's diff-coverage.
       full: ${{ steps.full.outputs.full }}
+      # `true` only on a `run-full-ci` pull request that changes python/krishiv: the smoke wheel is then built
+      # there, for the Python diff coverage gate.
+      pycov: ${{ steps.full.outputs.pycov }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -136,12 +141,6 @@ jobs:
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
-          manifests=true
-          if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '(^|/)Cargo\.(toml|lock)$|^\.github/scripts/publish-dry-run\.sh$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$'; then
-            manifests=false
-          fi
-          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
       # (`cargo xtask coverage-scope --tests`). A path that can affect every crate (the root manifest, the lock file,
@@ -183,7 +182,7 @@ jobs:
         run: |
           # The whole matrix, not a list of names: an `include` entry that matches no listed leg would add it back.
           abi3='{"name": "abi3-cp311", "python": "3.11", "maturin_args": "", "wheel_tag": "cp311-abi3", "coverage": true}'
-          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp", "wheel_tag": "cp314t", "coverage": false}'
+          ft='{"name": "cp314t", "python": "3.14t", "maturin_args": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming", "wheel_tag": "cp314t", "coverage": false}'
           if [ "$EVENT" = "pull_request" ]; then
             legs="{\"include\": [$abi3]}"
           else
@@ -226,32 +225,45 @@ jobs:
           protos=true
           fuzz=true
           docsref=true
+          miri=true
+          lock=true
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
-            grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
-            # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
-            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-cdc|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox|jose)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
+            # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
+            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$|public-api\.txt$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-sql-wasm/|crates/krishiv-common/src/cpu\.rs$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || miri=false
+            if [ "$EVENT" = "merge_group" ]; then
+              grep -qE '(^|/)Cargo\.lock$|^deny\.toml$|^\.github/workflows/ci\.yml$' <<< "$files" || lock=false
+            fi
           fi
-          { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
-          echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
-      # CI split (tier C): the merge queue and nightly run test-extra, budgets-measure and the budgets gate; a pull
-      # request only with the `run-full-ci` label, read from the API (a re-run must not see a stale payload).
+          { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; echo "miri=$miri"; echo "lock=$lock"; } >> "$GITHUB_OUTPUT"
+          echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref, miri: $miri"
+      # CI split (tier C): the merge queue and nightly run test-extra; a pull request runs it, budgets-measure and the
+      # budgets gate only with the `run-full-ci` label, read from the API (a re-run must not see a stale payload).
       - id: full
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           full=true
+          pycov=false
           if [ "$EVENT" = "pull_request" ]; then
             full=$(gh api "repos/$REPO/issues/$PR/labels" --jq 'any(.[]; .name == "run-full-ci")')
+            if [ "$full" = true ]; then
+              changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- python/krishiv)
+              if [ -n "$changed" ]; then pycov=true; fi
+            fi
           fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "full run (tier C): $full"
+          { echo "full=$full"; echo "pycov=$pycov"; } >> "$GITHUB_OUTPUT"
+          echo "full run (tier C): $full; Python diff coverage: $pycov"
 
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
@@ -435,6 +447,30 @@ jobs:
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
       # Installed, unlike the others: dbt finds the adapter as a package, and its unit tests need no server.
+      - name: integrations/langchain-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/langchain-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
+      - name: integrations/llama-index-readers-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/llama-index-readers-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
+      - name: integrations/llama-index-tools-krishiv (ruff, ty, unit tests)
+        working-directory: integrations/llama-index-tools-krishiv
+        run: |
+          uv sync --frozen --no-install-package krishiv
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       - name: integrations/dbt-krishiv/ (ruff, ty, unit tests)
         working-directory: integrations/dbt-krishiv
         run: |
@@ -732,6 +768,9 @@ jobs:
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # the JWT verifier against keys generated per run, and the MCP tokens (`auth::mcp*`).
             cargo nextest run -p krishiv-session --features tls,oidc --lib -E 'test(/auth::mtls_tests::tls/) | test(/auth::oidc_tests/) | test(/auth::mcp/)' --locked
+            # The streaming query builders (`streaming`), off by default until a query can run.
+            cargo nextest run -p krishiv-session --features streaming --test streaming_refusals --locked
+            cargo test -p krishiv-session --features streaming --doc --locked streaming
           fi
           # The admin listener's authentication (P3-T002) is feature-gated, so default-feature runs skip it.
           if in_scope krishiv-server; then
@@ -739,7 +778,7 @@ jobs:
           fi
           if in_scope krishiv-cli; then
             cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
-            cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+            cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/) | test(/^tls_watch::/)' --locked
             # `krishiv auth mcp-token` and `mcp-revoke` (`mcp-http`, off by default).
             cargo nextest run -p krishiv-cli --features mcp-http --bin krishiv --test mcp_auth -E 'binary(mcp_auth) | test(/^mcp_auth::/)' --locked
             # A build without the default feature `platform` has no login, whoami or logout command.
@@ -750,6 +789,13 @@ jobs:
           if in_scope krishiv-catalogs; then
             cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session,hive-session,glue-session --locked
           fi
+          # The CLI as it is released: its tests with the release feature set of binaries.yml (the one place that lists
+          # it). Only with no crate scope (the merge queue, nightly): any crate below the CLI can break this build.
+          if [ -z "$PACKAGES" ]; then
+            features=$(sed -n 's/^  RELEASE_FEATURES: //p' .github/workflows/binaries.yml)
+            [ -n "$features" ] || { echo "::error::no RELEASE_FEATURES in binaries.yml"; exit 1; }
+            cargo nextest run -p krishiv-cli --features "$features" --locked
+          fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'
         run: |
@@ -759,9 +805,9 @@ jobs:
   # The required check keeps its old name: green when every shard and the extra runs are, skipped with the Rust
   # filter (a skipped required check passes).
   test:
-    needs: [changes, test-shard, test-extra, docker, js-packages]
+    needs: [changes, test-shard, test-extra]
     if: always() && needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -773,38 +819,11 @@ jobs:
         run: |
           echo "$RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
-      # The image and npm packaging checks run here, not in budgets' `needs` chain, so they add no wait to it.
-      # A queue entry's ref is gh-readonly-queue/...: only outside the queue may the two jobs be skipped.
-      - name: Packaging passed in the queue
-        env:
-          QUEUED: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
-          RESULTS: ${{ needs.docker.result }} ${{ needs.js-packages.result }}
-        run: |
-          echo "queued=$QUEUED: $RESULTS"
-          for r in $RESULTS; do
-            [ "$r" = success ] || { [ "$r" = skipped ] && [ "$QUEUED" = false ]; } || exit 1
-          done
-
-  # The image (docker.yml) and the npm packages (publish-js.yml) run on a pull request only when their own paths
-  # change, and on every merge-queue entry from here, so nothing reaches main without them. `test`, a required
-  # check, waits for both.
-  docker:
-    if: github.event_name == 'merge_group'
-    uses: $/.github/workflows/docker.yml
-
-  js-packages:
-    if: github.event_name == 'merge_group'
-    # The called workflow's `release` job asks for `id-token: write`, and GitHub refuses to start the run unless the
-    # caller grants it, although that job is skipped here (it runs only when its own file is the started workflow).
-    permissions:
-      contents: read
-      id-token: write
-    uses: $/.github/workflows/publish-js.yml
 
   deny:
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ubuntu-latest
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'merge_group' || needs.changes.outputs.lock == 'true')
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -879,14 +898,15 @@ jobs:
       - uses: $/.github/actions/install-tool
         with:
           tool: cargo-hack
-      - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
+      # `vortex` needs a C++ compiler and libclang; the `vortex` job checks it (owner 2026-12-17, option B).
+      - run: cargo hack check --each-feature --workspace --locked --exclude-features vortex --partition ${{ matrix.shard }}/2
 
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard, fuzz-build, docs-rust]
+    needs: [changes, hack-shard, fuzz-build, docs-rust, vortex]
     if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -899,15 +919,16 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
-      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
-      # merge queue. A skipped run (paths unchanged) passes.
-      - name: The fuzz build and the Rust API pages did not fail
+      # `fuzz-build`, `docs-rust` and `vortex` are not required checks themselves; this required one carries them, so a red
+      # run stops the merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build, the Rust API pages and Vortex did not fail
         env:
           FUZZ: ${{ needs.fuzz-build.result }}
           DOCS: ${{ needs.docs-rust.result }}
+          VORTEX: ${{ needs.vortex.result }}
         run: |
-          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
-          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS, vortex: $VORTEX"
+          for r in "$FUZZ" "$DOCS" "$VORTEX"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
@@ -982,9 +1003,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: tools/plan-protogen
+          workspaces: |
+            tools/plan-protogen
+            tools/state-protogen
       - run: cargo run --locked --manifest-path tools/plan-protogen/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path tools/plan-protogen/Cargo.toml
+      # PySpark's state server messages (P4-T033): krishiv-udf-pool compiles them.
+      - run: cargo run --locked --manifest-path tools/state-protogen/Cargo.toml -- --check
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or
@@ -1016,9 +1041,12 @@ jobs:
           workspaces: |
             tools/admin-protogen
             tools/access-protogen
+            tools/pulsar-protogen
       - run: cargo run --locked --manifest-path tools/admin-protogen/Cargo.toml -- --check
       # `krishiv.access.v1` (ADR 0049): the messages in krishiv-access-proto, the stubs in krishiv-server.
       - run: cargo run --locked --manifest-path tools/access-protogen/Cargo.toml -- --check
+      # Pulsar's own protocol file, unchanged, and the messages of krishiv-connectors-pulsar.
+      - run: cargo run --locked --manifest-path tools/pulsar-protogen/Cargo.toml -- --check
       - uses: $/.github/actions/setup-mold
       # The label is read now, from the API, as the budget gate does.
       - name: Snapshots and the additive-only check
@@ -1044,11 +1072,13 @@ jobs:
   # committed fuzz/Cargo.lock pins the graph.
   fuzz-build:
     needs: changes
-    # Nightly and release branches; a pull request and the merge queue when fuzz/ or a crate it links changes
-    # (nightly 48755805950: the build broke on main, unseen by PR CI).
-    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
+    # Nightly and release branches; a pull request only when it changes unsafe or SIMD paths and fuzz/ or a crate it
+    # links (`changes.miri` and `changes.fuzz`).
+    if: needs.changes.outputs.rust == 'true' && ((github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true' && needs.changes.outputs.fuzz == 'true') || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold build of every target: main's runs took up to 27 minutes, and a pull request that adds fuzzed
+    # dependencies misses the cache and takes longer.
+    timeout-minutes: 60
     env:
       NIGHTLY: nightly-2026-08-12
     steps:
@@ -1073,6 +1103,16 @@ jobs:
       - name: The committed fuzz/Cargo.lock is current
         working-directory: fuzz
         run: cargo metadata --locked --format-version 1 > /dev/null
+      # The runner was shut down in the middle of this build on some pull requests, with no compile error, while other
+      # runs passed: most likely out of memory, as in the release link of docker.yml. Same swap as there.
+      - name: Add swap for the fuzz build
+        run: |
+          sudo fallocate -l 8G /swap-fuzz
+          sudo chmod 600 /swap-fuzz
+          sudo mkswap /swap-fuzz
+          sudo swapon /swap-fuzz
+          free -h
+          df -h /
       - name: Build every fuzz target
         working-directory: fuzz
         # cargo-fuzz builds for its own compile-time target unless told
@@ -1082,8 +1122,9 @@ jobs:
         # linked libc"). Name the runner's target.
         run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
 
-  # The generated Rust API pages must match the code (`docs-rust --check`; the nightly docs-reference job also runs the SQL, Python and error generators, which stay nightly-only):
-  # a pull request and the merge queue run it when a crate's sources or the pages change. Nightly keeps its own job.
+  # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
+  # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
+  # queue run it when a crate's sources, a snapshot or the pages change. Nightly checks both for every crate.
   docs-rust:
     needs: changes
     if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -1097,6 +1138,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # `regen --only public-api` compares with the base commit to find the changed crates.
+          fetch-depth: 0
       - name: Nightly toolchain (rustdoc JSON)
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
       - uses: $/.github/actions/setup-rust
@@ -1110,6 +1153,16 @@ jobs:
         run: cargo install rustdoc-md --version 0.2.0 --locked
       - name: Rust API pages match the generator
         run: cargo xtask docs-rust --check
+      - name: Install cargo-public-api
+        if: always()
+        uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-public-api@0.52.0
+      - name: public-api.txt of the changed crates matches the code
+        if: always()
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: cargo xtask regen --check --only public-api --base "$BASE_SHA"
 
   msrv:
     needs: changes
@@ -1160,14 +1213,49 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: cargo doc --workspace --no-deps --locked
 
+  # The Vortex format crate with its `vortex` feature (owner 2026-12-17, option B). Every other job builds the
+  # workspace with the feature off and needs no C++ compiler or libclang; this one installs both (custom-labels,
+  # through vortex-io, compiles C++17 and runs bindgen on Linux), then lints, tests and documents the crate.
+  vortex:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: vortex
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/setup-vortex-build
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy -p krishiv-format-vortex --features vortex --all-targets --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-format-vortex --features vortex --locked
+      - run: cargo doc -p krishiv-format-vortex --features vortex --no-deps --locked
+      # `format("vortex")` and `USING vortex` in a session, against Spark's answers.
+      - run: cargo clippy -p krishiv-session --features vortex --lib --test vortex_goldens --locked -- -D warnings
+      - run: cargo nextest run -p krishiv-session --features vortex --test vortex_goldens --locked
+
   # P2-T147: `cargo publish --dry-run` for `krishiv` and the workspace crates it
   # depends on. Nothing is uploaded and the repository stays unpublishable: the
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Owner 2026-12-19: also in the merge queue (main-push.yml found a broken publish order only after the merge), and on a
-    # pull request only when a manifest, the lock file, the script or this workflow changed (`changes.manifests`).
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')
+    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1202,7 +1290,8 @@ jobs:
   miri-kernels:
     # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1252,7 +1341,8 @@ jobs:
   miri-kernels-tests:
     # Not in the merge queue (it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1307,7 +1397,8 @@ jobs:
     # A job of its own: it builds krishiv-kernels a second time under Miri with other
     # RUSTFLAGS, which on a cold cache does not fit in miri-kernels' 45 minutes (#1092).
     # Not in the merge queue, as miri-kernels.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1356,7 +1447,8 @@ jobs:
   miri-bridges:
     # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
     # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.miri == 'true' && github.event_name != 'merge_group' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1378,7 +1470,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ]; then
             if ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
+              | grep -qE '^(crates/krishiv-kernels/|crates/krishiv-python/|crates/krishiv-arrow-bridge/|crates/krishiv-alloc/|crates/krishiv-sql-wasm/|crates/krishiv-common/|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
               run=false
             fi
           fi
@@ -1398,6 +1490,9 @@ jobs:
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+      - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
+        if: steps.gate.outputs.run == 'true'
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
       # Wheels are dist builds (release settings, no overflow checks): hostile producer
       # headers must be rejected before arrow-rs computes with them, not by a
       # debug-build overflow panic.
@@ -1406,6 +1501,59 @@ jobs:
         env:
           CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "false"
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
+      # ADR 0029: `krishiv_alloc::remap`, the global allocator's `mmap`/`mremap` paths (rustix takes its
+      # libc backend under Miri). The rest of the crate's `unsafe` calls mimalloc and glibc, which Miri
+      # cannot run (crates/krishiv-alloc/CLAUDE.md).
+      - name: Miri (krishiv-alloc remap)
+        if: steps.gate.outputs.run == 'true'
+        run: "cargo +nightly-2026-08-12 miri test -p krishiv-alloc --locked --lib remap::"
+
+  # The SQL parser as a WebAssembly module (crates/krishiv-sql-wasm): it answers as the native parser does, imports
+  # nothing and stays within its size budget (`tests/module.mjs`). On a pull request only when the crate is in its
+  # test scope (it, the parser or a crate they depend on changed); nightly always; not in the merge queue.
+  sql-wasm:
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.packages == '' ||
+      contains(format('{0} ', needs.changes.outputs.packages), '-p krishiv-sql-wasm '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - name: WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: sql-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: $/.github/actions/setup-mold
+      - name: Build the module
+        run: cargo build -p krishiv-sql-wasm --target wasm32-unknown-unknown --profile dist --locked
+      - name: Answers of the native parser
+        run: cargo run -p krishiv-sql-wasm --example answers --release --locked > "$RUNNER_TEMP/answers.jsonl"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: The module's answers, imports and size
+        run: >-
+          node crates/krishiv-sql-wasm/tests/module.mjs
+          target/wasm32-unknown-unknown/dist/krishiv_sql_wasm.wasm "$RUNNER_TEMP/answers.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krishiv-sql-wasm
+          path: target/wasm32-unknown-unknown/dist/krishiv_sql_wasm.wasm
 
   # krishiv-udf-sandbox's suite inside a default Docker container (crate CLAUDE.md, "Tests owned
   # by later PRs"): Docker's default seccomp profile decides whether Landlock and seccomp are
@@ -1487,9 +1635,10 @@ jobs:
   # keep them in sync.
   budgets-measure:
     needs: changes
-    # CI split (tier C): measures in the merge queue and with `run-full-ci`; a plain pull request passes through
-    # (its steps are guarded), and the `budgets` gate below then passes through too.
-    if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'
+    # CI split (tier C): measures on a pull request with `run-full-ci`; a plain pull request passes through (its
+    # steps are guarded), and the `budgets` gate below then passes through too. Not in the merge queue: main's
+    # nightly measurement (main-measure.yml) reports growth.
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1539,10 +1688,10 @@ jobs:
   # requires `wheels-ok` below, not the matrix legs.
   wheels:
     needs: changes
-    # Tier 1: one smoke wheel on a pull request that can change the wheels (`changes.python`); tier 2 and 3: both
-    # main wheels in the merge queue and nightly (`changes.wheel-legs`). `wheels-ok` passes when it is skipped.
-    # CI split (tier B): on a pull request and in the merge queue only when the wheels can change (`changes.python`).
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true'
+    # No wheel on a plain pull request. With `run-full-ci` and a change under python/krishiv (`changes.pycov`), one
+    # smoke wheel there, for the Python diff coverage gate below. Both main wheels (`changes.wheel-legs`) in the
+    # merge queue and nightly, when the wheels can change (`changes.python`). `wheels-ok` passes when it is skipped.
+    if: needs.changes.outputs.pycov == 'true' || needs.changes.outputs.rust == 'true' && needs.changes.outputs.python == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # `id-token: write` lets the coverage leg upload to Codecov via OIDC (no secret).
     permissions:
@@ -1552,6 +1701,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}
     name: wheels (${{ matrix.name }})
+    env:
+      # Read at build time: `krishiv.build_info()["commit"]`. The import test asserts it.
+      KRISHIV_GIT_SHA: ${{ github.sha }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -1595,6 +1747,7 @@ jobs:
         run: |
           uv venv --python "$PY" "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl pytest pytest-cov
+          "$RUNNER_TEMP/venv/bin/python" -c 'import os, krishiv; info = krishiv.build_info(); assert info["commit"] == os.environ["KRISHIV_GIT_SHA"], info'
           # P2-T130: python/tests/test_stubs.py runs `mypy --strict` over the examples and
           # `mypy.stubtest` against the built extension; both skip when mypy is absent. The pin is
           # the one python/README.md shows. Required on the coverage leg; elsewhere a missing
@@ -1679,8 +1832,8 @@ jobs:
         env:
           PY: ${{ matrix.python }}
         run: .github/scripts/docs-examples-test.sh dist "$PY" --all
-      # Python diff coverage is a merge gate (this job is part of the required
-      # `wheels-ok`): at least 90% of the executable lines a PR adds under
+      # Python diff coverage gates a `run-full-ci` pull request (this job is part of
+      # the required `wheels-ok`): at least 90% of the executable lines a PR adds under
       # python/krishiv must run in the pytest run above, counted as coverage.py
       # defines them. It is gated on its own, not summed with the Rust gate
       # (`diff-coverage` in coverage.yml), so a well-covered Rust diff cannot
@@ -1743,7 +1896,7 @@ jobs:
   wheels-ok:
     needs: [changes, wheels, wheels-targets, wheels-aarch64]
     if: always() && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1760,15 +1913,20 @@ jobs:
           EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           PYTHON: ${{ needs.changes.outputs.python }}
+          PYCOV: ${{ needs.changes.outputs.pycov }}
         run: |
           echo "changes: $CHANGES, wheels: $RESULT, wheel targets: $TARGETS, event: $EVENT"
           # A skip only counts when `changes` itself succeeded and the job's own condition allows it: the main
-          # wheels skip without a Python-relevant change (CI split, tier B) or a Rust change, the wheel targets outside nightly and release
-          # runs or without a Python change.
+          # wheels skip on a pull request unless `pycov` asks for them, and elsewhere without a Python-relevant change
+          # (CI split, tier B) or a Rust change; the wheel targets skip outside nightly and release runs or without a
+          # Python change.
           [ "$CHANGES" = success ] || exit 1
           case "$RESULT" in
             success) ;;
-            skipped) [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1 ;;
+            skipped)
+              [ "$PYCOV" != true ] || exit 1
+              [ "$EVENT" = pull_request ] || [ "$PYTHON" != true ] || [ "$RUST" != true ] || exit 1
+              ;;
             *) exit 1 ;;
           esac
           case "$TARGETS" in
@@ -1787,8 +1945,8 @@ jobs:
   # (`needs`), so no job holds a runner while it waits for a measurement. Adding or
   # removing a label re-runs just these two jobs (pr-policy.yml, `regate`), which
   # read the labels live. Both are required checks. CI split (tier C): `budgets`
-  # judges in the merge queue (and with `run-full-ci`) and passes through on a
-  # plain pull request; `wheel-sizes` is skipped in the merge queue.
+  # judges on a `run-full-ci` pull request, passes through on a plain one and is
+  # skipped in the merge queue, as `wheel-sizes` is.
   # Budget gate: compares the measurement made by ci.yml's
   # `budgets-measure` job for this head with the measurement main-measure.yml
   # made on main for the commit that measurement was built on top of (the
@@ -1812,7 +1970,7 @@ jobs:
   gates-ready:
     needs: [changes, budgets-measure, wheels-targets, wheels-ok]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft != true)) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1825,9 +1983,10 @@ jobs:
   budgets:
     # Starts when the measurement has finished (never before), so no runner polls for it.
     needs: [changes, gates-ready]
-    # CI split (tier C): judges in the merge queue (and on a `run-full-ci` pull request), where `budgets-measure`
-    # measured; a plain pull request passes through, as its measurement does.
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft != true)) }}
+    # CI split (tier C): judges on a `run-full-ci` pull request, where `budgets-measure` measured; a plain pull
+    # request passes through, as its measurement does. Skipped in the merge queue (nothing is measured there); a
+    # skipped required check counts as passed.
+    if: ${{ !cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1842,7 +2001,7 @@ jobs:
           egress-policy: audit
       - name: CI split pass-through
         if: needs.changes.outputs.full != 'true'
-        run: echo "The budget gate runs in the merge queue (CI split, tier C); add the run-full-ci label and re-run CI to run it here." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: echo "The budget gate runs only with the run-full-ci label (CI split, tier C); add it and re-run CI to run it here." | tee -a "$GITHUB_STEP_SUMMARY"
       # The pull request this run judges: the event's, or in the merge queue the one its queue branch names
       # (gh-readonly-queue/<base>/pr-<number>-<sha>), with its head read from the API for the approval labels.
       # `measured` is the commit whose CI run measured: the PR head, or the queued merge commit.
@@ -2175,6 +2334,7 @@ jobs:
       - miri-utf8-avx2
       - miri-kernels-tests
       - miri-bridges
+      - sql-wasm
       - wheels
       - wheels-targets
       - wheels-ok

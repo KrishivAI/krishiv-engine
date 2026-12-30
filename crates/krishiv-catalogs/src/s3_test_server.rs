@@ -69,13 +69,6 @@ impl S3Server {
     }
 
     /// Holds `bytes` at `object` (`bucket/key`), as an unsigned `PUT` would, without a request.
-    #[cfg_attr(
-        all(test, not(feature = "unity-session"), not(feature = "testing")),
-        expect(
-            dead_code,
-            reason = "only the Unity vended read tests put objects directly"
-        )
-    )]
     pub fn put(&self, object: &str, bytes: Vec<u8>) {
         self.state
             .lock()

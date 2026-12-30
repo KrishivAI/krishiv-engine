@@ -22,7 +22,7 @@ use rustix::net::{
 use serde_json::Value;
 
 /// The wire version both sides speak; a worker greeting with another is refused.
-pub(crate) const WIRE_VERSION: u64 = 1;
+pub(crate) const WIRE_VERSION: u64 = 2;
 
 /// The largest control message the server reads; the worker sends at most 128 KiB.
 const MAX_MESSAGE: usize = 256 * 1024;

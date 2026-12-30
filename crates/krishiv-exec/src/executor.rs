@@ -18,6 +18,7 @@ use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::cores::CappedExecutor;
 use crate::error::{Result, cancelled, internal};
 use crate::idle::{Pool, Releaser, ThreadCount};
 
@@ -74,6 +75,11 @@ pub trait Executor: Send + Sync + fmt::Debug {
     fn compute_handle(&self) -> &Handle;
     /// Worker slots: the most drivers one pipeline runs at once.
     fn parallelism(&self) -> usize;
+    /// This executor as the view that a query with a core limit gets
+    /// (`krishiv.query.maxCores`, [`CappedExecutor`]); `None` for any other.
+    fn capped(&self) -> Option<&CappedExecutor> {
+        None
+    }
     /// The last running query of the process ended ([`crate::QueryRun`]):
     /// an executor may return its threads' freed memory once the process
     /// stays idle. Called on whatever thread dropped the run, so it must
