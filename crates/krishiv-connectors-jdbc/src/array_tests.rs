@@ -98,7 +98,7 @@ fn a_time_in_an_array_is_a_mismatch_and_a_null_is_not() {
 fn a_null_bit_string_and_an_oid() {
     let null = value(&[1], &[None]);
     let array = read(Decoder::Bits, 1, &[Some(&null)]).unwrap();
-    let values = array.as_list::<i32>().values().as_binary::<i32>();
+    let values = array.as_list::<i32>().values().as_binary_view();
     assert_eq!(values.value(0), b"NULL");
 
     let max = u32::MAX.to_be_bytes();
