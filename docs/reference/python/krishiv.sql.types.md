@@ -519,6 +519,26 @@ The schema as Spark's `treeString` prints it: `root`, then one `|--` line per fi
 def typeName(cls) -> str
 ```
 
+## `TimeType`
+
+```python
+class TimeType(AtomicType)
+```
+
+`TIME(p)`, a time of day with `p` (0 to 6) fraction digits; `pyspark.sql.types.TimeType`.
+
+### `jsonValue`
+
+```python
+def jsonValue(self) -> str
+```
+
+### `simpleString`
+
+```python
+def simpleString(self) -> str
+```
+
 ## `TimestampNTZType`
 
 ```python
@@ -565,6 +585,14 @@ class VariantType(AtomicType)
 ```
 
 Semi-structured values (`parse_json`); `pyspark.sql.types.VariantType`.
+
+### `toInternal`
+
+```python
+def toInternal(self, variant: VariantVal) -> dict[str, bytes]
+```
+
+`variant` as the two binaries the engine stores.
 
 ## `YearMonthIntervalType`
 

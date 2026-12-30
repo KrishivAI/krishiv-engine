@@ -13,6 +13,8 @@ Run SQL from Python with `spark.sql("...")`, or mix it with DataFrames: register
 - The [statements page](statements.md) lists the statements Krishiv runs, with examples, and what is not supported yet.
 - Every built-in function and operator has a page in the [SQL function reference](functions/index.md): Spark's
   description and examples, and whether Krishiv implements it.
+- [Function coverage](coverage.md) counts, per Spark version and function family, the argument types that
+  analyze as Spark's do.
 - `EXPLAIN` prints the physical plan; `EXPLAIN ANALYZE` runs the query and reports each operator's rows, time, peak
   memory and spill bytes (see [EXPLAIN ANALYZE](../explain-analyze.md) and the
   [query profile](../query-profile-v1.schema.json)).

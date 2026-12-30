@@ -385,7 +385,10 @@ impl PointerStore for GluePointerStore {
             new.base.clone(),
         );
         let (this, base_location) = (self.clone(), base.location.clone());
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         let joined = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
             let done = this.swap_blocking(&base_location, &proposed);
             // Invalidate here, not after the await: a dropped swap future must still
@@ -440,8 +443,8 @@ impl GluePointerStore {
             {
                 Ok(())
             }
-            // Not this table's entry, so this table was not created: the name is taken.
-            Ok(Some(_)) => Err(Stop::Conflict),
+            // The request was refused for the name, so this table was not created.
+            Ok(Some(_)) if !unclear => Err(Stop::Conflict),
             // The entry that was in the way is gone again: this request created nothing.
             Ok(None) if !unclear => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),
@@ -451,8 +454,9 @@ impl GluePointerStore {
                 "Glue says that a table of this name exists, and the table could not be read"
                     .to_owned(),
             )),
-            // A request that is still on its way may yet create the table.
-            Ok(None) | Err(_) => Err(Stop::Unknown(
+            // A request that is still on its way may yet create the table. Another entry may be this table after two or
+            // more commits, which no longer names its first file, so the file must stay.
+            Ok(Some(_) | None) | Err(_) => Err(Stop::Unknown(
                 "Glue's answer to the new table says nothing".to_owned(),
             )),
         }

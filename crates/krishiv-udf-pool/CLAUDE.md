@@ -19,9 +19,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/lib.rs` public surface and `run_trampoline_if_requested`
 - `src/pool.rs` `Pool`, `PoolConfig`, `Launcher`, `Owner`
 - `src/worker.rs` one worker: handshake, `ensure_loaded`, `run_batch`, a relation task's messages
+- `src/worker/stateful.rs` the worker's side of a stateful streaming task
 - `src/wire.rs` control messages, memfds
 - `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`
 - `src/relation.rs` the relation kinds: `prepare_relation` checks the payload's eval type
+- `src/stateful/` `transformWithState` and `applyInPandasWithState`: the caller, the state protocol, its socket and pickles
 - `src/udtf.rs` `UdfRuntime::analyze_udtf` on the pool
 - `src/sources.rs` a Connect client's Python data sources
 - Spark 4.1+'s result-schema check of the map kinds under `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec` (`src/python_relation/schema_check.rs`)
@@ -32,7 +34,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/package.rs` the embedded worker package and the `-c` bootstrap
 - `worker/krishiv/_udf` a symbolic link to `python/krishiv/_udf` (`python/`)
 - `python/krishiv/_udf/relations.py` the relation kinds' runners, Spark 4.2.0's per-eval-type loops of `worker.py` over the engine's frames
+- `python/krishiv/_udf/stateful.py` the stateful kinds' runners over PySpark's own state client
 - `tests/relations.rs` each relation kind through the pool with real workers
+- `tests/stateful.rs` a stateful operator over the pool with real workers
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the `UDTF_*` errors
 - `tests/window_iter_goldens.rs` PySpark 4.2.0's goldens for window aggregates and scalar iterators replayed as SQL on a `krishiv_session::Session`
 - `tests/udtf_goldens.rs` PySpark 4.2.0's UDTF goldens replayed as SQL on a `krishiv_session::Session` over the pool
@@ -80,8 +84,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   `KRISHIV_PYTHON_WORKER_EXITED`; `INTERNAL_ERROR` is only for the server's own failures (memfd, socket calls).
 - The bootstrap closes every descriptor above 2 before anything else (`close_range` through `ctypes`, or
   `os.closerange` up to the server's `RLIMIT_NOFILE`), and the interpreter runs with `-I` and an environment of
-  `HOME`, `TMPDIR`, `LC_ALL` and the server's `TZ` (when set; `PoolConfig::time_zone`: a PySpark worker inherits
-  the executor's zone) only. With the sandbox off the bootstrap applies the rlimits itself.
+  `HOME`, `TMPDIR`, `LC_ALL`, `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`, `MKL_NUM_THREADS` (all `1`: one per
+  core does not fit `RLIMIT_AS` on a many-core host) and the server's `TZ` (when set; `PoolConfig::time_zone`: a
+  PySpark worker inherits the executor's zone) only. A free-threaded interpreter's workers get 2 GiB of address
+  space when `krishiv.python.worker.memoryLimit` is unset (`PoolConfig::free_threaded_memory_limit`). With the sandbox off the bootstrap applies the rlimits itself.
 - With the sandbox on and `allow_fork` off, the bootstrap's next statements stack a second seccomp filter that makes
   `execve`/`execveat` `EPERM` (`package::exec_deny_filter`), before `sys.path` changes: the parent-death signal is
   per thread, so an `exec` from any thread but the first (UDF calls run on such threads) would otherwise outlive

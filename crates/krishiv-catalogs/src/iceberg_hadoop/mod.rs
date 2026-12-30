@@ -473,11 +473,11 @@ impl HadoopWarehouse {
     /// As [`Self::current`].
     pub fn current_at_root(&self, relation: &str) -> Result<Option<CurrentMetadata>, KrishivError> {
         let root = self.local()?;
-        let Some(table) = self.open_dir(root, root, relation)? else {
+        let Some(table) = self.open_dir(root, relation)? else {
             return Ok(None);
         };
         let shown = root.join("metadata");
-        let Some(dir) = self.open_dir(&table.at.join("metadata"), &shown, relation)? else {
+        let Some(dir) = self.open_dir(&table.at.join("metadata"), relation)? else {
             return Ok(None);
         };
         self.current_in(&dir, &shown, relation)

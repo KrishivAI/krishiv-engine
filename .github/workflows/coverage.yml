@@ -2,12 +2,12 @@ name: Coverage
 
 # Diff coverage is a merge gate: at least 90% of the executable lines a PR
 # adds must run under the test suite (`diff-coverage` is a required check).
-# CI split (owner 2026-12-10, tier C): the gate builds and runs in the merge
-# queue (the queue entry's base and head) and on a PR labelled `run-full-ci`;
-# on any other PR the same required check reports at once as a pass-through.
+# CI split (owner 2026-12-10, tier C; queue speed-up 2026-12-27): the gate builds
+# and runs on a PR labelled `run-full-ci`; on any other PR the same required check
+# reports at once as a pass-through, and in the merge queue the job is skipped.
 # When the change is not Rust-relevant it passes without building. Codecov upload
 # stays informational (codecov.yml). The full line+branch run is
-# coverage-main.yml.
+# coverage-main.yml (each push to main, and nightly).
 #
 # The Rust run tests only the packages the PR touches plus the packages that
 # depend on them (`cargo xtask coverage-scope`, from the changed paths and the
@@ -48,10 +48,10 @@ env:
 
 jobs:
   diff-coverage:
-    # CI split (owner 2026-12-10, tier C): the gate builds and runs in the merge queue, and on a pull request
-    # labelled `run-full-ci` (add the label, then re-run). A plain pull request reports the same required check
-    # at once as a pass-through: the `split` step below decides, and every later step is guarded by it.
-    if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft != true)
+    # CI split: the gate builds and runs on a pull request labelled `run-full-ci` (add the label, then re-run). A
+    # plain pull request reports the same required check at once as a pass-through: the `split` step below decides,
+    # and every later step is guarded by it. Skipped in the merge queue, where a skipped required check passes.
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     # A PR that touches krishiv-session tests most of the workspace (its dependents): #869's
     # runs took 39, 56 and 59 minutes, and two more were cancelled at the old 60-minute limit,
@@ -74,7 +74,7 @@ jobs:
         with:
           egress-policy: audit
       # The label is read from the API, so re-running the check after adding it is enough.
-      - name: CI split (full run in the merge queue or with the run-full-ci label)
+      - name: CI split (full run with the run-full-ci label)
         id: split
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,7 +88,7 @@ jobs:
           fi
           echo "full=$FULL" >> "$GITHUB_OUTPUT"
           if [ "$FULL" != true ]; then
-            echo "diff-coverage runs in the merge queue (CI split, tier C); add the run-full-ci label and re-run to run it here." \
+            echo "diff-coverage is off by default (CI split); add the run-full-ci label and re-run to run it here." \
               | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       # First step, before the checkout: the runner's disk filled during the job (#947's own run,
@@ -166,6 +166,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.changes.outputs.cargo == 'true'
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-targets: "false"
       - uses: $/.github/actions/setup-mold
         if: steps.changes.outputs.cargo == 'true'

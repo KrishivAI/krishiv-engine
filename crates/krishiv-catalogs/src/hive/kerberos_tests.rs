@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The login against a KDC and a service written here from RFC 4120 and RFC 4121. They share the message types and
 //! the ciphers with the client, so the run against MIT's KDC and a real metastore stays the proof of those.
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "a failed step is the test's failure"
-)]
 
 use std::cell::{Cell, RefCell};
 

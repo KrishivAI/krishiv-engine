@@ -9,7 +9,10 @@
 
 use std::collections::HashSet;
 
-use krishiv_common::error::{DuplicateKey, KrishivError, UnsupportedFeatureSetNamespaceProperty};
+use krishiv_common::error::{
+    DuplicateKey, KrishivError, UnsupportedFeatureSetNamespaceProperty,
+    UnsupportedFeatureSetTableProperty,
+};
 use krishiv_common::names::to_sql_id;
 
 use super::{R, at};
@@ -160,6 +163,43 @@ pub(super) fn reserved_namespace_properties(properties: &[TableOption], statemen
     };
     Err(at(
         UnsupportedFeatureSetNamespaceProperty {
+            property: property.to_owned(),
+            msg: msg.to_owned(),
+        },
+        statement,
+    ))
+}
+
+/// Spark's `cleanTableProperties` (with `spark.sql.legacy.notReserveProperties` off, its default),
+/// for a `TBLPROPERTIES` list that is set or unset: the keys Spark keeps for a clause or for itself
+/// (exact case) are refused with `UNSUPPORTED_FEATURE.SET_TABLE_PROPERTY` at `statement`, the first
+/// `filter` reaches over the property map ([`filter_visit_order`]). The keys must be distinct.
+///
+/// The list is Spark 4.2's for every release: 3.5 takes `collation`, and releases before 4.1 take
+/// `table_type`.
+pub(super) fn reserved_table_properties(properties: &[TableOption], statement: Span) -> R {
+    let message = |k: &str| match k {
+        "provider" => Some("please use the USING clause to specify it"),
+        "location" => Some("please use the LOCATION clause to specify it"),
+        "owner" => Some("it will be set to the current user"),
+        "external" => Some("please use CREATE EXTERNAL TABLE"),
+        "collation" => Some("please use the DEFAULT COLLATION clause to specify it"),
+        // Spark's own text ends with a period, before the template's.
+        "is_managed_location" | "table_type" => {
+            Some("please remove it from the TBLPROPERTIES list.")
+        }
+        _ => None,
+    };
+    let keys: Vec<String> = properties.iter().map(|o| key_text(&o.key)).collect();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let Some((property, msg)) = filter_visit_order(&refs)
+        .into_iter()
+        .find_map(|k| message(k).map(|m| (k, m)))
+    else {
+        return Ok(());
+    };
+    Err(at(
+        UnsupportedFeatureSetTableProperty {
             property: property.to_owned(),
             msg: msg.to_owned(),
         },

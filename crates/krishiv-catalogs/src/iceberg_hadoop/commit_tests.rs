@@ -92,16 +92,44 @@ fn of_many_writers_on_one_base_exactly_one_wins() {
 #[test]
 fn a_missing_hint_is_written() {
     let (_guard, root) = canonical_tempdir();
-    let meta = table(&root, &[], "t", 1, None);
+    let meta = table(&root, &["db"], "t", 1, None);
     stage(&meta, STAGED, "new");
     let done = open(&root)
-        .commit(&[], "t", "v1.metadata.json", STAGED)
+        .commit(&ns(&["db"]), "t", "v1.metadata.json", STAGED)
         .unwrap();
     assert!(matches!(done, HadoopCommit::Committed), "{done:?}");
     assert_eq!(
         std::fs::read_to_string(meta.join("version-hint.text")).unwrap(),
         "2"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_hint_is_written_by_one_commit_at_a_time() {
+    let (_guard, root) = canonical_tempdir();
+    let meta = table(&root, &["db"], "t", 1, Some("1"));
+    stage(&meta, STAGED, "new");
+    let hint = meta.join("version-hint.text");
+    let turn = std::fs::File::open(&meta).unwrap();
+    turn.lock().unwrap();
+    std::thread::scope(|s| {
+        let commit = s.spawn(|| {
+            open(&root)
+                .commit(&ns(&["db"]), "t", "v1.metadata.json", STAGED)
+                .unwrap()
+        });
+        while !meta.join("v2.metadata.json").exists() {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(std::fs::read_to_string(&hint).unwrap(), "1");
+        // A later commit's hint, written during its turn, stays.
+        std::fs::write(&hint, "3").unwrap();
+        drop(turn);
+        assert!(matches!(commit.join().unwrap(), HadoopCommit::Committed));
+    });
+    assert_eq!(std::fs::read_to_string(&hint).unwrap(), "3");
 }
 
 #[test]

@@ -198,6 +198,9 @@ pub(super) struct Level {
     /// aggregate call of the subquery's `WHERE` over only these columns is
     /// that aggregate's (Spark's outer aggregate), not the subquery's.
     pub(super) having: Option<Arc<[Attr]>>,
+    /// Every id of a `JOIN LATERAL`'s left side, also those it does not output: a relation the right side reads
+    /// again needs a fresh instance, because the join could not renumber the correlated right side afterwards.
+    pub(super) ids: Option<(u64, u64)>,
 }
 
 /// A scope environment: the CTEs visible and the enclosing queries.
@@ -294,6 +297,10 @@ pub(super) struct Resolver<'a> {
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
+    /// The expression being resolved is a row filter's or a column mask's: a name in it is a
+    /// column of the guarded table or a built-in written without parentheses, never something
+    /// of the reader's session (`row_policy.rs`).
+    pub(super) in_policy: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
     /// The inlined SQL function calls in the order they were inlined (an inner call before the
@@ -328,6 +335,12 @@ pub(super) struct Resolver<'a> {
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
+    /// A stream was resolved in this analysis (or in the prefix a warm start seeded from): only then does
+    /// [`Resolver::streams`] walk a plan.
+    pub(super) saw_stream: bool,
+    /// The output attributes of the `WITH` definitions that read a stream: a [`crate::CteRef`] names its definition
+    /// by them.
+    pub(super) streaming_ctes: std::collections::HashSet<AttrId>,
 }
 
 type Resolved = (
@@ -387,6 +400,7 @@ pub(super) fn resolve(
         collation_scopes: None,
         default_collation: ctx.conf.default_collation,
         in_stored_view: false,
+        in_policy: false,
         sql_calls: 0,
         inlined_calls: Vec::new(),
         pending_nondeterministic: None,
@@ -397,6 +411,8 @@ pub(super) fn resolve(
         session_ranges: std::collections::HashSet::new(),
         window_columns: std::collections::HashSet::new(),
         saw_hint: false,
+        saw_stream: false,
+        streaming_ctes: std::collections::HashSet::new(),
     };
     // Fresh ids start past every id the input already holds (a plan that
     // is resolved in part, or re-analysed).
@@ -495,7 +511,10 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
         match node {
             Node::Plan(p) => match &p.node {
-                PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => {
+                    output.iter().for_each(&mut bump);
+                }
                 PlanNode::Range { output, .. } => bump(output),
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
@@ -573,10 +592,11 @@ impl Resolver<'_> {
         outer: Vec<Level>,
     ) -> Arc<Env> {
         self.next_env += 1;
-        let outer_ids = outer
-            .iter()
-            .flat_map(|l| l.scope.iter())
-            .fold(None, |h, a| hull(h, Some((a.col.id.0, a.col.id.0))));
+        let outer_ids = outer.iter().fold(None, |h, l| {
+            l.scope.iter().fold(hull(h, l.ids), |h, a| {
+                hull(h, Some((a.col.id.0, a.col.id.0)))
+            })
+        });
         Arc::new(Env {
             id: self.next_env,
             ctes,
@@ -624,6 +644,7 @@ impl Resolver<'_> {
             if first_call {
                 match &p.node {
                     PlanNode::Scan(_)
+                    | PlanNode::StreamScan(_)
                     | PlanNode::Sql { .. }
                     | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
                     // `Read(Local)` is cacheable on purpose (content-addressed,
@@ -1238,6 +1259,7 @@ impl Resolver<'_> {
             )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Shift { .. }
@@ -1299,8 +1321,9 @@ impl Resolver<'_> {
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
-            PlanNode::Scan(s) => {
-                let name = match &s.source {
+            PlanNode::Scan(crate::Scan { source: read, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source: read, output }) => {
+                self.saw_stream |= matches!(p.node, PlanNode::StreamScan(_));
+                let name = match read {
                     ReadSource::Table { name, .. } => name.clone(),
                     ReadSource::Files { .. }
                     | ReadSource::Local(_)
@@ -1309,26 +1332,25 @@ impl Resolver<'_> {
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
                 // never reaches a plan.
-                if matches!(s.source, ReadSource::Table { .. }) && source.is_none() {
+                if matches!(read, ReadSource::Table { .. }) && source.is_none() {
                     return Err(unsupported("a scan of an unchecked table", o));
                 }
                 if let Some(declared) = self.b.scan_declared.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(d) = declared.get(&c.name) {
                             self.declared.insert(c.id, Arc::clone(d));
                         }
                     }
                 }
                 if let Some(comments) = self.b.scan_comments.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(t) = comments.get(&c.name) {
                             self.comments.insert(c.id, Arc::clone(t));
                         }
                     }
                 }
                 let qual: Arc<[String]> = name.into();
-                let out = s
-                    .output
+                let out = output
                     .iter()
                     .map(|c| Attr {
                         col: c.clone(),
@@ -1601,6 +1623,9 @@ impl Resolver<'_> {
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
             let r = self.rel(&c.plan, &e)?;
+            if self.streams(&r.plan) {
+                self.streaming_ctes.extend(r.out.iter().map(|a| a.col.id));
+            }
             defs.push(Cte {
                 name: c.name.clone(),
                 plan: Arc::clone(&r.plan),
@@ -1821,7 +1846,8 @@ impl Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
-    /// The session variables a name may read where resolution is: none in a permanent view's text.
+    /// The session variables a name may read where resolution is: none in a permanent view's text
+    /// or an access policy's expression.
     pub(super) fn variables(&self) -> &'a super::VariableSnapshot {
         static NONE: super::VariableSnapshot = super::VariableSnapshot {
             variables: BTreeMap::new(),
@@ -1829,7 +1855,7 @@ impl<'a> Resolver<'a> {
             locals: Vec::new(),
         };
         let ctx: &'a AnalysisContext = self.ctx;
-        if self.in_stored_view {
+        if self.in_stored_view || self.in_policy {
             &NONE
         } else {
             &ctx.variables

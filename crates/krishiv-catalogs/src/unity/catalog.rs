@@ -234,7 +234,7 @@ impl UnityCatalog {
     /// The one schema part of a namespace, as UC is asked for it (lower case: UC folds names).
     fn schema_part(&self, namespace: &[String]) -> Result<String, KrishivError> {
         match namespace {
-            [schema] => Ok(schema.to_lowercase()),
+            [schema] => Ok(krishiv_types::fold_name(schema)),
             _ => Err(self.unsupported_operation(
                 "a nested namespace (a Unity Catalog schema has one level)",
             )),
@@ -311,7 +311,12 @@ impl UnityCatalog {
         }
         let by_rename = !tables.is_empty() && self.inner.client.renames_tables_as(caller)?;
         for table in tables {
-            if self.drop_one(caller, &schema, &table.to_lowercase(), Some(by_rename))? {
+            if self.drop_one(
+                caller,
+                &schema,
+                &krishiv_types::fold_name(&table),
+                Some(by_rename),
+            )? {
                 dropped.push(table);
             }
         }
@@ -337,7 +342,7 @@ impl UnityCatalog {
         ignore_existing: bool,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(&info.ident.namespace)?;
-        let name = info.ident.name.to_lowercase();
+        let name = krishiv_types::fold_name(&info.ident.name);
         let relation = self.relation(&schema, &name);
         let refuse = |operation: &str| {
             KrishivError::from(UnsupportedFeatureTableOperation {
@@ -452,7 +457,7 @@ impl UnityCatalog {
         table: &str,
     ) -> Result<bool, KrishivError> {
         let schema = self.schema_part(namespace)?;
-        self.drop_one(caller, &schema, &table.to_lowercase(), None)
+        self.drop_one(caller, &schema, &krishiv_types::fold_name(table), None)
     }
 
     /// [`Self::drop_table_as`]; `by_rename` is whether the server renames tables, `None` to ask it once the table is
@@ -672,7 +677,10 @@ impl Catalog for UnityCatalog {
                 if form.case_sensitive {
                     (schema.clone(), id.name.clone())
                 } else {
-                    (schema.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(schema),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),

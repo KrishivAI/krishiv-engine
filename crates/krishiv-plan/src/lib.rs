@@ -64,6 +64,7 @@
 //! | `PlanNode::Sql` | U | - | `sql` |
 //! | `PlanNode::OneRowRelation` | U, R | - | - |
 //! | `PlanNode::Scan` | R | - | - |
+//! | `PlanNode::StreamScan` | U, R | - | `readStream` |
 //! | `PlanNode::Project` | U, R | Q2, Q4, Q6-Q9, Q11, Q14-Q17, Q19-Q22 | `select` |
 //! | `PlanNode::WithColumns` | U | - | `withColumn` |
 //! | `PlanNode::Filter` | U, R | Q1-Q12, Q14-Q22 | `filter`, `where` |
@@ -199,7 +200,9 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 }
 
 pub use barrier::PolicyRef;
-pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
+pub use cache::{
+    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+};
 pub use display::Annotated;
 #[doc(hidden)]
 pub use display::identity_string;
@@ -261,13 +264,13 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
-    PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
-    TableArg, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, UnpivotColumnSet,
-    generator_arg, without_generated_marker,
+    PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, StreamScan,
+    TABLE_FUNCTION_NAME_SEP, TableArg, TableVersion, TableVersionSpec, TimeTravel,
+    TimeTravelOption, UnpivotColumnSet, generator_arg, without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,
-    plan_is_deterministic, python_relation_is_deterministic,
+    plan_is_deterministic, python_relation_is_deterministic, user_function,
 };
 pub use raises::{
     conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,

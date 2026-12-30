@@ -507,12 +507,17 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
     vec![
         ("mimalloc", cfg!(feature = "mimalloc")),
         ("server", cfg!(feature = "server")),
+        ("streaming", cfg!(feature = "streaming")),
         ("ui", cfg!(feature = "ui")),
         ("iceberg", cfg!(feature = "iceberg")),
         ("delta", cfg!(feature = "delta")),
+        ("streaming", cfg!(feature = "streaming")),
+        ("vortex", cfg!(feature = "vortex")),
+        ("jdbc", cfg!(feature = "jdbc")),
         ("connect", cfg!(feature = "connect")),
         ("flight-sql", cfg!(feature = "flight-sql")),
         ("mcp", cfg!(feature = "mcp")),
+        ("mcp-http", cfg!(feature = "mcp-http")),
         ("collations-icu", cfg!(feature = "collations-icu")),
         ("tokio-console", cfg!(feature = "tokio-console")),
         ("telemetry-logs", cfg!(feature = "telemetry-logs")),
@@ -523,6 +528,10 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("catalog-sql", cfg!(feature = "catalog-sql")),
         ("catalog-unity", cfg!(feature = "catalog-unity")),
         ("catalog-hive", cfg!(feature = "catalog-hive")),
+        (
+            "catalog-hive-kerberos",
+            cfg!(feature = "catalog-hive-kerberos"),
+        ),
         ("catalog-glue", cfg!(feature = "catalog-glue")),
         (
             "python-function-catalog",

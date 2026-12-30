@@ -72,7 +72,12 @@ fn a_view_over_a_path_is_read_and_the_internal_name_is_refused() {
     let df = s.read().format("iceberg").load([path.as_str()]);
     block_on(df.create_or_replace_temp_view("v")).unwrap();
     let read = run(&s, "SELECT * FROM v WHERE id IN (SELECT id FROM v)").unwrap();
-    assert_eq!(read.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    assert_eq!(
+        read.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
 
     let e = run(&s, &format!("SELECT * FROM default_iceberg.`file:{path}`")).unwrap_err();
     assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -364,7 +369,12 @@ fn a_declared_catalog_of_the_internal_name_stays_the_users() {
         &[],
     );
     let read = run(&s, "SELECT * FROM default_iceberg.db.t").unwrap();
-    assert_eq!(read.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    assert_eq!(
+        read.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
     let e = count(&s, &table_dir(dir.path())).unwrap_err();
     assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
 }

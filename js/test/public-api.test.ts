@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 
 function declarations(): string {
   const generated = readdirSync(`${root}src/functions/generated`).sort().map((f) => `functions/generated/${f}`);
-  const files = ["index.ts", "dataframe.ts", "functions/support.ts", "functions/generated.ts", ...generated];
+  const files = ["index.ts", "dataframe.ts", "functions/support.ts", "functions/generated.ts", "functions/lambda.ts", ...generated];
   const config = ts.parseJsonConfigFileContent(
     ts.readConfigFile(`${root}tsconfig.json`, ts.sys.readFile).config,
     ts.sys,

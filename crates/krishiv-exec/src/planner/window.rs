@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use krishiv_plan::{
-    AttrId, Expr, ExprNode, FrameBound, FrameUnits, FunctionKind, NullOrdering, ResolvedExpr,
-    SortDirection, SortOrder, WindowSpecRef,
+    AttrId, Expr, ExprNode, FrameBound, FrameUnits, FunctionKind, LogicalPlan, NullOrdering,
+    ResolvedExpr, SortDirection, SortOrder, WindowSpecRef,
 };
 
 use super::aggregate::{aggregate_expr, lower, udaf_state};
@@ -56,6 +56,7 @@ impl Planner<'_> {
     /// drop rows below the calls that read them.
     pub(crate) fn window_relation(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         exprs: &[Arc<Expr>],
         partition_by: &[Arc<Expr>],
@@ -67,33 +68,39 @@ impl Planner<'_> {
             .cloned()
             .partition(|e| super::python_udf::has_python_aggregate_udf(e));
         if python.is_empty() {
-            return self.window(input, exprs, partition_by, order_by, limit);
+            return self.window(logical, input, exprs, partition_by, order_by, limit);
         }
         let input = if rest.is_empty() {
             input
         } else {
-            self.window(input, &rest, partition_by, order_by, None)?
+            self.window(logical, input, &rest, partition_by, order_by, None)?
         };
-        self.python_window(input, &python, partition_by, order_by)
+        self.python_window(logical, input, &python, partition_by, order_by)
     }
 
     pub(crate) fn window(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         exprs: &[Arc<Expr>],
         partition_by: &[Arc<Expr>],
         order_by: &[SortOrder],
         limit: Option<WindowGroupLimit>,
     ) -> Result<Planned> {
-        self.window_with(input, exprs, partition_by, order_by, limit, &[])
+        self.window_with(logical, input, exprs, partition_by, order_by, limit, &[])
     }
 
     /// As [`Self::window`], computing `count(*)` over each frame of `counts`
     /// too, as a `BIGINT` column of that attribute (the frame bounds of a
     /// Python window aggregate). With no call and no count: the input
     /// placed and sorted as the window needs, without the window.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one window clause, plus its plan node for the estimates"
+    )]
     pub(crate) fn window_with(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         exprs: &[Arc<Expr>],
         partition_by: &[Arc<Expr>],
@@ -228,7 +235,9 @@ impl Planner<'_> {
         let sort_detail = orders(&sorted_by);
         let sorted = if let Some(n) = top {
             let schema = top_n_op(&input.schema, &keys, n)?.schema();
-            input.wrap(
+            let columns: Vec<usize> = keys.iter().map(|k| k.column).collect();
+            let memory = self.topn_memory(logical, &input, &columns, n);
+            let mut top = input.wrap(
                 |input| PhysNode::TopN {
                     input,
                     keys,
@@ -238,7 +247,12 @@ impl Planner<'_> {
                 schema,
                 layout,
                 ("TopN", format!("{n}, {sort_detail}")),
-            )
+            );
+            top.explain = top.explain.with_facts(crate::planner::NodeFacts {
+                memory: Some(memory),
+                ..crate::planner::NodeFacts::default()
+            });
+            top
         } else if !keys.is_empty()
             && OrderKey::of(&keys, &layout)
                 .is_some_and(|want| sorted_for(&input.ordering, &want, np))
@@ -251,6 +265,8 @@ impl Planner<'_> {
         } else {
             let sort_schema = crate::physical::sort_op(&input.schema, &keys, None)?.schema();
             let ordering = OrderKey::of(&keys, &layout).unwrap_or_default();
+            let columns: Vec<usize> = keys.iter().map(|k| k.column).collect();
+            let memory = self.sort_memory(logical, &input, &columns);
             let mut sorted = input.wrap(
                 |input| PhysNode::Sort { input, keys },
                 sort_schema,
@@ -258,6 +274,10 @@ impl Planner<'_> {
                 ("Sort", sort_detail),
             );
             sorted.ordering = ordering;
+            sorted.explain = sorted.explain.with_facts(crate::planner::NodeFacts {
+                memory: Some(memory),
+                ..crate::planner::NodeFacts::default()
+            });
             sorted
         };
         let sorted = match group {
@@ -370,8 +390,12 @@ impl Planner<'_> {
                 other => return Err(unsupported(&format!("the window function {other}"))),
             });
         }
-        let lowered =
+        let mut lowered =
             lower(c.f).ok_or_else(|| unsupported(&format!("the window aggregate {name}")))?;
+        // A window's input is binary rows in Spark, whatever made them.
+        if matches!(lowered.function, AggregateFunction::ModeBuilt { .. }) {
+            lowered.function = AggregateFunction::Mode;
+        }
         if matches!(
             lowered.function,
             AggregateFunction::HistogramNumeric { .. }

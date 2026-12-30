@@ -129,6 +129,8 @@ impl SqlCatalog {
             relation: relation.clone(),
             epoch: Arc::clone(&self.epoch),
         });
+        let creator: Arc<dyn krishiv_connectors_iceberg::TableCreator> =
+            Arc::<SqlPointerStore>::clone(&store);
         Ok(TableStatement {
             relation,
             written,
@@ -137,7 +139,7 @@ impl SqlCatalog {
             columns: info.columns,
             partition_columns: info.partition_columns,
             properties,
-            creator: Some(store.clone()),
+            creator: Some(creator),
             pointer: Some(store),
         })
     }

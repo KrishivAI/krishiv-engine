@@ -14,7 +14,7 @@ use super::commit::{CommitOutcome, CommitTable};
 use super::metastore_commit_tests::{
     Answer, Fixture, Store, committed, failed, fixture, set_property,
 };
-use super::new_table::NewTable;
+use super::new_table::TableDefinition;
 use super::new_table_tests::{Answer as Created, Creator, columns, files, location};
 use super::provider_tests::{Env, env};
 use super::staged_commit::{StagedBase, StagedCommit, StagedTable};
@@ -35,7 +35,7 @@ fn replaced(f: &Fixture) -> StagedTable {
     let read = StagedBase::read(store, &f.c.env.reg, &cfg);
     let base = f.c.env.rt.block_on(read).unwrap();
     let at = base.location().to_owned();
-    base.replace(NewTable::new(&at, &columns())).unwrap()
+    base.replace(TableDefinition::new(&at, &columns())).unwrap()
 }
 
 fn define(f: &Fixture, staged: StagedTable) -> Result<(), KrishivError> {
@@ -52,7 +52,7 @@ fn field_names(metadata: &TableMetadata) -> Vec<String> {
 
 fn create(env: &Env, creator: Arc<Creator>) -> CommitOutcome {
     let at = location(env);
-    let staged = StagedTable::create(creator, NewTable::new(&at, &columns())).unwrap();
+    let staged = StagedTable::create(creator, TableDefinition::new(&at, &columns())).unwrap();
     assert_eq!(files(&at), 0, "nothing is written before the commit");
     let commit = commit_of(env, staged);
     env.rt
@@ -190,7 +190,7 @@ fn a_refused_location_writes_nothing() {
     let read = StagedBase::read(store, &f.c.env.reg, &cfg);
     let base = f.c.env.rt.block_on(read).unwrap();
     let staged = base
-        .replace(NewTable::new("file:///elsewhere/t", &columns()))
+        .replace(TableDefinition::new("file:///elsewhere/t", &columns()))
         .unwrap();
     *f.store.refused.lock().unwrap() = Some("elsewhere".to_owned());
     let e = define(&f, staged).unwrap_err().to_string();

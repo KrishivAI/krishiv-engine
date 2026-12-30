@@ -73,11 +73,17 @@ pub(crate) fn rewrite(
 fn concerns(p: &LogicalPlan) -> bool {
     match &p.node {
         PlanNode::Read(ReadSource::Files { format, .. }) => {
-            p.origin.sql.is_none() && format.eq_ignore_ascii_case(ICEBERG)
+            names_internal(format)
+                || (p.origin.sql.is_none() && format.eq_ignore_ascii_case(ICEBERG))
         }
         PlanNode::Read(ReadSource::Table { name, .. }) => names_path_catalog(name),
         _ => false,
     }
+}
+
+/// Whether SQL's run-on-files form (``format.`path` ``) names the internal catalog.
+fn names_internal(format: &str) -> bool {
+    format.eq_ignore_ascii_case(PATH_CATALOG)
 }
 
 fn names_path_catalog(name: &[String]) -> bool {
@@ -93,6 +99,9 @@ fn rewrite_in(
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
     plan.transform_down(&mut |p: Arc<LogicalPlan>| {
         let p = match &p.node {
+            PlanNode::Read(ReadSource::Files { format, .. }) if names_internal(format) => {
+                return Err(internal_name());
+            }
             PlanNode::Read(ReadSource::Files {
                 paths,
                 options,
@@ -116,15 +125,19 @@ fn rewrite_in(
             PlanNode::Read(ReadSource::Table { name, .. })
                 if names_path_catalog(name) && !is_own(&p, name) =>
             {
-                return Err(unsupported(format!(
-                    "a table name in the internal catalog {PATH_CATALOG}: read the path with \
-                     format(\"iceberg\").load(path)"
-                )));
+                return Err(internal_name());
             }
             _ => p,
         };
         p.map_expressions(|e| in_expr(e, qualify))
     })
+}
+
+fn internal_name() -> KrishivError {
+    unsupported(format!(
+        "a table name in the internal catalog {PATH_CATALOG}: read the path with \
+         format(\"iceberg\").load(path)"
+    ))
 }
 
 /// Whether a read of [`PATH_CATALOG`] has the form this pass gives it.
@@ -182,6 +195,17 @@ pub(crate) fn no_path() -> KrishivError {
     .into()
 }
 
+/// Whether a URL that is not local has a segment that could name another place than it reads as.
+pub(crate) fn has_way_out(path: &str) -> bool {
+    path.split_once("://").is_some_and(|(scheme, rest)| {
+        !scheme.eq_ignore_ascii_case("file")
+            && rest
+                .trim_end_matches('/')
+                .split('/')
+                .any(|segment| matches!(segment, "" | "." | "..") || segment.contains('%'))
+    })
+}
+
 /// The name a table opened by `path` has in [`PATH_CATALOG`]: its qualified path, with no slash at the end.
 ///
 /// # Errors
@@ -198,6 +222,11 @@ pub(crate) fn qualified(path: &str, qualify: &QualifyPath<'_>) -> Result<String,
         return Err(unsupported(
             "a table name as the path of an iceberg table: use the table by its name",
         ));
+    }
+    // Qualifying a URL folds `..` and `//` away, so a URL with a way out goes to the catalog as
+    // written, which refuses it.
+    if has_way_out(path) {
+        return Ok(path.trim_end_matches('/').to_owned());
     }
     let qualified = qualify(path)?;
     let trimmed = qualified.trim_end_matches('/');
@@ -227,6 +256,27 @@ fn in_expr(e: Arc<Expr>, qualify: &QualifyPath<'_>) -> Result<Arc<Expr>, Krishiv
 /// Whether `plan` (subqueries included) holds a read this module changes: a cheap check before a
 /// rebuild, which looks at each shared node once.
 fn needs_rewrite(plan: &Arc<LogicalPlan>) -> bool {
+    any_plan(plan, concerns)
+}
+
+/// Refuses a read of an Iceberg path when a declared catalog has the name [`PATH_CATALOG`], so there is no
+/// path catalog: a path is never looked up in the user's catalog.
+pub(crate) fn refuse_taken(plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
+    let reads_path = |p: &LogicalPlan| {
+        p.origin.sql.is_none()
+            && matches!(&p.node, PlanNode::Read(ReadSource::Files { format, .. })
+                if format.eq_ignore_ascii_case(ICEBERG))
+    };
+    if any_plan(plan, reads_path) {
+        return Err(unsupported(format!(
+            "an iceberg table path while a declared catalog has the name {PATH_CATALOG}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `wanted` holds for `plan` or any plan under it.
+fn any_plan(plan: &Arc<LogicalPlan>, wanted: impl Fn(&LogicalPlan) -> bool) -> bool {
     let mut plans = vec![Arc::clone(plan)];
     let mut seen_plans = HashSet::new();
     let mut seen_exprs = HashSet::new();
@@ -234,7 +284,7 @@ fn needs_rewrite(plan: &Arc<LogicalPlan>) -> bool {
         if !seen_plans.insert(Arc::as_ptr(&p)) {
             continue;
         }
-        if concerns(&p) {
+        if wanted(&p) {
             return true;
         }
         if let PlanNode::WithCte { ctes, .. } = &p.node {

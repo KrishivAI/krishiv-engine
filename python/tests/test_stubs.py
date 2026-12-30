@@ -90,6 +90,10 @@ def test_native_stub_matches_runtime() -> None:
         "LocalConnectServer",
         "Observation",
         "Console",
+        "StreamingQuery",
+        "StreamingQueryManager",
+        "PipelineGraph",
+        "PipelineStore",
     }
     for cls_name, methods in classes.items():
         runtime = getattr(krishiv_native, cls_name)
@@ -117,6 +121,7 @@ def test_native_stub_matches_runtime() -> None:
         "map_literal",
         "lambda_function",
         "expr",
+        "call_distinct_function",
         "call_function",
         "typed_literal",
         "count_star",
@@ -125,6 +130,13 @@ def test_native_stub_matches_runtime() -> None:
         "_pressure_epoch",
         "_spatial_crs",
         "_spatial_srid",
+        "_stream_interval_ms",
+        "_stream_is_streaming",
+        "_stream_read",
+        "_stream_read_table",
+        "_stream_start",
+        "_stream_stop_all",
+        "_streams",
         "_udf_pool_shutdown",
         "_udf_runner_conf",
     }

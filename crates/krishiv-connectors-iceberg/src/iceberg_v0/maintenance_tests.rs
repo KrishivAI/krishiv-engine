@@ -2,6 +2,7 @@
 //! Tests of `expire_snapshots` (`maintenance/expire.rs`, PR-36e): the retention rule over real
 //! tables, the metadata commit and the cleanup of the files only the removed snapshots reached.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64};
 
@@ -23,7 +24,7 @@ use iceberg::spec::{
 
 const FAR: i64 = i64::MAX / 4;
 
-fn clock() -> TestClock {
+pub(super) fn clock() -> TestClock {
     TestClock {
         now: AtomicI64::new(FAR),
         waits: Mutex::new(Vec::new()),
@@ -33,7 +34,7 @@ fn clock() -> TestClock {
 
 /// A v2 table with four appends and a copy-on-write delete: five snapshots, the first data file
 /// replaced by the delete.
-fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
+pub(super) fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     let t = create(env, 2, false, &[]);
     let catalog = Catalog::new(&t);
     for i in 0..4 {
@@ -46,7 +47,7 @@ fn five_snapshots(env: &Env) -> std::sync::Arc<Catalog> {
     catalog
 }
 
-fn args(retain_last: Option<i64>) -> ExpireArgs {
+pub(super) fn args(retain_last: Option<i64>) -> ExpireArgs {
     ExpireArgs {
         older_than_ms: Some(FAR),
         retain_last,
@@ -198,7 +199,10 @@ fn a_replaced_table_stops_the_expire() {
             } else if self.unknown {
                 CommitOutcome::Unknown("503 service unavailable".to_owned())
             } else {
-                CommitOutcome::Conflict { stale: false }
+                CommitOutcome::Conflict {
+                    stale: false,
+                    class: None,
+                }
             }
         }
         async fn load(&self, all: bool) -> Result<TableMetadata, KrishivError> {
@@ -320,7 +324,7 @@ fn retain_last_two_keeps_two_snapshots() {
 }
 
 /// The snapshot ids from the current one back to the first, newest first.
-fn chain(meta: &TableMetadata) -> Vec<i64> {
+pub(super) fn chain(meta: &TableMetadata) -> Vec<i64> {
     let mut out = Vec::new();
     let mut at = meta.current_snapshot_id();
     while let Some(id) = at {
@@ -380,6 +384,101 @@ fn a_tag_references_only_its_head() {
     let p = plan(&meta, &Defaults::of(&meta, FAR), &young).unwrap();
     assert!(!p.snapshots.contains(&second), "{p:?}");
     assert!(p.snapshots.is_empty(), "{p:?}");
+}
+
+fn tagged(meta: TableMetadata, tags: &[(&str, i64)], max_ref_age_ms: Option<i64>) -> TableMetadata {
+    edit(meta, |mut b| {
+        for (name, id) in tags {
+            let tag = SnapshotReference::new(*id, SnapshotRetention::Tag { max_ref_age_ms });
+            b = b.set_ref(name, tag).unwrap();
+        }
+        b
+    })
+}
+
+#[test]
+fn the_history_down_to_the_oldest_stream_tag_is_kept() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let (oldest, second, third, fourth) = (ids[4], ids[3], ids[2], ids[1]);
+    let removed = |tags: &[(&str, i64)]| {
+        let meta = tagged(catalog.metadata(), tags, None);
+        plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1)))
+            .unwrap()
+            .snapshots
+            .into_iter()
+            .collect::<HashSet<_>>()
+    };
+    // Any other tag keeps its own snapshot only.
+    assert_eq!(
+        removed(&[("release", second)]),
+        HashSet::from([oldest, third, fourth])
+    );
+    assert_eq!(
+        removed(&[("krishiv_cdc_a", second)]),
+        HashSet::from([oldest])
+    );
+    assert_eq!(
+        removed(&[("krishiv_cdc_a", fourth), ("krishiv_cdc_b", second)]),
+        HashSet::from([oldest])
+    );
+}
+
+#[test]
+fn a_stream_tag_off_main_keeps_only_its_own_snapshot() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    // `main` rolled back to the second snapshot; the stream's commit is no longer in its history.
+    let meta = tagged(catalog.metadata(), &[("krishiv_cdc_a", ids[1])], None);
+    let meta = edit(meta, |b| {
+        let main = SnapshotRetention::Branch {
+            min_snapshots_to_keep: None,
+            max_snapshot_age_ms: None,
+            max_ref_age_ms: None,
+        };
+        b.set_ref("main", SnapshotReference::new(ids[3], main))
+            .unwrap()
+    });
+    let p = plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1))).unwrap();
+    assert_eq!(
+        p.snapshots.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([ids[0], ids[2], ids[4]])
+    );
+}
+
+#[test]
+fn a_stream_tag_does_not_age_out() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let tags = [("krishiv_cdc_a", ids[3]), ("release", ids[3])];
+    let meta = tagged(catalog.metadata(), &tags, Some(1));
+    let p = plan(&meta, &Defaults::of(&meta, FAR), &args(Some(1))).unwrap();
+    assert_eq!(p.refs, ["release"]);
+    assert_eq!(p.snapshots, [ids[4]]);
+}
+
+#[test]
+fn a_snapshot_between_main_and_a_stream_tag_cannot_be_expired_by_id() {
+    let env = env();
+    let catalog = five_snapshots(&env);
+    let ids = chain(&catalog.metadata());
+    let meta = tagged(catalog.metadata(), &[("krishiv_cdc_a", ids[3])], None);
+    let expire = |id: i64| {
+        let by_id = ExpireArgs {
+            snapshot_ids: vec![id],
+            ..args(Some(5))
+        };
+        plan(&meta, &Defaults::of(&meta, FAR), &by_id)
+    };
+    let error = expire(ids[2]).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("Cannot expire {}.", ids[2])) && error.contains("krishiv_cdc_*"),
+        "{error}"
+    );
+    assert_eq!(expire(ids[4]).unwrap().snapshots, [ids[4]]);
 }
 
 /// Explicit ids add to the age rule's removals (Java's `RemoveSnapshots` applies both).
@@ -505,6 +604,8 @@ fn an_unreached_spec_is_removed() {
 struct Refusing {
     inner: std::sync::Arc<Catalog>,
     unknown: bool,
+    /// Answer with a refusal that carries a class.
+    classed: bool,
     fail_reload: bool,
     loads: std::sync::atomic::AtomicUsize,
 }
@@ -516,10 +617,18 @@ impl CommitTable for Refusing {
     }
 
     async fn commit(&self, _: Vec<TableRequirement>, _: Vec<TableUpdate>) -> CommitOutcome {
-        if self.unknown {
+        if self.classed {
+            CommitOutcome::Refused {
+                class: "KRISHIV_LEASE_LOST".to_owned(),
+                status: 403,
+            }
+        } else if self.unknown {
             CommitOutcome::Unknown("503 service unavailable".to_owned())
         } else {
-            CommitOutcome::Conflict { stale: false }
+            CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            }
         }
     }
 
@@ -546,6 +655,7 @@ fn refusing(catalog: std::sync::Arc<Catalog>, unknown: bool, fail_reload: bool) 
     Refusing {
         inner: catalog,
         unknown,
+        classed: false,
         fail_reload,
         loads: std::sync::atomic::AtomicUsize::new(0),
     }
@@ -593,6 +703,18 @@ fn an_unknown_spec_only_removal_is_expire_state_unknown() {
         e.error_class(),
         ErrorClass::KrishivIcebergExpireStateUnknown
     );
+}
+
+/// A refusal with a class ends the expire at once, naming the class.
+#[test]
+fn a_classed_refusal_ends_the_expire() {
+    let env = env();
+    let mut table = refusing(five_snapshots(&env), false, false);
+    table.classed = true;
+    let e = run_expire(&env, &table, &args(Some(1)));
+    assert_eq!(e.error_class(), ErrorClass::KrishivIcebergCommitRefused);
+    assert!(e.to_string().contains("KRISHIV_LEASE_LOST"), "{e}");
+    assert_eq!(table.loads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -810,7 +932,10 @@ impl CommitTable for ForeignTagFirst {
                 self.inner.commit(Vec::new(), vec![tag]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -917,7 +1042,10 @@ impl CommitTable for GcTurnedOff {
                 self.inner.commit(Vec::new(), vec![off]).await,
                 CommitOutcome::Committed(_)
             ));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         self.inner.commit(r, u).await
     }
@@ -1044,7 +1172,10 @@ impl CommitTable for StaleStart {
         let out = self.inner.commit(r, u).await;
         if self.land_first && n == 0 {
             assert!(matches!(out, CommitOutcome::Committed(_)));
-            return CommitOutcome::Conflict { stale: false };
+            return CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            };
         }
         out
     }
@@ -1182,7 +1313,7 @@ fn an_answer_whose_uuid_is_not_its_files_is_refused() {
 }
 
 /// The files under a `file:` location, as `Table::list_under` returns them.
-fn walk_local(location: &str) -> Vec<(String, i64, String)> {
+pub(super) fn walk_local(location: &str) -> Vec<(String, i64, String)> {
     fn rec(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();

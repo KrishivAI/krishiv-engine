@@ -22,6 +22,7 @@ use krishiv_sql::ast::{
     AlterNamespace, AlterNamespaceAction, CreateNamespace, CreateTable, DdlName, DropBehavior,
     DropNamespace, DropTable, TableElement,
 };
+use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
 use super::assign::names_match;
 use super::{options_of, unsupported};
@@ -170,7 +171,7 @@ impl Session {
         let Some(write) = catalog.as_write() else {
             return Err(refused(&id.catalog, "CREATE TABLE"));
         };
-        if (t.or_replace || t.replace_only) && !write.replaces_tables() {
+        if (t.or_replace || t.replace_only) && !write.replaces_tables()? {
             return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
         }
         if t.temporary {
@@ -210,7 +211,7 @@ impl Session {
                 .join(".")
                 .into(),
             // An Iceberg catalog does not look at spark.sql.sources.default (Spark 4.1.0 with Iceberg 1.12.0, run).
-            None if write.creates_iceberg() => None,
+            None if write.creates_iceberg()? => None,
             // Spark resolves a missing USING from spark.sql.sources.default.
             None => Some(self.provider_of(None)?),
         };
@@ -224,6 +225,7 @@ impl Session {
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
         }
+        let creates_iceberg = write.creates_iceberg()?;
         // The query of `AS SELECT` is analyzed before the catalog is asked about the table, as
         // Spark does; its columns are all nullable (`query.schema.asNullable`).
         let (described, analysis) = match &t.as_query {
@@ -235,19 +237,41 @@ impl Session {
                     ids,
                 )
                 .map_err(|e| e.error)?;
-                let analysis = DataFrame::new(self.clone(), Arc::clone(plan.root()))
-                    .action_analysis()
-                    .await?;
+                let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
+                let mut analysis = df.action_analysis().await?;
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
-                let described = crate::char_write::output_columns(&analysis.analyzed, Some(true));
+                let mut described =
+                    crate::char_write::output_columns(&analysis.analyzed, Some(true));
                 let names: Vec<String> = described.iter().map(|c| c.name.clone()).collect();
                 crate::partitions::check_duplicates(&names, env.analysis.conf.case_sensitive)?;
+                // Iceberg has no byte or short: the table takes `int`, and so must the rows written.
+                if (creates_iceberg || is("iceberg"))
+                    && described
+                        .iter()
+                        .any(|c| c.data_type.any_type(&is_narrow_int))
+                {
+                    let columns: Vec<_> = described
+                        .iter()
+                        .map(|c| {
+                            let column = df.col(&format!("`{}`", c.name.replace('`', "``")));
+                            if c.data_type.any_type(&is_narrow_int) {
+                                column.cast(widen_narrow_ints(&c.data_type)).alias(&c.name)
+                            } else {
+                                column
+                            }
+                        })
+                        .collect();
+                    analysis = df.select(columns).action_analysis().await?;
+                    for c in &mut described {
+                        c.data_type = widen_narrow_ints(&c.data_type);
+                    }
+                }
                 (described, Some(analysis))
             }
             None => (self.columns_of(t, original)?, None),
         };
         // An Iceberg table keeps NOT NULL, of nested fields too. A CTAS declares no column and keeps none.
-        let iceberg = t.as_query.is_none() && (write.creates_iceberg() || is("iceberg"));
+        let iceberg = t.as_query.is_none() && (creates_iceberg || is("iceberg"));
         let not_null = t
             .elements
             .iter()
@@ -337,9 +361,13 @@ impl Session {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
             return Err(refused(&id.catalog, "DROP TABLE"));
         };
         let dropped = write.drop_table(&id, d.purge).await?;
+        if !dropped {
+            super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
+        }
         if !dropped && !d.if_exists {
             return Err(krishiv_common::error::TableOrViewNotFound {
                 relation_name: krishiv_common::names::quote_parts(&parts),
@@ -381,7 +409,7 @@ impl Session {
 }
 
 /// The table `parts` (catalog first); `None` for a name with no namespace.
-fn ident(parts: &[String]) -> Option<TableIdent> {
+pub(super) fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
         [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
             catalog: catalog.clone(),
@@ -397,4 +425,30 @@ fn refused(catalog: &str, operation: &str) -> KrishivError {
     unsupported(&format!(
         "{operation} in the catalog `{catalog}` (it has no `option.write`)"
     ))
+}
+
+fn is_narrow_int(t: &DataType) -> bool {
+    matches!(t, DataType::Byte | DataType::Short)
+}
+
+/// `t` with every `byte` and `short`, at any depth, typed `int`.
+fn widen_narrow_ints(t: &DataType) -> DataType {
+    match t {
+        DataType::Byte | DataType::Short => DataType::Integer,
+        DataType::Array(a) => {
+            ArrayType::new(widen_narrow_ints(a.element_type()), a.contains_null()).into()
+        }
+        DataType::Map(m) => MapType::new(
+            widen_narrow_ints(m.key_type()),
+            widen_narrow_ints(m.value_type()),
+            m.value_contains_null(),
+        )
+        .into(),
+        DataType::Struct(s) => StructType::new(s.fields().iter().map(|f| {
+            StructField::new(f.name(), widen_narrow_ints(f.data_type()), f.nullable())
+                .with_metadata(f.metadata().clone())
+        }))
+        .into(),
+        other => other.clone(),
+    }
 }

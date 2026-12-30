@@ -11,8 +11,8 @@ use iceberg::spec::{FormatVersion, TableMetadata, Transform};
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 use serde_json::Value;
 
-use super::new_table::{NewTable, new_metadata};
-use super::replace::Replacement;
+use super::new_table::{TableDefinition, new_metadata};
+use super::replace::{Replacement, locally_named};
 
 const NAME: &str = "r.db.t";
 const LOCATION: &str = "file:$WAREHOUSE/db/t";
@@ -38,8 +38,8 @@ fn definition<'a>(
     columns: &'a StructType,
     partition: &'a [String],
     properties: &[(&str, &str)],
-) -> NewTable<'a> {
-    NewTable::new(location, columns)
+) -> TableDefinition<'a> {
+    TableDefinition::new(location, columns)
         .partitioned_by(partition)
         .with_properties(
             properties
@@ -107,7 +107,7 @@ fn same_commit(base: &TableMetadata, made: &Replacement, recorded: &Value) {
     assert_eq!(sorted(made.requirements().unwrap()), sorted(requirements));
     let updates = recorded["updates"].as_array().unwrap().iter();
     let updates = updates.filter(|u| !is_snapshot(u)).cloned().map(|mut u| {
-        if let Some(properties) = u["updates"].as_object_mut() {
+        if let Some(properties) = u.get_mut("updates").and_then(Value::as_object_mut) {
             properties.remove("owner");
         }
         u
@@ -258,6 +258,13 @@ fn a_format_1_table_keeps_its_old_partition_fields_as_void() {
         fields,
         [(1000, 2, Transform::Void), (1001, 1, Transform::Identity)]
     );
+
+    // A metastore swap applies the updates in this process.
+    let mut builder = base.clone().into_builder(None);
+    for update in made.updates {
+        builder = locally_named(update).apply(builder).unwrap();
+    }
+    builder.build().unwrap();
 
     // The same partitioning again keeps the spec.
     let made = replace(&base, None, &two, &["p"], &[]).unwrap();

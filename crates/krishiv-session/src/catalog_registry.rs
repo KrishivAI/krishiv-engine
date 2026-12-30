@@ -25,6 +25,9 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod server_identity;
+mod views;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,10 +41,14 @@ use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
-    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
-    TableIdent, TableInfo, TableMeta,
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogViews, CatalogWrite,
+    CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
+    TableChange, TableIdent, TableInfo, TableMeta,
 };
+
+pub use server_identity::ServerIdentity;
+pub use views::CallerViews;
+pub(crate) use views::RecordedView;
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -236,11 +243,26 @@ impl ScopedStores {
             Arc<dyn krishiv_io::CredentialSource>,
         )>,
     ) -> Arc<dyn PathLocator> {
-        let mut registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-            .with_cache_scope(cache_scope);
-        for (scope, source) in sources {
-            registry = registry.with_source(scope, source);
-        }
+        self.scoped_paths(cache_scope, |mut registry| {
+            for (scope, source) in sources {
+                registry = registry.with_source(scope, source);
+            }
+            registry
+        })
+    }
+
+    /// [`paths`](Self::paths) with the scopes `configure` registers, for one that does not sign
+    /// with a credential source.
+    #[must_use]
+    pub fn scoped_paths(
+        &self,
+        cache_scope: krishiv_io::CacheScope,
+        configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
+    ) -> Arc<dyn PathLocator> {
+        let registry = configure(
+            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+                .with_cache_scope(cache_scope),
+        );
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -476,6 +498,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// The metric views, when the catalog keeps them. The default keeps none.
+    fn as_views(&self) -> Option<&dyn CallerViews> {
+        None
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -604,79 +631,6 @@ fn unlisted() -> KrishivError {
         feature: "listing the namespaces and tables of this catalog".to_owned(),
     }
     .into()
-}
-
-/// A catalog that answers every caller as the server: any analyzer `Catalog` as a
-/// [`CallerCatalog`] (a factory of a mode without delegation, a test).
-pub struct ServerIdentity(pub Arc<dyn Catalog>);
-
-impl fmt::Debug for ServerIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ServerIdentity")
-            .field(&self.0.name())
-            .finish()
-    }
-}
-
-impl ServerIdentity {
-    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
-    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
-    fn unsupported(&self, statement: &str) -> KrishivError {
-        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
-            statement: statement.to_owned(),
-            catalog: self.0.name().to_owned(),
-        }
-        .into()
-    }
-}
-
-impl CallerSoftDelete for ServerIdentity {
-    fn list_dropped<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        scope: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.list_dropped(kind, scope),
-            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
-        }
-    }
-
-    fn undrop<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        kind: DroppedKind,
-        name: &'a [String],
-        id: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        match self.0.as_soft_delete() {
-            Some(sd) => sd.undrop(kind, name, id),
-            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
-        }
-    }
-}
-
-impl CallerCatalog for ServerIdentity {
-    fn epoch(&self) -> u64 {
-        self.0.epoch()
-    }
-
-    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
-        self.0
-            .as_soft_delete()
-            .map(|_| self as &dyn CallerSoftDelete)
-    }
-
-    fn load_table<'a>(
-        &'a self,
-        _caller: &'a CatalogCaller,
-        id: &'a TableIdent,
-        version: Option<TableVersion>,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(id, version, form)
-    }
 }
 
 /// How a session's latest RPC authenticated, and the user token it carried.
@@ -904,6 +858,8 @@ pub(crate) struct DeclaredLoads {
     inputs: Option<QueryInputs>,
     loaded: Mutex<BTreeMap<DeclaredKey, Arc<dyn DeclaredTable>>>,
     opened: Mutex<BTreeMap<DeclaredKey, Arc<dyn TableProvider>>>,
+    /// The names that are no table, with the metric view each is (`None`: neither).
+    views: Mutex<views::RecordedViews>,
 }
 
 /// A query's scan inputs, before the server-mode confinement is applied (it is built on the
@@ -999,8 +955,10 @@ impl Catalog for DeclaredCatalog {
     }
 
     fn path_of(&self, id: &TableIdent) -> Option<String> {
-        (self.0.by_path && id.namespace.is_empty() && crate::iceberg_paths::is_qualified(&id.name))
-            .then(|| id.name.clone())
+        // A URL with a way out is a path too: the catalog it goes to refuses it.
+        let is_path = crate::iceberg_paths::is_qualified(&id.name)
+            || crate::iceberg_paths::has_way_out(&id.name);
+        (self.0.by_path && id.namespace.is_empty() && is_path).then(|| id.name.clone())
     }
 
     fn epoch(&self) -> u64 {
@@ -1037,6 +995,7 @@ impl Catalog for DeclaredCatalog {
                 .load_declared_with(&self.1, id, version, form, inputs)
                 .await?
             else {
+                self.record_view(id, form.case_sensitive).await?;
                 return Ok(None);
             };
             if let Some(table) = loaded.table {
@@ -1070,6 +1029,10 @@ impl Catalog for DeclaredCatalog {
         // lookup must not do: the calls below refuse when it does not.
         Some(self)
     }
+
+    fn as_views(&self) -> Option<&dyn CatalogViews> {
+        Some(self)
+    }
 }
 
 impl DeclaredCatalog {
@@ -1089,20 +1052,20 @@ impl DeclaredCatalog {
 }
 
 impl CatalogWrite for DeclaredCatalog {
-    fn replaces_tables(&self) -> bool {
-        self.0
-            .catalog()
-            .ok()
-            .and_then(|c| c.as_write().map(CallerWrite::replaces_tables))
-            .unwrap_or(false)
+    fn replaces_tables(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::replaces_tables))
     }
 
-    fn creates_iceberg(&self) -> bool {
-        self.0
-            .catalog()
-            .ok()
-            .and_then(|c| c.as_write().map(CallerWrite::creates_iceberg))
-            .unwrap_or(false)
+    fn creates_iceberg(&self) -> Result<bool, KrishivError> {
+        Ok(self
+            .0
+            .catalog()?
+            .as_write()
+            .is_some_and(CallerWrite::creates_iceberg))
     }
 
     fn create_namespace<'a>(
@@ -1557,6 +1520,8 @@ pub(crate) struct DeclaredView {
     inbound: Option<Inbound>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
+    /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
+    records: Option<String>,
 }
 
 impl Default for DeclaredView {
@@ -1567,6 +1532,7 @@ impl Default for DeclaredView {
             principal: None,
             inbound: None,
             loads: Arc::default(),
+            records: None,
         }
     }
 }
@@ -1594,7 +1560,20 @@ impl DeclaredView {
             principal: Some(principal),
             inbound,
             loads: Arc::default(),
+            records: None,
         }
+    }
+
+    /// This view with `name` as the catalog behind the `system.jobs` names (E10).
+    pub(crate) fn with_records(mut self, name: Option<String>) -> Self {
+        self.records = name;
+        self
+    }
+
+    /// That catalog as this view's principal sees it: `None` when the setting is unset, or names
+    /// a catalog that is not declared or is hidden.
+    pub(crate) fn records(&self) -> Option<Arc<dyn Catalog>> {
+        self.catalog(self.records.as_deref()?)
     }
 
     /// Whether what a declared catalog's tables read is confined to the server's roots and
@@ -1633,6 +1612,11 @@ impl DeclaredView {
     /// Whether a query may open Iceberg tables by their path.
     pub(crate) fn opens_paths(&self) -> bool {
         self.registry.opens_paths()
+    }
+
+    /// Whether a declared catalog of the user's has the name [`PATH_CATALOG`].
+    pub(crate) fn path_name_taken(&self) -> bool {
+        self.registry.catalogs.contains_key(PATH_CATALOG)
     }
 
     /// The visible catalog `name`, built, with this view's caller (refresh, listings).
@@ -1735,6 +1719,13 @@ impl crate::Session {
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),
             inbound,
+        )
+        .with_records(
+            self.state
+                .runtime
+                .config
+                .get(&krishiv_common::config::SYSTEM_CATALOG)
+                .and_then(|v| v.as_str().map(str::to_owned)),
         )
     }
 

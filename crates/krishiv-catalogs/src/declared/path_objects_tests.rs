@@ -236,7 +236,7 @@ fn a_store_without_conditional_puts_is_not_written() {
     for create in [S3Create::Ignored, S3Create::Rejected, S3Create::Failed] {
         let t = remote();
         let before = t.s3.objects();
-        t.s3.on_create("", create.clone());
+        t.s3.on_create(PROBE, create.clone()); // data files are conditional creates too
         let s = t.writer();
         for _ in 0..2 {
             t.s3.clear_seen();

@@ -114,11 +114,10 @@ impl HadoopWarehouse {
         }
         let gone = || Ok(HadoopCommit::Failed("the table is gone".to_owned()));
         let root = self.local()?;
-        let Some(table) = self.open_dir(root, root, relation)? else {
+        let Some(table) = self.open_dir(root, relation)? else {
             return gone();
         };
-        let shown = root.join("metadata");
-        let Some(dir) = self.open_dir(&table.at.join("metadata"), &shown, relation)? else {
+        let Some(dir) = self.open_dir(&table.at.join("metadata"), relation)? else {
             return gone();
         };
         self.commit_in(&dir, relation, base, staged)
@@ -193,7 +192,9 @@ impl HadoopWarehouse {
         if let Err(e) = dir.file.sync_all() {
             warn("its directory was not flushed to disk", &e);
         }
-        // Two writers finishing out of order must not move the hint back.
+        // Two writers finishing out of order must not move the hint back: one at a time reads and
+        // writes it. Where a directory cannot be locked, the check alone narrows that window.
+        let _turn = std::fs::File::open(&dir.at).and_then(|d| d.lock().map(|()| d));
         let behind = self
             .hint(dir, relation)
             .is_ok_and(|h| h.is_none_or(|h| h < version));

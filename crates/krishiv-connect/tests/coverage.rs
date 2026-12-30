@@ -43,8 +43,9 @@ fn refused(answer: &Result<(), KrishivError>, row: &Coverage) {
     let is_56k00 = got.is_some_and(|e| {
         e.error_class() == ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported
     });
-    // A `missing` arm with a refusal of its own answers that, not the 56K00.
-    let named = row.status == Status::Missing && !row.refused.is_empty();
+    // An arm with a refusal of its own answers that, not the 56K00.
+    let named =
+        matches!(row.status, Status::Missing | Status::OutOfScope) && !row.refused.is_empty();
     if named {
         assert_eq!(
             got.map(KrishivError::error_class),
@@ -244,14 +245,16 @@ fn status_words() {
 }
 
 /// T089: the inventory has no unowned row: every arm that is not translated names the task that
-/// will translate it, or is out of scope with a reason, and a task is a plan id (`P3-T…`, `P2-T…`).
+/// will translate it, or is out of scope with a reason, and a task is a plan id (`P2-T…`, `P3-T…`, `P4-T…`).
 #[test]
 fn the_inventory_has_no_unowned_row() {
     for row in all() {
         match row.status {
             Status::Done | Status::Partial | Status::Missing => {
                 assert!(
-                    row.task.starts_with("P2-T") || row.task.starts_with("P3-T"),
+                    ["P2-T", "P3-T", "P4-T"]
+                        .iter()
+                        .any(|phase| row.task.starts_with(phase)),
                     "{} {} ({}) is `{}` with owner {:?}",
                     row.oneof,
                     row.field,

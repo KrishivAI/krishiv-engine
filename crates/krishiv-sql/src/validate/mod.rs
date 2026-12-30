@@ -39,13 +39,17 @@
 //! evaluates them while parsing (`INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION`),
 //! which needs expression evaluation.
 
+mod alter;
 mod analyze;
+mod auto_cdc;
+mod constraints;
 mod helpers;
 pub(crate) mod interval;
 mod keys;
-use helpers::{ddl_label, foldable, non_optional};
+use helpers::{ddl_label, foldable, non_optional, quote};
 pub(crate) mod literal;
 mod metric_view;
+mod named_args;
 mod pipe;
 mod pipeline;
 mod relation;
@@ -59,11 +63,14 @@ mod types;
 use std::collections::HashSet;
 
 use self::analyze::analyze_option;
-use self::keys::{duplicate_key, key_text, misvalued_keys, reserved_namespace_properties};
+use self::keys::{
+    duplicate_key, key_text, misvalued_keys, reserved_namespace_properties,
+    reserved_table_properties,
+};
 use self::spans::{context_children_text, property_list_span};
 use krishiv_common::error::{
-    AlterTableColumnDescriptorDuplicate, CreateTableColumnDescriptorDuplicate,
-    DescribeJsonNotExtended, DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
+    ColumnAliasesNotAllowed, CreateTableColumnDescriptorDuplicate, DescribeJsonNotExtended,
+    DuplicateClauses, DuplicatedCteNames, FeatureNotEnabled,
     IdentityColumnsDuplicatedSequenceGeneratorOption, IdentityColumnsIllegalStep,
     IncompatibleJoinTypes, InsertReplaceOnColumnListNotAllowed,
     InsertReplaceWhereTableAliasNotAllowed, InvalidBucketCount,
@@ -85,18 +92,17 @@ use krishiv_common::error::{
 pub(crate) use self::types::data_type;
 use crate::ParserOptions;
 use crate::ast::{
-    AlterColumnAction, AlterNamespaceAction, AlterTable, AlterTableAction, AlterView,
-    AlterViewAction, CacheKind, ChangeColumnAction, ColumnConstraintKind, ColumnDef, ColumnName,
-    CreateFunction, CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName,
-    Delete, Describe, DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind,
-    FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
-    GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
-    Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
-    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
-    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment,
-    WindowRef, WindowSpec, With,
+    AlterNamespaceAction, CacheKind, ColumnConstraintKind, ColumnDef, ColumnName, CreateFunction,
+    CreateNamespace, CreatePermanentView, CreateTable, CreateTableLike, DdlName, Delete, Describe,
+    DescribeKind, Expr, ExprKind, FileFormat, FileFormatKind, FrameBoundKind, FromClause, Function,
+    FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem, GroupItemKind,
+    GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal, Merge,
+    MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName, PartitionFieldKind,
+    PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind, SchemaBindingClause,
+    Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind, SortItem, Span,
+    Statement, StructField, TableAlias, TableConstraintKind, TableElement, TableFactor,
+    TableFactorKind, TableOption, TemporalClause, Truncate, Update, UpdateAssignment, WindowRef,
+    WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -139,7 +145,8 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::ListResource(_)
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
-            | Statement::AccessControl(_) => return Ok(()),
+            | Statement::AccessControl(_)
+            | Statement::AlterPipeline(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
                 let checker = Checker { sql, opts };
@@ -190,6 +197,12 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::Update(u) => return Checker { sql, opts }.update(u),
             Statement::Merge(m) => return Checker { sql, opts }.merge(m),
             Statement::Truncate(t) => return Checker { sql, opts }.truncate(t),
+            Statement::Optimize(o) => {
+                return Checker { sql, opts }.layout(&o.table, o.where_clause.as_ref());
+            }
+            Statement::Reorg(r) => {
+                return Checker { sql, opts }.layout(&r.table, r.where_clause.as_ref());
+            }
             Statement::Describe(d) => return Checker { sql, opts }.describe(d),
             Statement::Cache(c) => match &c.kind {
                 CacheKind::Cache {
@@ -377,13 +390,10 @@ impl Checker<'_> {
         for element in &t.elements {
             match element {
                 TableElement::Column(c) => self.column_def(c, t.span)?,
-                TableElement::Constraint(c) => {
-                    if let TableConstraintKind::Check(e) = &c.kind {
-                        self.expr(e)?;
-                    }
-                }
+                TableElement::Constraint(c) => self.table_constraint(c)?,
             }
         }
+        Self::one_primary_key(t)?;
         if let Some(clause) = t.duplicate_clause {
             return Err(at(
                 DuplicateClauses {
@@ -426,6 +436,7 @@ impl Checker<'_> {
         // `visitCreateTableClauses`: the properties, the options, the ROW FORMAT against the file
         // format, then the SerDe's properties.
         self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)?;
         self.expression_options(&t.options, t.span)?;
         self.option_values(&t.tblproperties)?;
         self.row_format_file_format(t.row_format.as_ref(), t.file_format.as_ref(), t.span)?;
@@ -449,9 +460,7 @@ impl Checker<'_> {
             ))
         };
         if !t.elements.is_empty() {
-            return ctas(
-                "Schema may not be specified in a Create Table As Select (CTAS) statement",
-            );
+            return ctas(constraints::ctas_elements(&t.elements));
         }
         if t.partitioned_by
             .iter()
@@ -485,7 +494,8 @@ impl Checker<'_> {
             (t.row_format.as_ref(), t.file_format.as_ref()),
             t.span,
         )?;
-        self.property_list(&t.tblproperties, true, t.span)
+        self.property_list(&t.tblproperties, true, t.span)?;
+        reserved_table_properties(&t.tblproperties, t.span)
     }
 
     /// `CREATE DATABASE|SCHEMA|NAMESPACE`, in `visitCreateNamespace`'s order: a clause written
@@ -739,119 +749,6 @@ impl Checker<'_> {
         ))
     }
 
-    /// An `ALTER TABLE`: its name, then its action's expressions.
-    fn alter_table(&self, a: &AlterTable) -> R {
-        self.ddl_name(&a.table)?;
-        match &a.action {
-            AlterTableAction::AddColumns(columns, _) => columns.iter().try_for_each(|c| {
-                // A repeated `FIRST`/`AFTER` is the only descriptor `ADD COLUMNS` can repeat; Spark reports it
-                // at the column, with its own class.
-                if let Some(option) = c.duplicate_descriptor {
-                    self.column_name(&c.name)?;
-                    return Err(at(
-                        AlterTableColumnDescriptorDuplicate {
-                            r#type: "ADD".to_owned(),
-                            column_name: self.column_label(&c.name),
-                            option_name: option.to_owned(),
-                        },
-                        c.span,
-                    ));
-                }
-                self.column_def(c, a.span)
-            }),
-            AlterTableAction::DropColumns(columns) => {
-                columns.iter().try_for_each(|c| self.column_name(c))
-            }
-            AlterTableAction::RenameColumn { from, to, .. } => {
-                self.column_name(from)?;
-                self.column_name(to)
-            }
-            AlterTableAction::RenameTo { name, .. } => self.rename_target(name),
-            AlterTableAction::ChangeColumn { name, action, .. } => {
-                self.column_name(name)?;
-                match action {
-                    ChangeColumnAction::Type(t) => data_type(t, self.opts),
-                    ChangeColumnAction::After(c) => self.column_name(c),
-                    _ => Ok(()),
-                }
-            }
-            AlterTableAction::AlterColumn { name, action, .. } => {
-                self.column_name(name)?;
-                match action {
-                    AlterColumnAction::SetDefault(e) => self.expr(e),
-                    _ => Ok(()),
-                }
-            }
-            AlterTableAction::SetTblProperties(properties)
-            | AlterTableAction::SetSerdeProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)
-            }
-            AlterTableAction::SetPartitionSerdeProperties {
-                partition,
-                properties,
-                ..
-            } => {
-                // Spark 4.2.0 reads the properties before the partition spec.
-                self.property_list(properties, true, a.span)?;
-                self.partition_values(Some(partition))?;
-                self.option_values(properties)
-            }
-            AlterTableAction::UnsetTblProperties { keys, .. } => {
-                self.property_list(keys, false, a.span)?;
-                self.option_values(keys)
-            }
-            AlterTableAction::AddPartition { parts, .. } => {
-                parts
-                    .iter()
-                    .try_for_each(|p| self.partition_values(Some(&p.spec)))?;
-                parts.iter().try_for_each(|p| non_optional(&p.spec))
-            }
-            AlterTableAction::DropPartition { specs, .. } => {
-                specs
-                    .iter()
-                    .try_for_each(|s| self.partition_values(Some(s)))?;
-                specs.iter().try_for_each(non_optional)
-            }
-            AlterTableAction::RenamePartition { from, to, .. } => {
-                self.partition_values(Some(from))?;
-                non_optional(from)?;
-                self.partition_values(Some(to))?;
-                non_optional(to)
-            }
-            AlterTableAction::SetPartitionLocation { partition, .. } => {
-                self.partition_values(Some(partition))?;
-                non_optional(partition)
-            }
-            AlterTableAction::CommentOnColumns { columns, .. } => {
-                columns.iter().try_for_each(|(c, _)| self.column_name(c))
-            }
-            AlterTableAction::SetLocation(_)
-            | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions
-            | AlterTableAction::CreateRef(_)
-            | AlterTableAction::DropRef { .. } => Ok(()),
-        }
-    }
-
-    /// An `ALTER VIEW`: its name, then its action's query, if any.
-    fn alter_view(&self, a: &AlterView) -> R {
-        self.ddl_name(&a.name)?;
-        match &a.action {
-            AlterViewAction::SetQuery { query, .. } => self.query(query),
-            AlterViewAction::SetTblProperties(properties) => {
-                self.property_list(properties, true, a.span)?;
-                self.option_values(properties)
-            }
-            AlterViewAction::UnsetTblProperties { keys, .. } => {
-                self.property_list(keys, false, a.span)?;
-                self.option_values(keys)
-            }
-            AlterViewAction::SetSchemaBinding(b) => self.schema_binding(b),
-            AlterViewAction::RenameTo { .. } => Ok(()),
-        }
-    }
-
     /// A `WITH SCHEMA ...` clause: `FEATURE_NOT_ENABLED` unless
     /// `spark.sql.legacy.viewSchemaBindingMode` is on (`visitSchemaBinding`).
     fn schema_binding(&self, b: &SchemaBindingClause) -> R {
@@ -922,6 +819,16 @@ impl Checker<'_> {
                 c.columns_span.unwrap_or(c.head_span),
             ));
         }
+        let has_columns =
+            |a: &Option<TableAlias>| a.as_ref().is_some_and(|a| !a.columns.is_empty());
+        if c.replace_on.is_some() && (has_columns(&c.target_alias) || has_columns(&c.query_alias)) {
+            return Err(at(
+                ColumnAliasesNotAllowed {
+                    op: "INSERT REPLACE ON".into(),
+                },
+                c.span,
+            ));
+        }
         // Spark rejects a `REPLACE WHERE` alias before it reads the options.
         if c.replace_where.is_some() && c.target_alias.is_some() {
             return Err(at(InsertReplaceWhereTableAliasNotAllowed {}, c.head_span));
@@ -945,6 +852,12 @@ impl Checker<'_> {
             self.expr(e)?;
         }
         Ok(())
+    }
+
+    /// An `OPTIMIZE` or `REORG TABLE`: its table and its filter.
+    fn layout(&self, table: &DdlName, filter: Option<&Expr>) -> R {
+        self.ddl_name(table)?;
+        filter.map_or(Ok(()), |e| self.expr(e))
     }
 
     /// An `UPDATE`: its table, assignments and filter.
@@ -1255,10 +1168,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        c.constraints.iter().try_for_each(|k| match &k.kind {
-            ColumnConstraintKind::Check(e) => self.expr(e),
-            _ => Ok(()),
-        })
+        c.constraints
+            .iter()
+            .try_for_each(|k| self.column_constraint(k))
     }
 
     /// The expression of an `IDENTIFIER(...)` name.
@@ -1540,6 +1452,7 @@ impl Checker<'_> {
                 self.table_reference(name.span, temporal.as_ref(), options)
             }
             TableFactorKind::Subquery(q) => self.query(q),
+            TableFactorKind::Stream(s) => self.stream_relation(s),
             TableFactorKind::Nested(r) => self.relation(r),
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
             TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
@@ -1565,7 +1478,7 @@ impl Checker<'_> {
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }
-                args.iter().try_for_each(|a| self.expr(&a.expr))
+                self.arguments(name, dynamic_name.as_ref(), args)
             }
             TableFactorKind::JsonTable(t) => {
                 self.expr(&t.input)?;
@@ -1718,7 +1631,7 @@ impl Checker<'_> {
             self.expr(&d.expr)?;
         }
         self.datetime_unit(f)?;
-        f.args.iter().try_for_each(|a| self.expr(&a.expr))?;
+        self.arguments(&f.name, f.dynamic_name.as_ref(), &f.args)?;
         self.sort_items(&f.within_group)?;
         if let Some(e) = &f.filter {
             self.expr(e)?;
@@ -1895,10 +1808,6 @@ impl Checker<'_> {
             .find(|t| !t.kind.is_trivia() && t.span.start >= pos)
             .map_or(pos, |t| t.span.start)
     }
-}
-
-fn quote(name: &str) -> String {
-    format!("`{}`", name.replace('`', "``"))
 }
 
 /// The checks `AstBuilder` makes on a script, in source order: the refusals of `CONTINUE` handlers

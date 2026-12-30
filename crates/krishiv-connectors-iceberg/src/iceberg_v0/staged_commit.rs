@@ -15,10 +15,12 @@ use krishiv_common::error::{
     KrishivIcebergCommitStateUnknown,
 };
 
-use super::commit::{CHANGED_MEANWHILE, CHECK_ONCE, CommitOutcome, CommitTable, REMOVED};
+use super::commit::{
+    CHANGED_MEANWHILE, CHECK_ONCE, CommitOutcome, CommitTable, REMOVED, refused_error,
+};
 use super::metastore_commit::MetastoreCommit;
-use super::new_table::{NewTable, new_metadata, register};
-use super::replace::Replacement;
+use super::new_table::{TableDefinition, new_metadata, register};
+use super::replace::{Replacement, locally_named};
 use super::storage::{Registered, StorageRegistration};
 use super::table::{IcebergMetadata, max_metadata_bytes};
 use crate::pointer_store::{Pointer, PointerStore, SwapOutcome, TableCreator};
@@ -76,13 +78,13 @@ impl StagedBase {
     ///
     /// # Errors
     /// When the definition is not one an Iceberg table can have.
-    pub fn replace(self, table: NewTable<'_>) -> Result<StagedTable, KrishivError> {
+    pub fn replace(self, table: TableDefinition<'_>) -> Result<StagedTable, KrishivError> {
         let replacement = Replacement::of(&self.store.name(), &self.metadata, table)?;
         Ok(StagedTable {
             metadata: replacement.metadata,
             target: Target::Swap {
                 base: Box::new(self),
-                updates: replacement.updates,
+                updates: replacement.updates.into_iter().map(locally_named).collect(),
             },
         })
     }
@@ -121,7 +123,7 @@ impl StagedTable {
     /// When the definition is not one an Iceberg table can have.
     pub fn create(
         creator: Arc<dyn TableCreator>,
-        table: NewTable<'_>,
+        table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
         Ok(Self {
             metadata: new_metadata(&creator.name(), table)?,
@@ -170,6 +172,7 @@ impl StagedTable {
                 reason,
             }
             .into()),
+            CommitOutcome::Refused { class, status } => Err(refused_error(table, class, status)),
             CommitOutcome::Failed(e) => Err(e),
         }
     }
@@ -220,7 +223,10 @@ impl StagedCommit {
         };
         match register(creator, &self.registered, &metadata).await {
             SwapOutcome::Swapped => CommitOutcome::Committed(Box::new(metadata)),
-            SwapOutcome::Conflict => CommitOutcome::Conflict { stale: false },
+            SwapOutcome::Conflict => CommitOutcome::Conflict {
+                stale: false,
+                class: None,
+            },
             SwapOutcome::Failed(e) => CommitOutcome::Failed(e),
             SwapOutcome::Unknown(why) => CommitOutcome::Unknown(why),
         }

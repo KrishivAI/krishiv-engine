@@ -362,7 +362,10 @@ impl Catalog for HiveCatalog {
                 if form.case_sensitive {
                     (database.clone(), id.name.clone())
                 } else {
-                    (database.to_lowercase(), id.name.to_lowercase())
+                    (
+                        krishiv_types::fold_name(database),
+                        krishiv_types::fold_name(&id.name),
+                    )
                 }
             }
             _ => return Box::pin(async { Ok(None) }),
@@ -656,8 +659,8 @@ fn convert(
     let meta = TableMeta {
         ident: TableIdent {
             catalog: catalog.to_owned(),
-            namespace: vec![table.db_name.to_lowercase()],
-            name: table.table_name.to_lowercase(),
+            namespace: vec![krishiv_types::fold_name(&table.db_name)],
+            name: krishiv_types::fold_name(&table.table_name),
         },
         columns,
         version: None,
@@ -904,6 +907,22 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The contract every catalog shares (audit F-36), for a catalog with no write half.
+    #[test]
+    fn it_passes_the_shared_read_only_contract() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| exception(o, 2, "no such table"))
+        });
+        let c = catalog(&address);
+        rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(&c))
+            .unwrap();
+        drop(c);
+        server.join().unwrap();
     }
 
     #[test]
@@ -1380,5 +1399,20 @@ mod tests {
         let t = catalog(&address).load("web", "events").unwrap().unwrap();
         server.join().unwrap();
         assert!(t.partition_columns.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_table_is_absent_and_the_contract_suite_passes() {
+        let (address, server) = serve(1, |method, seq, o| {
+            reply_with(o, method, seq, |o| exception(o, 2, "no such table"))
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(krishiv_plan::analyzer::contract::read_only_contract(
+            &catalog(&address),
+        ))
+        .unwrap();
+        server.join().unwrap();
     }
 }

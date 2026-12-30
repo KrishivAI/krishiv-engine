@@ -288,3 +288,33 @@ fn the_demand_stops_at_a_window_and_an_expand() {
         );
     }
 }
+
+/// A predicate-transfer read of fewer columns parses no `bad` value, so its
+/// `_corrupt_record` would be NULL and its filter would drop matching rows.
+#[test]
+fn predicate_transfer_keeps_rows_chosen_by_the_corrupt_record_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("in.csv").display().to_string();
+    std::fs::write(&path, "1,10\n2,x\n3,y\n").unwrap();
+    let keys = dir.path().join("keys.csv").display().to_string();
+    std::fs::write(&keys, "1\n2\n3\n").unwrap();
+    let s = Session::new().unwrap();
+    for sql in [
+        format!(
+            "CREATE TEMPORARY VIEW t (id INT, bad INT, _corrupt_record STRING) \
+             USING csv OPTIONS (path '{path}')"
+        ),
+        format!("CREATE TEMPORARY VIEW d (k INT) USING csv OPTIONS (path '{keys}')"),
+    ] {
+        block_on(block_on(s.sql(&sql)).unwrap().collect()).unwrap();
+    }
+    for on in ["false", "true"] {
+        s.conf()
+            .set("krishiv.runtimeFilter.predicateTransfer", on)
+            .unwrap();
+        let sql = "SELECT t.id, t.bad FROM t JOIN d ON t.id = d.k \
+                   WHERE t._corrupt_record IS NOT NULL";
+        let got = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+        assert_eq!(rows(&got), ["2,null", "3,null"], "predicateTransfer={on}");
+    }
+}

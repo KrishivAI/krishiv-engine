@@ -9,8 +9,8 @@ use krishiv_common::error::{
     KrishivError, TableOrViewAlreadyExists, TableOrViewNotFound, UnsupportedFeatureTableOperation,
 };
 use krishiv_connectors_iceberg::{
-    CreateOutcome, NewTable, PointerStore, StagedBase, StagedTable, StorageRegistration,
-    TableCreator, create_table,
+    CreateOutcome, PointerStore, StagedBase, StagedTable, StorageRegistration, TableCreator,
+    TableDefinition, create_table,
 };
 use krishiv_plan::analyzer::{CreateMode, TableColumn, TableIdent};
 use krishiv_session::catalog_registry::{LoadedDeclared, ScanInputs};
@@ -87,7 +87,7 @@ async fn create_iceberg(
     let columns = struct_of(new.columns);
     let (io, paths) = (inputs.io.clone(), Arc::clone(&inputs.paths));
     on_io(inputs, "the new Iceberg table", async move {
-        let table = NewTable::new(&new.location, &columns)
+        let table = TableDefinition::new(&new.location, &columns)
             .partitioned_by(&new.partition_columns)
             .with_properties(new.properties);
         create_table(creator.as_ref(), io, paths, table).await
@@ -112,7 +112,7 @@ fn stage_iceberg(
     new: NewIceberg,
 ) -> Result<Arc<StagedTable>, KrishivError> {
     let columns = struct_of(new.columns);
-    let table = NewTable::new(&new.location, &columns)
+    let table = TableDefinition::new(&new.location, &columns)
         .partitioned_by(&new.partition_columns)
         .with_properties(new.properties);
     StagedTable::create(creator, table).map(Arc::new)
@@ -145,7 +145,7 @@ async fn replace_iceberg(
     on_io(inputs, "the replaced Iceberg table", async move {
         let base = StagedBase::read(store, &registration, &config).await?;
         let location = new.location.unwrap_or_else(|| base.location().to_owned());
-        let table = NewTable::new(&location, &columns)
+        let table = TableDefinition::new(&location, &columns)
             .partitioned_by(&new.partition_columns)
             .with_properties(new.properties);
         let staged = Arc::new(base.replace(table)?);

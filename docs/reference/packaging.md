@@ -10,23 +10,28 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Feature | Python wheel (`pip install krishiv`) | Free-threaded wheel (cp314t) | CLI release binaries (install.sh, GitHub releases) | Container image | `cargo install krishiv-cli` | `krishiv` crate (default features) | `krishiv` crate (`full`) | npm addon (`npm install krishiv`) |
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
+| Vortex files (read and write) | no | no | no | no | no | no | no | no |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | yes | yes | yes | yes | no | no | yes | no |
 | Hive metastore catalogs | yes | yes | yes | yes | no | no | yes | no |
 | AWS Glue catalogs | yes | yes | yes | yes | no | no | yes | no |
-| Kafka sources and sinks | no | no | no | no | no | no | no | no |
+| Kafka source for `readStream` (preview) | no | no | no | no | no | no | yes | no |
+| Amazon Kinesis sources and sinks | no | no | no | no | no | no | no | no |
+| Apache Pulsar sources and sinks | no | no | no | no | no | no | no | no |
+| NATS JetStream sources and sinks | no | no | no | no | no | no | no | no |
+| Redis Streams sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
 | Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
-| MCP server (`krishiv mcp`) | yes | yes | no | no | no | no | yes | no |
+| MCP server (`krishiv mcp`) | yes | yes | yes | yes | no | no | yes | no |
 | Web console (UI) | yes | yes | yes | yes | no | no | yes | no |
 | Cloud object stores (`s3://`, `gs://`, `az://`) | yes | yes | yes | yes | no | no | yes | yes |
 | ICU collations (`COLLATE 'UNICODE'`, locales) | no | no | yes | yes | yes | yes | yes | no |
 | Python UDFs | yes | yes | yes | yes | no | no | yes | no |
 | Persisted Python functions (SQLite function catalog) | no | no | no | no | no | no | no | no |
 | WASM UDFs | no | no | no | no | no | no | no | no |
-| JSON logs with query and trace ids (`KRISHIV_LOG=json`) | no | no | no | no | no | no | no | no |
+| JSON logs with query and trace ids (`KRISHIV_LOG=json`) | no | no | yes | yes | no | no | no | no |
 | OTLP export of query spans and engine metrics | no | no | no | no | no | no | no | no |
 
 ## Why a feature is missing
@@ -35,6 +40,16 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - `cargo install krishiv-cli`: the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`.
 - `krishiv` crate (default features): opt-in feature `delta`.
+
+### Vortex files (read and write)
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang.
+- CLI release binaries (install.sh, GitHub releases): `vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- Container image: `vortex` is not in the image's `KRISHIV_FEATURES` yet.
+- `cargo install krishiv-cli`: the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang).
+- `krishiv` crate (default features): opt-in feature `vortex`.
+- `krishiv` crate (`full`): `full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name.
+- npm addon (`npm install krishiv`): the addon does not enable `vortex` yet.
 
 ### Iceberg tables through declared `iceberg-rest` catalogs
 
@@ -66,9 +81,29 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 - `krishiv` crate (default features): opt-in feature `glue`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
-### Kafka sources and sinks
+### Kafka source for `readStream` (preview)
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066).
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package cannot start a streaming query yet.
+- CLI release binaries (install.sh, GitHub releases), Container image: the server cannot start a streaming query yet.
+- `cargo install krishiv-cli`: the CLI cannot start a streaming query yet.
+- `krishiv` crate (default features): opt-in feature `kafka`.
+- npm addon (`npm install krishiv`): the addon cannot start a streaming query yet.
+
+### Amazon Kinesis sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066).
+
+### Apache Pulsar sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066).
+
+### NATS JetStream sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066).
+
+### Redis Streams sources and sinks
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066).
 
 ### Change data capture sources
 
@@ -89,8 +124,6 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### MCP server (`krishiv mcp`)
 
-- CLI release binaries (install.sh, GitHub releases): `mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`.
-- Container image: `mcp` is not in the image's `KRISHIV_FEATURES` yet.
 - `cargo install krishiv-cli`: the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`.
 - `krishiv` crate (default features): opt-in feature `mcp`.
 - npm addon (`npm install krishiv`): the MCP server is a CLI command.
@@ -128,8 +161,6 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### JSON logs with query and trace ids (`KRISHIV_LOG=json`)
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it.
-- CLI release binaries (install.sh, GitHub releases): `telemetry-logs` is not in `RELEASE_FEATURES` yet.
-- Container image: `telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet.
 - `cargo install krishiv-cli`, `krishiv` crate (default features): opt-in feature `telemetry-logs`.
 - `krishiv` crate (`full`): `full` does not include `telemetry-logs`; enable it by name.
 - npm addon (`npm install krishiv`): the addon does not enable `telemetry-logs`.
@@ -150,9 +181,9 @@ A pull request that grows a gated measure (third-party crates, wheel bytes, the 
 | Artifact | Package | Features | Budget |
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
-| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp,streaming` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
+| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,catalog-hive,catalog-glue,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |

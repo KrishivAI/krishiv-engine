@@ -32,6 +32,11 @@ impl QueryCatalog {
         (name.to_vec(), version)
     }
 
+    /// What this query loaded from declared catalogs.
+    pub(crate) fn declared_loads(&self) -> &Arc<crate::catalog_registry::DeclaredLoads> {
+        self.system.catalogs.loads()
+    }
+
     /// Whether a scan of `name` at `version` reads a declared catalog's table.
     pub(super) fn is_declared_scan(&self, name: &[String], version: Option<TableVersion>) -> bool {
         self.system

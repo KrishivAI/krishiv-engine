@@ -262,6 +262,24 @@ fn rig_on(fake: FakeMetastore, settings: HmsWriteSettings) -> Rig {
     }
 }
 
+#[test]
+fn a_create_over_another_table_is_a_conflict() {
+    let mut state = State::default();
+    state
+        .databases
+        .insert("db1".to_owned(), TValue::Struct(Vec::new()));
+    let r = rig(state, settings(false));
+    let new = metadata("00001");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = runtime.block_on(krishiv_connectors_iceberg::TableCreator::create(
+        &r.store, NEW, &new,
+    ));
+    assert!(matches!(outcome, SwapOutcome::Conflict), "{outcome:?}");
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

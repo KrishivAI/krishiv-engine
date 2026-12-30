@@ -77,7 +77,12 @@ fn an_append_and_an_overwrite_make_one_version_each() {
         df.collect().await
     })
     .unwrap();
-    assert_eq!(read.iter().map(|b| b.num_rows()).sum::<usize>(), 1);
+    assert_eq!(
+        read.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        1
+    );
 }
 
 #[test]

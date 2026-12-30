@@ -17,7 +17,7 @@ use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::KrishivError;
 use serde_json::Value;
 
-use super::new_table::{NewTable, Parts, unsupported};
+use super::new_table::{Parts, TableDefinition, unsupported};
 use super::storage::from_iceberg;
 use super::table::IcebergMetadata;
 
@@ -53,15 +53,15 @@ impl Replacement {
     pub fn new(
         name: &str,
         base: &IcebergMetadata,
-        table: NewTable<'_>,
+        table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
-        Self::of(name, base.inner(), table)
+        Self::of(name, base.document(), table)
     }
 
     pub(super) fn of(
         name: &str,
         base: &TableMetadata,
-        table: NewTable<'_>,
+        table: TableDefinition<'_>,
     ) -> Result<Self, KrishivError> {
         let refused = |e: iceberg::Error| match e.kind() {
             iceberg::ErrorKind::DataInvalid => {
@@ -391,6 +391,23 @@ fn partition_fields(
     }
     fields.extend(wanted.into_iter().map(|w| w.with_id(next())));
     Ok(fields)
+}
+
+/// `update` as iceberg-rust can apply it here: a metastore swap builds the next metadata in
+/// this process, while a REST server gets the update as Java writes it.
+pub(super) fn locally_named(update: TableUpdate) -> TableUpdate {
+    match update {
+        TableUpdate::AddSpec { mut spec } => {
+            if let Ok(local) = unbound(
+                spec.spec_id().unwrap_or_default(),
+                local_names(spec.fields()),
+            ) {
+                spec = local;
+            }
+            TableUpdate::AddSpec { spec }
+        }
+        other => other,
+    }
 }
 
 /// The names the metadata this process builds uses: iceberg-rust refuses a `void` field named

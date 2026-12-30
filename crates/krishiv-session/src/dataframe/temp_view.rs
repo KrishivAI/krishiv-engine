@@ -3,14 +3,59 @@
 //! so that it reads the frame's private fields and keeps `dataframe.rs` under the file-size limit
 //! (`cargo xtask file-size`).
 
+use std::sync::Arc;
+
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::TableColumn;
-use krishiv_plan::{PlanNode, ReadSource};
+use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
 
 use super::DataFrame;
 use crate::catalog::TempTable;
+use crate::session::{QueryEnv, Session};
 
 impl DataFrame {
+    /// The frame of `plan` over `session`, keeping the temporary views it reads: an invalid
+    /// frame when they cannot be kept.
+    pub(crate) fn over_temp_views(session: Session, plan: Arc<LogicalPlan>) -> Self {
+        DataFrame::new(session.clone(), Arc::clone(&plan))
+            .freeze_temp_reads()
+            .unwrap_or_else(|e| DataFrame::invalid(session, plan, e))
+    }
+
+    /// This frame keeping the temporary views its plan reads, as they are now
+    /// ([`crate::catalog::frozen_reads`]): what `Session::table` and `Session::sql` return.
+    pub(crate) fn freeze_temp_reads(mut self) -> Result<Self, KrishivError> {
+        if self.invalid.is_some() {
+            return Ok(self);
+        }
+        let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
+        let reads = crate::catalog::freeze_reads(
+            &self.session.state.catalog,
+            &self.plan,
+            case_sensitive,
+            self.session.session_qualifier(),
+        )?;
+        for read in reads {
+            self.keep.push(read);
+        }
+        Ok(self)
+    }
+
+    /// `plan` as the analysis in `env` reads it: a temporary view replaced or dropped since the
+    /// frame was made is read as it was.
+    pub(super) fn plan_over_frozen_reads(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+    ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        crate::catalog::thaw(
+            &self.session.state.catalog,
+            plan,
+            &crate::catalog::frozen_reads(&self.keep),
+            env.analysis.conf.case_sensitive,
+        )
+    }
+
     /// Registers this DataFrame as the temporary view `name`, replacing any
     /// table or view of that name (PySpark's `createOrReplaceTempView`).
     /// A view over a read by path lists its files again at every query;
@@ -168,9 +213,20 @@ impl DataFrame {
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
         // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
         // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
-        // persisted frame reads the cached data.
+        // persisted frame reads the cached data. Nor is a JDBC load: its view is expanded and
+        // analyzed again by each query, so the access policy is asked each time.
+        #[cfg(feature = "jdbc")]
+        let of_server = matches!(&self.plan.node,
+            PlanNode::Read(ReadSource::Files { format, .. }) if crate::jdbc_write::handles(format));
+        #[cfg(not(feature = "jdbc"))]
+        let of_server = false;
         if !global
-            && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && !of_server
+            && let PlanNode::Read(source @ ReadSource::Files { format, .. }) = &self.plan.node
+            // An Iceberg path opened as a table stays a view of the plan that reads the path catalog:
+            // no file format reads it.
+            && !(format.eq_ignore_ascii_case("iceberg")
+                && self.session.declared_catalogs().opens_paths())
             && !self.persisted(&analysis.analyzed).await
         {
             let files = TempTable::Files {

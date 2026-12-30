@@ -9,8 +9,8 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 
 use super::{
-    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Role, ServerAuth,
-    Surface,
+    ActAs, ActAsHint, AuthConfig, Authenticated, ImpersonationCount, Method, Revoke, Role,
+    ServerAuth, Surface,
 };
 
 fn loopback() -> SocketAddr {
@@ -425,7 +425,7 @@ fn audit_event_has_no_token_text() {
 }
 
 #[derive(Clone, Default)]
-struct LogSink(Arc<Mutex<Vec<u8>>>);
+pub(super) struct LogSink(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogSink {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -441,7 +441,7 @@ impl std::io::Write for LogSink {
 }
 
 impl LogSink {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(
             self.0
                 .lock()
@@ -621,4 +621,234 @@ async fn signed_assertion_from_a_delegated_principal_is_refused() {
             denied: 1
         }
     );
+}
+
+const ROLE: &str = "krishiv.auth.principals.portal.impersonationRole";
+const DATA_ONLY: &str = "krishiv.auth.principals.portal.impersonationDataOnly";
+const LIST: &str = "krishiv.auth.principals.portal.impersonates";
+
+/// What `portal`, with its own `role`, gets for `alice` in `groups`.
+fn as_alice(auth: &ServerAuth, role: Option<Role>, groups: &[&str]) -> Authenticated {
+    let portal = Authenticated::new(
+        Principal::new("portal", PrincipalKind::Service),
+        role,
+        Method::Token,
+    );
+    let groups = groups.iter().map(|g| (*g).to_owned()).collect();
+    auth.impersonate(
+        &portal,
+        Surface::Connect,
+        loopback(),
+        &ActAs::new("alice").with_groups(groups),
+    )
+    .expect("allowed")
+}
+
+/// A configuration whose `portal` has the `impersonates` list `list` and the role cap `cap`.
+fn capped(list: &str, cap: &str) -> ServerAuth {
+    let config = AuthConfig::from_settings([
+        ("krishiv.auth.principals.portal.privileges", "impersonate"),
+        (LIST, list),
+        ("krishiv.auth.impersonation.roles.operator", "analysts"),
+        ("krishiv.auth.impersonation.roles.admin", "dbas"),
+        (ROLE, cap),
+    ])
+    .expect("valid");
+    ServerAuth::new(&config).expect("builds")
+}
+
+#[test]
+fn a_role_cap_above_the_callers_role_counts_only_the_listed_groups() {
+    let listed = capped("alice, group:dbas", "admin");
+    let got = as_alice(&listed, Some(Role::Viewer), &["dbas"]);
+    assert_eq!(got.role, Some(Role::Admin));
+
+    // The same group, let in by a name or by `*` only, raises nothing, but stays in the session.
+    for list in ["alice", "*", "alice, group:analysts"] {
+        let got = as_alice(&capped(list, "admin"), Some(Role::Viewer), &["dbas"]);
+        assert_eq!(got.role, Some(Role::Viewer), "{list}");
+        assert_eq!(got.principal.groups, ["dbas"], "{list}");
+    }
+
+    // The cap still caps.
+    let got = as_alice(
+        &capped("group:dbas", "operator"),
+        Some(Role::Viewer),
+        &["dbas"],
+    );
+    assert_eq!(got.role, Some(Role::Operator));
+}
+
+#[test]
+fn a_role_cap_not_above_the_callers_role_counts_every_group() {
+    for (cap, own, expected) in [
+        ("admin", Role::Admin, Role::Admin),
+        ("operator", Role::Operator, Role::Operator),
+        ("operator", Role::Admin, Role::Operator),
+        ("viewer", Role::Admin, Role::Viewer),
+    ] {
+        let got = as_alice(&capped("alice", cap), Some(own), &["dbas"]);
+        assert_eq!(got.role, Some(expected), "{cap} for {own}");
+    }
+}
+
+#[test]
+fn without_a_role_cap_the_callers_role_caps() {
+    let auth = server(&[]);
+    for own in [Role::Viewer, Role::Operator, Role::Admin] {
+        let got = as_alice(&auth, Some(own), &["dbas"]);
+        assert_eq!(got.role, Some(own));
+        assert!(!got.data_only);
+    }
+}
+
+#[test]
+fn a_role_cap_gives_a_caller_without_a_role_none() {
+    let got = as_alice(&capped("group:dbas", "admin"), None, &["dbas"]);
+    assert_eq!(got.role, None);
+}
+
+#[test]
+fn data_only_marks_the_impersonated_session_and_not_the_caller() {
+    for (value, expected) in [("true", true), ("false", false)] {
+        let auth = server(&[(DATA_ONLY, value)]);
+        assert_eq!(as_alice(&auth, Some(Role::Admin), &[]).data_only, expected);
+    }
+    assert!(!portal().data_only);
+}
+
+#[test]
+fn the_audit_record_names_a_cap_above_the_callers_role_only() {
+    for (own, named) in [(Role::Viewer, true), (Role::Admin, false)] {
+        let sink = LogSink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+        let auth = capped("group:dbas", "admin");
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let _ = as_alice(&auth, Some(own), &["dbas"]);
+        }
+        let text = sink.text();
+        assert!(text.contains("alice"), "{text}");
+        assert_eq!(text.contains("impersonation_role"), named, "{own}: {text}");
+    }
+}
+
+#[test]
+fn impersonation_decisions_are_audit_events() {
+    use crate::events::{AuditEventKind, EngineEvent, EventBus, EventSink};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<AuditEventKind>>);
+    impl EventSink for Sink {
+        fn name(&self) -> &str {
+            "s"
+        }
+        fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            for e in batch {
+                if let EngineEvent::Audit(a) = &**e {
+                    all.push(a.kind.clone());
+                }
+            }
+        }
+    }
+    let auth = server(&[]);
+    let bus = Arc::new(EventBus::new("c".into(), 100, 100));
+    let sink = Arc::new(Sink::default());
+    bus.register(Arc::clone(&sink) as Arc<dyn EventSink>);
+    auth.send_events_to(Arc::clone(&bus));
+    let at =
+        |user: &str| auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new(user));
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    // Acting as itself is no impersonation: no event.
+    assert!(at("portal").is_ok());
+    // A gateway acts for its user on every request: an allowed decision is one event a minute per
+    // surface, service and end user (review finding 2); every denied one is an event.
+    assert!(at("alice").is_ok());
+    assert!(denied(at("mallory")));
+    assert!(at("team-a").is_ok());
+    assert!(
+        auth.impersonate(
+            &portal(),
+            Surface::FlightSql,
+            loopback(),
+            &ActAs::new("alice")
+        )
+        .is_ok()
+    );
+    bus.shutdown(std::time::Duration::from_secs(5));
+    let seen = sink
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let decisions: Vec<_> = seen
+        .iter()
+        .filter_map(|k| match k {
+            AuditEventKind::Impersonation {
+                service,
+                principal,
+                decision,
+            } => Some((service.as_str(), principal.as_str(), decision.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("portal", "alice", "allowed"),
+            ("portal", "mallory", "denied"),
+            ("portal", "mallory", "denied"),
+            ("portal", "team-a", "allowed"),
+            ("portal", "alice", "allowed"),
+        ]
+    );
+    // Every decision is still counted.
+    assert_eq!(auth.impersonation_counts().allowed, 4);
+}
+
+#[test]
+fn repeated_audit_events_go_out_once_a_minute_per_key() {
+    use super::server::{RecentEvents, RepeatKey};
+    let mut recent = RecentEvents::default();
+    let now = std::time::Instant::now();
+    let key = || RepeatKey::ActAs(Surface::Connect, "portal".into(), "alice".into());
+    assert!(recent.due(key(), now));
+    assert!(!recent.due(key(), now + std::time::Duration::from_secs(59)));
+    assert!(recent.due(key(), now + std::time::Duration::from_secs(60)));
+    // A sign-in of the same names is another key.
+    assert!(recent.due(
+        RepeatKey::SignIn(Surface::Connect, Method::Token, "portal".into()),
+        now
+    ));
+}
+
+/// The end user's entry refuses every act-as for it, however the caller signed in, with one
+/// audit record that has the reason; other end users of the caller go on.
+#[test]
+fn a_revoked_end_user_cannot_be_acted_for() {
+    let sink = LogSink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let auth = server(&[]);
+    let act =
+        |who: &str| auth.impersonate(&portal(), Surface::Connect, loopback(), &ActAs::new(who));
+    assert!(act("alice").is_ok());
+    auth.revoke(&[Revoke::Principal("alice")], None).unwrap();
+    tracing::subscriber::with_default(subscriber, || assert!(denied(act("alice"))));
+    let logged = sink.text();
+    assert_eq!(logged.matches("krishiv::audit").count(), 1, "{logged}");
+    assert!(logged.contains("reason_code=\"revoked\""), "{logged}");
+    assert!(act("team-a").is_ok());
+    assert_eq!(auth.lift(&[Revoke::Principal("alice")]), Ok(1));
+    assert!(act("alice").is_ok());
 }

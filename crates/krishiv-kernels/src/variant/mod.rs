@@ -17,6 +17,7 @@ mod build;
 mod cast;
 mod edit;
 mod schema;
+mod shred_iceberg;
 mod shred_schema;
 mod shred_write;
 

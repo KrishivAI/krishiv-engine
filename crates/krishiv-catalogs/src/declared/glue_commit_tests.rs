@@ -87,6 +87,12 @@ impl FakeGlue {
                     }
                     Reply::Json(200, json!({ "Table": t }).to_string())
                 }
+                "CreateTable" => {
+                    if let Some(Fault::Refuse(status, code)) = s.faults.pop_front() {
+                        return error(status, code);
+                    }
+                    error(400, "AlreadyExistsException")
+                }
                 "UpdateTable" => {
                     s.updates.push(body.clone());
                     if let Some(Fault::Refuse(status, code)) = s.faults.front().cloned() {
@@ -416,6 +422,25 @@ fn a_moved_pointer_is_a_conflict_and_nothing_is_sent() {
     assert!(matches!(swap(&r, "s3://other"), SwapOutcome::Conflict));
     assert!(r.fake.state().updates.is_empty());
     assert_eq!(r.swapped.load(Ordering::SeqCst), 0);
+}
+
+/// The name holds another table: only a refusal for the name says that nothing was created. After an answer that
+/// says nothing, that entry may be this table after two commits, so the new metadata file must stay.
+#[test]
+fn a_create_over_another_entry_is_a_conflict_only_if_refused_for_the_name() {
+    let r = rig(true);
+    let new = metadata("00001");
+    let create = || {
+        runtime().block_on(krishiv_connectors_iceberg::TableCreator::create(
+            &r.store, NEW, &new,
+        ))
+    };
+    assert!(matches!(create(), SwapOutcome::Conflict));
+    r.fake
+        .state()
+        .faults
+        .push_back(Fault::Refuse(500, "InternalServiceException"));
+    assert!(matches!(create(), SwapOutcome::Unknown(_)));
 }
 
 #[test]

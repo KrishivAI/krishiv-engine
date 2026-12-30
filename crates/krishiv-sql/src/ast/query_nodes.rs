@@ -439,6 +439,9 @@ pub struct Select {
 pub struct FromClause {
     /// The relations.
     pub relations: Vec<Relation>,
+    /// Whether joins bind tighter than commas
+    /// ([`ParserOptions::ansi_relation_precedence`](crate::ParserOptions::ansi_relation_precedence)).
+    pub ansi_relation_precedence: bool,
     /// `LATERAL VIEW`s.
     pub lateral_views: Vec<LateralView>,
     /// `PIVOT` at the end of the clause.
@@ -763,6 +766,8 @@ pub enum TableFactorKind {
     },
     /// `JSON_TABLE(input, 'path' COLUMNS (...) [NULL | ERROR ON ERROR])` (Spark 4.3, the flat form: no `NESTED PATH`).
     JsonTable(Box<JsonTable>),
+    /// `STREAM t`, `STREAM(t)` or `STREAM f(..)`: the relation read as a stream.
+    Stream(Box<StreamRelation>),
 }
 
 /// The call of [`TableFactorKind::JsonTable`].

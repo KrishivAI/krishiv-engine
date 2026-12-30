@@ -122,7 +122,10 @@ fn new_name(catalog: &str, to: &TableIdent) -> Option<(String, String)> {
         [c, database] if c == catalog => database,
         _ => return None,
     };
-    Some((database.to_lowercase(), to.name.to_lowercase()))
+    Some((
+        krishiv_types::fold_name(database),
+        krishiv_types::fold_name(&to.name),
+    ))
 }
 
 impl<M: MetastoreDdl> MetastoreDeclared<M> {
@@ -142,7 +145,10 @@ impl<M: MetastoreDdl> MetastoreDeclared<M> {
         let [database] = id.namespace.as_slice() else {
             return None;
         };
-        let (database, table) = (database.to_lowercase(), id.name.to_lowercase());
+        let (database, table) = (
+            krishiv_types::fold_name(database),
+            krishiv_types::fold_name(&id.name),
+        );
         let relation = self.relation(&database, &table);
         Some((database, table, relation))
     }
@@ -249,7 +255,7 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
                     "CREATE SCHEMA of more than one level",
                 ));
             };
-            let database = database.to_lowercase();
+            let database = krishiv_types::fold_name(database);
             let schema = self.schema(&database);
             let created = self
                 .blocking(schema.clone(), move |s| s.create_database(&database, &info))
@@ -278,7 +284,7 @@ impl<M: MetastoreDdl> CallerWrite for MetastoreDeclared<M> {
                 }
                 .into());
             };
-            let database = database.to_lowercase();
+            let database = krishiv_types::fold_name(database);
             let schema_name = self.schema(&database);
             match self
                 .blocking(schema_name.clone(), move |s| s.drop_database(&database))

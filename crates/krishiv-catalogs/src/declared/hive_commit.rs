@@ -806,7 +806,10 @@ impl PointerStore for HmsPointerStore {
         // Dropping the future (a cancelled query) stops a task that has not yet sent the alter.
         let _on_drop = StopOnDrop(Arc::clone(&stop));
         let task_stop = Arc::clone(&stop);
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         let joined = tokio::task::spawn_blocking(move || {
+            let _kept = kept;
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
             let done = this.swap_blocking(&base_location, &proposed, lock, &task_stop);
             // Invalidate here, not after the await: a dropped swap future must still
@@ -929,14 +932,21 @@ impl HmsPointerStore {
             .catalog
             .call(|c| c.get_table_value(&self.database, &self.table));
         match (found, unclear) {
-            (Ok(Some(t)), _) => {
+            (Ok(Some(t)), unclear) => {
                 let ours = t.field(9).and_then(TValue::as_string_map).is_some_and(|p| {
                     // A writer may have committed to the new table already: then its first file is the previous one.
                     [METADATA_LOCATION, PREVIOUS_METADATA_LOCATION]
                         .iter()
                         .any(|key| p.get(*key).map(String::as_str) == Some(location))
                 });
-                if ours { Ok(()) } else { Err(Stop::Conflict) }
+                match unclear {
+                    _ if ours => Ok(()),
+                    // The request was refused for the name, so this table was not created.
+                    None => Err(Stop::Conflict),
+                    // The entry may be this table after two or more commits, which no longer names its first file, so
+                    // the file must stay.
+                    Some(why) => Err(Stop::Unknown(why)),
+                }
             }
             (Ok(None), None) => Err(Stop::Failed(
                 "a table of this name existed and was dropped meanwhile".to_owned(),
