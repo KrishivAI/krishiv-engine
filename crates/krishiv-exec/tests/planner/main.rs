@@ -35,6 +35,7 @@ mod key_count;
 mod late_fetch;
 mod late_payload;
 mod listing;
+mod memory_estimate;
 mod orientation;
 mod output_filter;
 mod partial_aggregate;

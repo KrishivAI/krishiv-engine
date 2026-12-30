@@ -31,17 +31,34 @@ use krishiv_exec::{FileSelections, GlobalState, LocalState, Source, TaskContext}
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
     FieldMapping, FileRef, FilterId, FormatOptions, IoContext, MetadataPins, RowSelection,
-    WithoutFieldIds,
+    VersionToken, WithoutFieldIds,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
 
 use super::deletes::{self, DeleteSelections};
 use super::eq_deletes::{self, EqProjection, EqualityDeletes};
+use super::storage::Registered;
 use crate::plan::{DataFileEntry, SchemaField, TableSnapshot, TaskDeletes, Transform};
 
 /// Locates a file of the table's storage by its Iceberg path.
 pub(super) type Locate = Arc<dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync>;
+
+/// The [`Locate`] of a registered table's store, checked by its own locator.
+/// The size is the caller's to fill in, from the manifest.
+pub(super) fn locate_in(registered: &Registered) -> Locate {
+    let paths = Arc::clone(&registered.paths);
+    Arc::new(move |path: &str| -> Result<FileRef, KrishivError> {
+        let at = paths.locate(path)?;
+        Ok(FileRef {
+            store: at.store,
+            path: at.path,
+            size: 0,
+            version: VersionToken::Immutable,
+            modified_micros: None,
+        })
+    })
+}
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()

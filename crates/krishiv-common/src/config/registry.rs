@@ -92,8 +92,8 @@ pub use io::{
     IO_FOOTER_READ_BYTES, IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS,
     IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES,
     IO_MULTIPART_PART_BYTES, IO_OBJECT_STORE_ALLOWED_PREFIXES, IO_PARQUET_BLOOM_FILTER_ENABLED,
-    IO_PARQUET_DICTIONARY_FILTER_ENABLED, IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES,
-    IO_REQUEST_TIMEOUT,
+    IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED, IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES, IO_REQUEST_TIMEOUT,
 };
 pub use lakehouse::{
     CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
@@ -114,8 +114,9 @@ pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
     METADATA_ANSWERS, PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET,
-    ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_CTE_INSTANCES,
+    SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    TOPN_BELOW_PROJECT,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -328,6 +329,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &GROUP_KEY_CODE,
     &GROUP_KEY_CODE_MULTI_DIMENSION,
     &DERIVED_KEYS_ABOVE,
+    &TOPN_BELOW_PROJECT,
     &EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
@@ -363,6 +365,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_STATE_TTL_CLOCK,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_CONNECTOR_SDK,
+    &EXPERIMENTAL_JDBC,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -384,6 +387,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
+    &RUNTIME_FILTER_PREDICATE_TRANSFER,
     &RUNTIME_FILTER_RESIDUAL_BOUNDS,
     &RUNTIME_FILTER_SMALL_TABLE_WAIT,
     &DPP_ENABLED,
@@ -434,6 +438,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_DELIVERY,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     &IO_FOOTER_READ_BYTES,
     &IO_METADATA_CACHE_BYTES,
@@ -1442,6 +1447,19 @@ pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// The native `jdbc` reader.
+pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.jdbc",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: lets spark.read.format(\"jdbc\") read a PostgreSQL server.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    group: ConfigGroup::Egress,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// `krishiv.io.strictOptions`.
 pub static IO_STRICT_OPTIONS: ConfigEntry = ConfigEntry {
     key: "krishiv.io.strictOptions",
@@ -1971,24 +1989,6 @@ pub static JOIN_DP_LIMIT: ConfigEntry = ConfigEntry {
     spark_alias: None,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
-};
-
-/// `krishiv.sql.optimizer.shareCteInstances`.
-pub static SHARE_CTE_INSTANCES: ConfigEntry = ConfigEntry {
-    key: "krishiv.sql.optimizer.shareCteInstances",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(true)),
-    doc: "Compute a deterministic CTE body once per query when two or more references to it are \
-          identical after optimization and the body holds a pipeline breaker (an aggregate, join, \
-          window, sort, distinct or set operation); every reference reads the one result. A group \
-          is kept as separate copies when a runtime filter reaches one of its members. Results \
-          are the same either way. Nondeterministic CTE bodies referenced twice or more are \
-          always computed once, as Spark does: this switch does not affect them.",
-    scope: Scope::Session,
-    settable_by: SettableBy::User,
-    group: ConfigGroup::General,
-    version_added: "0.1.0",
-    spark_alias: None,
 };
 
 mod index;
