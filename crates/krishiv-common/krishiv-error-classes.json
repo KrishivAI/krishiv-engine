@@ -538,6 +538,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_LISTENER_IO_ERROR" : {
     "message" : [
       "The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it."
@@ -880,6 +886,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_PULSAR_CLIENT_ERROR" : {
+    "message" : [
+      "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
       "The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smaller or a well-formed artifact (zip, jar, tar, tar.gz or tgz archives), or raise the server's artifact limit."
@@ -958,6 +970,18 @@
       "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
+  },
+  "KRISHIV_NATS_CLIENT_ERROR" : {
+    "message" : [
+      "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_REDIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [
