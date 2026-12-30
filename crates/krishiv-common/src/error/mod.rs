@@ -242,6 +242,24 @@ impl KrishivError {
         }
     }
 
+    /// An error of the class `class`, for one that arrived from another process of this engine.
+    /// Parameters that the class does not have are left out. `None` when the class is unknown or
+    /// one of its parameters is missing.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_class_name(class: &str, parameters: Vec<(String, String)>) -> Option<Self> {
+        let class = ErrorClass::from_name(class)?;
+        let names = class
+            .parameters_for(SparkRelease::V4_3)
+            .or_else(|| class.parameters_for(SparkRelease::V4_2))?;
+        let mut given: std::collections::HashMap<_, _> = parameters.into_iter().collect();
+        let known = names
+            .iter()
+            .map(|name| Some((*name, given.remove(*name)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from_parts(class, known))
+    }
+
     /// This error with its message worded as `release` words it (the default text is Spark
     /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
     /// parameters that release's message does not have. Unchanged when the class does not exist
