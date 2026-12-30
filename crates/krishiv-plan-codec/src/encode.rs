@@ -219,12 +219,7 @@ impl Encoder {
                     input: self.node_index(input)?,
                     partition_by: indexes(&limit.partition_by),
                     order_by: limit.order_by.iter().map(sort_key).collect(),
-                    function: match limit.function {
-                        RankLike::RowNumber => pb::RankLikeFunction::RowNumber,
-                        RankLike::Rank => pb::RankLikeFunction::Rank,
-                        RankLike::DenseRank => pb::RankLikeFunction::DenseRank,
-                    }
-                    .into(),
+                    function: rank_like(limit.function).into(),
                     limit: limit.limit,
                 })
             }
@@ -498,6 +493,10 @@ impl Encoder {
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
+            PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
+            PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
+            PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
             PhysNode::StreamSymmetricJoin(j) => {
                 Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
             }
@@ -505,6 +504,7 @@ impl Encoder {
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
@@ -1152,7 +1152,15 @@ fn fetch_slot(s: &FetchSlot) -> pb::FetchSlot {
     }
 }
 
-fn sort_key(k: &SortKey) -> pb::SortKey {
+pub(crate) fn rank_like(function: RankLike) -> pb::RankLikeFunction {
+    match function {
+        RankLike::RowNumber => pb::RankLikeFunction::RowNumber,
+        RankLike::Rank => pb::RankLikeFunction::Rank,
+        RankLike::DenseRank => pb::RankLikeFunction::DenseRank,
+    }
+}
+
+pub(crate) fn sort_key(k: &SortKey) -> pb::SortKey {
     pb::SortKey {
         column: k.column as u64,
         descending: k.descending,
@@ -1225,7 +1233,7 @@ pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<
     schema_bytes(schema)
 }
 
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options

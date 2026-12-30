@@ -1,0 +1,6009 @@
+{
+ "snapshot_flat": {
+  "namespace": "n_snapshot_flat",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_0'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_flat.src', 'n_snapshot_flat.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_0",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_flat.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_0/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_flat": {
+  "namespace": "n_migrate_flat",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_1'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_flat.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_1",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_1/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_1",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_orc": {
+  "namespace": "n_snapshot_orc",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING orc   LOCATION '$s/flat_orc_2'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_orc.src', 'n_snapshot_orc.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "orc",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_orc_2",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_orc.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_orc_2/part-0.orc",
+      "ORC",
+      3,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_orc": {
+  "namespace": "n_migrate_orc",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING orc   LOCATION '$s/flat_orc_3'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_orc.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_orc_3",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_orc_3/part-0.orc",
+      "ORC",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "orc",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_orc_3",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_avro": {
+  "namespace": "n_snapshot_avro",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING avro   LOCATION '$s/flat_avro_4'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_avro.src', 'n_snapshot_avro.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "avro",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_avro_4",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_avro.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_avro_4/part-0.avro",
+      "AVRO",
+      3,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_avro": {
+  "namespace": "n_migrate_avro",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING avro   LOCATION '$s/flat_avro_5'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_avro.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_avro_5",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_avro_5/part-0.avro",
+      "AVRO",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "avro",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_avro_5",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_one": {
+  "namespace": "n_snapshot_one",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_6'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_one.src', 'n_snapshot_one.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_6",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_one.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "3",
+       "total-data-files": "2",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/one_6/p=x/part-0.parquet",
+      "PARQUET",
+      2,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_6/p=y/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y"
+      }
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_one": {
+  "namespace": "n_migrate_one",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_7'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_one.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/one_7",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "3",
+       "total-data-files": "2",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/one_7/p=x/part-0.parquet",
+      "PARQUET",
+      2,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_7/p=y/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y"
+      }
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_7",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_two": {
+  "namespace": "n_snapshot_two",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string, q int) USING parquet PARTITIONED BY (p, q)  LOCATION '$s/two_8'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_two.src', 'n_snapshot_two.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      3
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/two_8",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_two.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "3",
+       "added-records": "3",
+       "total-data-files": "3",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/two_8/p=x/q=1/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x",
+       "q": 1
+      }
+     ],
+     [
+      "file:$s/two_8/p=x/q=2/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x",
+       "q": 2
+      }
+     ],
+     [
+      "file:$s/two_8/p=y/q=1/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y",
+       "q": 1
+      }
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_two": {
+  "namespace": "n_migrate_two",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string, q int) USING parquet PARTITIONED BY (p, q)  LOCATION '$s/two_9'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_two.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      3
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/two_9",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"q\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "3",
+       "added-records": "3",
+       "total-data-files": "3",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/two_9/p=x/q=1/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x",
+       "q": 1
+      }
+     ],
+     [
+      "file:$s/two_9/p=x/q=2/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x",
+       "q": 2
+      }
+     ],
+     [
+      "file:$s/two_9/p=y/q=1/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y",
+       "q": 1
+      }
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/two_9",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_nulls": {
+  "namespace": "n_snapshot_nulls",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/nulls_10'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_nulls.src', 'n_snapshot_nulls.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/nulls_10",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x y/%"
+     ],
+     [
+      "2",
+      "b",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_nulls.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x y/%"
+     ],
+     [
+      "2",
+      "b",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "2",
+       "total-data-files": "2",
+       "total-records": "2"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/nulls_10/p=__HIVE_DEFAULT_PARTITION__/part-0.parquet",
+      "PARQUET",
+      1,
+      {}
+     ],
+     [
+      "file:$s/nulls_10/p=x y%2F%25/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x y/%"
+      }
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_nulls": {
+  "namespace": "n_migrate_nulls",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/nulls_11'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_nulls.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/nulls_11",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x y/%"
+     ],
+     [
+      "2",
+      "b",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "2",
+       "total-data-files": "2",
+       "total-records": "2"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/nulls_11/p=__HIVE_DEFAULT_PARTITION__/part-0.parquet",
+      "PARQUET",
+      1,
+      {}
+     ],
+     [
+      "file:$s/nulls_11/p=x y%2F%25/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x y/%"
+      }
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/nulls_11",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x y/%"
+     ],
+     [
+      "2",
+      "b",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_properties": {
+  "namespace": "n_snapshot_properties",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet  COMMENT 'words' TBLPROPERTIES ('mine' = '1', 'write.data.path' = '$w/elsewhere', 'gc.enabled' = 'true') LOCATION '$s/flat_12'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_properties.src', 'n_snapshot_properties.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_12",
+    "comment": "words",
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "gc.enabled": "true",
+     "mine": "1",
+     "write.data.path": "$w/elsewhere"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_properties.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "mine": "1",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_12/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_properties": {
+  "namespace": "n_migrate_properties",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet  COMMENT 'words' TBLPROPERTIES ('mine' = '1', 'write.data.path' = '$w/elsewhere', 'gc.enabled' = 'true') LOCATION '$s/flat_13'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_properties.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_13",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "true",
+     "migrated": "true",
+     "mine": "1",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.data.path": "$w/elsewhere",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_13/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_13",
+    "comment": "words",
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "gc.enabled": "true",
+     "mine": "1",
+     "write.data.path": "$w/elsewhere"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_columns": {
+  "namespace": "n_snapshot_columns",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint NOT NULL COMMENT 'the key', v string) USING parquet   LOCATION '$s/flat_14'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_columns.src', 'n_snapshot_columns.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_14",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {
+       "comment": "the key"
+      }
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_columns.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {
+       "comment": "the key"
+      }
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_14/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_columns": {
+  "namespace": "n_migrate_columns",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint NOT NULL COMMENT 'the key', v string) USING parquet   LOCATION '$s/flat_15'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_columns.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_15",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {
+       "comment": "the key"
+      }
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_15/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_15",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {
+       "comment": "the key"
+      }
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_upper_case": {
+  "namespace": "n_snapshot_upper_case",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (ID bigint, V string) USING parquet   LOCATION '$s/upper_case_16'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_upper_case.src', 'n_snapshot_upper_case.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/upper_case_16",
+    "comment": null,
+    "schema": [
+     [
+      "ID",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "V",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_upper_case.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "ID",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "V",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"ID\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"V\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "1",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "1"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/upper_case_16/part-0.parquet",
+      "PARQUET",
+      1,
+      null
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_upper_case": {
+  "namespace": "n_migrate_upper_case",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (ID bigint, V string) USING parquet   LOCATION '$s/upper_case_17'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_upper_case.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/upper_case_17",
+    "comment": null,
+    "schema": [
+     [
+      "ID",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "V",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"ID\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"V\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "1",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "1"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/upper_case_17/part-0.parquet",
+      "PARQUET",
+      1,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/upper_case_17",
+    "comment": null,
+    "schema": [
+     [
+      "ID",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "V",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_missing_files": {
+  "namespace": "n_snapshot_missing_files",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_18'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS",
+   "rm $s/one_18/p=y"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_missing_files.src', 'n_snapshot_missing_files.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "task failed: java.io.UncheckedIOException: Unable to list files in partition: file:$s/one_18/p=y",
+     "java_class": "org.apache.spark.SparkException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_18",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_missing_files": {
+  "namespace": "n_migrate_missing_files",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_19'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS",
+   "rm $s/one_19/p=y"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_missing_files.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "task failed: java.io.UncheckedIOException: Unable to list files in partition: file:$s/one_19/p=y",
+     "java_class": "org.apache.spark.SparkException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_19",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_ignore_missing": {
+  "namespace": "n_snapshot_ignore_missing",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_20'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS",
+   "rm $s/one_20/p=y"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_ignore_missing.src', 'n_snapshot_ignore_missing.dst', ignore_missing_files => true)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_20",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_ignore_missing": {
+  "namespace": "n_migrate_ignore_missing",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_21'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS",
+   "rm $s/one_21/p=y"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_ignore_missing.src', ignore_missing_files => true)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_21",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_empty": {
+  "namespace": "n_snapshot_empty",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_empty.src', 'n_snapshot_empty.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_empty.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_empty.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_empty": {
+  "namespace": "n_migrate_empty",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_empty.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_empty.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_empty.db/src_backup_",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_empty_partitioned": {
+  "namespace": "n_snapshot_empty_partitioned",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet PARTITIONED BY (v)"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_empty_partitioned.src', 'n_snapshot_empty_partitioned.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_empty_partitioned.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_empty_partitioned.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_empty_partitioned": {
+  "namespace": "n_migrate_empty_partitioned",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet PARTITIONED BY (v)"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_empty_partitioned.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_empty_partitioned.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_empty_partitioned.db/src_backup_",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_csv": {
+  "namespace": "n_snapshot_csv",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING csv"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_csv.src', 'n_snapshot_csv.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create an Iceberg table from source provider: 'csv'",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "csv",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_csv.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_csv": {
+  "namespace": "n_migrate_csv",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING csv"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_csv.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create an Iceberg table from source provider: 'csv'",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "csv",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_csv.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_bucketed": {
+  "namespace": "n_snapshot_bucketed",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet CLUSTERED BY (id) INTO 2 BUCKETS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_bucketed.src', 'n_snapshot_bucketed.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create an Iceberg table from a bucketed source table: 2 buckets, bucket columns: [id]",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_bucketed.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_bucketed": {
+  "namespace": "n_migrate_bucketed",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet CLUSTERED BY (id) INTO 2 BUCKETS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_bucketed.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create an Iceberg table from a bucketed source table: 2 buckets, bucket columns: [id]",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_bucketed.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_iceberg": {
+  "namespace": "n_snapshot_iceberg",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING iceberg"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_iceberg.src', 'n_snapshot_iceberg.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot use non-v1 table 'n_snapshot_iceberg.src' as a source",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_iceberg.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [],
+    "specs": [],
+    "files": []
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_iceberg": {
+  "namespace": "n_migrate_iceberg",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING iceberg"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_iceberg.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot use non-v1 table 'n_migrate_iceberg.src' as a source",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_iceberg.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [],
+    "specs": [],
+    "files": []
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_view": {
+  "namespace": "n_snapshot_view",
+  "setup": [
+   "CREATE VIEW spark_catalog.$n.src AS SELECT 1L AS id"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_view.src', 'n_snapshot_view.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "None.get",
+     "java_class": "java.util.NoSuchElementException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": null,
+    "type": "VIEW",
+    "location": "file:$w/spark/n_snapshot_view.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      false,
+      {}
+     ]
+    ],
+    "properties": {
+     "create_engine_version": "Spark 3.5.9",
+     "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":0,\"name\":\"id\",\"required\":true,\"type\":\"long\"}]}",
+     "engine_version": "Spark 3.5.9",
+     "metadata_location": "file:$w/spark/n_snapshot_view.db/src/metadata/00000-1487dc8e-e252-460a-9377-0f50bb03e2e9.gz.metadata.json",
+     "spark.query-column-names": "id",
+     "table_type": "ICEBERG-VIEW"
+    },
+    "data": [
+     [
+      "1"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_view": {
+  "namespace": "n_migrate_view",
+  "setup": [
+   "CREATE VIEW spark_catalog.$n.src AS SELECT 1L AS id"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_view.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "None.get",
+     "java_class": "java.util.NoSuchElementException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": null,
+    "type": "VIEW",
+    "location": "file:$w/spark/n_migrate_view.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      false,
+      {}
+     ]
+    ],
+    "properties": {
+     "create_engine_version": "Spark 3.5.9",
+     "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":0,\"name\":\"id\",\"required\":true,\"type\":\"long\"}]}",
+     "engine_version": "Spark 3.5.9",
+     "metadata_location": "file:$w/spark/n_migrate_view.db/src/metadata/00000-7596e58f-53e8-4369-a2f6-0ab6309b4e0e.gz.metadata.json",
+     "spark.query-column-names": "id",
+     "table_type": "ICEBERG-VIEW"
+    },
+    "data": [
+     [
+      "1"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_missing": {
+  "namespace": "n_snapshot_missing",
+  "setup": [],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_missing.src', 'n_snapshot_missing.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot find source table 'n_snapshot_missing.src'",
+     "java_class": "org.apache.iceberg.exceptions.NoSuchTableException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": null,
+   "spark_catalog.$n.dst": null
+  },
+  "tables": []
+ },
+ "migrate_missing": {
+  "namespace": "n_migrate_missing",
+  "setup": [],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_missing.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot find source table 'n_migrate_missing.src'",
+     "java_class": "org.apache.iceberg.exceptions.NoSuchTableException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": null,
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": []
+ },
+ "snapshot_hive_format": {
+  "namespace": "n_snapshot_hive_format",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) STORED AS PARQUET"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_hive_format.src', 'n_snapshot_hive_format.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "hive",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_hive_format.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "option.serialization.format": "1"
+    },
+    "data": []
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_hive_format.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_hive_format": {
+  "namespace": "n_migrate_hive_format",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) STORED AS PARQUET"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_hive_format.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      0
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_hive_format.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [
+     [
+      "append",
+      {
+       "changed-partition-count": "0",
+       "total-data-files": "0",
+       "total-records": "0"
+      }
+     ]
+    ],
+    "specs": [],
+    "files": []
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "hive",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_hive_format.db/src_backup_",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "option.serialization.format": "1"
+    },
+    "data": []
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "snapshot_set_properties": {
+  "namespace": "n_snapshot_set_properties",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet  COMMENT 'words' TBLPROPERTIES ('mine' = '1', 'write.data.path' = '$w/elsewhere', 'gc.enabled' = 'true') LOCATION '$s/flat_38'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_set_properties.src', 'n_snapshot_set_properties.dst', properties => map('mine', '2', 'gc.enabled', 'true', 'snapshot', 'no', 'format-version', '1'))",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_38",
+    "comment": "words",
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "gc.enabled": "true",
+     "mine": "1",
+     "write.data.path": "$w/elsewhere"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_set_properties": {
+  "namespace": "n_migrate_set_properties",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet  COMMENT 'words' TBLPROPERTIES ('mine' = '1', 'write.data.path' = '$w/elsewhere', 'gc.enabled' = 'true') LOCATION '$s/flat_39'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_set_properties.src', properties => map('mine', '2', 'migrated', 'no', 'format-version', '1'))",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_39",
+    "comment": "words",
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "gc.enabled": "true",
+     "mine": "1",
+     "write.data.path": "$w/elsewhere"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_no_parallelism": {
+  "namespace": "n_snapshot_no_parallelism",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_40'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_no_parallelism.src', 'n_snapshot_no_parallelism.dst', parallelism => 0)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_40",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_no_parallelism": {
+  "namespace": "n_migrate_no_parallelism",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_41'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_no_parallelism.src', parallelism => 0)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_41",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_parallelism": {
+  "namespace": "n_snapshot_parallelism",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string, q int) USING parquet PARTITIONED BY (p, q)  LOCATION '$s/two_42'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_parallelism.src', 'n_snapshot_parallelism.dst', parallelism => 2)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/two_42",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_parallelism": {
+  "namespace": "n_migrate_parallelism",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string, q int) USING parquet PARTITIONED BY (p, q)  LOCATION '$s/two_43'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_parallelism.src', parallelism => 2)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/two_43",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "q",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x",
+      "1"
+     ],
+     [
+      "2",
+      "b",
+      "x",
+      "2"
+     ],
+     [
+      "3",
+      "c",
+      "y",
+      "1"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_null_arguments": {
+  "namespace": "n_snapshot_null_arguments",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_44'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_null_arguments.src', 'n_snapshot_null_arguments.dst', location => NULL, properties => NULL, ignore_missing_files => NULL)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "",
+     "java_class": "org.apache.spark.sql.catalyst.parser.extensions.IcebergParseException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_44",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_null_arguments": {
+  "namespace": "n_migrate_null_arguments",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_45'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_null_arguments.src', properties => NULL, drop_backup => NULL, backup_table_name => NULL, ignore_missing_files => NULL)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "",
+     "java_class": "org.apache.spark.sql.catalyst.parser.extensions.IcebergParseException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_45",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_other_catalog": {
+  "namespace": "n_snapshot_other_catalog",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_46'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL cat.system.snapshot('spark_catalog.n_snapshot_other_catalog.src', 'cat.n_snapshot_other_catalog.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_46",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   },
+   "cat.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "$w/cat/n_snapshot_other_catalog/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "3",
+       "total-data-files": "2",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/one_46/p=x/part-0.parquet",
+      "PARQUET",
+      2,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_46/p=y/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y"
+      }
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_default_catalog": {
+  "namespace": "n_snapshot_default_catalog",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_47'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL cat.system.snapshot('n_snapshot_default_catalog.src', 'n_snapshot_default_catalog.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_47",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_default_catalog.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_47/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "cat.$n.dst": null
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "snapshot_location": {
+  "namespace": "n_snapshot_location",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_48'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_location.src', 'n_snapshot_location.dst', location => '$w/own')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_48",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_hadoop_location": {
+  "namespace": "n_snapshot_hadoop_location",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_49'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_hadoop_location.src', 'cat.n_snapshot_hadoop_location.dst', location => '$w/own2')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_hadoop_location.src', 'cat.n_snapshot_hadoop_location.dst', location => '$w/cat/n_snapshot_hadoop_location/dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "cat.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_overlap": {
+  "namespace": "n_snapshot_overlap",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_50'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_overlap.src', 'n_snapshot_overlap.dst', location => 'file:$s/flat_50')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_overlap.src', 'n_snapshot_overlap.dst', location => 'file:$s/flat_50/')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_overlap.src', 'n_snapshot_overlap.dst', location => 'file:$s/flat_50/in')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_overlap.src', 'n_snapshot_overlap.dst', location => 'file:$s')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_overlap.src', 'n_snapshot_overlap.dst', location => 'file:$s/flat_500')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_50",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_same_location": {
+  "namespace": "n_snapshot_same_location",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_51'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_same_location.src', 'n_snapshot_same_location.dst', location => '$s/flat_51')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_51",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "snapshot_names": {
+  "namespace": "n_snapshot_names",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_52'",
+   "CREATE TABLE spark_catalog.$n.dst (x int) USING iceberg",
+   "CREATE TABLE cat.$n.i (x int) USING iceberg"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', 'spark_catalog.n_snapshot_names.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create a snapshot with the same name as the source of the snapshot.",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', 'n_snapshot_names.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Not an iceberg table: spark_catalog.n_snapshot_names.src (type=null)",
+     "java_class": "org.apache.iceberg.exceptions.NoSuchIcebergTableException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', 'n_snapshot_names.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot create table n_snapshot_names.dst as it already exists",
+     "java_class": "org.apache.iceberg.exceptions.AlreadyExistsException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', 'nowhere.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Namespace does not exist: nowhere",
+     "java_class": "org.apache.iceberg.exceptions.NoSuchNamespaceException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('', 'n_snapshot_names.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot handle an empty identifier for argument source_table",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', '')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot handle an empty identifier for argument table",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('cat.n_snapshot_names.i', 'n_snapshot_names.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot snapshot a table that isn't in the session catalog (i.e. spark_catalog). Found source catalog: cat.",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src', 'nocat.n_snapshot_names.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Invalid table identifier: nocat.n_snapshot_names.dst",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_names.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Missing required parameters: [table]",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.snapshot(NULL, 'n_snapshot_names.dst')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "",
+     "java_class": "org.apache.spark.sql.catalyst.parser.extensions.IcebergParseException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_52",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_names.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "x",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [],
+    "snapshots": [],
+    "specs": [],
+    "files": []
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "snapshot_then_write": {
+  "namespace": "n_snapshot_then_write",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_53'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.snapshot('spark_catalog.n_snapshot_then_write.src', 'n_snapshot_then_write.dst')",
+    "schema": [
+     [
+      "imported_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   },
+   {
+    "sql": "INSERT INTO spark_catalog.n_snapshot_then_write.dst VALUES (9L, 'n', 'x')",
+    "schema": [],
+    "rows": []
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_53",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   },
+   "spark_catalog.$n.dst": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_snapshot_then_write.db/dst",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "gc.enabled": "false",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "snapshot": "true",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ],
+     [
+      "9",
+      "n",
+      "x"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "3",
+       "total-data-files": "2",
+       "total-records": "3"
+      }
+     ],
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "1",
+       "changed-partition-count": "1",
+       "total-data-files": "3",
+       "total-records": "4"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/one_53/p=x/part-0.parquet",
+      "PARQUET",
+      2,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_53/p=y/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y"
+      }
+     ],
+     [
+      "file:$w/spark/n_snapshot_then_write.db/dst/data/p=x/00000-216-4c10ecbf-7c46-4fc6-bbe0-143dfc00818d-0-00001.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x"
+      }
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "dst",
+   "src"
+  ]
+ },
+ "migrate_then_write": {
+  "namespace": "n_migrate_then_write",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_54'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_then_write.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      2
+     ]
+    ]
+   },
+   {
+    "sql": "INSERT INTO spark_catalog.n_migrate_then_write.src VALUES (9L, 'n', 'x')",
+    "schema": [],
+    "rows": []
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/one_54",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"p\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ],
+     [
+      "9",
+      "n",
+      "x"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "2",
+       "added-records": "3",
+       "total-data-files": "2",
+       "total-records": "3"
+      }
+     ],
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "1",
+       "changed-partition-count": "1",
+       "total-data-files": "3",
+       "total-records": "4"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/one_54/data/p=x/00000-228-2b368476-fb31-4eb1-ad72-6ebb08fc8f8b-0-00001.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_54/p=x/part-0.parquet",
+      "PARQUET",
+      2,
+      {
+       "p": "x"
+      }
+     ],
+     [
+      "file:$s/one_54/p=y/part-0.parquet",
+      "PARQUET",
+      1,
+      {
+       "p": "y"
+      }
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_54",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "migrate_drop_backup": {
+  "namespace": "n_migrate_drop_backup",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string, p string) USING parquet PARTITIONED BY (p)  LOCATION '$s/one_55'",
+   "ALTER TABLE spark_catalog.$n.src RECOVER PARTITIONS"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_drop_backup.src', drop_backup => true)",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/one_55",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ],
+     [
+      "p",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a",
+      "x"
+     ],
+     [
+      "2",
+      "b",
+      "x"
+     ],
+     [
+      "3",
+      "c",
+      "y"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_backup_name": {
+  "namespace": "n_migrate_backup_name",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_56'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_backup_name.src', backup_table_name => 'old')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_56",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.old": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_backup_exists": {
+  "namespace": "n_migrate_backup_exists",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_57'",
+   "CREATE TABLE spark_catalog.$n.src_BACKUP_ (x int) USING parquet"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_backup_exists.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot rename n_migrate_backup_exists.src as n_migrate_backup_exists.src_BACKUP_ for backup. The backup table already exists.",
+     "java_class": "org.apache.iceberg.exceptions.AlreadyExistsException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_57",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_backup_exists.db/src_backup_",
+    "comment": null,
+    "schema": [
+     [
+      "x",
+      "int",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": []
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "migrate_twice": {
+  "namespace": "n_migrate_twice",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_58'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_twice.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   },
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_twice.src')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot use non-v1 table 'n_migrate_twice.src' as a source",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_58",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_58/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_58",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "migrate_location": {
+  "namespace": "n_migrate_location",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_59'"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_location.src', properties => map('location', '$w/moved'))",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Named and positional arguments cannot be mixed",
+     "java_class": "org.apache.spark.sql.AnalysisException"
+    }
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_59",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": null
+  },
+  "tables": [
+   "src"
+  ]
+ },
+ "migrate_managed": {
+  "namespace": "n_migrate_managed",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src USING parquet AS SELECT 1L AS id"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('spark_catalog.n_migrate_managed.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_managed.db/src",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "1",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "1"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$w/spark/n_migrate_managed.db/src_backup_/part-$u.parquet",
+      "PARQUET",
+      1,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "MANAGED",
+    "location": "file:$w/spark/n_migrate_managed.db/src_backup_",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ },
+ "migrate_names": {
+  "namespace": "n_migrate_names",
+  "setup": [
+   "CREATE TABLE spark_catalog.$n.src (id bigint, v string) USING parquet   LOCATION '$s/flat_61'",
+   "CREATE TABLE cat.$n.i (x int) USING iceberg"
+  ],
+  "calls": [
+   {
+    "sql": "CALL spark_catalog.system.migrate('')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot handle an empty identifier for argument table",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL spark_catalog.system.migrate('cat.n_migrate_names.i')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot migrate a table from a non-Iceberg Spark Session Catalog. Found cat of class org.apache.iceberg.spark.SparkCatalog as the source catalog.",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL cat.system.migrate('cat.n_migrate_names.i')",
+    "error": {
+     "class": null,
+     "sqlstate": null,
+     "message": "Cannot migrate a table from a non-Iceberg Spark Session Catalog. Found cat of class org.apache.iceberg.spark.SparkCatalog as the source catalog.",
+     "java_class": "java.lang.IllegalArgumentException"
+    }
+   },
+   {
+    "sql": "CALL cat.system.migrate('n_migrate_names.src')",
+    "schema": [
+     [
+      "migrated_files_count",
+      "bigint",
+      false
+     ]
+    ],
+    "rows": [
+     [
+      1
+     ]
+    ]
+   }
+  ],
+  "after": {
+   "spark_catalog.$n.src": {
+    "provider": "iceberg",
+    "type": "MANAGED",
+    "location": "file:$s/flat_61",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {
+     "format": "iceberg/parquet",
+     "format-version": "2",
+     "migrated": "true",
+     "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"v\" ]\n} ]",
+     "write.parquet.compression-codec": "zstd"
+    },
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ],
+    "snapshots": [
+     [
+      "append",
+      {
+       "added-data-files": "1",
+       "added-records": "3",
+       "changed-partition-count": "1",
+       "total-data-files": "1",
+       "total-records": "3"
+      }
+     ]
+    ],
+    "specs": [
+     [
+      0
+     ]
+    ],
+    "files": [
+     [
+      "file:$s/flat_61/part-0.parquet",
+      "PARQUET",
+      3,
+      null
+     ]
+    ]
+   },
+   "spark_catalog.$n.src_BACKUP_": {
+    "provider": "parquet",
+    "type": "EXTERNAL",
+    "location": "file:$s/flat_61",
+    "comment": null,
+    "schema": [
+     [
+      "id",
+      "bigint",
+      true,
+      {}
+     ],
+     [
+      "v",
+      "string",
+      true,
+      {}
+     ]
+    ],
+    "properties": {},
+    "data": [
+     [
+      "1",
+      "a"
+     ],
+     [
+      "2",
+      "b"
+     ],
+     [
+      "3",
+      "None"
+     ]
+    ]
+   }
+  },
+  "tables": [
+   "src",
+   "src_backup_"
+  ]
+ }
+}

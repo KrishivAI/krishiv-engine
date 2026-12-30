@@ -16,8 +16,10 @@ sys.path.insert(0, str(HERE))
 # Topic -> the Spark versions that have a golden file.
 TOPICS = {
     "file-source": ["4.2.0"],
+    "progress": ["3.5.9", "4.2.0", "4.3.0"],
     "python-source": ["4.0.0", "4.1.0", "4.2.0"],
     "rate": ["4.2.0"],
+    "refusals": ["4.2.0"],
     "sinks": ["4.2.0"],
 }
 

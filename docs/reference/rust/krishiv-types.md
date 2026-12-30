@@ -2456,8 +2456,9 @@ pub struct EpochId(pub u64);
 - **WithSubscriber**
 #### Struct `SourceId`
 
-A source of a streaming query, by its ordinal in the plan (Spark's `sources/<n>` checkpoint
-directory uses the same ordinal).
+A source of a streaming query. The checkpoint gives each source its id once and never again to
+another one; the ids of a new query are its sources' positions in the plan. The source's log is
+`sources/<id>`, as in Spark's checkpoint.
 
 ```rust
 pub struct SourceId(pub u32);
@@ -4101,6 +4102,113 @@ A processing-time trigger: epochs cut on a wall-clock grid.
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `SourceEntry`
+
+A source of a query as its checkpoint lists it: in plan order, all of them named or none.
+
+```rust
+pub struct SourceEntry {
+    pub id: SourceId,
+    pub name: Option<String>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `id` | `SourceId` | The id the source got when the checkpoint first saw it. |
+| `name` | `Option<String>` | The source's name; `None` when the query runs without source names. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceEntry { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceEntry) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `EpochRecord`
 
 The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
@@ -4109,6 +4217,7 @@ entry, S0 §2.1). Its `context` reaches the tasks in the `EpochStart` frame.
 ```rust
 pub struct EpochRecord {
     pub context: EpochContext,
+    pub sources: Vec<SourceEntry>,
     pub end_offsets: Option<std::collections::BTreeMap<SourceSplit, SourceOffset>>,
     pub start_offsets: std::collections::BTreeMap<SourceSplit, SourceOffset>,
     pub static_versions: std::collections::BTreeMap<SourceId, StaticVersion>,
@@ -4123,6 +4232,7 @@ pub struct EpochRecord {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `context` | `EpochContext` | The per-epoch context the tasks see. |
+| `sources` | `Vec<SourceEntry>` | The run's sources in plan order, the same in every record of a run: the next start matches<br>its plan's sources with the newest record's. |
 | `end_offsets` | `Option<std::collections::BTreeMap<SourceSplit, SourceOffset>>` | Epoch-batched / triggered: the cut; continuous: `None` (the cut file is written at `Injected`). |
 | `start_offsets` | `std::collections::BTreeMap<SourceSplit, SourceOffset>` | Every split first assigned in this epoch, with its start from the source's<br>`initial_offset`, asked once: replay, retry and restart read it here, never the source (S2 R2). |
 | `static_versions` | `std::collections::BTreeMap<SourceId, StaticVersion>` | Optional per static source (S13 part B): the version a stream-static join reads in this epoch. |

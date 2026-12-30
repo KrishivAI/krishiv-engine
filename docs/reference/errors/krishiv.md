@@ -361,6 +361,14 @@ SQLSTATE `40001`.
 The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
 ~~~
 
+## KRISHIV_ICEBERG_COMMIT_REFUSED
+
+SQLSTATE `40000`.
+
+~~~text
+The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again.
+~~~
+
 ## KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN
 
 SQLSTATE `40003`.
@@ -474,6 +482,14 @@ SQLSTATE `22023`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The request id <requestId> was already used for another request. Send a new request id for a different request.
+~~~
+
+## KRISHIV_IMPERSONATION_DATA_ONLY
+
+SQLSTATE `42501`.
+
+~~~text
+This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
 ## KRISHIV_INGEST_HISTORY_GAP
@@ -660,6 +676,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LISTENER_IO_ERROR
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -780,6 +804,14 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again.
+~~~
+
 ## KRISHIV_MV_TABLE_STATE_MISMATCH
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -826,6 +858,14 @@ SQLSTATE `58030`.
 
 ~~~text
 The embedded engine could not be loaded: <reason>.
+~~~
+
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
@@ -876,6 +916,190 @@ SQLSTATE `53400`.
 Cannot start a new operation: <limitName> allows at most <limit> live operations per session. Wait for one to finish or release it (ReleaseExecute, or interrupt it in the client), or raise "<limitName>".
 ~~~
 
+## KRISHIV_PIPELINE_AWAITING_OWNER
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> has a new owner who has not accepted it yet, so no run starts. The new owner accepts it by resuming or starting the pipeline.
+~~~
+
+## KRISHIV_PIPELINE_CONCURRENT_DEPLOY
+
+SQLSTATE `40001`.
+
+~~~text
+The pipeline <pipeline> was deployed by someone else while this deploy was being prepared: it is now at version <version>. Nothing was changed. Deploy again.
+~~~
+
+## KRISHIV_PIPELINE_CONF_NOT_SETTABLE
+
+SQLSTATE `42501`.
+
+~~~text
+A pipeline cannot set the configuration <key>. A pipeline may set only runtime configurations that any user can change with SET and that do not affect credentials, catalog connections, network access, the sandbox or security. Remove it from the pipeline and set it on the server or session.
+~~~
+
+## KRISHIV_PIPELINE_DATASET_OWNED
+
+SQLSTATE `42710`.
+
+~~~text
+The dataset <member> belongs to another pipeline. Nothing was changed. Remove it from that pipeline first, or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_DEFINITION_CHANGED
+
+SQLSTATE `55000`.
+
+~~~text
+The deploy changes the definition of datasets that already exist, and names no decision for them: <members>. Nothing was changed. To go on, <howTo>.
+~~~
+
+## KRISHIV_PIPELINE_FORMAT_CHANGED
+
+SQLSTATE `0A000`.
+
+~~~text
+The deploy changes the table format of <member> from <from> to <to>, which a refresh cannot do. Nothing was changed. Remove the dataset from the pipeline and deploy, DROP its table, then add it again.
+~~~
+
+## KRISHIV_PIPELINE_GRAPH_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The pipeline cannot be deployed: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_IDENTITY_CONFLICT
+
+SQLSTATE `42710`.
+
+~~~text
+The pipeline cannot use this storage location or name: <reason>. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_KEEP_STATE_INCOMPATIBLE
+
+SQLSTATE `55000`.
+
+~~~text
+The dataset <member> cannot keep its state under its new definition: <reason>. Nothing was changed. To recompute it from its sources, <retry>.
+~~~
+
+## KRISHIV_PIPELINE_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+The pipeline <pipeline> does not exist, or you are not allowed to manage it. Deploy it first, or check its name.
+~~~
+
+## KRISHIV_PIPELINE_PAUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline <pipeline> is <state>, so no run starts. Resume it first.
+~~~
+
+## KRISHIV_PIPELINE_RECORD_UNREADABLE
+
+SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A stored pipeline deployment cannot be read: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_RUN_ABANDONED
+
+SQLSTATE `57000`.
+
+~~~text
+The run <runId> of the pipeline <pipeline> did not finish, because the server that ran it stopped. Run the pipeline again; the datasets the run had already refreshed are kept.
+~~~
+
+## KRISHIV_PIPELINE_SECRET_LITERAL
+
+SQLSTATE `22023`.
+
+~~~text
+The definition of the dataset <member> holds a credential in <position>. A pipeline stores its definitions, so a credential must be a reference: use secret('scope', 'key'), or a path without a password or signature.
+~~~
+
+## KRISHIV_PIPELINE_SELECTION_INVALID
+
+SQLSTATE `42K03`.
+
+~~~text
+The datasets selected for this pipeline run are not valid: <message>
+~~~
+
+## KRISHIV_PIPELINE_SESSION_SCOPED_REFERENCE
+
+SQLSTATE `42K0F`.
+
+~~~text
+The dataset <member> uses <object>, which exists only in the session that deploys the pipeline. A pipeline runs without that session. Define it in the pipeline, or create a persistent object and use that.
+~~~
+
+## KRISHIV_PIPELINE_STALE_PARENT
+
+SQLSTATE `40001`.
+
+~~~text
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The storage location of the pipeline is not valid: <reason>.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_NOT_EMPTY
+
+SQLSTATE `55000`.
+
+~~~text
+The pipeline's storage location already holds pipeline data that this catalog does not know. Nothing was changed. Use an empty location, or set "krishiv.pipeline.adoptStorage" to true to start a new pipeline there; every dataset is then refreshed from the start.
+~~~
+
+## KRISHIV_PIPELINE_STORAGE_REQUIRED
+
+SQLSTATE `22023`.
+
+~~~text
+A pipeline that stores datasets needs a storage location. Set "storage" in the pipeline specification to a directory that the server can write.
+~~~
+
+## KRISHIV_PIPELINE_TARGET_EXISTS
+
+SQLSTATE `42P07`.
+
+~~~text
+The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+~~~
+
+## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
+
+SQLSTATE `42501`.
+
+~~~text
+The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
+~~~
+
 ## KRISHIV_POSTGRES_CDC_FAILED
 
 SQLSTATE `58000`.
@@ -914,6 +1138,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
+~~~
+
+## KRISHIV_PULSAR_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
@@ -1018,6 +1250,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1444,6 +1684,22 @@ SQLSTATE `55000`.
 Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With "cloudFiles.schemaEvolutionMode" failOnNewColumns the query fails until the schema includes them or the files are removed.
 ~~~
 
+## KRISHIV_STREAM_QUERY_ID_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set("spark.sql.streaming.stopActiveRunOnRestart", true) and retry.
+~~~
+
+## KRISHIV_STREAM_QUERY_NAME_ACTIVE
+
+SQLSTATE `42710`.
+
+~~~text
+Cannot start query with name <name> as a query with that name is already active in this SparkSession
+~~~
+
 ## KRISHIV_STREAM_REAL_TIME_BATCH_DURATION
 
 SQLSTATE `22023`.
@@ -1490,6 +1746,38 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_STOP_TIMEOUT
+
+SQLSTATE `57014`.
+
+~~~text
+Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread.
+~~~
+
+## KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Timeout has to be positive
+~~~
+
+## KRISHIV_STREAM_TOO_MANY_QUERIES
+
+SQLSTATE `54000`.
+
+~~~text
+Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up.
+~~~
+
+## KRISHIV_STREAM_WAIT_ON_OWN_THREAD
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot wait for a query state from the same thread that is running the query
 ~~~
 
 ## KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN
