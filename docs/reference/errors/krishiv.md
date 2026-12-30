@@ -1001,7 +1001,7 @@ The dataset <member> uses <object>, which exists only in the session that deploy
 SQLSTATE `40001`.
 
 ~~~text
-The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version>. Nothing was changed. Read the live version and deploy again.
+The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again.
 ~~~
 
 ## KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED

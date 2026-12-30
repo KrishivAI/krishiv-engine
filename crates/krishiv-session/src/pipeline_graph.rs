@@ -395,12 +395,15 @@ impl PipelineGraphBuilder {
             return Err(RunEmptyPipeline {}.into());
         }
         self.check_outputs()?;
-        self.check_flows()?;
+        check_flows(&self.flows)?;
+        // Resolution gives an implicit flow its dataset's spelling, which may be another's name.
+        let flows = self.resolved_flows();
+        check_flows(&flows)?;
         Ok(RegisteredGraph {
             tables: self.tables.clone(),
             views: self.views.clone(),
             sinks: self.sinks.clone(),
-            flows: self.resolved_flows(),
+            flows,
             sql_conf: self.sql_conf.clone(),
         })
     }
@@ -463,29 +466,29 @@ impl PipelineGraphBuilder {
         }
         Ok(())
     }
+}
 
-    /// Two flows of one name: the first flow, in definition order, whose name another one has.
-    fn check_flows(&self) -> Result<(), KrishivError> {
-        let mut by_name: BTreeMap<&GraphName, Vec<&GraphFlow>> = BTreeMap::new();
-        for flow in &self.flows {
-            by_name.entry(&flow.name).or_default().push(flow);
-        }
-        for flow in &self.flows {
-            if let Some([first, second, ..]) = by_name.get(&flow.name).map(Vec::as_slice) {
-                let mut datasets = first.target.quoted();
-                if first.target != second.target {
-                    datasets.push(',');
-                    datasets.push_str(&second.target.quoted());
-                }
-                return Err(PipelineDuplicateIdentifiersFlow {
-                    flow_name: flow.name.unquoted(),
-                    dataset_names: datasets,
-                }
-                .into());
-            }
-        }
-        Ok(())
+/// Two flows of one name: the first flow, in definition order, whose name another one has.
+fn check_flows(flows: &[GraphFlow]) -> Result<(), KrishivError> {
+    let mut by_name: BTreeMap<&GraphName, Vec<&GraphFlow>> = BTreeMap::new();
+    for flow in flows {
+        by_name.entry(&flow.name).or_default().push(flow);
     }
+    for flow in flows {
+        if let Some([first, second, ..]) = by_name.get(&flow.name).map(Vec::as_slice) {
+            let mut datasets = first.target.quoted();
+            if first.target != second.target {
+                datasets.push(',');
+                datasets.push_str(&second.target.quoted());
+            }
+            return Err(PipelineDuplicateIdentifiersFlow {
+                flow_name: flow.name.unquoted(),
+                dataset_names: datasets,
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// A graph whose names are unique, ready to be deployed.

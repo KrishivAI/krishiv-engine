@@ -192,6 +192,19 @@ fn duplicates_fail_at_the_start_not_at_definition() {
 }
 
 #[test]
+fn flows_that_resolution_gives_one_name_are_refused() {
+    let (builder, result) = register(
+        "CREATE STREAMING TABLE events AS SELECT * FROM STREAM a; \
+         CREATE FLOW EVENTS AS INSERT INTO EVENTS BY NAME SELECT * FROM STREAM b",
+    );
+    result.unwrap();
+    assert_eq!(
+        builder.finish().unwrap_err().error_class().name(),
+        "PIPELINE_DUPLICATE_IDENTIFIERS.FLOW"
+    );
+}
+
+#[test]
 fn a_materialized_view_keeps_what_it_was_written_with() {
     let graph = registered(
         "CREATE MATERIALIZED VIEW mv (id BIGINT NOT NULL COMMENT 'key', d DATE) USING delta \

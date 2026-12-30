@@ -204,14 +204,16 @@ impl PipelineCatalog {
 
     /// Records that the deploy `deploy_id` changed nothing and returned `version`, so that sending
     /// it again after a later deploy does not apply its graph.
+    ///
+    /// Returns the version recorded for the id: another send of it may have been recorded first.
     pub(crate) fn record_unchanged_deploy(
         &mut self,
         pipeline_id: &str,
         deploy_id: &str,
         version: u64,
-    ) {
-        if self.version_of_deploy(pipeline_id, deploy_id).is_some() {
-            return;
+    ) -> u64 {
+        if let Some(recorded) = self.version_of_deploy(pipeline_id, deploy_id) {
+            return recorded;
         }
         let unchanged = self
             .unchanged_deploys
@@ -221,6 +223,7 @@ impl PipelineCatalog {
         if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
             unchanged.pop_front();
         }
+        version
     }
 
     /// The recorded runs of a pipeline, oldest first.

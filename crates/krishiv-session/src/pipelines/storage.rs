@@ -170,7 +170,8 @@ fn canonical_path(path: &str) -> Result<String, KrishivError> {
         match value {
             b'/' | b'\\' => return Err(invalid("it has an escaped slash or backslash")),
             0..=0x1f | 0x7f => return Err(invalid("it has an escaped control character")),
-            value if is_unreserved(value) => out.push(char::from(value)),
+            // What a path holds unescaped is written so: `located` reads both as one key.
+            value if is_path_byte(value) => out.push(char::from(value)),
             value => push_escape(&mut out, value),
         }
     }
@@ -188,7 +189,7 @@ fn canonical_path(path: &str) -> Result<String, KrishivError> {
     Ok(out)
 }
 
-/// RFC 3986 `unreserved`: an escape of one of these means the character itself.
+/// RFC 3986 `unreserved`.
 fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }

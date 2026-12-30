@@ -57,13 +57,25 @@ pub(super) async fn deploy(
     request: DeployRequest,
 ) -> Result<DeployPlan, KrishivError> {
     let this = session.clone();
+    // The executor is another task, which has no task-local of the caller's.
+    #[cfg(test)]
+    let gate = GATE.try_with(std::sync::Arc::clone).ok();
     session
         .on_executor(async move {
             let prepared = prepare(&this, request).await?;
             // Another pipeline may take a location between the check of ours and the write: the
             // deploy starts again, once.
             for _ in 0..2 {
-                if let Some(plan) = attempt(&this, &prepared).await? {
+                let pass = attempt(&this, &prepared);
+                #[cfg(test)]
+                // Boxed, so that the wrapper does not grow the future of every test's deploy.
+                let pass = Box::pin(async {
+                    match &gate {
+                        Some(gate) => GATE.scope(std::sync::Arc::clone(gate), pass).await,
+                        None => pass.await,
+                    }
+                });
+                if let Some(plan) = pass.await? {
                     return Ok(plan);
                 }
             }
@@ -364,6 +376,38 @@ async fn sent_twice(
         .map(|version| repeated(store, winner.id, version)))
 }
 
+/// Where a test can hold one deploy while another one runs.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    AfterSnapshot,
+    BeforeWrite,
+}
+
+/// The test's side of a held deploy: told when it arrives, then asked to let it go.
+#[cfg(test)]
+pub(crate) struct Gate {
+    pub(crate) at: Point,
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static GATE: std::sync::Arc<Gate>;
+}
+
+#[cfg(test)]
+async fn pause(point: Point) {
+    let Ok(gate) = GATE.try_with(std::sync::Arc::clone) else {
+        return;
+    };
+    if gate.at == point {
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
+}
+
 /// One pass over the deploy; `None` when another pipeline took a location meanwhile.
 async fn attempt(
     session: &Session,
@@ -408,7 +452,18 @@ async fn attempt(
     let clean = clean_session(session);
     let graph = lower_graph(&clean, request, prepared.case_sensitive).await?;
     check_references(session, prepared, &graph, owner == prepared.caller)?;
-    let added = check_targets(session, prepared, existing.as_ref()).await?;
+    #[cfg(test)]
+    pause(Point::AfterSnapshot).await;
+    let added = match check_targets(session, prepared, existing.as_ref()).await {
+        Ok(added) => added,
+        // This same deploy, sent twice, may have been recorded since the catalog was read.
+        Err(refused) => {
+            return sent_twice(session, prepared)
+                .await?
+                .map(Some)
+                .ok_or(refused);
+        }
+    };
     let found = analyse_for_both(session, prepared, &graph, &owner, &added).await?;
 
     let left_behind = existing.as_ref().map_or_else(BTreeSet::new, |e| {
@@ -484,6 +539,8 @@ async fn attempt(
             None,
         )));
     }
+    #[cfg(test)]
+    pause(Point::BeforeWrite).await;
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
         // A new display name of an unchanged pipeline is still registered.
@@ -495,9 +552,12 @@ async fn attempt(
         if let (Some(deploy_id), Some(id), Some(version)) =
             (&prepared.deploy_id, &existing_id, version)
         {
-            store.change_pipelines(|catalog| {
-                catalog.record_unchanged_deploy(id, deploy_id, version);
+            let recorded = store.change_pipelines(|catalog| {
+                catalog.record_unchanged_deploy(id, deploy_id, version)
             });
+            if recorded != version {
+                return Ok(Some(repeated(store, id.clone(), recorded)));
+            }
         }
         return Ok(Some(plan(
             &changes,

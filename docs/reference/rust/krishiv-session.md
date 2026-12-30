@@ -12643,7 +12643,9 @@ What a deploy did, or would do.
 
 A deploy sent again with the `krishiv.pipelines.deployId` of a kept version changes nothing:
 the answer names that version and has no members. An id is forgotten when retention removes
-its version.
+its version. The id of a deploy that changed nothing is also forgotten after 1,000 later
+such ids of the pipeline. `krishiv.pipelines.expectedParentVersion` refuses a late repeat
+of a forgotten id.
 
 ```rust
 pub struct DeployPlan {

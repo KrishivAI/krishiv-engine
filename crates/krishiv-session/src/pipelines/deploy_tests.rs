@@ -2,6 +2,7 @@
 //! `Session::pipelines().deploy` end to end: a session with a temporary warehouse, real tables and a storage folder.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use krishiv_plan::analyzer::{
 use crate::Session;
 use crate::catalog::CATALOG;
 use crate::grants::{Grants, GrantsPolicy, MemoryGrantStore};
+use crate::pipelines::deploy::{GATE, Gate, Point};
 use crate::pipelines::{
     DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
     MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
@@ -1168,6 +1170,65 @@ async fn a_first_deploy_sent_twice_at_once_makes_one_pipeline() {
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!((a.version, b.version), (Some(1), Some(1)));
     assert_eq!(a.pipeline_id, b.pipeline_id);
+}
+
+/// Runs `held` until it reaches `at`, then `other` to its end, then the rest of `held`.
+async fn overtaken<T, U>(
+    at: Point,
+    held: impl Future<Output = T>,
+    other: impl Future<Output = U>,
+) -> (T, U) {
+    let gate = Arc::new(Gate {
+        at,
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    tokio::join!(GATE.scope(Arc::clone(&gate), held), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), gate.reached.notified())
+            .await
+            .expect("the held deploy arrives");
+        let done = other.await;
+        gate.release.notify_one();
+        done
+    })
+}
+
+#[tokio::test]
+async fn a_first_deploy_overtaken_by_its_repeat_returns_that_version() {
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        let f = Fixture::new().await;
+        let request = || {
+            let mut request = keyed(&f, 0, Some("a"), Some("0"));
+            request.key = PipelineKey::Name("daily".to_owned());
+            request.surface = Surface::Api;
+            request
+        };
+        let (held, first) = overtaken(
+            at,
+            Box::pin(deploy(&f.session, request())),
+            Box::pin(deploy(&f.session, request())),
+        )
+        .await;
+        assert_eq!((held.version, first.version), (Some(1), Some(1)));
+        assert_eq!(held.pipeline_id, first.pipeline_id);
+        assert!(held.members.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
+    let f = Fixture::new().await;
+    deploy(&f.session, keyed(&f, 0, None, None)).await;
+    let (held, ()) = overtaken(
+        Point::BeforeWrite,
+        Box::pin(deploy(&f.session, keyed(&f, 0, Some("x"), None))),
+        async {
+            Box::pin(deploy(&f.session, keyed(&f, 1, None, None))).await;
+            Box::pin(deploy(&f.session, keyed(&f, 1, Some("x"), None))).await;
+        },
+    )
+    .await;
+    assert_eq!(held.version, Some(2));
 }
 
 #[tokio::test]
