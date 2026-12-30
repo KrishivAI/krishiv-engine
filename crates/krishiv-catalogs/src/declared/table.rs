@@ -781,7 +781,7 @@ impl ProcedureTables for RestProcedureTables {
         &'a self,
         name: &'a str,
         metadata_file: &'a str,
-    ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
         Box::pin(async move {
             let (namespace, table) = self.target(name)?;
             self.check_writes(&namespace, &table)?;
@@ -843,10 +843,23 @@ impl ProcedureTables for RestProcedureTables {
                     }),
                 });
             }
-            let Some(loaded) = catalog.loaded(&self.caller, &namespace, &table).await? else {
-                return Err(self.not_found(name));
+            // The answer's own metadata: opening the table again would ask for a write credential or
+            // refuse remote signing after the registration has landed.
+            let fault = || {
+                catalog.fault(
+                    &relation,
+                    "a register answer without readable table metadata",
+                )
             };
-            self.built(namespace, table, &loaded).await
+            let mut answer: serde_json::Value =
+                serde_json::from_slice(&reply.body).map_err(|_| fault())?;
+            let metadata = answer.get_mut("metadata").map(serde_json::Value::take);
+            IcebergMetadata::from_json(metadata.ok_or_else(fault)?).map_err(|e| {
+                match e.error_class() {
+                    ErrorClass::KrishivUnsupportedFeature => e,
+                    _ => fault(),
+                }
+            })
         })
     }
 }

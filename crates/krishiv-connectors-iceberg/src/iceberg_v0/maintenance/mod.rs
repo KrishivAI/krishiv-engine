@@ -22,7 +22,7 @@ use krishiv_plan::procedure::{
 
 use super::sink::io_clock;
 use super::storage::StorageRegistration;
-use super::table::IcebergTable;
+use super::table::{IcebergMetadata, IcebergTable};
 
 pub(crate) mod expire;
 pub(crate) mod orphans;
@@ -70,8 +70,9 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
         Err(unsupported("register_table"))
     }
 
-    /// Makes the table `name` from the existing metadata file `metadata_file`, and opens it. The
-    /// request is never sent again after an answer that does not say whether it applied.
+    /// Makes the table `name` from the existing metadata file `metadata_file`, and returns the new
+    /// table's metadata as the catalog answered it. The table is not opened, so no write access is
+    /// needed. The request is never sent again after an answer that does not say whether it applied.
     ///
     /// # Errors
     /// A table that exists, a namespace that does not, or the catalog's failure.
@@ -79,7 +80,7 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
         &'a self,
         name: &'a str,
         metadata_file: &'a str,
-    ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
+    ) -> BoxFuture<'a, Result<IcebergMetadata, KrishivError>> {
         let _ = (name, metadata_file);
         Box::pin(async { Err(unsupported("register_table")) })
     }

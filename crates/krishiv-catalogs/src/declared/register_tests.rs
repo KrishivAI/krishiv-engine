@@ -128,6 +128,28 @@ fn a_missing_name_resolves_after_the_registration() {
     assert_eq!(rows(&s, "SELECT id, name FROM lake.db.r").len(), 3);
 }
 
+/// The result row is the register answer's: a caller whom the catalog gives nothing on the new table
+/// still gets it, since the registration has landed.
+#[test]
+fn the_row_comes_from_the_register_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let body =
+        serde_json::json!({"metadata-location": table.metadata_location, "metadata": table.metadata})
+            .to_string();
+    let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
+        (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        ("POST", REGISTER) => Reply::Json(200, body.clone()),
+        _ => error(403, "ForbiddenException"),
+    });
+    let s = lake_session(&server, true);
+    assert_eq!(
+        result_row(&s, &sql(&table.metadata_location)),
+        expected(&table)
+    );
+    assert!(!server.seen().iter().any(|r| path(r).ends_with("/tables/r")));
+}
+
 /// Each answer of the catalog has its class, and no answer is followed by a second request: a 5xx
 /// may have registered the table.
 #[test]

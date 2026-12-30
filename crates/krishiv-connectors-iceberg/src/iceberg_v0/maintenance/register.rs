@@ -21,7 +21,6 @@ use krishiv_memory::MemoryPool;
 use krishiv_plan::procedure::{ProcedureContext, ProcedureValue};
 
 use super::super::scan::read_capped;
-use super::super::sink::io_clock;
 use super::super::storage::StorageRegistration;
 use super::expire::{Charge, ManifestCache, gunzipped, reachable};
 use super::{Maintenance, batch};
@@ -63,8 +62,7 @@ impl Maintenance {
             check_paths(&storage, file, max_bytes, ctx.memory.as_ref()).await?;
         }
         let registered = self.tables.register(table, file).await?;
-        let (committer, _, _) = registered.maintenance_parts(io_clock)?;
-        let row = Registered::of(&committer.load(true).await?)?;
+        let row = Registered::of(registered.document())?;
         batch(
             self.name,
             [
