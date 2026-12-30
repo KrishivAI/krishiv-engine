@@ -130,7 +130,8 @@ fn view_behind_its_source(dir: &Path, session: &Session) -> PathBuf {
         every: None,
         incremental: "AUTO".to_owned(),
     };
-    let created = session.create_materialized_view(&["v".to_owned()], definition, &dir.join("mv"));
+    let (name, at) = (["v".to_owned()], dir.join("mv"));
+    let created = session.create_materialized_view(&name, definition, &at);
     block_on(created).unwrap();
     run(&format!("INSERT OVERWRITE {t} VALUES (3)"));
     run("SET spark.databricks.delta.retentionDurationCheck.enabled = false");
@@ -164,7 +165,9 @@ struct NoList {
 impl MvStore for NoList {
     fn list(&self) -> Result<Vec<StoredMv>, KrishivError> {
         if self.broken.load(Ordering::Relaxed) {
-            return Err(crate::session::internal("the views cannot be listed"));
+            return Err(crate::session::internal(
+                "the views cannot be listed".to_owned(),
+            ));
         }
         self.views.list()
     }

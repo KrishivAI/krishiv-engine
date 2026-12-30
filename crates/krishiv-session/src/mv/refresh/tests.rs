@@ -444,7 +444,7 @@ fn a_changed_definition_is_the_reason_of_the_refresh() {
     let session = Session::new().unwrap();
     let source = view_over_source(dir.path(), &session, "a");
     edit_definition(&session, |d| {
-        d.query = format!("SELECT a + 1 AS a FROM {source}")
+        d.query = format!("SELECT a + 1 AS a FROM {source}");
     });
     assert_eq!(refresh_reasons(&session), ["definition_changed"]);
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);

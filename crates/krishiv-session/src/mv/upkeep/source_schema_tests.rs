@@ -9,7 +9,7 @@ use krishiv_connectors_delta::mv::source::SourceChange;
 use krishiv_plan::plan_fingerprint;
 
 use crate::mv::refresh::source_marks;
-use crate::session::Session;
+use crate::session::{QueryEnv, Session};
 
 fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -66,7 +66,7 @@ fn change_after(query: &str, statements: &[&str]) -> (SourceChange, bool) {
         let read = env.catalog.delta_columns_read(plan).await.unwrap();
         assert_eq!(read.len(), 1);
         let columns = read.into_values().next().unwrap();
-        let change = table(&session, &root)
+        let change = table(env, &root)
             .source_changes(mark.version, &mark.table_id, columns.as_ref())
             .await
             .unwrap()
@@ -75,9 +75,10 @@ fn change_after(query: &str, statements: &[&str]) -> (SourceChange, bool) {
     })
 }
 
-fn table(session: &Session, root: &Path) -> krishiv_connectors_delta::mv::DeltaMvTable {
-    let source = crate::table_commands::delta_source(root);
-    session.query_env().catalog.delta.mv_table(&source).unwrap()
+/// The source at `root`, read through `env`: the reads are cancelled when `env` is dropped.
+fn table(env: &QueryEnv, root: &Path) -> krishiv_connectors_delta::mv::DeltaMvTable {
+    let source = crate::table_commands::delta_source(root.to_str().unwrap());
+    env.catalog.delta.mv_table(&source).unwrap()
 }
 
 #[test]
@@ -105,18 +106,15 @@ fn a_column_read_only_in_a_filter_or_a_subquery_is_read() {
         "ALTER TABLE t DROP COLUMN b",
         "ALTER TABLE t ADD COLUMNS (b INT)",
     ];
-    for q in [
-        "SELECT a FROM t WHERE b > 0",
-        "SELECT a FROM t WHERE a IN (SELECT b FROM t)",
-        "SELECT count(*) FROM t GROUP BY b",
+    // The plan alone does not show it: the new column has the old one's name and type. Only a plan that reads the
+    // table twice changes, since the fingerprint counts every column of a second read of one table.
+    for (q, plan_stays) in [
+        ("SELECT a FROM t WHERE b > 0", true),
+        ("SELECT a FROM t WHERE a IN (SELECT b FROM t)", false),
+        ("SELECT count(*) FROM t GROUP BY b", true),
     ] {
-        let (change, same_plan) = change_after(q, &replaced);
-        // The plan alone does not show it: the new column has the old one's name and type.
-        assert_eq!(
-            (change, same_plan),
-            (SourceChange::SchemaChanged, true),
-            "{q}"
-        );
+        let after = change_after(q, &replaced);
+        assert_eq!(after, (SourceChange::SchemaChanged, plan_stays), "{q}");
     }
 }
 

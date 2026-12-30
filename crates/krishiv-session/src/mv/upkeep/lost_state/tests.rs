@@ -10,8 +10,11 @@ use crate::session::Session;
 fn delta(query: &str) -> IvmPlan {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
-    let run = |text: String| async {
-        session.sql(&text).await.unwrap().collect().await.unwrap();
+    let run = |text: String| {
+        let session = &session;
+        async move {
+            session.sql(&text).await.unwrap().collect().await.unwrap();
+        }
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
