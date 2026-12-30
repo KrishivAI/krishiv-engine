@@ -22,9 +22,10 @@ use krishiv_common::error::{
     InvalidSqlSyntaxCreateRoutineWithIfNotExistsAndReplace,
     InvalidSqlSyntaxCreateTempFuncWithDatabase, InvalidSqlSyntaxCreateTempFuncWithIfNotExists,
     InvalidSqlSyntaxMultiPartName, InvalidStatementOrClause, InvalidTempObjQualifier, KrishivError,
-    KrishivJvmFunctionUnsupported, KrishivUnsupportedFeature, LegacyErrorTemp0035,
-    LegacyErrorTemp0045, LegacyErrorTemp0053, ParseEmptyStatement, ParseSyntaxError,
-    SyntaxDiscontinuedBangEqualsNot, TempViewNameTooManyNameParts, UnclosedBracketedComment,
+    KrishivJvmFunctionUnsupported, KrishivUnsupportedFeature, LegacyErrorTemp0034,
+    LegacyErrorTemp0035, LegacyErrorTemp0045, LegacyErrorTemp0053, ParseEmptyStatement,
+    ParseSyntaxError, SyntaxDiscontinuedBangEqualsNot, TempViewNameTooManyNameParts,
+    UnclosedBracketedComment,
 };
 
 use crate::ast::Span;
@@ -124,7 +125,7 @@ pub(crate) fn at_error(error: impl Into<KrishivError>, span: Span) -> ParseError
     at(error, span)
 }
 
-fn at(error: impl Into<KrishivError>, span: Span) -> ParseError {
+pub(crate) fn at(error: impl Into<KrishivError>, span: Span) -> ParseError {
     ParseError {
         error: error.into(),
         span,
@@ -263,14 +264,19 @@ pub(crate) fn unsupported_function_class(
     at(KrishivJvmFunctionUnsupported { function, hint }, span)
 }
 
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a streaming construct of Spark's SQL grammar.
-pub(crate) fn streaming_sql(feature: &str, span: Span) -> ParseError {
+/// `KRISHIV_UNSUPPORTED_FEATURE` for `feature`.
+pub(crate) fn unsupported(feature: &str, span: Span) -> ParseError {
     at(
         KrishivUnsupportedFeature {
-            feature: format!("{feature} in SQL"),
+            feature: feature.to_owned(),
         },
         span,
     )
+}
+
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a streaming construct of Spark's SQL grammar.
+pub(crate) fn streaming_sql(feature: &str, span: Span) -> ParseError {
+    unsupported(&format!("{feature} in SQL"), span)
 }
 
 /// `KRISHIV_UNSUPPORTED_FEATURE` for `EXPLAIN FORMAT JSON PHYSICAL`, reserved
@@ -288,6 +294,24 @@ pub(crate) fn explain_json_physical(span: Span) -> ParseError {
 /// nor an interval.
 pub(crate) fn invalid_time_zone_displacement(span: Span) -> ParseError {
     at(LegacyErrorTemp0045 {}, span)
+}
+
+/// `_LEGACY_ERROR_TEMP_0034`: `operation` is not supported in the Hive-style `command`; `hint`
+/// names what to run instead, if anything does.
+pub(crate) fn legacy_error_temp_0034(
+    operation: &str,
+    command: &str,
+    hint: Option<&str>,
+    span: Span,
+) -> ParseError {
+    at(
+        LegacyErrorTemp0034 {
+            operation: operation.to_owned(),
+            command: command.to_owned(),
+            msg: hint.map(|h| format!(", {h}")).unwrap_or_default(),
+        },
+        span,
+    )
 }
 
 /// `_LEGACY_ERROR_TEMP_0035`: a bare `ALTER TABLE ... CHANGE column`

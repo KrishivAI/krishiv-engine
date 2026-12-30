@@ -208,13 +208,18 @@ impl Budget {
             max_bytes: u64::MAX,
             max_rows: options.max_rows.unwrap_or(u64::MAX),
         };
-        b.apply(limit);
+        if limit.reads_all() {
+            // `Trigger.Once` reads every new file whatever the options say.
+            (b.max_files, b.max_rows) = (u64::MAX, u64::MAX);
+        } else {
+            b.apply(limit);
+        }
         b
     }
 
     fn apply(&mut self, limit: &ReadLimit) {
         match limit {
-            ReadLimit::All => {}
+            ReadLimit::SourceDefault | ReadLimit::All => {}
             ReadLimit::MaxRows(n) => self.max_rows = self.max_rows.min(*n),
             ReadLimit::MaxFiles(n) => self.max_files = self.max_files.min(*n),
             ReadLimit::MaxBytes(n) => self.max_bytes = self.max_bytes.min(*n),

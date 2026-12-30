@@ -779,6 +779,11 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::RecoverPartitions
                 | AlterTableAction::CreateRef(_)
                 | AlterTableAction::DropRef { .. }
+                | AlterTableAction::ReplaceColumns(_)
+                | AlterTableAction::AlterColumns(_)
+                | AlterTableAction::PartitionField(_)
+                | AlterTableAction::WriteOrder(_)
+                | AlterTableAction::IdentifierFields(_)
                 | AlterTableAction::AddConstraint(_)
                 | AlterTableAction::DropConstraint { .. } => {}
             }
