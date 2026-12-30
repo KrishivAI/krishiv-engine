@@ -727,6 +727,7 @@ pub struct Authenticated {
     pub read_only: bool,
     pub no_paths: bool,
     pub program: Option<ConfirmedProgram>,
+    pub data_only: bool,
 }
 ```
 
@@ -742,6 +743,7 @@ pub struct Authenticated {
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
 | `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 | `program` | `Option<ConfirmedProgram>` | The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions<br>that the platform's access check confirms. |
+| `data_only` | `bool` | Whether the operator lets this impersonated caller work with data only<br>(`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session<br>refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role. |
 
 ##### Implementations
 
@@ -761,6 +763,11 @@ pub struct Authenticated {
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
   ```
   This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_data_only(self: Self, data_only: bool) -> Self { /* ... */ }
+  ```
+  This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
 
 - ```rust
   pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
@@ -16186,6 +16193,12 @@ pub use runtime::EngineRuntime;
 
 ```rust
 pub use runtime::EngineRuntimeBuilder;
+```
+
+### Re-export `RunningStatements`
+
+```rust
+pub use runtime::RunningStatements;
 ```
 
 ### Re-export `RecordBatchStream`
