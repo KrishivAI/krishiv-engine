@@ -5,22 +5,24 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
-use krishiv_common::ErrorClass;
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-use krishiv_state::key::{KeyGroup, KeyRef, encode_key};
-use krishiv_state::{EpochId, QueryId, StateHandle, StateNamespace};
+use krishiv_state::key::encode_key;
+use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle, StateNamespace};
 use krishiv_types::batch::Batch;
+use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 
 use super::*;
+use crate::StreamTaskContext;
 use crate::log_entry::EntryBody;
 use crate::lower::{StageState, StatefulStage};
 use crate::manifest::Manifest;
-use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
-use crate::plan_check::{Matching, OperatorDescriptor, OperatorKind};
-use crate::recovery::{FallBackFacts, InstanceBudget, QueryState, StatePlan, StateStart};
+use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor, OperatorKind};
+use crate::recovery::{FallBackFacts, QueryState, StatePlan, StateStart};
 use crate::released::ReleasedThrough;
 
 /// A sum of the rows seen so far, one output row at each barrier.
@@ -59,7 +61,7 @@ impl StreamStateOp for RunningSum {
                     &namespace,
                     ctx.generation,
                     ctx.key_groups.clone(),
-                    self.state.restore.first(),
+                    &self.state.restore,
                 )
                 .await?;
             let key = key();
@@ -78,8 +80,14 @@ impl StreamStateOp for RunningSum {
         .boxed()
     }
 
-    fn prefetch<'a>(&'a self, _: &'a Batch, _: &'a mut LocalState) -> BoxFuture<'a, Result<()>> {
-        async { Ok(()) }.boxed()
+    fn prefetch<'a>(
+        &'a self,
+        _: u32,
+        _: &'a Batch,
+        _: usize,
+        _: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        async { Ok(PrefetchStep::Ready) }.boxed()
     }
 
     fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
@@ -103,7 +111,7 @@ impl StreamStateOp for RunningSum {
                 return Ok(EmitStep::Batch(Batch::new(rows(&[local.total]))));
             }
             let total = Bytes::copy_from_slice(&local.total.to_be_bytes());
-            local.handle.put(key(), total)?;
+            local.handle.put(key(), total);
             let snapshot = local
                 .released
                 .commit(&mut *local.handle, barrier.epoch)
@@ -143,10 +151,32 @@ struct Process {
 
 impl Process {
     fn new() -> Self {
+        Self::with(QueryState::memory(), 1)
+    }
+
+    /// Durable state over an in-memory object store, in a process that may hold `instances`.
+    #[cfg(feature = "test-store")]
+    fn durable(instances: usize) -> Self {
+        use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
+        let backend = SlateDbBackend::new(
+            StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
+            object_store::path::Path::from("q"),
+            &SlateDbOptions {
+                block_cache_bytes: 1 << 20,
+                max_unflushed_bytes: 1 << 23,
+            },
+        );
+        Self::with(QueryState::slatedb(backend), instances)
+    }
+
+    fn with(state: QueryState, instances: usize) -> Self {
         Self {
-            state: QueryState::memory(),
-            budget: InstanceBudget::new(1),
-            pool: Arc::new(TreePool::new(MemoryConfig::new(1 << 20))),
+            state,
+            budget: InstanceBudget::new(instances),
+            pool: TreePool::new(&MemoryConfig {
+                limit: Some(1 << 28),
+                ..MemoryConfig::default()
+            }),
         }
     }
 
@@ -156,8 +186,10 @@ impl Process {
             operators: vec![descriptor()],
             matching: Matching::Ordinal,
             schema_check: true,
+            on_definition_change: OnDefinitionChange::Spark,
             partitions: 1,
             fall_back: FallBackFacts::default(),
+            sources: Vec::new(),
         };
         StateStart::new(
             self.state.clone(),
@@ -178,6 +210,7 @@ impl Process {
         let mut run = query.run(calls.sink(), StreamTrigger::AvailableNow);
         run.parallelism = tasks;
         run.key_group_ranges = tasks;
+        run.start.state_backends = self.state.names();
         let schema = rows(&[]).schema();
         let out = Arc::clone(&schema);
         run.lowered = run.lowered.then(
@@ -204,7 +237,7 @@ async fn newest_manifest(query: &Query) -> Manifest {
     let view = log.view().await.unwrap();
     view.entries()
         .filter_map(|(_, entry)| match &entry.unwrap().body {
-            EntryBody::Checkpoint(manifest) => Some(manifest.clone()),
+            Ok(EntryBody::Checkpoint(manifest)) => Some(Manifest::clone(manifest)),
             _ => None,
         })
         .max_by_key(|manifest| manifest.epoch)
@@ -216,60 +249,64 @@ fn last_total(calls: &Calls) -> i64 {
     calls.seen().last().unwrap().1[0]
 }
 
-#[test]
-fn a_restarted_query_continues_from_its_state() {
-    runtime().block_on(async {
-        let query = Query::new();
-        let process = Process::new();
-        let calls = Arc::new(Calls::default());
-        query.source.add(rows(&[1, 2, 3]));
-        process.run(&query, &calls, 1).await.unwrap();
-        assert_eq!(last_total(&calls), 6);
+async fn continues_from_its_state(process: Process) {
+    let query = Query::new();
+    let calls = Arc::new(Calls::default());
+    query.source.add(rows(&[1, 2, 3])).unwrap();
+    process.run(&query, &calls, 1).await.unwrap();
+    assert_eq!(last_total(&calls), 6);
 
-        let manifest = newest_manifest(&query).await;
-        assert_eq!(manifest.next_operator_id, 1);
-        assert_eq!(manifest.operators.len(), 1);
-        assert_eq!(manifest.state.len(), 1);
+    let manifest = newest_manifest(&query).await;
+    assert_eq!(manifest.next_operator_id, 1);
+    assert_eq!(manifest.operators.len(), 1);
+    assert_eq!(manifest.state.len(), 1);
 
-        query.source.add(rows(&[10]));
-        let fresh = Arc::new(Calls::default());
-        process.run(&query, &fresh, 1).await.unwrap();
-        // A lost state would give 10.
-        assert_eq!(last_total(&fresh), 16);
-        assert_eq!(newest_manifest(&query).await.next_operator_id, 1);
-    });
+    query.source.add(rows(&[10])).unwrap();
+    let fresh = Arc::new(Calls::default());
+    process.run(&query, &fresh, 1).await.unwrap();
+    // A lost state would give 10.
+    assert_eq!(last_total(&fresh), 16);
+    assert_eq!(newest_manifest(&query).await.next_operator_id, 1);
+    assert_eq!((process.budget.reserved(), process.pool.reserved()), (0, 0));
 }
 
-#[test]
-fn a_run_gives_its_state_claim_back() {
-    runtime().block_on(async {
-        let query = Query::new();
-        let process = Process::new();
-        query.source.add(rows(&[1]));
-        process
-            .run(&query, &Arc::new(Calls::default()), 1)
-            .await
-            .unwrap();
-        assert_eq!(process.budget.reserved(), 0);
-        assert_eq!(process.pool.reserved(), 0);
-    });
+#[tokio::test]
+async fn a_restarted_query_continues_from_its_state() {
+    continues_from_its_state(Process::new()).await;
 }
 
-#[test]
-fn a_stateful_query_in_more_than_one_task_is_refused() {
-    runtime().block_on(async {
-        let query = Query::new();
-        let process = Process::new();
-        query.source.add(rows(&[1]));
-        let error = process
-            .run(&query, &Arc::new(Calls::default()), 2)
-            .await
-            .unwrap_err();
-        assert_eq!(error.class(), ErrorClass::KrishivUnsupportedFeature);
-        assert!(matches!(
-            query.end(0).await.reason,
-            EndReason::Failed { .. }
-        ));
-        assert_eq!(process.budget.reserved(), 0);
-    });
+/// The budget has room for one claim, so the second run needs the first one's back.
+#[cfg(feature = "test-store")]
+#[tokio::test]
+async fn a_restarted_query_continues_from_its_durable_state_and_claims_it_again() {
+    continues_from_its_state(Process::durable(1)).await;
+}
+
+#[cfg(feature = "test-store")]
+#[tokio::test]
+async fn a_run_whose_state_exceeds_the_instance_limit_is_refused() {
+    let query = Query::new();
+    query.source.add(rows(&[1])).unwrap();
+    let error = Process::durable(0)
+        .run(&query, &Arc::new(Calls::default()), 1)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStateInstanceLimit);
+}
+
+#[tokio::test]
+async fn a_stateful_query_in_more_than_one_task_is_refused() {
+    let query = Query::new();
+    let process = Process::new();
+    query.source.add(rows(&[1])).unwrap();
+    let error = process
+        .run(&query, &Arc::new(Calls::default()), 2)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(matches!(
+        query.end(0).await.reason,
+        EndReason::Failed { .. }
+    ));
+    assert_eq!(process.budget.reserved(), 0);
 }

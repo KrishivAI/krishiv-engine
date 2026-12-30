@@ -541,9 +541,8 @@ async fn a_first_start_assigns_ids_and_no_snapshots() {
     assert_eq!(assigned.next_operator_id, 1);
     assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
     assert!(assigned.backend.is_some());
-    assert_eq!(budget.reserved(), 1);
-    drop(assigned.claim);
-    assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    // State in memory has no instances to claim.
+    assert!(assigned.claim.is_none());
 }
 
 /// A restart gives each operator its snapshots and keeps the checkpoint's partition count.
@@ -561,7 +560,7 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
 
     let checks = starting(&state, plan(5), &budget, &pool);
     let started = start(&log, &config(&state), &checks).await.unwrap();
-    let mut assigned = checks.assign(&started).unwrap();
+    let assigned = checks.assign(&started).unwrap();
     assert_eq!(assigned.operators[0].restore, snapshots);
     assert_eq!(assigned.next_operator_id, 1);
     let kept = PartitionsKept {
@@ -572,10 +571,6 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
         (assigned.partitions, assigned.partitions_kept),
         (2, Some(kept))
     );
-    // A claim given back serves the next start of the same run.
-    checks.give_back(assigned.claim.take());
-    assert_eq!(budget.reserved(), 1);
-    assert!(checks.assign(&started).unwrap().claim.is_some());
 }
 
 #[test]
@@ -719,6 +714,29 @@ mod durable {
         assert_eq!(rows(&open, 1).await, expected(4, 1));
         assert_eq!(budget.reserved(), 4);
         drop(open.close().await);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The claim moves into the assignment, and one given back serves the next assignment.
+    #[tokio::test]
+    async fn an_assignment_holds_the_claim_until_it_is_given_back() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut assigned = checks.assign(&started).unwrap();
+        assert_eq!(state_files(&store).await, 0);
+        assert_eq!(budget.reserved(), 4);
+        assert!(pool.reserved() >= 4 * PER_INSTANCE);
+        checks.give_back(assigned.claim.take());
+        assert_eq!(budget.reserved(), 4);
+        // The budget has room for one claim only, so this is the same one.
+        let assigned = checks.assign(&started).unwrap();
+        assert!(assigned.claim.is_some());
+        drop(checks);
+        assert_eq!(budget.reserved(), 4);
+        drop(assigned.claim);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
