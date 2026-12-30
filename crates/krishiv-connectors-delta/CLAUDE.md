@@ -31,7 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
-- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
+- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing; `floor.rs` `HistoryFloor`, the history a run keeps for incremental views
 - `src/optimize/` `OPTIMIZE [FULL]` (also of liquid clustered tables) and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys, `columns.rs`, `ranges.rs` and `zorder.rs` `ZORDER BY`: its columns, the bounds from a sample, the rows split by file
 - `src/clustering.rs` liquid clustering: the table feature, the `delta.clustering` domain, the checks of a `CLUSTER BY` list
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`

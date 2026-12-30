@@ -36,7 +36,7 @@ pub enum SourceChange {
     Changed,
     /// Rows were removed by at least one commit that the change data feed does not cover.
     NoUndo(Rebuild),
-    /// The schema, the partition columns or the column mapping changed.
+    /// A column the view reads, the partition columns or the column mapping changed.
     SchemaChanged,
     /// Another table is at this location.
     TableReplaced,
@@ -55,7 +55,13 @@ pub struct SourceRead {
 
 impl DeltaMvTable {
     /// The commits of this table, used as a view's source, after version `since`; `table_id`
-    /// is the id the table had at `since`.
+    /// is the id the table had at `since`. `columns` names the top-level columns the view reads,
+    /// as they were named at `since`; a change of any other column is no schema change. `None`
+    /// compares the whole schema.
+    ///
+    /// A column is compared at every commit in between, with its column id and everything nested
+    /// in it. So one that was dropped and added again, or that swapped its name with another, is
+    /// a schema change even when the newest schema looks the same.
     ///
     /// # Errors
     /// The log cannot be read, or the query is cancelled.
@@ -63,6 +69,7 @@ impl DeltaMvTable {
         &self,
         since: u64,
         table_id: &str,
+        columns: Option<&BTreeSet<String>>,
     ) -> Result<SourceRead, KrishivError> {
         let loaded = self.head_snapshot().await?;
         let head = match &loaded {
@@ -83,7 +90,7 @@ impl DeltaMvTable {
         if start.id != table_id {
             return done(SourceChange::TableReplaced);
         }
-        let mut walk = Walk::new(start);
+        let mut walk = Walk::new(start, columns);
         for version in since..head {
             // `version < head`, so the addition cannot overflow.
             let Some(commit) = self.read(version.saturating_add(1)).await? else {
@@ -98,7 +105,9 @@ impl DeltaMvTable {
 }
 
 /// What the commits read so far add up to.
-struct Walk {
+struct Walk<'a> {
+    /// The columns the view reads; `None` stands for all of them.
+    columns: Option<&'a BTreeSet<String>>,
     /// The table as of the last commit read.
     state: LogState,
     appended: bool,
@@ -111,9 +120,10 @@ struct Walk {
     whole: bool,
 }
 
-impl Walk {
-    fn new(state: LogState) -> Self {
+impl<'a> Walk<'a> {
+    fn new(state: LogState, columns: Option<&'a BTreeSet<String>>) -> Self {
         Self {
+            columns,
             state,
             appended: false,
             removed: false,
@@ -190,12 +200,13 @@ impl Walk {
                     .collect()
             })
             .unwrap_or_default();
-        if schema != self.state.schema
+        if !same_columns(&self.state.schema, &schema, self.columns)
             || partitions != self.state.partition_columns
             || configuration.get(MAPPING) != self.state.configuration.get(MAPPING)
         {
             return Ok(Some(SourceChange::SchemaChanged));
         }
+        self.state.schema = schema;
         self.state.configuration = configuration;
         Ok(None)
     }
@@ -215,6 +226,29 @@ impl Walk {
             SourceChange::Unchanged
         }
     }
+}
+
+/// Whether the columns `read` are the same in both schemas: name, type, nullability and metadata,
+/// which holds the column id. A column that `old` does not have is not the same.
+fn same_columns(old: &Value, new: &Value, read: Option<&BTreeSet<String>>) -> bool {
+    let Some(read) = read else {
+        return old == new;
+    };
+    old == new
+        || read.iter().all(|name| {
+            let before = column(old, name);
+            before.is_some() && before == column(new, name)
+        })
+}
+
+/// The top-level column `name`; Delta column names are unique without regard to case.
+fn column<'v>(schema: &'v Value, name: &str) -> Option<&'v Value> {
+    let name = name.to_lowercase();
+    schema.get("fields")?.as_array()?.iter().find(|f| {
+        f.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.to_lowercase() == name)
+    })
 }
 
 /// The partition `file` is in; `None` when the action does not name every partition column
