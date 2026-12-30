@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 2, Resolve: one bottom-up pass over the relations.
 
+mod scopes;
+use scopes::scope_signatures;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -342,6 +345,12 @@ pub(super) struct Resolver<'a> {
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
+    /// A stream was resolved in this analysis (or in the prefix a warm start seeded from): only then does
+    /// [`Resolver::streams`] walk a plan.
+    pub(super) saw_stream: bool,
+    /// The output attributes of the `WITH` definitions that read a stream: a [`crate::CteRef`] names its definition
+    /// by them.
+    pub(super) streaming_ctes: std::collections::HashSet<AttrId>,
 }
 
 type Resolved = (
@@ -414,6 +423,8 @@ pub(super) fn resolve(
         session_ranges: std::collections::HashSet::new(),
         window_columns: std::collections::HashSet::new(),
         saw_hint: false,
+        saw_stream: false,
+        streaming_ctes: std::collections::HashSet::new(),
     };
     // Fresh ids start past every id the input already holds (a plan that
     // is resolved in part, or re-analysed).
@@ -524,7 +535,10 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
         let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
         match node {
             Node::Plan(p) => match &p.node {
-                PlanNode::Scan(s) => s.output.iter().for_each(&mut bump),
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => {
+                    output.iter().for_each(&mut bump);
+                }
                 PlanNode::Range { output, .. } => bump(output),
                 PlanNode::MapPartitions { output, .. }
                 | PlanNode::GroupMap { output, .. }
@@ -655,6 +669,7 @@ impl Resolver<'_> {
             if first_call {
                 match &p.node {
                     PlanNode::Scan(_)
+                    | PlanNode::StreamScan(_)
                     | PlanNode::Sql { .. }
                     | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
                     // `Read(Local)` is cacheable on purpose (content-addressed,
@@ -1270,6 +1285,7 @@ impl Resolver<'_> {
             )
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::PartialAggregate { .. }
             | PlanNode::Shift { .. }
@@ -1331,8 +1347,9 @@ impl Resolver<'_> {
                     _ => Err(unsupported("SQL text", o)),
                 }
             }
-            PlanNode::Scan(s) => {
-                let name = match &s.source {
+            PlanNode::Scan(crate::Scan { source: read, output, .. }) | PlanNode::StreamScan(crate::StreamScan { source: read, output }) => {
+                self.saw_stream |= matches!(p.node, PlanNode::StreamScan(_));
+                let name = match read {
                     ReadSource::Table { name, .. } => name.clone(),
                     ReadSource::Files { .. }
                     | ReadSource::Local(_)
@@ -1341,26 +1358,25 @@ impl Resolver<'_> {
                 let source = self.b.scans.get(&name).copied();
                 // Bind checked every scan of a table; one it did not bind
                 // never reaches a plan.
-                if matches!(s.source, ReadSource::Table { .. }) && source.is_none() {
+                if matches!(read, ReadSource::Table { .. }) && source.is_none() {
                     return Err(unsupported("a scan of an unchecked table", o));
                 }
                 if let Some(declared) = self.b.scan_declared.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(d) = declared.get(&c.name) {
                             self.declared.insert(c.id, Arc::clone(d));
                         }
                     }
                 }
                 if let Some(comments) = self.b.scan_comments.get(&name) {
-                    for c in &s.output {
+                    for c in output {
                         if let Some(t) = comments.get(&c.name) {
                             self.comments.insert(c.id, Arc::clone(t));
                         }
                     }
                 }
                 let qual: Arc<[String]> = name.into();
-                let out = s
-                    .output
+                let out = output
                     .iter()
                     .map(|c| Attr {
                         col: c.clone(),
@@ -1644,6 +1660,9 @@ impl Resolver<'_> {
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());
             let r = self.rel(&c.plan, &e)?;
+            if self.streams(&r.plan) {
+                self.streaming_ctes.extend(r.out.iter().map(|a| a.col.id));
+            }
             defs.push(Cte {
                 name: c.name.clone(),
                 plan: Arc::clone(&r.plan),
@@ -1880,119 +1899,3 @@ impl<'a> Resolver<'a> {
         }
     }
 }
-
-/// Per relation under `root` (by address), a signature of the collation scopes in its subtree:
-/// its own scope and every descendant's, subquery plans included; 0 where the subtree holds none.
-/// Two relations of equal structure are one representative only with equal signatures, so a
-/// relation above two view texts (a view's read projection) is not shared across their defaults.
-fn scope_signatures(
-    root: &Arc<LogicalPlan>,
-    scopes: &HashMap<usize, krishiv_types::Collation>,
-) -> HashMap<usize, u64> {
-    use std::hash::{Hash, Hasher};
-    let mut sigs: HashMap<usize, u64> = HashMap::new();
-    if scopes.is_empty() {
-        return sigs;
-    }
-    // Explicit post-order: a node is signed once all its children (and subquery plans) are.
-    // Which expressions hold a subquery is found once per pass (`holds_subquery`), so a shared
-    // expression DAG without one is walked once, not once per relation holding it (issue 302(d)).
-    let mut subs: HashMap<usize, bool> = HashMap::new();
-    let mut kids_memo: HashMap<usize, Vec<Arc<LogicalPlan>>> = HashMap::new();
-    let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
-    while let Some((p, expanded)) = stack.pop() {
-        let a = addr(&*p);
-        if sigs.contains_key(&a) {
-            continue;
-        }
-        if !expanded {
-            let kids = relation_kids(&p, &mut subs);
-            stack.push((Arc::clone(&p), true));
-            stack.extend(
-                kids.iter()
-                    .filter(|k| !sigs.contains_key(&addr(&***k)))
-                    .map(|k| (Arc::clone(k), false)),
-            );
-            kids_memo.insert(a, kids);
-            continue;
-        }
-        // Recorded when the node was expanded, which comes first.
-        let kids = kids_memo.remove(&a).unwrap_or_default();
-        let own = scopes.get(&a).copied();
-        let child_sigs: Vec<u64> = kids
-            .iter()
-            .map(|k| sigs.get(&addr(&**k)).copied().unwrap_or(0))
-            .collect();
-        let sig = if own.is_none() && child_sigs.iter().all(|&c| c == 0) {
-            0
-        } else {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            own.hash(&mut h);
-            child_sigs.hash(&mut h);
-            h.finish().max(1)
-        };
-        sigs.insert(a, sig);
-    }
-    sigs
-}
-
-/// A subquery expression (by address) and its plan.
-/// The relations `scope_signatures` signs below `p`: its children, then the plans of the distinct
-/// subquery expressions in its expressions, in preorder. `subs` says which expressions hold one, so
-/// only those branches are walked, and it keeps one flag per expression whatever lies below it.
-fn relation_kids(p: &Arc<LogicalPlan>, subs: &mut HashMap<usize, bool>) -> Vec<Arc<LogicalPlan>> {
-    let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
-    p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
-    let mut seen = std::collections::HashSet::new();
-    p.for_each_expr(&mut |e| {
-        if !holds_subquery(e, subs) {
-            return;
-        }
-        let mut stack: Vec<Arc<crate::Expr>> = vec![Arc::clone(e)];
-        while let Some(x) = stack.pop() {
-            if !seen.insert(addr(&*x)) {
-                continue;
-            }
-            if let crate::ExprNode::Subquery { plan, .. } = &x.node {
-                kids.push(Arc::clone(plan));
-            }
-            let first = stack.len();
-            x.for_each_child(&mut |c| {
-                if subs.get(&addr(&**c)) == Some(&true) {
-                    stack.push(Arc::clone(c));
-                }
-            });
-            stack[first..].reverse();
-        }
-    });
-    kids
-}
-
-/// Whether `e` is or holds a subquery expression, memoized by expression address for the pass: an
-/// explicit post-order, so a deep expression never recurses.
-fn holds_subquery(e: &Arc<crate::Expr>, subs: &mut HashMap<usize, bool>) -> bool {
-    let mut stack: Vec<(Arc<crate::Expr>, bool)> = vec![(Arc::clone(e), false)];
-    while let Some((x, expanded)) = stack.pop() {
-        let a = addr(&*x);
-        if subs.contains_key(&a) {
-            continue;
-        }
-        if !expanded {
-            stack.push((Arc::clone(&x), true));
-            x.for_each_child(&mut |c| {
-                if !subs.contains_key(&addr(&**c)) {
-                    stack.push((Arc::clone(c), false));
-                }
-            });
-            continue;
-        }
-        let mut holds = matches!(x.node, crate::ExprNode::Subquery { .. });
-        x.for_each_child(&mut |c| holds |= subs.get(&addr(&**c)) == Some(&true));
-        subs.insert(a, holds);
-    }
-    subs.get(&addr(&**e)) == Some(&true)
-}
-
-#[cfg(test)]
-#[path = "resolve_scope_tests.rs"]
-mod scope_signature_tests;

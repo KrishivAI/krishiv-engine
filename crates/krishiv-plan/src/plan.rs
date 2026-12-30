@@ -3,24 +3,24 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::fmt;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 
-use crate::dag::{self, Memo};
+use crate::dag::Memo;
 use crate::walk::{self, Node};
 use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
+mod compare;
 mod generator;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
+    ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
     without_generated_marker,
 };
 
@@ -668,6 +668,8 @@ pub enum PlanNode {
         /// analyzer-assigned id.
         output: BoundColumn,
     },
+    /// A streaming read (`readStream`).
+    StreamScan(StreamScan),
     /// A recursive common table expression (Spark's `UnionLoop`): `anchor`
     /// runs once; `recursive` then runs again and again, reading in its
     /// [`PlanNode::UnionLoopRef`] (the same `id`) the rows the previous round
@@ -1222,6 +1224,7 @@ impl LogicalPlan {
             PlanNode::Read(_)
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::InlineTable { .. }
             | PlanNode::TableFunction { .. }
@@ -1294,6 +1297,7 @@ impl LogicalPlan {
             PlanNode::Read(_)
             | PlanNode::Sql { .. }
             | PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::CteRef(_)
             | PlanNode::InlineTable { .. }
             | PlanNode::TableFunction { .. }
@@ -1366,7 +1370,7 @@ impl LogicalPlan {
     pub fn for_each_expr<'a>(&'a self, f: &mut impl FnMut(&'a Arc<Expr>)) {
         match &self.node {
             PlanNode::Read(_)
-            | PlanNode::Scan(_)
+            | PlanNode::Scan(_) | PlanNode::StreamScan(_)
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::WithCte { .. }
             | PlanNode::CteRef(_)
@@ -1494,7 +1498,7 @@ impl LogicalPlan {
     fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Arc<Expr>)) {
         match &mut self.node {
             PlanNode::Read(_)
-            | PlanNode::Scan(_)
+            | PlanNode::Scan(_) | PlanNode::StreamScan(_)
             | PlanNode::SubqueryAlias { .. }
             | PlanNode::WithCte { .. }
             | PlanNode::CteRef(_)
@@ -1655,7 +1659,17 @@ impl LogicalPlan {
                 | PlanNode::Repartition { input, .. }
                 | PlanNode::Sample { input, .. }
                 | PlanNode::CollectMetrics { input, .. }
+                | PlanNode::Distinct { input }
                 | PlanNode::ReplicateRows { input, .. } => p = input,
+                PlanNode::SetOp {
+                    left, right, op, ..
+                } => {
+                    let mut out = left.resolved_output()?;
+                    for (c, d) in out.iter_mut().zip(right.resolved_output()?) {
+                        c.nullable &= *op == SetOperation::Except || d.nullable;
+                    }
+                    return Some(out);
+                }
                 PlanNode::Union { inputs, .. } => {
                     let mut out = inputs.first()?.resolved_output()?;
                     for i in &inputs[1..] {
@@ -1701,7 +1715,9 @@ impl LogicalPlan {
                     return Some(out);
                 }
                 PlanNode::Range { output, .. } => return Some(vec![output.clone()]),
-                PlanNode::UnionLoop { output, .. }
+                PlanNode::Scan(crate::Scan { output, .. })
+                | PlanNode::StreamScan(crate::StreamScan { output, .. })
+                | PlanNode::UnionLoop { output, .. }
                 | PlanNode::UnionLoopRef { output, .. }
                 | PlanNode::MetricViewRead { output, .. }
                 | PlanNode::MapPartitions { output, .. }
@@ -1723,7 +1739,6 @@ impl LogicalPlan {
                     out.extend(output.iter().cloned());
                     return Some(out);
                 }
-                PlanNode::Scan(s) => return Some(s.output.clone()),
                 PlanNode::CteRef(r) => return Some(r.output.clone()),
                 PlanNode::Shift { input, offset } => {
                     let out = input.resolved_output()?;
@@ -1816,13 +1831,11 @@ impl LogicalPlan {
                 | PlanNode::Hint { .. }
                 | PlanNode::ColumnNames { .. }
                 | PlanNode::PipeOperator { .. }
-                | PlanNode::SetOp { .. }
                 | PlanNode::Zip { .. }
                 | PlanNode::Pivot { .. }
                 | PlanNode::Unpivot { .. }
                 | PlanNode::InlineTable { .. }
-                | PlanNode::TableFunction { .. }
-                | PlanNode::Distinct { .. } => {
+                | PlanNode::TableFunction { .. } => {
                     return None;
                 }
             }
@@ -1916,44 +1929,6 @@ impl LogicalPlan {
         let out = f(Arc::clone(&self))?.map_children(|c| c.down(f, done))?;
         done.insert(Arc::as_ptr(&self), (self, Arc::clone(&out)));
         Ok(out)
-    }
-}
-
-impl PartialEq for LogicalPlan {
-    fn eq(&self, other: &Self) -> bool {
-        dag::eq(Node::Plan(self), Node::Plan(other), || {
-            self.origin == other.origin
-                && std::mem::discriminant(&self.node) == std::mem::discriminant(&other.node)
-                && children_eq(self, other)
-                && self.node == other.node
-        })
-    }
-}
-
-/// Whether the children of two nodes of one kind are equal, pair by pair.
-/// Compared before the nodes' fields, so the derived `PlanNode` comparison
-/// (a large frame in an unoptimised build) finds each child pair already
-/// equal in the walk's memo instead of recursing: a chain of
-/// [`MAX_DEPTH`](crate::MAX_DEPTH) nodes needs only this small frame per
-/// level.
-fn children_eq(a: &LogicalPlan, b: &LogicalPlan) -> bool {
-    let mut left = Vec::new();
-    a.for_each_child(&mut |c| left.push(c));
-    let mut right = Vec::new();
-    b.for_each_child(&mut |c| right.push(c));
-    left.len() == right.len() && left.iter().zip(&right).all(|(l, r)| l == r)
-}
-
-impl Eq for LogicalPlan {}
-
-impl fmt::Debug for LogicalPlan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        dag::debug(Node::Plan(self), f, "LogicalPlan", |f, name| {
-            f.debug_struct(name)
-                .field("node", &self.node)
-                .field("origin", &self.origin)
-                .finish()
-        })
     }
 }
 

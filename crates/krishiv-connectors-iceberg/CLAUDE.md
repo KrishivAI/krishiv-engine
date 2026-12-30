@@ -19,12 +19,17 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/lib.rs` the public items
 - `src/iceberg_v0/`: `storage.rs` iceberg's `Storage`/`StorageFactory` over `krishiv-io`'s `IoContext`, the process registry of registration names
 - `types.rs` Iceberg → Spark types
+- `defaults.rs` v3 column defaults: `initial-default` for files without the column, `write-default` for new rows
+- `uuid.rs` a `uuid` or `fixed` column's stored bytes from Spark's string or binary, with Java's error texts
 - `table.rs` `IcebergTable`
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
 - `lazy.rs` `DeleteState`: the deletes of one built scan, loaded on its first batch
 - `metadata_answer.rs` `count`, `min` and `max` from the manifest entries when they are exact
+- `metadata_tables.rs` the metadata tables (`t.snapshots`, `t.files`, ...): `MetadataTableKind`, `IcebergTable::metadata_table`, the kinds read from `metadata.json`
+- `metadata_files.rs` the metadata tables read from manifests: the `files` family, `entries`, `partitions`, `all_*`
+- `metadata_position_deletes.rs` the `position_deletes` metadata table
 - `stats.rs` row count, null counts and min/max from bounds
 - `statistics_file.rs` statistics on write: `sketch_columns`, `TaskSketches` per write task, `union_tasks` at finalize
 - `plan/theta_value.rs` an Arrow column's values as Theta input
@@ -50,6 +55,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `eq_deletes.rs` reads each equality delete file once per scan into a key set in Arrow's row format
 - `scan.rs` metadata → `TableSnapshot`, manifest list and manifests fetched through the `FileIO` and parsed with iceberg-rust's public parsers
 - `tests.rs`, `scan_tests.rs`, `provider_tests.rs`, `table_tests.rs`, `baseline_tests.rs`, `delete_tests.rs`
+- `conformance_tests.rs` apache/iceberg-verification's reference tables, vendored in `tests/fixtures/iceberg-verification/`: every snapshot's rows equal `expected/scan.json`; gap: a `time` column is refused as Spark does, the rest of that table is read with the column removed
+- `plan/transform_conformance_tests.rs` its partition-transform cases; gaps: `time`, nanosecond timestamps, `unknown`
 - `snapshot.rs` `VersionSpec`, resolution with Iceberg's error texts, `TableSnapshot`
 - `entry.rs` manifest-list and manifest entries, `inherit`, `DataFileEntry`/`DeleteFileEntry`, `FileScanTask`, `ScanPlan`, `ManifestFilter`
 - `deletes.rs` `DeleteIndex`/`TaskDeletes`, Java's `DeleteFileIndex` rules
@@ -61,7 +68,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `prune.rs` `Pruner`, the might-match evaluator over summaries, partition tuples and metrics
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
 - `iceberg_v0/stream_source.rs` the Iceberg streaming source, tests in `stream_source_tests.rs`
-- `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes
+- `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes; `changelog/range.rs`: the options and range of a `t.changes` read
 
 ## Write conformance and round trip (PR-53b)
 `write_conformance_tests.rs`: two `#[ignore]`d tests run by `tests/scripts/iceberg_write_conformance.sh` (Docker; nightly job
@@ -84,11 +91,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   come from Krishiv's configuration (LH §5.6).
 - A serialised `FileIO` carries only the registration name; an unknown name fails at `build`, never panics.
 - iceberg-rust runs on the I/O runtime (`IoScheduler::runtime`), never on a compute worker.
-- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN
-  is never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's
-  metrics modes) is a prefix, uuid bounds and a transform of a literal of another type than the source are unused, a bound that does
-  not decode is dropped (never the file), unknown transforms and columns keep. Time-travel errors carry Iceberg's
-  `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`, SQLSTATE 42K0E).
+- Pruning keeps every file that may hold a matching row under Spark's semantics: a float column that may hold NaN is
+  never pruned by bounds, a string/binary upper bound at the column's truncation length (from the table's metrics
+  modes) is a prefix, uuid bounds (written, never read for pruning) and a transform of a literal of another type than
+  the source are unused, a bound that does not decode is dropped (never the file), unknown transforms and columns
+  keep. Time-travel errors carry Iceberg's `IllegalArgumentException` texts (class `KRISHIV_TIME_TRAVEL_NOT_FOUND`,
+  SQLSTATE 42K0E).
 - Deletes are never skipped: a missing or unreadable delete file fails the query; deletes that cannot be assigned or
   a corrupt DV fail with Java's texts (class `KRISHIV_ICEBERG_INVALID_DELETES`, SQLSTATE KD001). An equality delete
   whose partition tuple, or its data file's, cannot be read is refused (`KRISHIV_UNSUPPORTED_FEATURE`), never
@@ -108,6 +116,10 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   and answers 409). A `commit_append` dropped or cancelled after its first request is an unknown outcome too: the
   caller (`sink.rs`'s finalize, whose guard is disarmed before the loop) must not delete the write's files. Only
   v2 → v3 is rebased; Java reuses manifests across any upgrade (a divergence toward refusal).
+- A catalog's refusal with a class (`CommitOutcome::Refused`: a 4xx with `krishiv_error_class`, not a
+  `CommitFailedException`; ADR 0075 A point 8) is final: one look for the write's key, no resend and no rebase;
+  `KRISHIV_ICEBERG_COMMIT_REFUSED`, or state unknown naming the class (files kept) once any request had an unknown
+  answer or when that look fails. `maintenance/refs.rs` looks the same way for a branch made on an empty table.
 - An overwrite's removals (`filter.rs`) are re-applied to **every** attempt's base, never reused from an earlier one;
   a rewritten manifest carries only live entries (an older `DELETED` entry copied as `EXISTING` would bring a removed
   file back), and a base manifest is never deleted. A file to remove that is not live in the base is a conflict, never
@@ -152,12 +164,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Expire cleanup memory: `maintenance/expire.rs` `cleanup` holds the paths every removed snapshot reached
 - `remove_orphan_files`: `classify` is the pure decision (`maintenance/orphans.rs`, `paths.rs`)
 - `rewrite_manifests`: the current snapshot's manifests of one spec, data and delete manifests apart (`maintenance/rewrite_manifests.rs`, `rewrite_manifests_tests.rs`, `merge.rs`)
+- `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
+- `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
+- `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
 - `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
 - Expire and concurrent refs: a snapshot removal asserts every ref as planned, `main` included (`maintenance/expire.rs`)
 - `compute_table_stats`: argument checks, sketches over the session's scan, the `set-statistics` commit loop (`maintenance/table_stats.rs`, `table_stats_tests.rs`)
 - Refs and snapshot procedures: `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`
+- `ALTER TABLE`: the session sends `TableChange`s as JSON to the internal procedure `__alter_table`; a conflict resolves again, an unknown commit answer is never sent again (`maintenance/alter.rs`)
+- `ALTER TABLE` partition fields, write order, identifier fields, `REPLACE COLUMNS`: one partition-field change per statement; on a metastore catalog a v1 identity partition field cannot be dropped, nor can one column have two time transforms (`maintenance/alter/{terms,partition,order}.rs`)
+- `register_table`: the catalog registers the table; a confined session places every path the metadata reaches first (`maintenance/register.rs`)
+- Cherry-pick: `cherrypick_snapshot` and `publish_changes`, checked again on every rebase (`maintenance/cherrypick.rs`)
 - Expire and ingest streams: `main`'s history is kept down to the oldest `krishiv_cdc_*` tag, which never ages out (`maintenance/expire.rs`)
 - Expire and gzip metadata: `maintenance/expire.rs` `checked_load` parses the `metadata.json` an answer names as plain JSON
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning

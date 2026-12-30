@@ -134,6 +134,12 @@
     ],
     "sqlState" : "57014"
   },
+  "KRISHIV_CONNECTOR_DUPLICATE" : {
+    "message" : [
+      "The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once."
+    ],
+    "sqlState" : "42710"
+  },
   "KRISHIV_CONNECTOR_INVALID_OPTION" : {
     "message" : [
       "The connector <connector> rejected its options: <message>"
@@ -262,6 +268,36 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_ALTER_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg table <table>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES" : {
+    "message" : [
+      "Delete files are currently not supported in changelog scans. Set the read option \"krishiv.read-delete-files\" to \"true\" to apply them."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_ICEBERG_CHANGELOG_OPTION" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_ICEBERG_COMMIT_CONFLICT" : {
     "message" : [
       "The commit of snapshot <snapshotId> to the Iceberg table <table> conflicts with the table at snapshot <conflictingSnapshotId> (<check>): <message> The write is not committed; <files>."
@@ -273,6 +309,12 @@
       "The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
     ],
     "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_COMMIT_REFUSED" : {
+    "message" : [
+      "The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again."
+    ],
+    "sqlState" : "40000"
   },
   "KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN" : {
     "message" : [
@@ -507,6 +549,24 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_LISTENER_IO_ERROR" : {
     "message" : [
@@ -777,6 +837,12 @@
     ],
     "sqlState" : "42K0F"
   },
+  "KRISHIV_PIPELINE_STALE_PARENT" : {
+    "message" : [
+      "The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again."
+    ],
+    "sqlState" : "40001"
+  },
   "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED" : {
     "message" : [
       "The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed."
@@ -843,6 +909,12 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_PULSAR_CLIENT_ERROR" : {
+    "message" : [
+      "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
@@ -922,6 +994,18 @@
       "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
+  },
+  "KRISHIV_NATS_CLIENT_ERROR" : {
+    "message" : [
+      "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_REDIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [
@@ -1223,6 +1307,12 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
@@ -1240,6 +1330,18 @@
       "Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. With \"cloudFiles.schemaEvolutionMode\" failOnNewColumns the query fails until the schema includes them or the files are removed."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_QUERY_ID_ACTIVE" : {
+    "message" : [
+      "Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set(\"spark.sql.streaming.stopActiveRunOnRestart\", true) and retry."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_STREAM_QUERY_NAME_ACTIVE" : {
+    "message" : [
+      "Cannot start query with name <name> as a query with that name is already active in this SparkSession"
+    ],
+    "sqlState" : "42710"
   },
   "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
     "message" : [
@@ -1276,6 +1378,30 @@
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STOP_TIMEOUT" : {
+    "message" : [
+      "Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread."
+    ],
+    "sqlState" : "57014"
+  },
+  "KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE" : {
+    "message" : [
+      "requirement failed: Timeout has to be positive"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_TOO_MANY_QUERIES" : {
+    "message" : [
+      "Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_WAIT_ON_OWN_THREAD" : {
+    "message" : [
+      "Cannot wait for a query state from the same thread that is running the query"
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STREAM_WRITER_FENCED" : {
     "message" : [

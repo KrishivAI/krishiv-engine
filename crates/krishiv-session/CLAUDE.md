@@ -24,6 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
+- `src/call.rs` `CALL`: argument binding, the access checks before a procedure runs, the cache refresh after it
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
 - Per-query limits a session cannot raise: `admission.rs` `QueryLimits` on the `Permit`
 - `src/admin_groups.rs` the resource group side of the admin API
@@ -37,16 +38,27 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/records/` the in-memory record store behind `system.query_history` and `system.usage`, fed by the event bus
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
+- `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
+- `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
+- `src/stream/run.rs` `start`: one query from its lowered plan to its handle, with a temporary checkpoint or the user's folder
+- `src/stream/env.rs` the driver's `DriverEnv` over a query's handle
+- `src/stream/rights.rs` `Rights`, a running query's rights checked again between epochs
 - `src/work_clock.rs` `WorkClock`: the runtime's work and since when it has none (`idle_since_ms`)
 - `src/information_schema.rs` `information_schema.catalogs|schemata|tables|columns|views|routines` of `spark_catalog`
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
+- `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
+- `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
+- `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
 - `src/catalog/pinning.rs` pins the temporary views a stored plan reads to the definitions they have now
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
+- `src/jdbc_read.rs` (feature `jdbc`) `spark.read.format("jdbc")`: the server is asked for the columns, the scan reads it
+- `tests/jdbc_read_live.rs` (feature `jdbc`, ignored) that read from a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`
 - `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
@@ -103,6 +115,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/files.rs` a managed table's directory
+- `src/table_commands/declared_alter.rs` (+ `declared_alter/fields.rs`: `REPLACE COLUMNS`, partition fields, write order, identifier fields) `ALTER TABLE` columns and properties and `COMMENT ON TABLE` on a declared Iceberg catalog's table
 - `src/table_commands/assign.rs` an `INSERT`'s column matching, `can_store` and `overflow_in_table_insert`
 - `src/table_commands/change_column.rs` `ALTER COLUMN` on a file-source table, and `refuse_constraint`
 - `src/char_write.rs` the write side of `CHAR(n)` / `VARCHAR(n)` columns and `output_columns`

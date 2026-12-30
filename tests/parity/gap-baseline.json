@@ -36,10 +36,7 @@
   "DataFrame.asTable",
   "DataFrame.dropDuplicatesWithinWatermark",
   "DataFrame.withWatermark",
-  "DataFrame.writeStream",
-  "DataFrameWriter.orc",
-  "SparkSession.readStream",
-  "SparkSession.streams"
+  "DataFrameWriter.orc"
  ],
  "rust.functions": [
   "arrow_udtf",
@@ -66,15 +63,6 @@
   "unwrap_udt",
   "window",
   "window_time",
-  "xpath",
-  "xpath_boolean",
-  "xpath_double",
-  "xpath_float",
-  "xpath_int",
-  "xpath_long",
-  "xpath_number",
-  "xpath_short",
-  "xpath_string",
   "years"
  ],
  "rust.methods": [
@@ -109,7 +97,6 @@
   "DataFrame.toLocalIterator",
   "DataFrame.toPandas",
   "DataFrame.transpose",
-  "DataFrame.withMetadata",
   "DataFrame.withWatermark",
   "DataFrame.writeStream",
   "DataFrame.zipWithIndex",

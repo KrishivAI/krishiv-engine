@@ -123,6 +123,8 @@ pub(crate) const DEFAULT_MAX_INTERVENING: usize = 1_000;
 
 /// Check names, as the conflict error names them.
 pub(crate) const CHECK_HISTORY: &str = "history";
+/// An added file another commit added too.
+pub(crate) const CHECK_DUPLICATE: &str = "duplicate data files";
 /// See [`CHECK_HISTORY`].
 pub(crate) const CHECK_ADDED_DATA: &str = "added data files";
 /// See [`CHECK_HISTORY`].
@@ -215,6 +217,9 @@ pub(crate) struct Validation {
     /// another current schema a name may mean another column, so the filter then counts as none: every row
     /// ([`Self::under`]). `None`: the filter always holds.
     pub(crate) planned_schema_id: Option<i32>,
+    /// Data files this write adds that no intervening commit may have added too
+    /// (`add_files` with `check_duplicate_files`, whose check read S0 only).
+    pub(crate) adds: BTreeSet<String>,
     /// Data files this write removes (CoW's rewritten files, `RewriteFiles`).
     pub(crate) removes: BTreeSet<String>,
     /// Data files this write's deletes reference (position deletes, DVs).
@@ -276,6 +281,9 @@ pub(crate) struct Validation {
     /// the sink's newest commit on the branch must be of its lineage
     /// ([`Self::admit_writer`]).
     pub(crate) writer: Option<SinkLineage>,
+    /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
+    /// in place of the checks above.
+    pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
 }
 
 impl Default for Validation {
@@ -293,6 +301,7 @@ impl Validation {
             filter: None,
             filter_text: "true".to_owned(),
             planned_schema_id: None,
+            adds: BTreeSet::new(),
             removes: BTreeSet::new(),
             references: BTreeSet::new(),
             references_skip_deletes: false,
@@ -310,6 +319,7 @@ impl Validation {
             pinned_head: false,
             load_first: false,
             writer: None,
+            cherry_pick: None,
         }
     }
 
@@ -418,6 +428,8 @@ impl Validation {
             || self.added_dvs()
             || self.removed()
             || self.new_deletes()
+            || !self.adds.is_empty()
+            || self.cherry_pick.is_some()
     }
 
     /// Whether an intervening snapshot of `op` must be read for `content`.
@@ -425,7 +437,7 @@ impl Validation {
         let any = |on: bool, ops: &[Operation]| on && ops.contains(op);
         match content {
             ManifestContent::Data => {
-                any(self.added_data(), ADDED_FILES_OPS)
+                any(self.added_data() || !self.adds.is_empty(), ADDED_FILES_OPS)
                     || any(
                         self.removed() || self.checks.deleted_data_files,
                         FILES_EXIST_OPS,
@@ -649,6 +661,18 @@ pub(crate) fn check(history: &History, v: &Validation, judge: &Judge) -> Option<
             .is_some_and(|k| set.keys.contains(&k)),
         None => pruner.manifest_may_match(&c.manifest) && pruner.file_may_match(&judged(f)),
     };
+    if !v.adds.is_empty() {
+        let found: Vec<_> = history
+            .entries(ADDED_FILES_OPS, ManifestContent::Data, EntryStatus::Added)
+            .filter(|(_, e)| v.adds.contains(&data_entry(e).file.path))
+            .collect();
+        let text = |p: String| {
+            format!("Cannot complete import, a concurrent commit added the same data files: {p}")
+        };
+        if let Some(f) = fired(CHECK_DUPLICATE, &found, text) {
+            return Some(f);
+        }
+    }
     if v.added_data() {
         let found: Vec<_> = history
             .entries(ADDED_FILES_OPS, ManifestContent::Data, EntryStatus::Added)
@@ -1033,7 +1057,7 @@ pub(crate) async fn read_history(
 
 /// A manifest's `ADDED` and `DELETED` entries, inherited; its `EXISTING`
 /// entries too when `existing`.
-async fn read_changes(
+pub(super) async fn read_changes(
     io: &FileIO,
     manifest: &ManifestFileEntry,
     existing: bool,
@@ -1068,6 +1092,10 @@ pub(crate) async fn validate(
 ) -> Result<Option<Fired>, KrishivError> {
     if !v.runs() {
         return Ok(None);
+    }
+    // A cherry-pick has no other check, and its errors end the commit.
+    if let Some(pick) = &v.cherry_pick {
+        return pick.check(io, m, max_bytes).await.map(|()| None);
     }
     let v = &*v.under(m.current_schema_id());
     let parent_of = |id: i64| m.snapshot_by_id(id).map(|s| s.parent_snapshot_id());

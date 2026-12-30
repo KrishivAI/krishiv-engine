@@ -37,6 +37,10 @@ description: "Every public module of the krishiv Python package: classes, functi
 | [`krishiv.sql.row`](krishiv.sql.row.md) | `Row`: a result row, as `pyspark.sql.Row` (a tuple with field names). |
 | [`krishiv.sql.session`](krishiv.sql.session.md) | `SparkSession`: the entry point, as `pyspark.sql.SparkSession` (embedded: no server). |
 | [`krishiv.sql.stat`](krishiv.sql.stat.md) | `DataFrameStatFunctions` (`DataFrame.stat`), as `pyspark.sql.DataFrameStatFunctions`. |
+| [`krishiv.sql.streaming`](krishiv.sql.streaming.md) | Structured streaming, as `pyspark.sql.streaming`: `spark.readStream`, `df.writeStream`, |
+| [`krishiv.sql.streaming.listener`](krishiv.sql.streaming.listener.md) | `StreamingQueryListener` and `StreamingQueryProgress`, as `pyspark.sql.streaming.listener`. |
+| [`krishiv.sql.streaming.query`](krishiv.sql.streaming.query.md) | `StreamingQuery` and `StreamingQueryManager` (`spark.streams`). |
+| [`krishiv.sql.streaming.readwriter`](krishiv.sql.streaming.readwriter.md) | `DataStreamReader` (`spark.readStream`) and `DataStreamWriter` (`df.writeStream`). |
 | [`krishiv.sql.tvf`](krishiv.sql.tvf.md) | `spark.tvf`: the table-valued functions as methods, as `pyspark.sql.tvf.TableValuedFunction`. |
 | [`krishiv.sql.types`](krishiv.sql.types.md) | Spark data types, as `pyspark.sql.types`. |
 | [`krishiv.sql.udf`](krishiv.sql.udf.md) | `pyspark.sql.udf`: `UserDefinedFunction` and `UDFRegistration`. |

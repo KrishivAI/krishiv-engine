@@ -443,7 +443,7 @@ Deduplicate values on 'name' and 'height' columns.
 def dropDuplicatesWithinWatermark(self, subset: list[str] | None=None) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
+Not available: the engine runs no stateful streaming operator yet (`NOT_IMPLEMENTED`).
 
 ### `dropna`
 
@@ -941,7 +941,7 @@ for the result of a command (`spark.sql("SHOW TABLES")`) and for a query that is
 def isStreaming(self) -> bool
 ```
 
-Always `False`: the engine runs no streaming DataFrames.
+Whether this `DataFrame` reads a stream (`SparkSession.readStream`).
 
 ### `is_cached`
 
@@ -2221,7 +2221,7 @@ what the column had (its comment included). An unknown column is an analysis err
 def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame
 ```
 
-Not available: streaming is not part of 0.3 (`NOT_IMPLEMENTED`).
+Not available: the engine runs no stateful streaming operator yet (`NOT_IMPLEMENTED`).
 
 ### `write`
 
@@ -2236,10 +2236,12 @@ Writes this `DataFrame`'s rows to files, as `pyspark.sql.DataFrame.write`.
 
 ```python
 @property
-def writeStream(self) -> Any
+def writeStream(self) -> DataStreamWriter
 ```
 
-Not available: streaming writes are not part of 0.3 (`NOT_IMPLEMENTED`).
+Writes this streaming `DataFrame`, as `pyspark.sql.DataFrame.writeStream`.
+
+A batch `DataFrame` raises `WRITE_STREAM_NOT_ALLOWED`.
 
 ### `writeTo`
 
