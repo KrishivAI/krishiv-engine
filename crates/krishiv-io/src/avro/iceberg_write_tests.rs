@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, StructArray};
+use arrow_array::cast::AsArray;
+use arrow_array::{
+    ArrayRef, FixedSizeBinaryArray, Int64Array, RecordBatch, StringArray, StructArray,
+};
 use arrow_schema::{Fields, Schema};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
@@ -174,6 +177,27 @@ fn golden(name: &str, folder: &str) -> Vec<Vec<u8>> {
 
 const DEFAULT: IcebergAvroCodec = IcebergAvroCodec::Gzip(9);
 
+/// The rows of `avro_uuid_fixed` with the types a table's writer gives them: a
+/// file's own schema reads its `fixed` as binary and does not mark its `uuid`.
+fn uuid_fixed_as_written(schema: &SchemaRef, rows: &RecordBatch) -> (SchemaRef, RecordBatch) {
+    let mut fields: Vec<Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+    let mut columns = rows.columns().to_vec();
+    let mut marked = fields[1].metadata().clone();
+    marked.insert(
+        crate::ARROW_EXTENSION_KEY.to_owned(),
+        crate::UUID_EXTENSION.to_owned(),
+    );
+    fields[1].set_metadata(marked);
+    fields[2].set_data_type(DataType::FixedSizeBinary(4));
+    let fixed =
+        FixedSizeBinaryArray::try_from_sparse_iter_with_size(columns[2].as_binary_view().iter(), 4)
+            .unwrap();
+    columns[2] = Arc::new(fixed);
+    let schema: SchemaRef = Arc::new(Schema::new(fields));
+    let rows = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    (schema, rows)
+}
+
 #[test]
 fn files_have_the_schema_java_writes_and_read_back() {
     let env = Env::new();
@@ -186,7 +210,12 @@ fn files_have_the_schema_java_writes_and_read_back() {
         for java in golden(table, "data") {
             let (schema, rows) = env.read("java.avro", java.clone());
             assert!(rows.num_rows() > 0, "{table}");
-            let ours = encode(&schema, &rows, DEFAULT, &[]);
+            let (as_written, values) = if table == "avro_uuid_fixed" {
+                uuid_fixed_as_written(&schema, &rows)
+            } else {
+                (Arc::clone(&schema), rows.clone())
+            };
+            let ours = encode(&as_written, &values, DEFAULT, &[]);
             assert_eq!(header_schema(&ours), header_schema(&java), "{table}");
             let (schema_again, rows_again) = env.read("ours.avro", ours);
             assert_eq!(schema_again, schema, "{table}");
