@@ -532,7 +532,7 @@ impl Runner<'_> {
         for (&d, of) in &wanted {
             let file = self.file(d)?;
             if file.kind == DeleteKind::DeletionVector {
-                let (p, charge) = read_dv(io, &*self.locate, &self.mem, file).await?;
+                let (p, charge) = read_dv(io, &*self.locate, &self.mem, &file.entry.file).await?;
                 held.grow_without_abort(bytes_of(p.len())).await?;
                 for t in of.values() {
                     *positions.entry(*t).or_default() |= &p;

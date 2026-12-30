@@ -328,6 +328,9 @@ pub(crate) struct FileScans {
     /// key counts, reserves from a child of it, since the query's own pool
     /// exists only once planning is done.
     pub(crate) memory: Arc<dyn krishiv_memory::MemoryPool>,
+    /// The query's JDBC loads: bound by the analyzer, scanned by the planner.
+    #[cfg(feature = "jdbc")]
+    pub(crate) jdbc: Arc<crate::jdbc_read::JdbcReads>,
 }
 
 impl FileScans {
@@ -382,7 +385,7 @@ pub(crate) struct QueryCatalog {
         )
     )]
     pub(crate) delta: Arc<crate::delta::DeltaReads>,
-    scans: FileScans,
+    pub(crate) scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
     /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
@@ -908,6 +911,10 @@ impl QueryCatalog {
                 }
             }
             source @ ReadSource::Files { .. } => {
+                #[cfg(feature = "jdbc")]
+                if is_jdbc(source) {
+                    return Err(unsupported("distributed JDBC scan"));
+                }
                 let key = FilesKey::Read(source.clone());
                 let table = self.opened(&key).ok_or_else(|| InternalError {
                     message: "a scan of files that was not opened before planning".to_owned(),
@@ -1436,6 +1443,20 @@ impl CatalogResolver for QueryCatalogs {
     }
 }
 
+#[cfg(feature = "jdbc")]
+impl QueryCatalog {
+    /// The provider of a JDBC read, described by this query's analysis.
+    fn jdbc_provider(&self, source: &ReadSource) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        match self.scans.jdbc.provider(source) {
+            Some(table) => Ok(table),
+            None => Err(InternalError {
+                message: "a JDBC scan was planned before its table was described".to_owned(),
+            }
+            .into()),
+        }
+    }
+}
+
 impl TableProviderResolver for QueryCatalog {
     fn bind_scan(
         &self,
@@ -1542,7 +1563,11 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
-                        #[cfg(not(feature = "delta"))]
+                        #[cfg(feature = "jdbc")]
+                        if is_jdbc(&effective) {
+                            return self.jdbc_provider(&effective);
+                        }
+                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
                         let _ = effective;
                         self.files_provider(&key)
                     }
@@ -1558,6 +1583,8 @@ impl TableProviderResolver for QueryCatalog {
             source @ ReadSource::Files { .. } if crate::delta::is_delta(source) => {
                 self.delta.provider(source)
             }
+            #[cfg(feature = "jdbc")]
+            source if is_jdbc(source) => self.jdbc_provider(source),
             source @ ReadSource::Files { .. } => {
                 self.files_provider(&FilesKey::Read(source.clone()))
             }
@@ -1755,6 +1782,12 @@ pub(crate) struct Expansion {
     /// The inlined query of each temporary view read that has a default collation of its own,
     /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
     pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+}
+
+/// Whether `source` reads a relational table over JDBC, not files.
+#[cfg(feature = "jdbc")]
+fn is_jdbc(source: &ReadSource) -> bool {
+    matches!(source, ReadSource::Files { format, .. } if crate::jdbc_write::handles(format))
 }
 
 /// Whether `a` and `b` name the same view: exactly when `case_sensitive`,
