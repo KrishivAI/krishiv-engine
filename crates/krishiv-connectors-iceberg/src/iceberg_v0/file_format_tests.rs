@@ -131,6 +131,28 @@ tables! {
     three_formats_of_position_deletes_in_one_table: "mixed_deletes";
 }
 
+/// Java's ORC reader refuses a table with a column default ("ORC cannot read default value for field s.b"). The
+/// format's specification gives every file format the same defaults, so the rows are those Spark reads from the
+/// Avro table that the same statements made.
+#[test]
+fn a_column_default_for_older_orc_files() {
+    let exp = expected();
+    let refusal = exp["orc_defaults"]["refused"]["read"]["message"].as_str();
+    assert!(refusal.unwrap().contains("ORC cannot read default value"));
+    let s = open("orc_defaults", &exp);
+    let s = s.session(&VersionSpec::Current);
+    let columns = strings(&exp["orc_defaults"]["columns"]);
+    assert_eq!(columns, strings(&exp["avro_defaults"]["columns"]));
+    let want = want(&exp, "avro_defaults");
+    let select: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{} AS c{i}", rendered("orc_defaults", c)))
+        .collect();
+    let sql = format!("SELECT {} FROM t ORDER BY id", select.join(", "));
+    assert_eq!(s.rows(&sql), want);
+}
+
 /// Files of several blocks and stripes: the deleted positions count from the file's start, whichever split
 /// reads the block.
 #[test]
@@ -231,4 +253,41 @@ fn an_avro_equality_delete_file_applies_to_older_files() {
     assert_eq!(read_back(&env, &catalog), sink_expected([0, 1, 3, 4]));
     append(&env, &catalog, range(5, 7));
     assert_eq!(read_back(&env, &catalog), sink_expected([0, 1, 3, 4, 5, 6]));
+}
+
+/// An ORC equality delete file. Nothing here writes one yet, so it is a data file Spark wrote, of the ids 5, 10,
+/// 15 and 20: a delete file is a file of rows, whose key columns are found by field id.
+#[test]
+fn an_orc_equality_delete_file_applies_to_older_files() {
+    let data = root().join("wh/db/orc_pos_deletes/data");
+    let source = std::fs::read_dir(data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name.starts_with("00000-39-")
+                && name.ends_with("-00001.orc")
+                && !name.contains("deletes")
+        })
+        .unwrap();
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 22));
+    add_deletes(&env, &catalog, |_| {
+        let path = env.at("eq.orc");
+        let size = std::fs::copy(&source, local_path(&path)).unwrap();
+        let mut d = DataFileBuilder::default();
+        d.content(DataContentType::EqualityDeletes)
+            .file_path(path)
+            .file_format(DataFileFormat::Orc)
+            .file_size_in_bytes(size)
+            .record_count(4)
+            .equality_ids(Some(vec![1]))
+            .partition(Struct::empty())
+            .partition_spec_id(0);
+        vec![d.build().unwrap()]
+    });
+    let kept = || (0..22).filter(|i| ![5, 10, 15, 20].contains(i));
+    assert_eq!(read_back(&env, &catalog), sink_expected(kept()));
 }
