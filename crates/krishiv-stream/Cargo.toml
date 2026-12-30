@@ -27,6 +27,8 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
+# The staged rows of a materialized view's sink.
+arrow-ipc.workspace = true
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true

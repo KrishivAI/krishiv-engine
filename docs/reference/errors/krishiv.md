@@ -876,6 +876,14 @@ SQLSTATE `XX000`. Only operators see its details: a server sends a client the me
 The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup.
 ~~~
 
+## KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE
+
+SQLSTATE `40001`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: another writer changed the view's table after the last refresh (<change>). Refresh <mvName> again; that refresh recomputes the whole view and replaces the other writer's change.
+~~~
+
 ## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
 
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -898,6 +906,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_HISTORY_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> wrote nothing: the view's table no longer keeps the version the last refresh made, so changes by other writers cannot be ruled out. Refresh <mvName> again; that refresh recomputes the whole view. To avoid this, keep the table's history for longer than the time between two refreshes.
 ~~~
 
 ## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
