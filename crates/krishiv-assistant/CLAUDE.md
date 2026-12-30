@@ -1,7 +1,7 @@
 # krishiv-assistant
 
 **Layer:** L6 (may depend only on crates in L6 or lower; `cargo xtask layering`), beside `krishiv-mcp`.  
-**Status:** the read tools and the cost question; the adapter to the harness (Sarathi, from git until 0.1 is on crates.io); the Business agent as a Rust API; no feature wiring yet.
+**Status:** the read tools and the cost question; the adapter to the harness (Sarathi, from crates.io); the Business agent as a Rust API; no feature wiring yet.
 
 ## Purpose
 The Krishiv side of the data assistant: data tools over the session, the cost-gate and `AccessPolicy` adapter, and the
@@ -50,8 +50,8 @@ Paths are relative to this crate.
 - A provider's key is in no log, answer, error or `Debug` text. The harness removes it from the provider's own words;
   `tests/business_agent.rs` checks that with a provider that repeats the key.
 - No agent loop and no model provider in this crate.
-- Only this crate and the language bindings use Sarathi (`deny.toml`). While it comes from git, no crate or artifact we
-  ship may link it: this crate stays `publish = false`, and `cargo xtask packaging --check` fails on a git crate.
+- Only this crate and the language bindings use Sarathi (`deny.toml`). This crate is not in the
+  crates.io release list yet; a shipped artifact takes no crate from git (`cargo xtask packaging --check`).
 - Tools call `krishiv-session` in-process, never through an MCP round trip. The facade (`krishiv`, L7) is out of reach
   from L6.
 - A session log is never edited (ADR 0074). Krishiv's facts are `note` entries with `"krishiv": 1`, added between runs.
