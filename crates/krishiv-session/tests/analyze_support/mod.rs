@@ -14,13 +14,14 @@ pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The parser corpus: (branch label, SQL) per line.
+/// The parser corpus: (branch label, SQL) per line, without delta-spark's statements, which parse
+/// only in a build with Delta (`tests/delta_sql.rs`).
 pub(crate) fn corpus() -> Vec<(String, String)> {
     let path = root().join("crates/krishiv-sql/tests/fixtures/statement-classes.tsv");
     std::fs::read_to_string(path)
         .unwrap()
         .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty() && !l.starts_with("DeltaCommand"))
         .map(|l| {
             let mut f = l.splitn(3, '\t');
             let label = f.next().unwrap().to_owned();

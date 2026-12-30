@@ -152,6 +152,13 @@ pub struct ColumnStats {
     pub min: Option<Literal>,
     /// The largest value.
     pub max: Option<Literal>,
+    /// The mean bytes of a non-null value once decoded (design `0.4-MEM-EST` 4.5), for
+    /// variable-width columns: from Parquet footers (size statistics or plain chunks) or
+    /// `ANALYZE ... FOR COLUMNS` (`avgLen`). Read by memory estimates ([`crate::row_bytes`]), never by
+    /// Spark-observable sizes (those keep Spark's `defaultSize`). [`crate::row_bytes`] ignores
+    /// the null share, so a mostly-NULL column is estimated high; `avgLen` counts characters, so
+    /// non-ASCII text from `ANALYZE` is estimated low.
+    pub avg_width: Option<f64>,
 }
 
 /// Statistics of a table: its row count and, by column name, its columns'
@@ -259,6 +266,11 @@ pub struct AttrStats {
     pub range_estimated: bool,
     /// Where the distinct count comes from.
     pub source: StatSource,
+    /// The mean length of a variable-width value (bytes past its view), from
+    /// [`ColumnStats::avg_width`] at the scan, kept while the attribute is
+    /// passed on unchanged; `None` when unknown (design `0.4-MEM-EST` 4.5).
+    /// For memory estimates only.
+    pub avg_width: Option<f64>,
 }
 
 impl AttrStats {
@@ -272,6 +284,7 @@ impl AttrStats {
             max: None,
             range_estimated: false,
             source: StatSource::Guess,
+            avg_width: None,
         }
     }
 
