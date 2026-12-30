@@ -293,6 +293,14 @@ impl UdfRuntime for PyUdfRuntime {
         self.prepare_relation_call(spec)
     }
 
+    fn prepare_grouped_aggs(
+        &self,
+        specs: &[krishiv_exec::python_relation::RelationCallSpec],
+    ) -> krishiv_exec::Result<Option<Arc<dyn krishiv_exec::python_relation::PreparedRelationUdf>>>
+    {
+        self.prepare_grouped_agg_call(specs)
+    }
+
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.lookup(&spec.name, spec.version)?;
         let mut runner = self.runner_conf();
@@ -491,7 +499,7 @@ pub(super) fn to_pyarrow<'py>(
 /// `traceback` parameter the Python traceback ending with the exception
 /// line, as Spark 4.2.0 gives it (`research/spark-notes/python-udf-errors.md`:
 /// `PythonRunner.scala:661-670`).
-pub(super) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
+pub(crate) fn python_error(py: Python<'_>, err: &PyErr) -> KrishivError {
     let traceback = err
         .traceback(py)
         .and_then(|t| t.format().ok())

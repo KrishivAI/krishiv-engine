@@ -181,3 +181,38 @@ impl InsertDirectory {
         self.option_path().is_some_and(|p| !p.is_empty())
     }
 }
+
+/// `ALTER PIPELINE name OWNER TO [USER: | SERVICE:] owner`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AlterPipeline {
+    /// The pipeline's name, as written.
+    pub name: String,
+    /// Whether the new owner is a service (`SERVICE:`), not a user.
+    pub service: bool,
+    /// The new owner's name.
+    pub owner: String,
+    /// Source text, from `ALTER` to the end of the statement.
+    pub span: Span,
+}
+
+/// The relation of [`TableFactorKind::Stream`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StreamRelation {
+    /// The table or table function after `STREAM`, without an alias: the alias belongs to the stream.
+    pub relation: TableFactor,
+    /// `WATERMARK expr [AS name] DELAY OF interval`.
+    pub watermark: Option<StreamWatermark>,
+}
+
+/// `WATERMARK expr [AS name] DELAY OF interval`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StreamWatermark {
+    /// The event time.
+    pub expr: Expr,
+    /// The name of the event time column when `expr` is not a column.
+    pub name: Option<Ident>,
+    /// How late a row may be.
+    pub delay: Expr,
+    /// The clause.
+    pub span: Span,
+}

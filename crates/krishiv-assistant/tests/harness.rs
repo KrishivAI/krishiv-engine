@@ -111,7 +111,7 @@ async fn the_host_sees_the_sql_and_its_cost_and_a_yes_covers_one_call() {
     let estimate = &asked[0].input["estimate"];
     assert_eq!(estimate["gate_bytes"], 1);
     assert!(estimate["scan_bytes"].as_u64().unwrap() > 0);
-    assert!(!estimate["plan"].as_array().unwrap().is_empty());
+    assert!(estimate["plan"].to_string().contains("nums"), "{estimate}");
 }
 
 #[tokio::test]

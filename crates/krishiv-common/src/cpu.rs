@@ -530,4 +530,12 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         assert_eq!(collect(|s| x86_missing(x86_regs(), true, s)), "");
     }
+
+    #[test]
+    fn a_supported_cpu_passes_the_startup_checks() {
+        // The test binary itself runs, so this CPU has what the build assumes.
+        check_or_exit();
+        #[cfg(target_arch = "x86_64")]
+        check_cpuid_or_exit();
+    }
 }

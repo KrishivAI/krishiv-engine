@@ -61,3 +61,7 @@ pub(super) fn ddl_label(name: &DdlName, sql: &str) -> String {
         DdlName::Dynamic(name) => name.span.text(sql).to_owned(),
     }
 }
+
+pub(super) fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}

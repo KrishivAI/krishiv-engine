@@ -377,3 +377,72 @@ mod tests {
         assert_eq!(stripe_index.rows_per_group(), 10000);
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    //! The row indexes of real files, read as a stripe reader would.
+    use bytes::Bytes;
+
+    use crate::orc::projection::ProjectionMask;
+    use crate::orc::reader::metadata::read_metadata;
+    use crate::orc::statistics::ColumnStatistics;
+    use crate::orc::stripe::Stripe;
+
+    const FILES: [&[u8]; 3] = [
+        include_bytes!("../../../../tests/fixtures/orc/apache-orc/TestOrcFile.test1.orc"),
+        include_bytes!(
+            "../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testStripeLevelStats.orc"
+        ),
+        include_bytes!(
+            "../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
+        ),
+    ];
+
+    #[test]
+    fn a_stripes_row_groups_cover_its_rows() {
+        for bytes in FILES {
+            let mut file = Bytes::from_static(bytes);
+            let meta = read_metadata(&mut file).unwrap();
+            let root = meta.root_data_type().project(&ProjectionMask::all());
+            let stripe = Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0]).unwrap();
+            let index = stripe.read_row_indexes(&meta).unwrap();
+            assert_eq!(index.total_rows(), stripe.number_of_rows());
+            assert!(index.rows_per_group() > 0);
+            assert_eq!(
+                index.num_row_groups(),
+                index.total_rows().div_ceil(index.rows_per_group())
+            );
+            let mut columns = 0;
+            for column in index.column_indices() {
+                columns += 1;
+                let groups = index.column(column).unwrap();
+                assert_eq!(groups.column_index(), column);
+                assert_eq!(groups.rows_per_group(), index.rows_per_group());
+                assert_eq!(groups.num_row_groups(), index.num_row_groups());
+                assert_eq!(groups.entries().count(), groups.num_row_groups());
+                let mut values = 0;
+                for group in 0..groups.num_row_groups() {
+                    let stats = index.row_group_stats(column, group);
+                    assert_eq!(stats.is_some(), groups.row_group_stats(group).is_some());
+                    assert_eq!(
+                        stats.is_some(),
+                        groups.entry(group).unwrap().statistics.is_some()
+                    );
+                    values += stats
+                        .and_then(ColumnStatistics::number_of_values)
+                        .unwrap_or(0);
+                }
+                // A column inside a list or map may hold more values than the stripe has rows.
+                assert!(column > 0 || values == stripe.number_of_rows() as u64);
+                assert!(groups.entry(groups.num_row_groups()).is_none());
+                assert!(
+                    index
+                        .row_group_stats(column, groups.num_row_groups())
+                        .is_none()
+                );
+            }
+            assert!(columns > 0);
+            assert!(index.column(usize::MAX).is_none());
+        }
+    }
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The streaming runtime's credit, frame and adaptive epoch entries (S0 §1.3, S3).
+//! The streaming runtime's credit, frame and adaptive epoch entries (S0 §1.3, S3),
+//! its late-row and delivery choices, the stream join flags and Spark's honoured streaming keys.
 
 use super::*;
 
@@ -56,6 +57,53 @@ fn adaptive_epoch_entries_parse_and_default() {
     for key in [
         "krishiv.stream.maxEpochInterval",
         "krishiv.experimental.stream.adaptEpochs",
+    ] {
+        assert!(lookup(key).is_some(), "{key}");
+    }
+}
+
+#[test]
+fn join_state_bucket_parses_and_has_no_default() {
+    let key = "krishiv.stream.join.stateBucketMs";
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_JOIN_STATE_BUCKET_MS), None);
+    c.set(key, "2500").unwrap();
+    assert_eq!(
+        c.get(&STREAM_JOIN_STATE_BUCKET_MS),
+        Some(&ConfigValue::Int(2500))
+    );
+    for bad in ["0", "-1", "wide"] {
+        assert!(c.set(key, bad).is_err(), "{bad}");
+    }
+    assert!(lookup(key).is_some());
+}
+
+#[test]
+fn future_row_entries_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_FUTURE_ROWS_MAX_AHEAD), None);
+    assert_eq!(
+        c.get(&STREAM_FUTURE_ROWS_ACTION)
+            .and_then(ConfigValue::as_str),
+        Some("ignore")
+    );
+    c.set("krishiv.stream.futureRows.maxAhead", "10m").unwrap();
+    assert_eq!(
+        c.get(&STREAM_FUTURE_ROWS_MAX_AHEAD),
+        Some(&ConfigValue::Duration(Duration::from_mins(10)))
+    );
+    for action in ["cap", "side_output", "ignore"] {
+        c.set("krishiv.stream.futureRows.action", action).unwrap();
+    }
+    assert!(c.set("krishiv.stream.futureRows.action", "drop").is_err());
+    assert!(
+        c.set("krishiv.stream.futureRows.maxAhead", "later")
+            .is_err()
+    );
+    for key in [
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
     ] {
         assert!(lookup(key).is_some(), "{key}");
     }
@@ -158,4 +206,124 @@ fn min_epochs_to_retain_aliases_spark_and_takes_any_int() {
         .unwrap();
     assert_eq!(int(&c), Some(-1));
     assert!(c.set("krishiv.stream.minEpochsToRetain", "many").is_err());
+}
+
+#[test]
+fn active_query_limits_and_authorization_interval_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        (
+            c.get(&STREAM_MAX_ACTIVE_QUERIES).cloned(),
+            c.get(&STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL).cloned(),
+            c.get(&STREAM_AUTHORIZATION_INTERVAL).cloned(),
+        )
+    };
+    assert_eq!(
+        get(&c),
+        (
+            Some(ConfigValue::Int(64)),
+            Some(ConfigValue::Int(16)),
+            Some(ConfigValue::Duration(Duration::from_secs(60))),
+        )
+    );
+    for e in [
+        &STREAM_MAX_ACTIVE_QUERIES,
+        &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+        &STREAM_AUTHORIZATION_INTERVAL,
+    ] {
+        assert_eq!(e.settable_by, SettableBy::Startup, "{}", e.key);
+        assert!(lookup(e.key).is_some(), "{}", e.key);
+        assert!(c.set(e.key, "many").is_err(), "{}", e.key);
+    }
+    for key in [
+        "krishiv.stream.maxActiveQueries",
+        "krishiv.stream.maxActiveQueriesPerPrincipal",
+    ] {
+        assert!(c.set(key, "0").is_err(), "{key}");
+    }
+    c.set("krishiv.stream.maxActiveQueries", "2").unwrap();
+    c.set("krishiv.stream.maxActiveQueriesPerPrincipal", "1")
+        .unwrap();
+    c.set("krishiv.stream.authorizationInterval", "5s").unwrap();
+    assert_eq!(
+        get(&c),
+        (
+            Some(ConfigValue::Int(2)),
+            Some(ConfigValue::Int(1)),
+            Some(ConfigValue::Duration(Duration::from_secs(5))),
+        )
+    );
+}
+
+#[test]
+fn stream_late_rows_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_LATE_ROWS)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.lateRows", "SIDE_OUTPUT").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("side_output"));
+    c.set("krishiv.stream.lateRows", "drop").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("drop"));
+    assert!(c.set("krishiv.stream.lateRows", "keep").is_err());
+}
+
+#[test]
+fn stream_delivery_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_DELIVERY)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.delivery", "EXACTLY_ONCE").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("exactly_once"));
+    c.set("krishiv.stream.delivery", "at_least_once").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("at_least_once"));
+    assert!(c.set("krishiv.stream.delivery", "idempotent").is_err());
+}
+
+/// The S18 join flags are off by default and take only a boolean.
+#[test]
+fn stream_join_flags_default_off() {
+    let mut c = Config::new();
+    for key in [
+        "krishiv.experimental.streaming.temporalJoin.enabled",
+        "krishiv.experimental.streaming.lookupJoin.enabled",
+    ] {
+        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
+        c.set(key, "true").unwrap();
+        assert!(crate::experimental::is_enabled(&c, key), "{key}");
+        assert!(c.set(key, "sometimes").is_err(), "{key}");
+    }
+    assert_eq!(
+        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+}
+
+#[test]
+fn honoured_streaming_keys_do_not_warn() {
+    let list = streaming::HONOURED_STREAMING_CONFS;
+    assert!(list.windows(2).all(|w| w[0] < w[1]));
+    let mut c = Config::new();
+    for key in list {
+        let value = match *key {
+            "spark.sql.streaming.multipleWatermarkPolicy" => "min",
+            _ => "1",
+        };
+        assert_eq!(c.set(key, value).unwrap(), None, "{key}");
+        assert_eq!(c.get_unregistered(key), Some(value), "{key}");
+    }
 }

@@ -37,11 +37,18 @@ pub(crate) const SYSTEM_UDF: &str = "udf";
 pub(crate) const SYSTEM_METRICS: &str = "metrics";
 /// The reserved `system` catalog.
 const SYSTEM_CATALOG: &str = "system";
-/// The `system` tables a viewer reads: `queries`, `sessions` and `streams` show only the
-/// principal's own rows without `Monitor`, `capabilities` and `metrics` hold no principal's data (ADR 0046 §3,
+/// The `system` tables a viewer reads: `queries`, `query_history`, `usage`, `sessions` and `streams` show only
+/// the principal's own rows without `Monitor`, `capabilities` and `metrics` hold no principal's data (ADR 0046 §3,
 /// §3c). The others (`memory`, `operators`, `caches`) name other principals' work: operator.
-const VIEWER_SYSTEM_TABLES: [&str; 5] =
-    ["queries", "sessions", "streams", "capabilities", "metrics"];
+const VIEWER_SYSTEM_TABLES: [&str; 7] = [
+    "queries",
+    "query_history",
+    "usage",
+    "sessions",
+    "streams",
+    "capabilities",
+    "metrics",
+];
 
 /// The ADR 0046 role matrix for one session's principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

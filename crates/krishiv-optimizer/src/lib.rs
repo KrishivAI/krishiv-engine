@@ -65,6 +65,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cartesian;
 mod collation_keys;
 mod constraints;
 mod cse;
@@ -122,6 +123,7 @@ use krishiv_plan::{
 };
 use krishiv_udf_sdk::UdfLibrary;
 
+pub use cartesian::check_cartesian_products;
 pub use collation_keys::key_if_collated as collation_key;
 pub use dependent_keys::dependent_group_keys;
 pub use dpp::{has_selective_predicate, is_likely_selective};
@@ -492,6 +494,15 @@ pub fn optimize_as_written_with_options(
     options: &Options,
 ) -> Result<Plan, KrishivError> {
     Ok(run(plan, None, false, None, options)?.0)
+}
+
+/// The rules of a streaming query's plan (design DS-2 §3): the joins as written, no statistics (a stream has
+/// none) and no user function evaluated ahead of the first epoch.
+///
+/// # Errors
+/// As [`optimize_with`].
+pub fn optimize_stream(plan: &Plan) -> Result<Plan, KrishivError> {
+    optimize_as_written(plan)
 }
 
 /// Records the steps that changed the plan, when tracing.

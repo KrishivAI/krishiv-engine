@@ -129,6 +129,9 @@ enum Source {
     Explain,
     /// These tools, over a table already checked.
     Tools,
+    /// These tools, a sample of the rows of a table already checked. It is checked again as a query,
+    /// so a sample never shows what a query of the table would be refused.
+    Sample,
 }
 
 /// What happens to a statement whose scan estimate reaches the gate.
@@ -481,7 +484,7 @@ impl ReadTools {
             },
             whole_cells: false,
             hide_properties: false,
-            source: Source::Tools,
+            source: Source::Sample,
         };
         match Box::pin(self.run(&sample, run)).await {
             Ok(rows) => out.push_str(&rows),
@@ -510,7 +513,7 @@ impl ReadTools {
             .run(Box::pin(async {
                 if let Some(scope) = &self.scope {
                     let query = match run.source {
-                        Source::Query => Some(sql),
+                        Source::Query | Source::Sample => Some(sql),
                         Source::Explain => sql.strip_prefix("EXPLAIN "),
                         Source::Tools => None,
                     };
@@ -534,7 +537,12 @@ impl ReadTools {
             match estimate.scan_bytes {
                 // Not worth a question: a yes could not let it finish.
                 Some(scan) if scan > scan_limit => {
-                    return Ok(over_limit(scan, scan_limit, &estimate.plan));
+                    return Ok(over_limit(
+                        scan,
+                        scan_limit,
+                        &estimate.plan,
+                        run.limits.max_bytes,
+                    ));
                 }
                 Some(scan) if gate > 0 && scan >= gate => {
                     let question = CostQuestion {
@@ -729,12 +737,16 @@ impl Deadline {
 }
 
 /// The answer for a query estimated to read more than the scan limit.
-fn over_limit(scan: u64, limit: u64, plan: &[String]) -> String {
+fn over_limit(scan: u64, limit: u64, plan: &[String], max_bytes: usize) -> String {
     let mut out = format!(
         "-- not run: estimated scan {scan} bytes is above the limit of {limit} bytes for one query, which no approval lifts; ask for less data\n"
     );
     for step in plan {
-        let _ = writeln!(out, "{}", escape_text(step));
+        let line = escape_text(step);
+        if out.len().saturating_add(line.len()) >= max_bytes {
+            break;
+        }
+        let _ = writeln!(out, "{line}");
     }
     out
 }

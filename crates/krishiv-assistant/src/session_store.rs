@@ -103,13 +103,20 @@ impl SessionStore {
         &self,
         session: SessionId,
         mut facts: Map<String, Value>,
-    ) -> Result<(), LogError> {
+    ) -> Result<(), KrishivError> {
         facts.insert("krishiv".to_owned(), NOTE_VERSION.into());
-        let data = RawJson::render(&facts).map_err(|e| LogError::Io(std::io::Error::other(e)))?;
-        let log = self.load(session).await?.log;
+        let at = match &self.kind {
+            Kind::Memory(_) => std::path::Path::new("memory"),
+            Kind::Disk { root, .. } => root,
+        };
+        let unnoted = |e: LogError| failed(at, e.to_string());
+        let data =
+            RawJson::render(&facts).map_err(|e| unnoted(LogError::Io(std::io::Error::other(e))))?;
+        let log = self.load(session).await.map_err(unnoted)?.log;
         let note = Entry::new(log.next_seq(), log.segment(), now_ms(), Body::Note { data });
         self.append(session, note.seq, vec![note], Durability::Durable)
-            .await?;
+            .await
+            .map_err(unnoted)?;
         Ok(())
     }
 
@@ -224,6 +231,8 @@ mod disk {
     // The harness's names for the two files of a session.
     const LOG_FILE: &str = "log.jsonl";
     const LOCK_FILE: &str = "log.lock";
+    // What a session directory is renamed to before it is deleted. No session id starts so.
+    const REMOVED_PREFIX: &str = ".removed-";
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Removal {
@@ -250,6 +259,7 @@ mod disk {
         make_private(&root)?;
         let found = fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
         check(&found, 0o077, "has a \"sessions\" open to other users")?;
+        sweep(&root);
         Ok(root)
     }
 
@@ -295,6 +305,21 @@ mod disk {
             }
         }
         Ok(())
+    }
+
+    /// Deletes what a removal that did not finish left behind. Best effort: the next open tries
+    /// again, and another process may be deleting the same directory.
+    #[cfg(unix)]
+    fn sweep(root: &Path) {
+        let Ok(entries) = fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|n| n.starts_with(REMOVED_PREFIX)) {
+                drop(fs::remove_dir_all(entry.path()));
+            }
+        }
     }
 
     #[cfg(not(unix))]
@@ -354,10 +379,20 @@ mod disk {
                 Err(e) => return Err(e),
             }
         }
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => Ok(Removal::Removed),
+        // Out of its path first, while the lock is held. `remove_dir_all` deletes in no set order: with
+        // the lock file gone before the log, a continuation could lock anew and write to a log that is
+        // about to go.
+        let gone = root.join(format!("{REMOVED_PREFIX}{session}"));
+        match fs::rename(&dir, &gone) {
+            Ok(()) => {}
             // Another process removed it between our opening its lock and holding it.
-            Err(e) if is_missing(&e) => Ok(Removal::Kept),
+            Err(e) if is_missing(&e) => return Ok(Removal::Kept),
+            Err(e) => return Err(e),
+        }
+        match fs::remove_dir_all(&gone) {
+            Ok(()) => Ok(Removal::Removed),
+            // Swept by another process that opened the store.
+            Err(e) if is_missing(&e) => Ok(Removal::Removed),
             Err(e) => Err(e),
         }
     }

@@ -229,7 +229,7 @@ async fn a_model_that_never_queries_gives_no_answer() {
     assert_eq!(answer.outcome, BusinessOutcome::Stopped);
     assert_eq!(
         answer.text,
-        "Stopped: the model gave no query result to answer from."
+        "Stopped: the model gave no query result to answer from, also after the limit of 3 reminders."
     );
 }
 
@@ -288,7 +288,7 @@ async fn each_limit_stops_the_question_and_is_named() {
         answer.text,
         "Stopped at the limit of 2 model steps per question."
     );
-    assert!(sent.lock().unwrap().len() <= 3);
+    assert_eq!(sent.lock().unwrap().len(), 2);
 
     let mut limits = BusinessLimits::default();
     limits.max_cost_micros = 15;

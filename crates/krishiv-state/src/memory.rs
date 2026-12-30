@@ -15,9 +15,10 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
+use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
 use crate::key::{KeyRef, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::snapshot::{StateNamespace, StateSnapshot, check_sources};
+use crate::verify::{VerifyDepth, VerifyError};
 
 /// The backend name a `Memory` snapshot carries.
 pub const MEMORY_BACKEND: &str = "memory";
@@ -79,8 +80,8 @@ fn decode_handle(h: &[u8]) -> Option<(EpochId, Range<u32>)> {
     (h.len() == 16).then_some((EpochId(epoch), start..end))
 }
 
-/// Checks `from` and returns its epoch.
-fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -> Result<EpochId> {
+/// Checks `s` on its own and returns its epoch.
+fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<EpochId> {
     let fail = |why: &str| {
         Err(internal(format!(
             "cannot restore state {ns:?} from snapshot: {why}"
@@ -107,9 +108,9 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
     let Some((epoch, written)) = decode_handle(&s.handle) else {
         return fail("malformed handle");
     };
-    if written != s.groups || groups.start < s.groups.start || groups.end > s.groups.end {
+    if written != s.groups {
         return fail(&format!(
-            "key groups {groups:?} not within the snapshot's {:?}",
+            "key groups {:?} are not the {written:?} the handle was written for",
             s.groups
         ));
     }
@@ -120,14 +121,20 @@ impl StateBackend for MemoryBackend {
     fn open<'a>(
         &'a self,
         ns: &'a StateNamespace,
+        _generation: u32,
         groups: Range<u32>,
-        from: Option<&'a StateSnapshot>,
+        from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         let opened = (|| {
             if groups.start > groups.end || groups.end > KEY_GROUPS {
                 return Err(internal(format!("invalid key-group range {groups:?}")));
             }
-            let committed = from.map(|s| check_snapshot(ns, &groups, s)).transpose()?;
+            let sources = from
+                .iter()
+                .map(|s| Ok((check_snapshot(ns, s)?, s.groups.clone())))
+                .collect::<Result<Vec<_>>>()?;
+            let committed = check_sources(&groups, &sources)
+                .map_err(|why| internal(format!("cannot restore state {ns:?}: {why}")))?;
             let mut store = lock(&self.store)?;
             let id = store.next_open;
             store.next_open += 1;
@@ -158,6 +165,35 @@ impl StateBackend for MemoryBackend {
             }) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
+    }
+
+    /// Checks the handle; the values live in this process and have no files.
+    fn verify<'a>(
+        &'a self,
+        snapshot: &'a StateSnapshot,
+        _depth: VerifyDepth,
+    ) -> BoxFuture<'a, Result<(), VerifyError>> {
+        let checked = check_snapshot(&snapshot.namespace, snapshot);
+        future::ready(checked.map(|_| ()).map_err(|e| {
+            if snapshot.checksum_ok() {
+                VerifyError::Store(e)
+            } else {
+                VerifyError::Damaged {
+                    file: format!("state snapshot of {:?}", snapshot.namespace),
+                    cause: e.to_string(),
+                }
+            }
+        }))
+        .boxed()
+    }
+
+    /// Nothing to do: a restore already drops what its range wrote later, and nothing is durable.
+    fn sweep<'a>(
+        &'a self,
+        _generation: u32,
+        _retained: &'a [StateSnapshot],
+    ) -> BoxFuture<'a, Result<SweepReport>> {
+        future::ready(Ok(SweepReport::default())).boxed()
     }
 }
 
@@ -410,6 +446,11 @@ impl StateHandle for MemoryHandle {
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
         future::ready(self.commit(epoch)).boxed()
+    }
+
+    /// Nothing to release: the store holds no checkpoints.
+    fn release(&mut self, _through: EpochId) -> BoxFuture<'_, ()> {
+        future::ready(()).boxed()
     }
 }
 

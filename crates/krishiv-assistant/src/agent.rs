@@ -16,7 +16,8 @@ use sarathi::agent::driver::{
     SendContext, StopSignal, Tools,
 };
 use sarathi::agent::{
-    Completion, Effect, Limits, MAX_STEPS_CEILING, ModelProfile, ToolDef, TurnEnd, Verdict,
+    Completion, Effect, Limits, MAX_COMPLETION_REFUSALS, MAX_STEPS_CEILING, ModelProfile, ToolDef,
+    TurnEnd, Verdict,
 };
 use sarathi::protocol::{CallId, ErrorKind, Event, Op, Outcome, RawJson, SessionId, ToolOutput};
 use sarathi::session_log::{Body, RequestParts};
@@ -47,7 +48,8 @@ pub struct BusinessLimits {
     pub max_cost_micros: u64,
     /// The bytes the queries of one question may read together (50 GiB), by their estimates. A
     /// query of unknown size counts as [`ReadLimits::max_scan_bytes`], which also holds each query
-    /// while it runs.
+    /// while it runs. The sample rows `describe_table` reads from a stored table are not counted:
+    /// that read stops at the sample's row limit and has no estimate.
     pub max_scan_bytes: u64,
     /// Questions per session (50), those before a [`resume`](BusinessAgentBuilder::resume) included.
     pub max_questions: u32,
@@ -443,8 +445,11 @@ impl<C: ModelCaller> BusinessAgent<C> {
         if let Some(limit) = state.scan_limit_hit() {
             return format!("Stopped at the limit on data read, {limit} bytes per question.");
         }
-        if state.sent_back() > 0 && state.queries().is_empty() {
-            return "Stopped: the model gave no query result to answer from.".to_owned();
+        if state.sent_back() > MAX_COMPLETION_REFUSALS && state.queries().is_empty() {
+            return format!(
+                "Stopped: the model gave no query result to answer from, also after the limit of \
+                 {MAX_COMPLETION_REFUSALS} reminders."
+            );
         }
         format!(
             "Stopped at the limit of {} model steps per question.",

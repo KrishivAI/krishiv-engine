@@ -164,8 +164,7 @@ impl TableScope {
             // hide a table it reads behind one.
             match self.lookup(session, &name).await? {
                 Some(true) => {}
-                None if matches!(&parts[..], [one] if sources.ctes.contains(&one.to_lowercase())) =>
-                    {}
+                None if !sources.outside_ctes.contains(parts) => {}
                 Some(false) | None => return Err(not_allowed(&name)),
             }
         }
@@ -193,8 +192,8 @@ fn not_allowed(object: &str) -> KrishivError {
 #[derive(Debug, Default)]
 struct Sources {
     tables: BTreeSet<Vec<String>>,
-    /// Lower case: an exact match is not needed, because a name that is also a table is checked.
-    ctes: HashSet<String>,
+    /// The names of `tables` read somewhere no common table expression of that name is visible.
+    outside_ctes: BTreeSet<Vec<String>>,
     /// Lower case, without the qualifier of the built-in functions.
     functions: BTreeSet<(String, FunctionKind)>,
 }
@@ -282,43 +281,69 @@ fn note_function(call: &FunctionCall, found: &mut Sources) -> Result<(), Krishiv
     Ok(())
 }
 
+/// The common table expressions visible at a node, lower case: an exact match is not needed,
+/// because a name that is also a table is checked.
+type Scope = Arc<BTreeSet<String>>;
+
 /// Every table `plan` names, in subqueries too, or an error for a source that is not a named table.
 fn sources(plan: &Arc<LogicalPlan>) -> Result<Sources, KrishivError> {
     let mut found = Sources::default();
-    let mut plans = vec![Arc::clone(plan)];
-    let mut exprs: Vec<Arc<Expr>> = Vec::new();
-    let mut seen: HashSet<*const LogicalPlan> = HashSet::new();
-    let mut seen_exprs: HashSet<*const Expr> = HashSet::new();
-    // The nodes seen stay alive through `plan`, so no address is used twice.
+    let root = Scope::default();
+    // Every scope stays alive here, and the nodes through `plan`, so no address is used twice.
+    let mut scopes = vec![Arc::clone(&root)];
+    let mut plans = vec![(Arc::clone(plan), root)];
+    let mut exprs: Vec<(Arc<Expr>, Scope)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut seen_exprs = HashSet::new();
     loop {
-        if let Some(expr) = exprs.pop() {
-            if !seen_exprs.insert(Arc::as_ptr(&expr)) {
+        if let Some((expr, scope)) = exprs.pop() {
+            if !seen_exprs.insert((Arc::as_ptr(&expr), Arc::as_ptr(&scope))) {
                 continue;
             }
             if let ExprNode::Subquery { plan, .. } = &expr.node {
-                plans.push(Arc::clone(plan));
+                plans.push((Arc::clone(plan), Arc::clone(&scope)));
             }
             if let ExprNode::Function(call) = &expr.node {
                 note_function(call, &mut found)?;
             }
-            expr.for_each_child(&mut |child: &Arc<Expr>| exprs.push(Arc::clone(child)));
+            expr.for_each_child(&mut |child: &Arc<Expr>| {
+                exprs.push((Arc::clone(child), Arc::clone(&scope)));
+            });
             continue;
         }
-        let Some(plan) = plans.pop() else {
+        let Some((plan, scope)) = plans.pop() else {
             return Ok(found);
         };
-        if !seen.insert(Arc::as_ptr(&plan)) {
+        if !seen.insert((Arc::as_ptr(&plan), Arc::as_ptr(&scope))) {
             continue;
         }
-        check_node(&plan.node, &mut found)?;
-        plan.for_each_child(&mut |child: &Arc<LogicalPlan>| plans.push(Arc::clone(child)));
-        plan.for_each_expr(&mut |expr: &Arc<Expr>| exprs.push(Arc::clone(expr)));
+        check_node(&plan.node, &scope, &mut found)?;
+        if let PlanNode::WithCte { input, ctes } = &plan.node {
+            // A definition sees the ones before it, not itself: the lowering gives the recursive
+            // term of a recursive one a `WithCte` of its own.
+            let mut visible = scope;
+            for cte in ctes {
+                plans.push((Arc::clone(&cte.plan), Arc::clone(&visible)));
+                let mut wider = BTreeSet::clone(&visible);
+                wider.insert(cte.name.to_lowercase());
+                visible = Arc::new(wider);
+                scopes.push(Arc::clone(&visible));
+            }
+            plans.push((Arc::clone(input), visible));
+            continue;
+        }
+        plan.for_each_child(&mut |child: &Arc<LogicalPlan>| {
+            plans.push((Arc::clone(child), Arc::clone(&scope)));
+        });
+        plan.for_each_expr(&mut |expr: &Arc<Expr>| {
+            exprs.push((Arc::clone(expr), Arc::clone(&scope)));
+        });
     }
 }
 
 /// Notes what `node` itself names. The kinds that only transform their input are listed, so that a
 /// new kind of node is refused.
-fn check_node(node: &PlanNode, found: &mut Sources) -> Result<(), KrishivError> {
+fn check_node(node: &PlanNode, scope: &Scope, found: &mut Sources) -> Result<(), KrishivError> {
     match node {
         PlanNode::Read(ReadSource::Table {
             name,
@@ -331,6 +356,9 @@ fn check_node(node: &PlanNode, found: &mut Sources) -> Result<(), KrishivError> 
             // A `TIMESTAMP AS OF` expression can read other tables.
             if time_travel.is_some() {
                 return Err(not_allowed("a table at an earlier version"));
+            }
+            if !matches!(&name[..], [one] if scope.contains(&one.to_lowercase())) {
+                found.outside_ctes.insert(name.clone());
             }
             found.tables.insert(name.clone());
             Ok(())
@@ -345,13 +373,8 @@ fn check_node(node: &PlanNode, found: &mut Sources) -> Result<(), KrishivError> 
                 Err(not_allowed("the result of this table function"))
             }
         }
-        PlanNode::WithCte { ctes, .. } => {
-            found
-                .ctes
-                .extend(ctes.iter().map(|cte| cte.name.to_lowercase()));
-            Ok(())
-        }
-        PlanNode::OneRowRelation
+        PlanNode::WithCte { .. }
+        | PlanNode::OneRowRelation
         | PlanNode::Project { .. }
         | PlanNode::WithColumns { .. }
         | PlanNode::Filter { .. }

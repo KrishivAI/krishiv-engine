@@ -7,12 +7,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use krishiv_common::secret::{OptionValue, SecretValue};
-use krishiv_exec::AsOfMergeDirection;
-use krishiv_exec::JoinType;
-use krishiv_exec::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
-};
+use krishiv_common::secret::OptionValue;
+use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     AggregatePlan, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeSelect, ProjectItemPlan, Residual,
@@ -20,23 +16,25 @@ use krishiv_exec::physical::{
     WritePlan,
 };
 use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
-use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
-use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
+use krishiv_exec::window::RankLike;
+use krishiv_exec::{AsOfMergeDirection, FetchSlot, JoinType, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin,
-    ReadSource, ResolvedExpr, ResolvedFunction, Scan,
+    AttrId, CastMode, Expr, ExprNode, FunctionId, FunctionKind, Literal, Origin, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan,
 };
 use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
+use crate::encode_agg::aggregate_expr;
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_options::{map_entry, option};
 use crate::encode_units::{day_time_field, year_month_field};
+use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
-use crate::features::arrow_type_is_nested;
-use crate::features::{Feature, legacy_level, plan_features};
+use crate::features::{Feature, arrow_type_is_nested, legacy_level, plan_features};
 use crate::proto as pb;
-use crate::write_base::{encode_base, encode_read};
+use crate::write_base::{bound_column, bound_columns, encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -169,6 +167,13 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
             "the Spark version {line:?} in the expression environment"
         )));
     }
+    if let Some(style) = env.binary_output_style.as_deref()
+        && !crate::is_wire_binary_style(style)
+    {
+        return Err(CodecError::Unsupported(format!(
+            "the binary output style `{style}` has no wire name"
+        )));
+    }
     Ok(pb::ExprEnv {
         ansi: env.ansi,
         zone: env.zone,
@@ -206,7 +211,7 @@ pub(crate) struct Encoder {
     expr_ids: HashMap<*const Expr, u32>,
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
-    nested: Cell<bool>,
+    pub(crate) nested: Cell<bool>,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -242,12 +247,7 @@ impl Encoder {
                     input: self.node_index(input)?,
                     partition_by: indexes(&limit.partition_by),
                     order_by: limit.order_by.iter().map(sort_key).collect(),
-                    function: match limit.function {
-                        RankLike::RowNumber => pb::RankLikeFunction::RowNumber,
-                        RankLike::Rank => pb::RankLikeFunction::Rank,
-                        RankLike::DenseRank => pb::RankLikeFunction::DenseRank,
-                    }
-                    .into(),
+                    function: rank_like(limit.function).into(),
                     limit: limit.limit,
                 })
             }
@@ -521,10 +521,18 @@ impl Encoder {
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
+            PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
+            PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
+            PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
+            PhysNode::StreamSymmetricJoin(j) => {
+                Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
+            }
             PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
+            PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
@@ -547,6 +555,13 @@ impl Encoder {
                 request,
             } => Kind::TableWrite(self.table_write(input, table, request)?),
             PhysNode::Exchange(exchange) => Kind::Exchange(self.exchange(exchange)?),
+            PhysNode::UnmatchedBuild(u) => Kind::UnmatchedBuild(pb::UnmatchedBuildNode {
+                marks: u.marks.0,
+                join_type: join_type(u.join_type) as i32,
+                exchange: u.exchange.0,
+                probe_schema: flagged_schema_bytes(&u.probe_schema, &self.nested),
+                build_schema: flagged_schema_bytes(&u.build_schema, &self.nested),
+            }),
             PhysNode::StreamExchange(e) => Kind::StreamExchange(pb::StreamExchangeNode {
                 edge: e.edge.0,
                 input: self.node_index(&e.input)?,
@@ -776,6 +791,11 @@ impl Encoder {
             build: self.node_index(&join.build)?,
             join_type: join_type(join.join_type) as i32,
             residual: self.residual(join.residual.as_ref())?,
+            marks: join.marks.map(|m| m.0),
+            probe_schema: join
+                .probe_schema
+                .as_deref()
+                .map(|s| flagged_schema_bytes(s, &self.nested)),
         })
     }
 
@@ -863,16 +883,19 @@ impl Encoder {
                 write_id: r.write_id.clone(),
                 base: encode_base(&r.base)?,
                 read: encode_read(r.read.as_ref(), |f| self.expr(f))?,
+                conflict_filter: r
+                    .conflict_filter
+                    .as_ref()
+                    .map(|f| self.expr(f))
+                    .transpose()?,
+                conflict_columns: bound_columns(&r.conflict_columns, &self.nested)?,
             }),
         };
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
                 source: Some(read_source(source, &self.nested)?),
-                output: output
-                    .iter()
-                    .map(|c| bound_column(c, &self.nested))
-                    .collect::<Result<_>>()?,
+                output: bound_columns(output, &self.nested)?,
                 version: version.map(|v| v.0),
             }),
             request: Some(request),
@@ -1143,15 +1166,6 @@ fn origin(o: Origin) -> Option<pb::Origin> {
     })
 }
 
-fn bound_column(c: &BoundColumn, nested: &Cell<bool>) -> Result<pb::BoundColumn> {
-    Ok(pb::BoundColumn {
-        id: c.id.0,
-        name: c.name.clone(),
-        data_type: Some(spark_type(&c.data_type, nested)?),
-        nullable: c.nullable,
-    })
-}
-
 pub(crate) fn column_path(p: &ColumnPath) -> pb::ColumnPath {
     pb::ColumnPath { parts: p.0.clone() }
 }
@@ -1166,7 +1180,15 @@ fn fetch_slot(s: &FetchSlot) -> pb::FetchSlot {
     }
 }
 
-fn sort_key(k: &SortKey) -> pb::SortKey {
+pub(crate) fn rank_like(function: RankLike) -> pb::RankLikeFunction {
+    match function {
+        RankLike::RowNumber => pb::RankLikeFunction::RowNumber,
+        RankLike::Rank => pb::RankLikeFunction::Rank,
+        RankLike::DenseRank => pb::RankLikeFunction::DenseRank,
+    }
+}
+
+pub(crate) fn sort_key(k: &SortKey) -> pb::SortKey {
     pb::SortKey {
         column: k.column as u64,
         descending: k.descending,
@@ -1205,6 +1227,7 @@ fn partitioning(p: &Partitioning) -> pb::Partitioning {
                 scheme: match scheme {
                     HashScheme::Unpinned => pb::HashScheme::Unpinned,
                     HashScheme::KeyGroupV1 => pb::HashScheme::KeyGroupV1,
+                    HashScheme::KeyGroupV2 => pb::HashScheme::KeyGroupV2,
                 }
                 .into(),
             }),
@@ -1225,107 +1248,9 @@ fn row_stage(s: &RowStageSettings) -> pb::RowStageSettings {
     }
 }
 
-fn window_function(f: &WindowFunctionPlan, nested: &Cell<bool>) -> Result<pb::WindowFunctionPlan> {
-    use pb::window_function_plan::Function;
-    let function = match &f.function {
-        WindowFunction::RowNumber => Function::RowNumber(pb::Empty {}),
-        WindowFunction::Rank => Function::Rank(pb::Empty {}),
-        WindowFunction::DenseRank => Function::DenseRank(pb::Empty {}),
-        WindowFunction::PercentRank => Function::PercentRank(pb::Empty {}),
-        WindowFunction::CumeDist => Function::CumeDist(pb::Empty {}),
-        WindowFunction::Ntile(buckets) => Function::Ntile(*buckets),
-        WindowFunction::Aggregate(a) => Function::Aggregate(aggregate_expr(a, nested)?),
-        WindowFunction::Offset {
-            input,
-            offset,
-            default,
-            ignore_nulls,
-            data_type,
-        } => Function::OffsetValue(pb::OffsetFunction {
-            input: *input as u64,
-            offset: *offset,
-            default: default.map(|c| c as u64),
-            ignore_nulls: *ignore_nulls,
-            data_type: arrow_bytes(data_type, nested),
-        }),
-        WindowFunction::NthValue {
-            input,
-            n,
-            ignore_nulls,
-            data_type,
-        } => Function::NthValue(pb::NthValueFunction {
-            input: *input as u64,
-            n: *n,
-            ignore_nulls: *ignore_nulls,
-            data_type: arrow_bytes(data_type, nested),
-        }),
-        WindowFunction::CounterDiff {
-            counter,
-            start_time,
-            data_type,
-        } => Function::CounterDiff(pb::CounterDiffFunction {
-            counter: *counter as u64,
-            start_time: start_time.map(|c| c as u64),
-            data_type: arrow_bytes(data_type, nested),
-        }),
-    };
-    let offset = |b: FrameBound| match b {
-        FrameBound::Offset(k) => k,
-        _ => 0,
-    };
-    Ok(pb::WindowFunctionPlan {
-        function: Some(function),
-        frame: Some(pb::WindowFrame {
-            units: match f.frame.units {
-                FrameUnits::Rows => pb::FrameUnits::Rows,
-                FrameUnits::Range => pb::FrameUnits::Range,
-            } as i32,
-            lower: frame_bound(f.frame.lower)? as i32,
-            upper: frame_bound(f.frame.upper)? as i32,
-            lower_offset: offset(f.frame.lower),
-            upper_offset: offset(f.frame.upper),
-            lower_range: range_payload(f.frame.lower),
-            upper_range: range_payload(f.frame.upper),
-        }),
-        filter: f.filter.map(|c| c as u64),
-        name: f.name.clone(),
-    })
-}
-
-/// A `RANGE` value bound's distance: 16 big-endian bytes for an integer, 8 for a float's bits, 4 for a month count, 8 for a day-time
-/// interval's microseconds; empty
-/// for any other bound.
-fn range_payload(b: FrameBound) -> Vec<u8> {
-    match b {
-        FrameBound::RangeInt(v) => v.to_be_bytes().to_vec(),
-        FrameBound::RangeFloat(bits) => bits.to_be_bytes().to_vec(),
-        FrameBound::RangeMonths(m) => m.to_be_bytes().to_vec(),
-        FrameBound::RangeDayTime(us) => us.to_be_bytes().to_vec(),
-        _ => Vec::new(),
-    }
-}
-
-fn frame_bound(b: FrameBound) -> Result<pb::FrameBound> {
-    match b {
-        FrameBound::UnboundedPreceding => Ok(pb::FrameBound::UnboundedPreceding),
-        FrameBound::CurrentRow => Ok(pb::FrameBound::CurrentRow),
-        FrameBound::UnboundedFollowing => Ok(pb::FrameBound::UnboundedFollowing),
-        FrameBound::Offset(_) => Ok(pb::FrameBound::Offset),
-        FrameBound::RangeInt(_) => Ok(pb::FrameBound::RangeInt),
-        FrameBound::RangeFloat(_) => Ok(pb::FrameBound::RangeFloat),
-        FrameBound::RangeMonths(_) => Ok(pb::FrameBound::RangeMonths),
-        FrameBound::RangeDayTime(_) => Ok(pb::FrameBound::RangeDayTime),
-        // `FrameBound` is `#[non_exhaustive]`: a bound added later needs a
-        // codec change, not a silently wrong frame.
-        _ => Err(CodecError::Unsupported(
-            "a window frame bound the format does not know".to_owned(),
-        )),
-    }
-}
-
 /// `schema` as Arrow IPC bytes. The feature walk classifies a schema field by field, so the
 /// encoder's nested-types flag follows its fields too.
-fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
+pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> Vec<u8> {
     if schema
         .fields()
         .iter()
@@ -1336,296 +1261,7 @@ fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<bool>) -> V
     schema_bytes(schema)
 }
 
-fn aggregate_expr(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {
-    let mut expr = aggregate_function(a, nested)?;
-    if let Some(f) = &a.element {
-        expr.result_element =
-            flagged_schema_bytes(&arrow_schema::Schema::new(vec![Arc::clone(f)]), nested);
-    }
-    Ok(expr)
-}
-
-fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {
-    // The decoder refuses what the analyzer and planner never produce, so the
-    // encoder refuses it too instead of writing a plan that cannot be read.
-    let bad_percentages = |ps: &[f64]| {
-        ps.iter()
-            .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
-    };
-    let invalid = match &a.function {
-        AggregateFunction::Percentile { percentages, .. }
-        | AggregateFunction::PercentileDisc { percentages, .. } => bad_percentages(percentages),
-        AggregateFunction::PercentileApprox {
-            percentages,
-            accuracy,
-            ..
-        } => *accuracy <= 0 || bad_percentages(percentages),
-        AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
-        AggregateFunction::HistogramNumeric { nb } => *nb < 2,
-        f => crate::encode_sketch::bad_parameter(f),
-    };
-    if invalid {
-        return Err(CodecError::Unsupported(
-            "a percentile aggregate with parameters out of range".to_owned(),
-        ));
-    }
-    let (function, ignore_nulls) = match &a.function {
-        AggregateFunction::Count => (pb::AggregateFunction::Count, false),
-        AggregateFunction::Sum => (pb::AggregateFunction::Sum, false),
-        AggregateFunction::Avg => (pb::AggregateFunction::Avg, false),
-        AggregateFunction::Min => (pb::AggregateFunction::Min, false),
-        AggregateFunction::Max => (pb::AggregateFunction::Max, false),
-        AggregateFunction::First { ignore_nulls } => (pb::AggregateFunction::First, *ignore_nulls),
-        AggregateFunction::Last { ignore_nulls } => (pb::AggregateFunction::Last, *ignore_nulls),
-        AggregateFunction::CollectList => (pb::AggregateFunction::CollectList, false),
-        AggregateFunction::CollectSet => (pb::AggregateFunction::CollectSet, false),
-        AggregateFunction::VectorSum => (pb::AggregateFunction::VectorSum, false),
-        AggregateFunction::VectorAvg => (pb::AggregateFunction::VectorAvg, false),
-        AggregateFunction::BitmapConstructAgg => (pb::AggregateFunction::BitmapConstructAgg, false),
-        AggregateFunction::BitmapOrAgg => (pb::AggregateFunction::BitmapOrAgg, false),
-        AggregateFunction::BitmapAndAgg => (pb::AggregateFunction::BitmapAndAgg, false),
-        AggregateFunction::BitAnd => (pb::AggregateFunction::BitAnd, false),
-        AggregateFunction::BitOr => (pb::AggregateFunction::BitOr, false),
-        AggregateFunction::BitXor => (pb::AggregateFunction::BitXor, false),
-        AggregateFunction::RegrCount => (pb::AggregateFunction::RegrCount, false),
-        AggregateFunction::RegrAvgx => (pb::AggregateFunction::RegrAvgx, false),
-        AggregateFunction::RegrAvgy => (pb::AggregateFunction::RegrAvgy, false),
-        AggregateFunction::RegrSxx => (pb::AggregateFunction::RegrSxx, false),
-        AggregateFunction::RegrSyy => (pb::AggregateFunction::RegrSyy, false),
-        AggregateFunction::RegrSxy => (pb::AggregateFunction::RegrSxy, false),
-        AggregateFunction::RegrSlope => (pb::AggregateFunction::RegrSlope, false),
-        AggregateFunction::RegrIntercept => (pb::AggregateFunction::RegrIntercept, false),
-        AggregateFunction::RegrR2 => (pb::AggregateFunction::RegrR2, false),
-        AggregateFunction::Mode => (pb::AggregateFunction::Mode, false),
-        AggregateFunction::ModeMin => (pb::AggregateFunction::ModeMin, false),
-        AggregateFunction::ModeMax => (pb::AggregateFunction::ModeMax, false),
-        AggregateFunction::ListAgg { delimiter, orders } => {
-            return Ok(pb::AggregateExpr {
-                function: pb::AggregateFunction::Listagg as i32,
-                ignore_nulls: false,
-                args: indexes(&a.args),
-                input: match a.input {
-                    AggInput::Raw => pb::AggregateInput::Raw,
-                    AggInput::State => pb::AggregateInput::State,
-                } as i32,
-                arg_type: arrow_bytes(&a.arg_type, nested),
-                name: a.name.clone(),
-                mask: a.mask.map(|m| m as u64),
-                listagg_delimiter: delimiter.clone(),
-                listagg_desc: orders.iter().map(|&(desc, _)| desc).collect(),
-                listagg_nulls_first: orders.iter().map(|&(_, nulls)| nulls).collect(),
-                ..Default::default()
-            });
-        }
-        AggregateFunction::TrySum => (pb::AggregateFunction::TrySum, false),
-        AggregateFunction::TryAvg => (pb::AggregateFunction::TryAvg, false),
-        AggregateFunction::Percentile {
-            percentages,
-            array,
-            reverse,
-        } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::Percentile,
-                percentages,
-                *array,
-                *reverse,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::PercentileApprox {
-            percentages,
-            array,
-            accuracy,
-        } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::PercentileApprox,
-                percentages,
-                *array,
-                false,
-                *accuracy,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::PercentileDisc {
-            percentages,
-            array,
-            reverse,
-            legacy,
-        } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::PercentileDisc,
-                percentages,
-                *array,
-                *reverse,
-                0,
-                *legacy,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HistogramNumeric { nb } => {
-            let mut e = percentile_expr(
-                pb::AggregateFunction::HistogramNumeric,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            );
-            e.histogram_bins = *nb;
-            return Ok(e);
-        }
-        AggregateFunction::ApproxCountDistinct { p } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ApproxCountDistinct,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                *p,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HllSketchAgg { .. }
-        | AggregateFunction::HllUnionAgg { .. }
-        | AggregateFunction::ThetaSketchAgg { .. }
-        | AggregateFunction::ThetaUnionAgg { .. }
-        | AggregateFunction::ThetaIntersectionAgg
-        | AggregateFunction::KllSketchAgg { .. }
-        | AggregateFunction::KllMergeAgg { .. }
-        | AggregateFunction::TupleSketchAgg { .. }
-        | AggregateFunction::TupleUnionAgg { .. }
-        | AggregateFunction::TupleIntersectionAgg { .. }
-        | AggregateFunction::CountMinSketch { .. }
-        | AggregateFunction::ApproxTopK { .. }
-        | AggregateFunction::ApproxTopKAccumulate { .. }
-        | AggregateFunction::ApproxTopKCombine { .. } => {
-            return Ok(crate::encode_sketch::sketch_expr(a, nested));
-        }
-        AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
-        AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
-        AggregateFunction::VarSamp => (pb::AggregateFunction::VarSamp, false),
-        AggregateFunction::VarPop => (pb::AggregateFunction::VarPop, false),
-        AggregateFunction::Skewness => (pb::AggregateFunction::Skewness, false),
-        AggregateFunction::Kurtosis => (pb::AggregateFunction::Kurtosis, false),
-        AggregateFunction::Corr => (pb::AggregateFunction::Corr, false),
-        AggregateFunction::CovarSamp => (pb::AggregateFunction::CovarSamp, false),
-        AggregateFunction::CovarPop => (pb::AggregateFunction::CovarPop, false),
-        AggregateFunction::Product => (pb::AggregateFunction::Product, false),
-        AggregateFunction::AnyValue { ignore_nulls } => {
-            (pb::AggregateFunction::AnyValue, *ignore_nulls)
-        }
-        AggregateFunction::MaxByKeyFirst => (pb::AggregateFunction::MaxByKeyFirst, false),
-        AggregateFunction::MinByKeyFirst => (pb::AggregateFunction::MinByKeyFirst, false),
-        AggregateFunction::MaxBy => (pb::AggregateFunction::MaxBy, false),
-        AggregateFunction::MinBy => (pb::AggregateFunction::MinBy, false),
-        AggregateFunction::Udf(call) => {
-            return Ok(pb::AggregateExpr {
-                function: pb::AggregateFunction::Udf as i32,
-                args: indexes(&a.args),
-                input: match a.input {
-                    AggInput::Raw => pb::AggregateInput::Raw,
-                    AggInput::State => pb::AggregateInput::State,
-                } as i32,
-                arg_type: arrow_bytes(&a.arg_type, nested),
-                name: a.name.clone(),
-                mask: a.mask.map(|m| m as u64),
-                udaf: Some(Box::new(udaf_call(call, nested)?)),
-                ..Default::default()
-            });
-        }
-    };
-    Ok(pb::AggregateExpr {
-        function: function as i32,
-        ignore_nulls,
-        args: indexes(&a.args),
-        input: match a.input {
-            AggInput::Raw => pb::AggregateInput::Raw,
-            AggInput::State => pb::AggregateInput::State,
-        } as i32,
-        arg_type: arrow_bytes(&a.arg_type, nested),
-        name: a.name.clone(),
-        mask: a.mask.map(|m| m as u64),
-        ..Default::default()
-    })
-}
-
-/// The call of an aggregate UDF; `nested` is set when an argument, state
-/// or result type is an array, map or struct.
-fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
-    let fields = |fs: &[arrow_schema::Field]| {
-        if fs.iter().any(|f| arrow_type_is_nested(f.data_type())) {
-            nested.set(true);
-        }
-        schema_bytes(&arrow_schema::Schema::new(fs.to_vec()))
-    };
-    Ok(pb::UdafCall {
-        name: call.name.clone(),
-        version: u64::from(call.version),
-        args: fields(&call.args),
-        arg_types: call
-            .arg_types
-            .iter()
-            .map(|t| spark_type(t, nested))
-            .collect::<Result<_>>()?,
-        result: Some(spark_type(&call.result, nested)?),
-        nullable: call.nullable,
-        state: fields(&call.state),
-    })
-}
-
-/// An [`AggregateExpr`] of the percentile family or `approx_count_distinct`,
-/// with its folded parameters.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one call site, every folded parameter"
-)]
-pub(crate) fn percentile_expr(
-    function: pb::AggregateFunction,
-    percentages: &[f64],
-    array: bool,
-    reverse: bool,
-    accuracy: i64,
-    legacy: bool,
-    precision: u32,
-    a: &AggregateExpr,
-    nested: &Cell<bool>,
-) -> pb::AggregateExpr {
-    pb::AggregateExpr {
-        function: function as i32,
-        ignore_nulls: false,
-        args: indexes(&a.args),
-        input: match a.input {
-            AggInput::Raw => pb::AggregateInput::Raw,
-            AggInput::State => pb::AggregateInput::State,
-        } as i32,
-        arg_type: arrow_bytes(&a.arg_type, nested),
-        name: a.name.clone(),
-        percentages: percentages.to_vec(),
-        percentile_array: array,
-        percentile_reverse: reverse,
-        percentile_accuracy: accuracy,
-        percentile_legacy: legacy,
-        hll_precision: precision,
-        mask: a.mask.map(|m| m as u64),
-        ..Default::default()
-    }
-}
-
-fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
@@ -1657,6 +1293,12 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             name: name.clone(),
             options: options(o)?,
         }),
+        // A JDBC scan's options hold the password, so it never travels in a plan (design 0.3.3 §2).
+        ReadSource::Files { format, .. } if format.eq_ignore_ascii_case("jdbc") => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: "jdbc".to_owned(),
+            });
+        }
         ReadSource::Files {
             format,
             paths,
@@ -1727,47 +1369,6 @@ fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
             sort_by: indexes(&b.sort_by),
         }),
     })
-}
-
-/// One entry of an options map literal. Its entries are a call's options,
-/// classified as a source's are: an inline secret or a URL with credentials
-/// is refused (ADR 0038), and a literal cannot hold a secret reference.
-fn map_entry(key: &str, value: &str) -> Result<pb::MapLiteralEntry> {
-    match OptionValue::from_user(key, value) {
-        OptionValue::Plain(value) => Ok(pb::MapLiteralEntry {
-            key: key.to_owned(),
-            value,
-        }),
-        OptionValue::Secret(_) => Err(CodecError::Unsupported(format!(
-            "the option `{key}` is an inline secret (use a secret reference)"
-        ))),
-        OptionValue::Url(_) => Err(CodecError::Unsupported(format!(
-            "the option `{key}` is a URL with credentials (use a secret reference)"
-        ))),
-    }
-}
-
-/// A plan carries plain text and `secret(scope, key)` references only.
-fn option(key: &str, value: &OptionValue) -> Result<pb::OptionValue> {
-    use pb::option_value::Kind;
-    let kind = match value {
-        OptionValue::Plain(s) => Kind::Plain(s.clone()),
-        OptionValue::Secret(SecretValue::Reference { scope, key }) => Kind::Secret(pb::SecretRef {
-            scope: scope.clone(),
-            key: key.clone(),
-        }),
-        OptionValue::Secret(SecretValue::Inline(_)) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is an inline secret (use a secret reference)"
-            )));
-        }
-        OptionValue::Url(_) => {
-            return Err(CodecError::Unsupported(format!(
-                "the option `{key}` is a URL with credentials (use a secret reference)"
-            )));
-        }
-    };
-    Ok(pb::OptionValue { kind: Some(kind) })
 }
 
 /// The IPC bytes of the Arrow type `t`; `nested` is set when it is or holds an

@@ -64,7 +64,9 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
+mod diagnostics;
 mod durable_file;
 pub mod egress;
 pub mod events;
@@ -78,16 +80,22 @@ mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_read;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
@@ -103,6 +111,7 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipeline_graph;
 pub mod pipelines;
 mod plan_round_trip;
 mod profile;
@@ -110,15 +119,19 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
+mod rows_reservation;
 mod run_site;
 mod runtime;
 mod scripting;
+mod secrets;
 mod session;
 mod sessions;
 pub mod spark_catalog;
@@ -128,19 +141,30 @@ mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+#[cfg(feature = "streaming")]
+pub mod stream;
+#[cfg(feature = "streaming")]
+pub mod stream_sources;
+#[cfg(feature = "streaming")]
+mod streaming;
 mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
 mod view_schema;
 mod view_session_refs;
+mod vortex;
 mod window;
+mod work_clock;
 
 pub use access::{
     AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
@@ -151,9 +175,15 @@ pub use admin_view::{QueryInfo, SessionInfo};
 pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::sinks::foreach::ForeachWriter;
+#[cfg(feature = "streaming")]
+pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
+#[cfg(feature = "streaming")]
+pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_surface};
+pub use system::{capabilities, register_build_features, register_format, register_surface};
 
 pub mod agent;
 
@@ -184,6 +214,9 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
@@ -196,7 +229,7 @@ pub use python_udfs::{
 pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
-pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
+pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
@@ -205,3 +238,4 @@ pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
 pub use window::WindowSpec;
+pub use work_clock::WorkGuard;

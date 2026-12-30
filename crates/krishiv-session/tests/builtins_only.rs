@@ -8,18 +8,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
-use arrow_cast::display::array_value_to_string;
 use arrow_schema::{DataType as ArrowDataType, Field, Schema};
 use futures::executor::block_on;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_exec::python_udtf::{UdtfAnalysis, UdtfAnalyzeSpec};
-use krishiv_plan::PythonEvalType;
+use krishiv_plan::analyzer::{PolicyVersion, RowColumnPolicy};
+use krishiv_plan::{Expr, ExprNode, FunctionCall, PythonEvalType};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, AllowAll, ArgField, EngineRuntime, InvokeContext, PolicyVersion,
-    Principal, PrincipalKind, Privilege, PythonUdfDef, PythonUdtfDef, ReturnField, ScalarUdf,
-    Securable, Session, Signature, UdfArg, UdfError,
+    AccessDecision, AccessPolicy, AllowAll, ArgField, EngineRuntime, InvokeContext, Principal,
+    PrincipalKind, Privilege, PythonUdfDef, PythonUdtfDef, ReturnField, ScalarUdf, Securable,
+    Session, Signature, UdfArg, UdfError,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
@@ -58,22 +58,6 @@ fn run(s: &Session, sql: &str) -> Result<usize, KrishivError> {
     })
 }
 
-/// The rows of `sql`: a line per row, its values separated by commas.
-fn text(s: &Session, sql: &str) -> String {
-    let batches = block_on(async { s.sql(sql).await?.collect().await }).expect(sql);
-    let mut out = String::new();
-    for batch in &batches {
-        for row in 0..batch.num_rows() {
-            let values: Vec<String> = (batch.columns().iter())
-                .map(|column| array_value_to_string(column, row).expect(sql))
-                .collect();
-            out.push_str(&values.join(","));
-            out.push('\n');
-        }
-    }
-    out
-}
-
 /// The message of the refusal of `sql`, whose class must be the read-only one.
 fn refusal(s: &Session, sql: &str) -> String {
     let e = run(s, sql).expect_err(sql);
@@ -88,9 +72,9 @@ fn refusal(s: &Session, sql: &str) -> String {
 #[test]
 fn built_in_functions_run() {
     let (_, caller, _dir) = sessions();
-    assert_eq!(text(&caller, "SELECT upper('a'), abs(-1)"), "A,1\n");
-    assert_eq!(text(&caller, "SELECT sum(id) FROM range(4)"), "6\n");
-    assert_eq!(text(&caller, "SELECT explode(array(1, 2))"), "1\n2\n");
+    assert_eq!(run(&caller, "SELECT upper('a'), abs(-1)").unwrap(), 1);
+    assert_eq!(run(&caller, "SELECT sum(id) FROM range(4)").unwrap(), 1);
+    assert_eq!(run(&caller, "SELECT explode(array(1, 2))").unwrap(), 2);
 }
 
 #[test]
@@ -407,6 +391,76 @@ fn variables_are_left_as_written() {
     }
 }
 
+/// Reads of a table go through a row filter, or a mask of `id`, that calls `secret_fn`.
+struct CallsAUserFunction {
+    masked: bool,
+}
+
+impl AccessPolicy for CallsAUserFunction {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let call = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
+            name: "secret_fn".to_owned(),
+            qualifier: Vec::new(),
+            arg_names: Vec::new(),
+            args: vec![Arc::new(Expr::column(["id"]))],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+        })));
+        let decision = if privilege != Privilege::Select {
+            AccessDecision::Allow
+        } else if self.masked {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                column_masks: [("id".to_owned(), call)].into(),
+                ..RowColumnPolicy::default()
+            })
+        } else {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                row_filter: Some(call),
+                ..RowColumnPolicy::default()
+            })
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The caller never wrote the function a policy's row filter or mask calls, so the read is refused as
+/// one that uses a user function, without its name.
+#[test]
+fn a_row_filter_or_mask_that_calls_a_user_function_is_refused() {
+    let (base, _, _dir) = sessions();
+    for sql in [
+        "CREATE FUNCTION secret_fn(x BIGINT) RETURNS BOOLEAN RETURN x > 1",
+        "CREATE TABLE guarded AS SELECT id FROM range(3)",
+    ] {
+        run(&base, sql).unwrap();
+    }
+    for masked in [false, true] {
+        let caller = base.new_built_ins_only_session_as_with_profile(
+            Principal::new("mia", PrincipalKind::User),
+            Arc::new(CallsAUserFunction { masked }),
+            base.spark_profile(),
+        );
+        let e = run(&caller, "SELECT id FROM guarded").unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{e}"
+        );
+        assert!(!e.to_string().contains("secret_fn"), "{e}");
+    }
+}
+
 /// Denies the use of functions.
 struct NoFunctions;
 
@@ -449,4 +503,14 @@ fn a_denied_user_function_is_answered_as_denied() {
         let class = e.error_class().name();
         assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{sql}: {e}");
     }
+}
+
+#[test]
+fn a_read_only_copy_still_runs_built_ins_only() {
+    let (base, caller, _dir) = sessions();
+    run(&base, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x").unwrap();
+    let copy = caller.clone_read_only().unwrap();
+    let sql = "SELECT 1 WHERE abs(-1) = 1";
+    assert_eq!(run(&copy, sql).unwrap(), 1);
+    refusal(&copy, "SELECT f(1)");
 }

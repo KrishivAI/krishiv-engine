@@ -50,6 +50,9 @@ const TIMESTAMP_DEFAULT: &str = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX";
 const TIMESTAMP_NTZ_DEFAULT: &str = "yyyy-MM-dd'T'HH:mm:ss.SSS";
 
 /// Renders `values` as JSON text, one row per string.
+///
+/// # Errors
+/// Invalid writer options, or a value that cannot be written.
 pub fn write_json(
     values: &ArrayRef,
     opts: &JsonOptions,

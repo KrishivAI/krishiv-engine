@@ -102,6 +102,10 @@ async fn a_query_that_reaches_another_table_is_refused() {
         "WITH secret AS (SELECT 1 AS id) SELECT id FROM secret",
         "WITH c AS (WITH secret AS (SELECT 1 AS id) SELECT id FROM secret) SELECT id FROM secret",
         "WITH RECURSIVE r(n) AS (SELECT id FROM secret UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r",
+        // No table `hidden` exists, and no definition of that name is visible where it is read:
+        // refused as a table that is not allowed is, so the answer does not tell which it is.
+        "WITH c AS (WITH hidden AS (SELECT 1 AS id) SELECT id FROM hidden) SELECT id FROM hidden",
+        "WITH a AS (SELECT id FROM b), b AS (SELECT 1 AS id) SELECT id FROM a",
         "SELECT leak()",
         "SELECT default.leak()",
         "SELECT spark_catalog.default.leak()",
@@ -287,4 +291,26 @@ async fn each_refusal_leaves_one_audit_record() {
     count.store(0, Ordering::SeqCst);
     assert!(scope.check_table(&s, "secret").await.is_err());
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// A view the user named may read what it likes underneath, also through a function: the sample of its
+/// rows gives what a query of it gives, and no more.
+#[tokio::test]
+async fn a_description_samples_an_allowed_view_as_a_query_reads_it() {
+    let (_dir, s, _) = session().await;
+    run(&s, "CREATE VIEW leaky AS SELECT leak() AS value").await;
+    let scope = TableScope::new(&s, &["leaky".to_owned()]).await.unwrap();
+    assert_eq!(class(&scope, &s, "SELECT * FROM leaky").await, None);
+    assert_eq!(class(&scope, &s, "SELECT leak()").await, Some(NOT_ALLOWED));
+    let tools = crate::read_tools::ReadTools::new(&s).unwrap().for_question(
+        Arc::new(scope),
+        Arc::new(crate::question::Question::new(u64::MAX)),
+    );
+    let args = serde_json::json!({"table": "leaky"});
+    let out = tools
+        .call("describe_table", args.as_object().unwrap())
+        .await
+        .unwrap();
+    assert!(!out.contains("no sample rows"), "{out}");
+    assert!(out.contains("| value:int |"), "{out}");
 }

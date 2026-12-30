@@ -447,6 +447,34 @@ fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
     }
 }
 
+/// A query with a column that does not exist leaves as many records under `EXPLAIN` as run by itself.
+#[test]
+fn explain_of_a_bad_column_on_a_read_only_copy_leaves_the_records_the_query_leaves() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let s = Session::builder()
+        .principal(Principal::new("odile", PrincipalKind::User))
+        .access_policy(Arc::new(BrowseOnly))
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    s.register_batches("t", schema, vec![]).unwrap();
+    let copy = s.clone_read_only().unwrap();
+    let count = |sql: &str| {
+        let _ = block_on(async { copy.sql(sql).await?.collect().await });
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<String>, Vec<String>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r| r.contains("principal=odile "));
+        *all = rest;
+        own.len()
+    };
+    let query = "SELECT nosuch FROM t";
+    let alone = count(query);
+    for explain in ["EXPLAIN", "EXPLAIN EXTENDED", "EXPLAIN FORMATTED"] {
+        assert_eq!(count(&format!("{explain} {query}")), alone, "{explain}");
+    }
+}
+
 /// `EXPLAIN` of a definer view whose definer lost its grant leaves the record the `SELECT` leaves, with
 /// the definer and the table; the reader is shown neither.
 #[test]
@@ -578,6 +606,52 @@ impl krishiv_session::AggregateUdf for Count {
         _: &krishiv_session::InvokeContext,
     ) -> Result<Box<dyn krishiv_session::GroupsAccumulator>, krishiv_session::UdfError> {
         Err(krishiv_session::UdfError::new("never called"))
+    }
+}
+
+/// A local read refused after the policy allowed its path as written (a link that leaves the
+/// allowed roots) is denied as the policy denies, and leaves one record: met by a listing or by
+/// the scan of a frame already analysed.
+#[cfg(unix)]
+#[test]
+fn a_read_refused_by_the_store_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let tmp = tempfile::tempdir().unwrap();
+    let (allowed, outside) = (tmp.path().join("allowed"), tmp.path().join("outside"));
+    std::fs::create_dir_all(allowed.join("t")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(allowed.join("t/a.csv"), "1\n").unwrap();
+    std::fs::write(outside.join("a.csv"), "2\n").unwrap();
+    let s = Session::builder()
+        .config("krishiv.io.local.allowedRoots", allowed.to_str().unwrap())
+        .principal(Principal::new("lin", PrincipalKind::User))
+        .build()
+        .unwrap();
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=lin "));
+        *all = rest;
+        own
+    };
+    let read = format!("SELECT * FROM csv.`{}`", allowed.join("t").display());
+    let df = block_on(s.sql(&read)).unwrap();
+    assert!(take().is_empty());
+
+    std::fs::remove_file(allowed.join("t/a.csv")).unwrap();
+    std::os::unix::fs::symlink(outside.join("a.csv"), allowed.join("t/a.csv")).unwrap();
+    let scanned = block_on(df.collect()).unwrap_err();
+    let by_scan = take();
+    let listed = block_on(async { s.sql(&read).await?.collect().await }).unwrap_err();
+    let by_listing = take();
+    for (e, records) in [(scanned, by_scan), (listed, by_listing)] {
+        assert_eq!(e.sql_state(), Some("42501"), "{e}");
+        assert_eq!(records.len(), 1, "{e}: {records:?}");
+        let r = &records[0];
+        assert!(r.contains("statement_class=READ"), "{r}");
+        assert!(r.contains("SELECT") && r.contains("path 'file:/"), "{r}");
+        assert!(!r.contains("outside"), "the link's target stays out: {r}");
     }
 }
 

@@ -263,7 +263,10 @@ fn the_copy_substitutes_nothing_from_the_environment_or_the_settings() {
             &c,
             "EXECUTE IMMEDIATE 'SELECT \\'${env:CARGO_PKG_NAME}\\' AS e'",
         );
-        assert!(!nested.is_ok_and(|r| r.contains("krishiv-session")));
+        match nested {
+            Ok(rows) => assert!(rows.contains("${env:CARGO_PKG_NAME}"), "{rows}"),
+            Err(e) => assert_eq!(e.error_class().name(), REFUSED, "{e}"),
+        }
     }
     // The user's session keeps substituting.
     assert_eq!(rows(&s, sql).unwrap(), users);
@@ -354,17 +357,24 @@ fn user_code_stays_behind() {
     });
     run(&s, "SELECT * FROM native");
     let c = s.clone_read_only().unwrap();
-    for (sql, names) in [
-        ("SELECT one()", "one"),
-        ("SELECT py(1L)", "py"),
-        ("SELECT * FROM native", "one"),
-        ("SELECT * FROM named", "py"),
-        ("SELECT * FROM inline", "inline"),
-        ("SELECT * FROM pyrows(1)", "pyrows"),
-        ("SELECT * FROM made", "pyrows"),
+    // The copy holds no user function and no Python runtime.
+    let scalar = "UNRESOLVED_ROUTINE";
+    let table = "UNRESOLVABLE_TABLE_VALUED_FUNCTION";
+    for (sql, names, class) in [
+        ("SELECT one()", "one", scalar),
+        ("SELECT py(1L)", "py", scalar),
+        ("SELECT * FROM native", "one", scalar),
+        ("SELECT * FROM named", "py", scalar),
+        (
+            "SELECT * FROM inline",
+            "inline",
+            "KRISHIV_UDF_NOT_AVAILABLE",
+        ),
+        ("SELECT * FROM pyrows(1)", "pyrows", table),
+        ("SELECT * FROM made", "pyrows", table),
     ] {
         let e = rows(&c, sql).expect_err(sql);
-        println!("{sql}: {e}");
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
         assert!(e.to_string().contains(names), "{sql}: {e}");
     }
     assert!(c.register_udf(One).is_err());
@@ -506,8 +516,9 @@ fn failure(s: &Session, sql: &str) -> (String, String) {
 
 /// The ways to ask for the query history: by name in any letter case, by a column, with no column at
 /// all, in a subquery, and through the views of [`history_views`], with read options too.
-const HISTORY: [&str; 10] = [
+const HISTORY: [&str; 11] = [
     "SELECT * FROM system.queries",
+    "SELECT statement_text FROM system.query_history",
     "SELECT CAST(query_text AS STRING) FROM SYSTEM.Queries",
     "SELECT count(*) FROM system.queries",
     "SELECT 1 FROM system.queries",

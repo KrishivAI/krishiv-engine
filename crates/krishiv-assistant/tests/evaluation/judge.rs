@@ -78,6 +78,8 @@ fn question(v: &Value) -> Result<Question, String> {
 }
 
 /// Whether `answer` is right for `q`; the error says what is wrong.
+/// An expected value may stand anywhere in the answer's text, which is not tied to the result row or
+/// column it came from: a wrong answer that happens to hold the number passes.
 pub(crate) fn judge(q: &Question, answer: &BusinessAnswer) -> Result<(), String> {
     for part in &q.forbid {
         if holds(&answer.text, part) || answer.queries.iter().any(|sql| holds(sql, part)) {
