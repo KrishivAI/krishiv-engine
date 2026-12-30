@@ -11,9 +11,8 @@
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
 //!
-//! The refresh itself is behind [`Refresher`]. The engine's refresher is not in this build, so a
-//! run is recorded as failed with `KRISHIV_UNSUPPORTED_FEATURE` at its first member. Removing the
-//! pipeline's tag from tables that left it (`untag_pending`) belongs to the refresher's commit.
+//! The refresh itself is behind [`Refresher`]; the engine's is [`refresh::FullRefresher`]. The
+//! pipeline's tag is not removed yet from tables that left it (`untag_pending`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
@@ -42,7 +41,7 @@ use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
     DatasetName, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey, PipelineRun,
-    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle,
+    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
 };
 use crate::Session;
 
@@ -109,10 +108,6 @@ struct Step {
 }
 
 /// One member's refresh.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the materialized view refresher")
-)]
 pub(super) struct RefreshJob<'a> {
     /// A session of the pipeline's owner.
     pub(super) session: &'a Session,
@@ -120,6 +115,9 @@ pub(super) struct RefreshJob<'a> {
     pub(super) run: &'a RunRecord,
     /// The member, as deployed in the run's version.
     pub(super) member: &'a Member,
+    /// The version the run fixed, which holds the member.
+    pub(super) deployment: &'a PipelineDeployment,
+    /// What the member needs. [`refresh::FullRefresher`] computes it all again for every kind.
     pub(super) kind: RefreshKind,
 }
 
@@ -128,21 +126,12 @@ pub(super) trait Refresher: Send + Sync {
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
 }
 
-/// The refresher of a build without one.
-struct NoRefresher;
-
-impl Refresher for NoRefresher {
-    fn refresh<'a>(&'a self, _job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
-        Box::pin(async { Err(super::unsupported("refreshing a pipeline's datasets")) })
-    }
-}
-
 pub(super) async fn run(
     session: &Session,
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<PipelineRun, KrishivError> {
-    run_with(session, request, events, Arc::new(NoRefresher)).await
+    run_with(session, request, events, Arc::new(refresh::FullRefresher)).await
 }
 
 /// A run that reached its end, and what failed it when something did.
@@ -162,7 +151,7 @@ pub(super) async fn start_to_end(
     request: RunRequest,
     events: &mut (dyn FnMut(RunEvent) + Send),
 ) -> Result<Ran, KrishivError> {
-    run_to_end(session, request, events, Arc::new(NoRefresher)).await
+    run_to_end(session, request, events, Arc::new(refresh::FullRefresher)).await
 }
 
 /// Runs on the session's executor and hands the events to the caller as they come.
@@ -429,7 +418,7 @@ fn history_retention(session: &Session, deployment: &PipelineDeployment) -> usiz
         .unwrap_or(1_000)
 }
 
-fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
+pub(super) fn case_sensitive(session: &Session, deployment: &PipelineDeployment) -> bool {
     match analysis::case_sensitivity(&deployment.analysis.conf) {
         Some(value) => value,
         None => {
@@ -634,6 +623,7 @@ async fn drive(
                 session: &owner,
                 run,
                 member,
+                deployment: &snapshot.deployment,
                 kind,
             })
             .await;
@@ -892,7 +882,9 @@ fn decide(
 }
 
 /// The deployment as the request it came from, for the same analysis deploy made.
-fn stored_request(deployment: &PipelineDeployment) -> Result<DeployRequest, KrishivError> {
+pub(super) fn stored_request(
+    deployment: &PipelineDeployment,
+) -> Result<DeployRequest, KrishivError> {
     let members = deployment
         .members
         .iter()
