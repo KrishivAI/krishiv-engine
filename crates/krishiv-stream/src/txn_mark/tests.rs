@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Progress marks: their bytes and how a restart judges them.
 use super::*;
 
 fn key(sink: &str, task: u32) -> MarkKey {

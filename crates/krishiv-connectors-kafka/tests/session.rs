@@ -18,6 +18,7 @@ use krafka::{Kafka, Record};
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_kafka::{KafkaSinkFactory, KafkaSourceFactory};
 use krishiv_session::{DataFrame, DataStreamWriter, EngineRuntime, Session, Trigger};
+use krishiv_stream::log_entry::{EntryKind, LOG_DIR, decode_entry, entry_slot};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -248,27 +249,53 @@ async fn written(broker: &FakeBroker) -> Vec<i32> {
     values
 }
 
-/// The newest file of the checkpoint folder `name`, and its epoch.
-fn newest(checkpoint: &Path, name: &str) -> (u64, PathBuf) {
-    std::fs::read_dir(checkpoint.join(name))
-        .expect("the folder")
-        .filter_map(|entry| {
-            let path = entry.expect("an entry").path();
-            let epoch = path.file_stem()?.to_str()?.parse().ok()?;
-            Some((epoch, path))
+/// The files of the checkpoint folder `name`.
+fn files(checkpoint: &Path, name: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(checkpoint.join(name)) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            let name = entry.file_name().into_string().expect("UTF-8");
+            (name, entry.path())
         })
-        .max()
-        .expect("a file")
+        .collect()
 }
 
-/// Takes the last epoch's end out of the checkpoint: what a crash leaves between the sink's
-/// write of that epoch and the epoch's manifest.
+/// Takes the last checkpoint and all written after it out of the folder: what a crash leaves
+/// between the sink's write of an epoch and the epoch's checkpoint.
 fn forget_the_last_epoch(checkpoint: &Path) {
-    let (epoch, manifest) = newest(checkpoint, "manifests");
-    std::fs::remove_file(manifest).expect("remove the manifest");
-    let (committed, marker) = newest(checkpoint, "commits");
-    if committed == epoch {
-        std::fs::remove_file(marker).expect("remove the marker");
+    let remove = |path: &Path| std::fs::remove_file(path).expect("remove");
+    let log: Vec<_> = files(checkpoint, LOG_DIR)
+        .into_iter()
+        .filter_map(|(name, path)| Some((entry_slot(&name)?, path)))
+        .collect();
+    let (last, epoch) = log
+        .iter()
+        .filter_map(|(slot, path)| {
+            let entry = decode_entry(&std::fs::read(path).expect("read")).expect("an entry");
+            (entry.kind == EntryKind::Checkpoint).then_some((*slot, entry.header.epoch?))
+        })
+        .max()
+        .expect("a checkpoint");
+    for (_, path) in log.iter().filter(|(slot, _)| *slot >= last) {
+        remove(path);
+    }
+    for (name, path) in files(checkpoint, "log-hints") {
+        if name.parse::<u64>().is_ok_and(|slot| slot >= last) {
+            remove(&path);
+        }
+    }
+    for (name, path) in files(checkpoint, "commits") {
+        if name.parse() == Ok(epoch) {
+            remove(&path);
+        }
+    }
+    for (name, path) in files(checkpoint, "generations") {
+        if name.ends_with(".end") {
+            remove(&path);
+        }
     }
 }
 

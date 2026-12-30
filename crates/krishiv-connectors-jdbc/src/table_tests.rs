@@ -70,3 +70,10 @@ fn a_scan_reads_only_the_projected_columns() {
     assert_eq!(read(Some(&paths)), [2, 0]);
     assert!(read(Some(&[])).is_empty());
 }
+
+#[test]
+fn an_ipv6_host_is_bracketed_in_the_url_an_error_names() {
+    let mut target = target();
+    target.host = "::1".to_owned();
+    assert_eq!(url(&target), "jdbc:postgresql://[::1]:5432/sales");
+}

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! The options of the Kafka sink and what each refuses.
 use super::*;
 
 fn parse(extra: &[(&str, &str)], exactly_once: bool) -> Result<SinkOptions> {

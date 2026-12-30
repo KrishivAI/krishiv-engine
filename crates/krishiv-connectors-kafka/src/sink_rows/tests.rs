@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Rows to Kafka records: topic, column types, headers and null values.
 use std::sync::Arc;
 
 use arrow_array::builder::{BinaryBuilder, ListBuilder, StringBuilder, StructBuilder};

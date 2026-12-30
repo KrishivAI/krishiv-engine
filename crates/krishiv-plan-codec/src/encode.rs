@@ -1343,6 +1343,12 @@ fn read_source_as(
             name: name.clone(),
             options: options(o)?,
         }),
+        // A JDBC scan's options hold the password, so it never travels in a plan (design 0.3.3 §2).
+        ReadSource::Files { format, .. } if format.eq_ignore_ascii_case("jdbc") => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: "jdbc".to_owned(),
+            });
+        }
         ReadSource::Files {
             format,
             paths,
