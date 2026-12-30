@@ -1991,6 +1991,10 @@ Krishiv raises.
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
 | [`KRISHIV_SINK_WRITER_CONFLICT`](krishiv.md#krishiv_sink_writer_conflict) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_sink_writer_fencedlower_token) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_sink_writer_fencedreplaced) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_sink_writer_fencedtoken_required) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.UNREADABLE`](krishiv.md#krishiv_sink_writer_fencedunreadable) | `55000` |
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |

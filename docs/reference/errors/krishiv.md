@@ -1468,6 +1468,38 @@ SQLSTATE `55000`. Only operators see its details: a server sends a client the me
 Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
+## KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: it has the writer token <token>, and the table has already seen <maxToken>. A newer deployment of the query writes to the table. Stop this run.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.REPLACED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: a newer start of the query (generation <maxGeneration>) has written to the table, and this run is generation <generation>. Stop this run; the newer one continues.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table has the writer token <maxToken>, and this run has none. Set "krishiv.stream.writerToken" to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.UNREADABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table's record of the newest writer, <stored>, is not one this version can read. Run the version that wrote it, or a newer one.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.

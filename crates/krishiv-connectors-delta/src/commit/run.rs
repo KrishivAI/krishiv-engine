@@ -147,7 +147,12 @@ pub(crate) async fn commit_known(
     // them, and keeps its own class.
     if matches!(
         error.error_class(),
-        ErrorClass::KrishivDeltaCommitStateUnknown | ErrorClass::KrishivSinkWriterConflict
+        ErrorClass::KrishivDeltaCommitStateUnknown
+            | ErrorClass::KrishivSinkWriterConflict
+            | ErrorClass::KrishivSinkWriterFencedLowerToken
+            | ErrorClass::KrishivSinkWriterFencedReplaced
+            | ErrorClass::KrishivSinkWriterFencedTokenRequired
+            | ErrorClass::KrishivSinkWriterFencedUnreadable
     ) {
         return Err(CommitFailure {
             error,
