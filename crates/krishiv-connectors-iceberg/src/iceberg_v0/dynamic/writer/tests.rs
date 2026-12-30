@@ -21,6 +21,9 @@ struct Log {
     runs: usize,
     readers: usize,
     most_readers: usize,
+    /// Readers whose last batch is still charged.
+    charged: usize,
+    most_charged: usize,
     /// Writes to this partition fail.
     refuse: Option<Vec<u8>>,
 }
@@ -99,10 +102,22 @@ struct FakeRuns(Shared);
 struct FakeReader {
     log: Shared,
     rows: std::vec::IntoIter<RecordBatch>,
+    charged: bool,
+}
+
+impl FakeReader {
+    fn charge(&mut self, charged: bool) {
+        let mut log = self.log.lock().unwrap();
+        log.charged -= usize::from(self.charged);
+        log.charged += usize::from(charged);
+        log.most_charged = log.most_charged.max(log.charged);
+        self.charged = charged;
+    }
 }
 
 impl Drop for FakeReader {
     fn drop(&mut self) {
+        self.charge(false);
         self.log.lock().unwrap().readers -= 1;
     }
 }
@@ -133,11 +148,18 @@ impl Runs for FakeRuns {
         Ok(FakeReader {
             log: Arc::clone(&self.0),
             rows: run.into_iter(),
+            charged: false,
         })
     }
 
     async fn next(&self, from: &mut FakeReader) -> Result<Option<RecordBatch>> {
-        Ok(from.rows.next())
+        let rows = from.rows.next();
+        from.charge(rows.is_some());
+        Ok(rows)
+    }
+
+    fn release(&self, from: &mut FakeReader) {
+        from.charge(false);
     }
 }
 
@@ -330,6 +352,8 @@ async fn many_runs_are_merged_before_they_are_read() {
     let log = env.log();
     assert_eq!(log.most_readers, MAX_RUNS);
     assert_eq!(log.readers, 0);
+    // However many runs are open, only the batch in use is charged.
+    assert_eq!((log.most_charged, log.charged), (1, 0));
 }
 
 #[tokio::test]

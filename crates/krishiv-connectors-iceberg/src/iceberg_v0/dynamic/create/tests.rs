@@ -376,6 +376,22 @@ async fn the_dead_letter_table_is_created_without_the_rules_for_data_tables() {
 }
 
 #[tokio::test]
+async fn a_dead_letter_table_gets_its_missing_columns_past_the_limit() {
+    let s = setup(1, |p| {
+        p.dead_letter = Some(target(&["lake"]));
+        p.rules.max_columns = 1;
+    });
+    let table = s.table(&[("reason", DataType::String)]);
+    let columns = super::super::dead_letter::schema();
+    let changed = s.changer.change(&target(&["lake"]), &columns).await;
+    changed.unwrap();
+    assert_eq!(
+        table.columns(),
+        ["reason", "table_name", "payload", "epoch", "ts"]
+    );
+}
+
+#[tokio::test]
 async fn a_faster_writer_s_table_is_changed_to_fit_and_does_not_count() {
     let s = setup(1, |_| {});
     let script = &s.catalog.tables_script;

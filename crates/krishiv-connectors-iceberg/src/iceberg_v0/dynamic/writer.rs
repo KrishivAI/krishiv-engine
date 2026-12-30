@@ -90,6 +90,8 @@ pub(crate) trait Runs: Send + Sync {
         &self,
         from: &mut Self::Reader,
     ) -> impl Future<Output = Result<Option<RecordBatch>>> + Send;
+    /// Gives back the memory charged for the batch read last: the caller has dropped it.
+    fn release(&self, from: &mut Self::Reader);
 }
 
 /// What the task wrote for one section.
@@ -440,8 +442,13 @@ impl<R: Runs> Merge<R> {
         keys.min().cloned()
     }
 
-    /// The next rows of `key`, which must be the result of [`key`](Self::key).
+    /// The next rows of `key`, which must be the result of [`key`](Self::key). The caller has
+    /// dropped the rows of the call before: a run that has no rows for the next keys would keep
+    /// them charged until its turn comes, and many runs would add up to more than the pool has.
     async fn next(&mut self, store: &R, key: &[u8]) -> Result<Option<RecordBatch>> {
+        for Spilled { run, .. } in &mut self.runs {
+            store.release(run);
+        }
         let next = |r: &Spilled<R::Reader>| r.keys.front().is_some_and(|(k, _)| k == key);
         if let Some(at) = self.runs.iter().position(next)
             && let Some(Spilled { run, keys }) = self.runs.get_mut(at)

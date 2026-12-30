@@ -13,6 +13,7 @@ use super::*;
 
 struct Env {
     runs: SpillRuns,
+    pool: Arc<dyn MemoryPool>,
     dir: tempfile::TempDir,
     _manager: SpillManager,
 }
@@ -40,10 +41,11 @@ fn env() -> Env {
     let runs = SpillRuns::new(
         Blocking::new(query, executor),
         manager.scope().unwrap(),
-        ConsumerHandle::register(pool, "iceberg-dynamic", None),
+        ConsumerHandle::register(Arc::clone(&pool), "iceberg-dynamic", None),
     );
     Env {
         runs,
+        pool,
         dir,
         _manager: manager,
     }
@@ -82,6 +84,27 @@ async fn a_run_reads_back_in_order_and_batch_by_batch() {
     }
     assert_eq!(got, [vec![3, 1], vec![2]]);
     // The end is stable.
+    assert!(e.runs.next(&mut r).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_released_batch_is_not_charged_and_reading_goes_on() {
+    let e = env();
+    // 4 MB, far more than the pool's rounding.
+    let rows = batch(&vec![7; 1 << 20]);
+    let mut w = e.runs.create(rows.schema()).await.unwrap();
+    for _ in 0..2 {
+        e.runs.put(&mut w, &rows).await.unwrap();
+    }
+    let run = e.runs.close(w).await.unwrap();
+    let mut r = e.runs.read(run).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(e.runs.next(&mut r).await.unwrap().unwrap(), rows);
+        assert!(e.pool.reserved() >= 4 << 20);
+        e.runs.release(&mut r);
+        e.runs.release(&mut r);
+        assert!(e.pool.reserved() < 1 << 20, "{}", e.pool.reserved());
+    }
     assert!(e.runs.next(&mut r).await.unwrap().is_none());
 }
 

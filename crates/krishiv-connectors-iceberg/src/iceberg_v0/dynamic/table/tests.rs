@@ -357,6 +357,49 @@ fn mark(epoch: u64) -> (Option<String>, String) {
 }
 
 #[test]
+fn files_staged_before_a_partition_column_was_widened_can_be_committed() {
+    use iceberg::spec::{Literal, NestedField, PrimitiveType, Schema, Struct, Type};
+
+    let world = World::new();
+    let sections = [world.files(3)];
+    let field = |id, name: &str, of| NestedField::optional(id, name, Type::Primitive(of)).into();
+    let widened = Schema::builder()
+        .with_fields(vec![
+            field(1, "id", PrimitiveType::Long),
+            field(2, "x", PrimitiveType::Long),
+            field(3, "name", PrimitiveType::String),
+        ])
+        .build()
+        .unwrap();
+    let builder = TableMetadataBuilder::new_from_metadata(world.catalog.now(), None);
+    let after = builder
+        .add_current_schema(widened)
+        .unwrap()
+        .build()
+        .unwrap();
+    *world.catalog.metadata.lock().unwrap() = after.metadata;
+
+    let sink = world.sink("q");
+    let table = world.table(&sink);
+    let partitions = world.env.rt.block_on(async {
+        let on = table.load().await.unwrap();
+        table.append(&on, 3, &sections).await.unwrap();
+        let metadata = world.catalog.now();
+        let snapshot = metadata.current_snapshot().unwrap();
+        let list = snapshot.load_manifest_list(&world.io, &metadata).await;
+        let mut partitions = Vec::new();
+        for manifest in list.unwrap().entries() {
+            let manifest = manifest.load_manifest(&world.io).await.unwrap();
+            let files = manifest.entries().iter();
+            partitions.extend(files.map(|e| e.data_file().partition().clone()));
+        }
+        partitions
+    });
+    let x = |x| Struct::from_iter([Some(Literal::long(x))]);
+    assert_eq!(partitions, [x(1), x(2)]);
+}
+
+#[test]
 fn a_new_table_and_an_own_head_need_one_light_load() {
     let world = World::new();
     let sink = world.sink("q");

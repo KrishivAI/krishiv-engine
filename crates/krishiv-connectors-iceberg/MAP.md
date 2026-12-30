@@ -215,13 +215,15 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `records.rs` the sink's records in storage, `clean.rs` what may be deleted, `limits.rs` catalog calls and new tables,
   `attempt.rs` one table's commit, `group.rs` a group's tables side by side, `intent_writer.rs` intents joined into one
   record. The task side: `writer.rs` `TaskWriter`, at most `max_open` files open; further keys are held back in memory or
-  in spill runs (`runs.rs`) and written after the open files, so a key gets one file per epoch. `files.rs` `TableFiles`,
+  in spill runs (`runs.rs`) and written after the open files, so a key gets one file per epoch.
+  The merge of the runs releases the batch it gave out last before it reads on, so one batch is charged, not one per run. `files.rs` `TableFiles`,
   the Parquet files: each key's writer comes from the section's `DataFileWriter::another`, which charges no memory
   (`TaskWriter` charges `held`) and has its own write id, so names never collide. A finished file is deleted by its
   `FileGuard` unless the whole task succeeds. The commit side: `staged.rs` `StagedFile`, a written file as a record
   keeps it (partition values as single-value bytes). `table.rs` `SinkTable`, one Iceberg table behind `attempt.rs`: a
   load keeps only the snapshots back to the newest own mark; an attempt whose outcome is known to be "not in the table"
-  deletes its manifests and list, never data files; an unknown one deletes nothing. Its "no such table" text is
+  deletes its manifests and list, never data files; an unknown one deletes nothing. A deferred section may be older
+  than a type promotion of its partition column: `entries` widens the values (`filter::widen_partition`). Its "no such table" text is
   `krishiv-catalogs`'. `tables.rs`:
   `SinkTables`, the committer of all tables of a group. It keeps what is deferred per table, writes the
   `deferred/` record before the group may close, lets a retry take every waiting section, writes the
@@ -241,6 +243,7 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `Ok` says only that the table changed: load it and fit the rows again, a limited number of times.
   `resolve.rs`: `Resolver`, a task's tables by uuid with the answers for the last 10 row types. Rows that do not fit load
   the table, then ask the `Changer` (at most 4 times). A conflict is kept, and looked at again once per epoch.
+  `Rules::for_dead_letter`: the limit on columns is not for the dead letter table, in `resolve.rs` and `create.rs` alike.
   `convert.rs`: the table's columns out of the rows by the fit; a row with a NULL in a required place is refused with
   its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.

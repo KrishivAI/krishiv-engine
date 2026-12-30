@@ -23,6 +23,7 @@ use super::super::append::{
 };
 use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, refused_error};
 use super::super::data_file::data_file;
+use super::super::filter::widen_partition;
 use super::super::sink::{random_uuid, snapshot_id};
 use super::attempt::{History, Refused, Table};
 use super::decide::Node;
@@ -252,7 +253,8 @@ impl<S> SinkTable<'_, S> {
             })
     }
 
-    /// The manifest entries of the sections' files, in the sections' order.
+    /// The manifest entries of the sections' files, in the sections' order. A partition column may
+    /// have been widened since a file was staged, so its values take the column's type of today.
     fn entries(
         &self,
         metadata: &TableMetadata,
@@ -269,7 +271,9 @@ impl<S> SinkTable<'_, S> {
             })?;
             for file in &section.files {
                 let written = file.written(metadata, section.schema_id, section.spec_id)?;
-                entries.push((section.spec_id, data_file(&written, schema)?));
+                let file = data_file(&written, schema)?;
+                let file = widen_partition(file, metadata, section.spec_id)?;
+                entries.push((section.spec_id, file));
             }
         }
         Ok(entries)

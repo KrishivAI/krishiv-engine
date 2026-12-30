@@ -92,6 +92,17 @@ pub(crate) struct Rules {
     pub(crate) max_columns: usize,
 }
 
+impl Rules {
+    /// The rules for the dead-letter table: the sink itself gives its columns, so the limit on
+    /// the columns that the data brings is not for it.
+    pub(crate) fn for_dead_letter(self) -> Self {
+        Self {
+            max_columns: usize::MAX,
+            ..self
+        }
+    }
+}
+
 /// Fits rows of type `rows` to the columns `table`.
 ///
 /// # Errors

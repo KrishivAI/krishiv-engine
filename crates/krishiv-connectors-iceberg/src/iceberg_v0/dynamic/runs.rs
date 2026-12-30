@@ -99,6 +99,12 @@ impl Runs for SpillRuns {
         from.0 = Some(open);
         Ok(rows.map(|b| b.into_parts().0))
     }
+
+    fn release(&self, from: &mut RunReader) {
+        if let Some((reader, _)) = &mut from.0 {
+            reader.release();
+        }
+    }
 }
 
 fn broken(what: &str) -> KrishivError {

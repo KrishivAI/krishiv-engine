@@ -107,7 +107,13 @@ fn resolver(catalog: &Arc<Catalog>, refresh: Duration) -> Resolver<Arc<Catalog>,
         case_sensitive: false,
         max_columns: 100,
     };
-    Resolver::new(Arc::clone(catalog), Arc::clone(catalog), rules, refresh)
+    Resolver::new(
+        Arc::clone(catalog),
+        Arc::clone(catalog),
+        rules,
+        None,
+        refresh,
+    )
 }
 
 fn target(name: &str) -> Target {
@@ -126,6 +132,28 @@ fn rows(columns: &[(&str, DataType)]) -> Arc<StructType> {
 
 fn is_conflict<T>(answer: &Result<T, Refusal>) -> bool {
     matches!(answer, Err(Refusal::Conflict(_)))
+}
+
+#[tokio::test]
+async fn the_limit_on_columns_is_not_for_the_dead_letter_table() {
+    let catalog = Arc::new(Catalog::default());
+    // Made by hand, with some of the columns.
+    catalog.put("old", "u", &[("reason", PrimitiveType::String)]);
+    let columns = Arc::new(super::super::dead_letter::schema());
+    let rules = Rules {
+        case_sensitive: false,
+        max_columns: 1,
+    };
+    for name in ["dead", "old"] {
+        let dead = Some(target(name));
+        let (loader, changer) = (Arc::clone(&catalog), Arc::clone(&catalog));
+        let tables = Resolver::new(loader, changer, rules, dead, HOUR);
+        let found = tables.resolve(&target(name), &columns).await.unwrap();
+        assert_eq!(found.columns.len(), 5, "{name}");
+        // It still holds for the tables that the rows name.
+        assert!(is_conflict(&tables.resolve(&target("t"), &columns).await));
+    }
+    assert_eq!(*lock(&catalog.changes), ["dead", "old"]);
 }
 
 #[tokio::test]

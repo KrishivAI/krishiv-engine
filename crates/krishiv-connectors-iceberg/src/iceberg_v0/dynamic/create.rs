@@ -122,7 +122,8 @@ impl<C: Catalog> Changer for TableChanger<C> {
                         room.created();
                     }
                     lost = false;
-                    if self.fit_table(&name, found.as_ref(), rows).await? {
+                    let rules = self.rules(table);
+                    if self.fit_table(&name, found.as_ref(), rows, rules).await? {
                         return Ok(());
                     }
                     continue;
@@ -191,6 +192,15 @@ impl<C: Catalog> TableChanger<C> {
         self.policy.dead_letter.as_ref() == Some(table)
     }
 
+    /// The rules for the columns of `table`.
+    fn rules(&self, table: &Target) -> Rules {
+        if self.is_dead_letter(table) {
+            self.policy.rules.for_dead_letter()
+        } else {
+            self.policy.rules
+        }
+    }
+
     /// The table that these rows need.
     fn new_table(
         &self,
@@ -203,11 +213,12 @@ impl<C: Catalog> TableChanger<C> {
             let reason = "it does not exist, and dynamicCreateTables is false";
             return Err(conflict(name, reason));
         }
-        let (mut rules, mut partition_by) = (policy.rules, policy.partition_by.as_slice());
-        if self.is_dead_letter(table) {
-            rules.max_columns = rules.max_columns.max(rows.fields().len());
-            partition_by = &[];
-        }
+        let rules = self.rules(table);
+        let partition_by = if self.is_dead_letter(table) {
+            &[]
+        } else {
+            policy.partition_by.as_slice()
+        };
         let columns =
             created(rows, rules).map_err(|refused| Refusal::Conflict(refused.into_error(name)))?;
         let schema = new_schema(&columns).map_err(Refusal::Conflict)?;
@@ -272,6 +283,7 @@ impl<C: Catalog> TableChanger<C> {
         name: &str,
         table: &dyn CommitTable,
         rows: &StructType,
+        rules: Rules,
     ) -> Result<bool, Refusal> {
         let started = self.clock.now_ms();
         let mut meta = table.load(false).await.map_err(Refusal::Failed)?;
@@ -281,12 +293,11 @@ impl<C: Catalog> TableChanger<C> {
             .map_err(Refusal::Failed)?;
         let mut attempts = 0_u32;
         loop {
-            let Some(changes) = self.missing(name, &meta, rows)? else {
+            let Some(changes) = self.missing(name, &meta, rows, rules)? else {
                 return Ok(true);
             };
-            let case_sensitive = self.policy.rules.case_sensitive;
             let change =
-                resolve(name, &meta, &changes, case_sensitive).map_err(Refusal::Conflict)?;
+                resolve(name, &meta, &changes, rules.case_sensitive).map_err(Refusal::Conflict)?;
             let Some((requirements, updates)) = change else {
                 // The rows do not fit, yet there is nothing to change: never go on as if they did.
                 return Err(conflict(
@@ -324,7 +335,7 @@ impl<C: Catalog> TableChanger<C> {
             }
             if let Some(reason) = lost {
                 // The change is there, or it may still arrive: it is not sent again.
-                if self.missing(name, &meta, rows)?.is_none() {
+                if self.missing(name, &meta, rows, rules)?.is_none() {
                     return Ok(true);
                 }
                 let unknown = KrishivIcebergAlterCommitStateUnknown {
@@ -342,6 +353,7 @@ impl<C: Catalog> TableChanger<C> {
         name: &str,
         meta: &TableMetadata,
         rows: &StructType,
+        rules: Rules,
     ) -> Result<Option<Vec<TableChange>>, Refusal> {
         if let Some((key, value)) = &self.policy.required
             && meta.properties().get(key) != Some(value)
@@ -349,7 +361,7 @@ impl<C: Catalog> TableChanger<C> {
             let reason = format!("it does not have the property {key}={value}");
             return Err(conflict(name, &reason));
         }
-        let changes = match fit(meta.current_schema().as_struct(), rows, self.policy.rules) {
+        let changes = match fit(meta.current_schema().as_struct(), rows, rules) {
             Ok(Fit::Ready(_)) => return Ok(None),
             Ok(Fit::Evolve(changes)) => changes,
             Err(refused) => return Err(Refusal::Conflict(refused.into_error(name))),

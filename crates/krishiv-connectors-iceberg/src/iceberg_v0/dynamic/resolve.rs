@@ -124,6 +124,8 @@ pub(crate) struct Resolver<L: Loader, C> {
     loader: L,
     changer: C,
     rules: Rules,
+    /// The table for refused rows, which has its own rules.
+    dead_letter: Option<Target>,
     /// How old a kept table can be when an epoch starts.
     refresh: Duration,
     kept: Mutex<Kept<L::Table>>,
@@ -131,11 +133,18 @@ pub(crate) struct Resolver<L: Loader, C> {
 
 impl<L: Loader, C: Changer> Resolver<L, C> {
     /// `refresh` is the option `dynamicTableRefresh`.
-    pub(crate) fn new(loader: L, changer: C, rules: Rules, refresh: Duration) -> Self {
+    pub(crate) fn new(
+        loader: L,
+        changer: C,
+        rules: Rules,
+        dead_letter: Option<Target>,
+        refresh: Duration,
+    ) -> Self {
         Self {
             loader,
             changer,
             rules,
+            dead_letter,
             refresh,
             kept: Mutex::new(Kept {
                 uuids: HashMap::new(),
@@ -236,6 +245,11 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
         loaded: bool,
     ) -> Result<Next<L::Table>, Refusal> {
         let conflict = |c: Conflict| c.into_error(&full_name(name));
+        let rules = if self.dead_letter.as_ref() == Some(name) {
+            self.rules.for_dead_letter()
+        } else {
+            self.rules
+        };
         let mut kept = lock(&self.kept);
         let epoch = kept.epoch;
         let Some(entry) = kept.entry(name) else {
@@ -243,12 +257,12 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
                 return Ok(Next::Load);
             }
             // There is no table. Rows that no table can have need no call.
-            return match created(rows, self.rules) {
+            return match created(rows, rules) {
                 Ok(_) => Ok(Next::Change),
                 Err(c) => Err(Refusal::Conflict(conflict(c))),
             };
         };
-        match fit(&entry.schema, rows, self.rules) {
+        match fit(&entry.schema, rows, rules) {
             Ok(Fit::Ready(columns)) => {
                 let columns: Arc<[Column]> = columns.into();
                 entry.keep(rows, Ok(Arc::clone(&columns)));

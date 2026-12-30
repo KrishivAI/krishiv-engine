@@ -149,6 +149,8 @@ impl Runs for VecRuns {
     async fn next(&self, from: &mut Self::Reader) -> Result<Option<RecordBatch>, KrishivError> {
         Ok(from.next())
     }
+
+    fn release(&self, _: &mut Self::Reader) {}
 }
 
 type TestTask = Task<Arc<Tables>, Arc<Tables>, VecRuns>;
@@ -176,7 +178,13 @@ impl World {
             table: "dead".to_owned(),
         });
         let (loader, changer) = (Arc::clone(&self.tables), Arc::clone(&self.tables));
-        let resolver = Resolver::new(loader, changer, RULES, Duration::from_secs(3600));
+        let resolver = Resolver::new(
+            loader,
+            changer,
+            RULES,
+            dead_letter.clone(),
+            Duration::from_secs(3600),
+        );
         let settings = Settings {
             router: Router::new(vec!["db".to_owned()], 1, dead_letter.clone()),
             dead_letter,
