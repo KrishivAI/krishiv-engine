@@ -205,7 +205,23 @@ async fn a_session_is_listed_and_removed_unless_it_is_in_use() {
     assert!(other.remove(id).unwrap());
     assert!(!other.remove(id).unwrap());
     assert!(other.list().unwrap().is_empty());
-    assert!(dir.path().join("sessions/notes.txt").exists());
+    // Nothing of the session stays, under its own name or another.
+    let left: Vec<_> = fs::read_dir(dir.path().join("sessions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["notes.txt"]);
+}
+
+#[test]
+fn opening_the_store_deletes_what_an_unfinished_removal_left() {
+    let dir = private_dir();
+    drop(SessionStore::open(dir.path()).unwrap());
+    let gone = dir.path().join("sessions/.removed-1");
+    fs::create_dir(&gone).unwrap();
+    fs::write(gone.join("log.jsonl"), "history").unwrap();
+    drop(SessionStore::open(dir.path()).unwrap());
+    assert!(!gone.exists());
 }
 
 #[tokio::test]

@@ -110,14 +110,20 @@ impl ReadOnlyPolicy {
     }
 }
 
-/// Whether `securable` is the query history: `system.queries` or a column of it, in any letter case.
-/// It is the only `system` table that holds statement texts: a stream's `error` holds none, by the
-/// contract of [`crate::streams::StreamInfo::error`].
+/// The `system` tables that hold statement texts.
+pub(super) const HISTORY_TABLES: [&str; 2] = ["queries", "query_history"];
+
+/// Whether `securable` is the query history: `system.queries`, `system.query_history` or a column of
+/// one, in any letter case. They are the `system` tables that hold statement texts: a stream's `error`
+/// holds none, by the contract of [`crate::streams::StreamInfo::error`].
 pub(super) fn is_query_history(securable: &Securable) -> bool {
     matches!(
         securable,
         Securable::Table(t) | Securable::View(t) | Securable::Column { table: t, .. }
-            if crate::system::is_system(&t.catalog) && t.name.eq_ignore_ascii_case("queries")
+            if crate::system::is_system(&t.catalog)
+                && HISTORY_TABLES
+                    .iter()
+                    .any(|name| t.name.eq_ignore_ascii_case(name))
     )
 }
 
