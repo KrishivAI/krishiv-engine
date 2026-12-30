@@ -19,7 +19,6 @@ from krishiv.errors import (
     connect_only_attribute,
     not_expected_type,
     not_implemented,
-    not_implemented_attribute,
     only_with_connect,
     unsupported_attribute,
     unsupported_feature,
