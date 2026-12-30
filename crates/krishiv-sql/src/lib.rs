@@ -67,6 +67,7 @@ pub use lower::{
     parse_and_lower, parse_and_lower_named_expression,
 };
 pub use params::{ParameterMarker, parameter_markers};
+pub use parser::delta::{DELTA_EXTENSION, delta_grammar_on};
 pub use providers::PROVIDER_CLASSES;
 pub use reads::{is_bare_default, shared_from_query, statement_reads};
 pub use redact::{is_engine_source, redact_sql};
@@ -212,6 +213,11 @@ pub struct ParserOptions {
     /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
+    /// delta-spark's grammar (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`) is tried before
+    /// Spark's on every statement, as `DeltaSparkSessionExtension` does: a statement it does not
+    /// match to the end is parsed as usual (design `0.4-delta-D1.md` §2). Not a Spark config: the
+    /// session sets it with [`delta_grammar_on`].
+    pub delta_grammar: bool,
     /// Spark 4.1 grammar: `STREAM t` and `STREAM(t)` read a relation as a stream. Before, `STREAM` is a name like any
     /// other.
     pub stream_relations: bool,
@@ -297,6 +303,7 @@ impl ParserOptions {
             spark_4_3_grammar: false,
             spark_4_1_grammar: false,
             qualified_temp_functions: true,
+            delta_grammar: false,
             stream_relations: true,
         }
     }

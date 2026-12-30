@@ -90,6 +90,7 @@ impl Session {
                             | "DELETE"
                             | "UPDATE TABLE"
                             | "MERGE INTO TABLE"
+                            | "VACUUM"
                             | "OPTIMIZE"
                             | "REORG"
                     )
