@@ -97,6 +97,7 @@ rustix.workspace = true
 iana-time-zone.workspace = true
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
 aws-lc-rs.workspace = true
 bytes.workspace = true
