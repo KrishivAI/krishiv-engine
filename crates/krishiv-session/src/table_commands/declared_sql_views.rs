@@ -188,7 +188,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs().catalog(&id.catalog) else {
             return Ok(None);
         };
         let Some(views) = stored_views(&*catalog) else {
@@ -254,7 +254,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs().catalog(&id.catalog) else {
             return Ok(None);
         };
         let no_views = || {

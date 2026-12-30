@@ -23,7 +23,7 @@ const STATEMENTS: [&str; 3] = [
     "DELETE FROM lake.db.t WHERE p = 1 AND id = 1",
     "UPDATE lake.db.t SET q = 7 WHERE p = 1 AND id = 1",
     "MERGE INTO lake.db.t t USING (SELECT 1 AS id) s ON t.p = 1 AND t.id = s.id \
-     WHEN MATCHED THEN UPDATE SET q = 7 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 1, 7)",
+     WHEN MATCHED THEN UPDATE SET q = 7 WHEN NOT MATCHED THEN INSERT (id, p, q) VALUES (s.id, 1, 7)",
 ];
 
 /// A row the statements' condition matches, and one in another partition.

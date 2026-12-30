@@ -1708,6 +1708,13 @@ impl DeclaredView {
 }
 
 impl crate::Session {
+    /// [`Self::declared_catalogs`] for a statement on views, which runs outside a query: with what a
+    /// catalog reads and writes a view's metadata file with.
+    pub(crate) fn declared_view_catalogs(&self) -> DeclaredView {
+        self.declared_catalogs()
+            .for_query(self.procedure_inputs(), self.write_open)
+    }
+
     /// The declared catalogs as this session's principal sees them.
     pub(crate) fn declared_catalogs(&self) -> DeclaredView {
         // The statement's own request first, else the session's latest RPC. A statement handle

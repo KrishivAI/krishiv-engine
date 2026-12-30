@@ -58,8 +58,65 @@ const CASES: &[&str] = &[
     "rename_missing_namespace",
 ];
 
-/// `answer` with Krishiv's engine version where Spark prints its own.
-fn as_spark(answer: Answer) -> Answer {
+/// Steps answered otherwise than by Spark 4.1.0: the case, its SQL, and Krishiv's error class with a
+/// part of its message. All are refusals in Krishiv too: Spark 4.1.0 refuses the statement without an
+/// error class (or with another one), and Krishiv names it with the class of Spark's own analyzer.
+const DEVIATIONS: &[(&str, &str, &str, &str)] = &[
+    (
+        "create_columns_comment_properties",
+        "SHOW COLUMNS IN cat.db.v",
+        "KRISHIV_UNSUPPORTED_FEATURE",
+        "this command on a table of the catalog `cat`",
+    ),
+    (
+        "create_over_table",
+        "CREATE OR REPLACE VIEW cat.db.t AS SELECT 1 AS x",
+        "VIEW_ALREADY_EXISTS",
+        "`cat`.`db`.`t`",
+    ),
+    // The `sql` catalog creates no tables yet.
+    (
+        "create_table_over_view",
+        "CREATE TABLE cat.db.v (a INT) USING iceberg",
+        "KRISHIV_UNSUPPORTED_FEATURE",
+        "CREATE TABLE in the catalog `cat`",
+    ),
+    (
+        "create_temp_view_reference",
+        "CREATE VIEW cat.db.v AS SELECT * FROM tv",
+        "INVALID_TEMP_OBJ_REFERENCE",
+        "`cat`.`db`.`v`",
+    ),
+    (
+        "create_global_temp_reference",
+        "CREATE VIEW cat.db.v AS SELECT * FROM global_temp.gv",
+        "INVALID_TEMP_OBJ_REFERENCE",
+        "`cat`.`db`.`v`",
+    ),
+    (
+        "replace_self",
+        "CREATE OR REPLACE VIEW cat.db.v AS SELECT a, b FROM cat.db.v",
+        "RECURSIVE_VIEW",
+        "`cat`.`db`.`v`",
+    ),
+    // Krishiv's path of a cycle through a second view leaves that view out.
+    (
+        "replace_cycle",
+        "CREATE OR REPLACE VIEW cat.db.v AS SELECT * FROM cat.db.w",
+        "RECURSIVE_VIEW",
+        "`cat`.`db`.`v`",
+    ),
+    (
+        "alter_as",
+        "ALTER VIEW cat.db.v AS SELECT 1 AS x",
+        "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
+        "Use CREATE OR REPLACE VIEW instead",
+    ),
+];
+
+/// `answer` with Krishiv's engine version where Spark prints its own, and a path under `warehouse`,
+/// which this run declares as a `file:` URI, as the golden run's plain path prints.
+fn as_spark(answer: Answer, warehouse: &str) -> Answer {
     let ours = concat!("Krishiv ", env!("CARGO_PKG_VERSION"));
     match answer {
         Answer::Rows(names, rows) => Answer::Rows(
@@ -67,7 +124,12 @@ fn as_spark(answer: Answer) -> Answer {
             rows.into_iter()
                 .map(|row| {
                     row.into_iter()
-                        .map(|cell| cell.map(|c| c.replace(ours, "Spark 4.1.0")))
+                        .map(|cell| {
+                            cell.map(|c| {
+                                c.replace(ours, "Spark 4.1.0")
+                                    .replace(&format!("file://{warehouse}"), warehouse)
+                            })
+                        })
                         .collect()
                 })
                 .collect(),
@@ -169,8 +231,15 @@ fn replay(case: &Value, diffs: &mut String) {
             continue;
         }
         let want = expected(step);
-        let got = as_spark(world.answer(&sql.replace(WAREHOUSE, here)));
-        if !agrees(&want, &got) {
+        let got = as_spark(world.answer(&sql.replace(WAREHOUSE, here)), WAREHOUSE);
+        let same_as_listed = match DEVIATIONS.iter().find(|d| d.0 == id && d.1 == sql) {
+            Some((.., class, part)) => {
+                assert!(!agrees(&want, &got), "{id}: no longer a deviation: {sql}");
+                matches!(&got, Answer::Error(c, m) if c == class && m.contains(part))
+            }
+            None => agrees(&want, &got),
+        };
+        if !same_as_listed {
             writeln!(
                 diffs,
                 "{id}: {sql}\n  Spark:   {want:?}\n  Krishiv: {got:?}"
@@ -186,7 +255,9 @@ fn replay(case: &Value, diffs: &mut String) {
             .iter()
             .map(|(name, document)| (name.clone(), comparable(document.clone(), WAREHOUSE)))
             .collect();
-        let got = documents(&world);
+        // The golden run listed the views of `db` and `db2` only.
+        let mut got = documents(&world);
+        got.retain(|name, _| name.starts_with("db.") || name.starts_with("db2."));
         if want != got {
             writeln!(
                 diffs,

@@ -488,6 +488,8 @@ pub use unity::UnityFactory;
 #[cfg(all(test, unix))]
 mod act_as_tests;
 #[cfg(test)]
+mod alter_tests;
+#[cfg(test)]
 mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
@@ -501,6 +503,8 @@ mod conflict_tests;
 mod convert_equality_deletes_tests;
 #[cfg(test)]
 mod ddl_tests;
+#[cfg(test)]
+mod default_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(test)]
@@ -521,6 +525,8 @@ mod overwrite_tests;
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod register_tests;
 #[cfg(test)]
 mod rewrite_curve_tests;
 #[cfg(test)]

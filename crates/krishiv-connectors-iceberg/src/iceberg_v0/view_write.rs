@@ -144,6 +144,12 @@ impl ViewDocument {
     pub fn replace(&self, draft: &ViewDraft, now_ms: i64) -> Result<Self, KrishivError> {
         let mut next = self.clone();
         let properties = next.object("properties")?;
+        // A view another engine wrote may lack a property every new view gets.
+        for (key, value) in &draft.create_properties {
+            properties
+                .entry(key.clone())
+                .or_insert_with(|| json!(value));
+        }
         for (key, value) in &draft.properties {
             properties.insert(key.clone(), json!(value));
         }

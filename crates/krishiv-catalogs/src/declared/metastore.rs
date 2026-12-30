@@ -589,6 +589,15 @@ fn iceberg_columns(
     Ok((columns, comments))
 }
 
+/// Whether a table with the columns `read` answers a query analyzed over `analyzed`. A metastore
+/// keeps no nullability, so a column it lists as nullable may be required in the table.
+fn readable_as(read: &[TableColumn], analyzed: &[TableColumn]) -> bool {
+    read.len() == analyzed.len()
+        && read.iter().zip(analyzed).all(|(r, a)| {
+            r.name == a.name && r.data_type == a.data_type && (a.nullable || !r.nullable)
+        })
+}
+
 /// A Delta table's columns from its log, as Spark reads a Delta table a metastore names (Spark
 /// registers one with an empty column list).
 fn delta_columns(log: &arrow_schema::SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
@@ -680,7 +689,7 @@ impl<M: Metastore> MetastoreScan<M> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(registration);
-                if iceberg_columns(&table)?.0 != self.table.meta.columns {
+                if !readable_as(&iceberg_columns(&table)?.0, &self.table.meta.columns) {
                     return Err(refused(
                         &self.relation,
                         &format!(

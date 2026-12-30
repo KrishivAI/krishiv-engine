@@ -85,13 +85,13 @@ fn numbers_are_big_endian() {
 #[test]
 fn texts_and_bytes() {
     let array = read(Decoder::Jsonb, false, &[Some(b"\x01[1]")]).unwrap();
-    assert_eq!(array.as_string::<i32>().value(0), "[1]");
+    assert_eq!(array.as_string_view().value(0), "[1]");
     let array = read(Decoder::Uuid, false, &[Some(&[0xab; 16])]).unwrap();
     let uuid = "abababab-abab-abab-abab-abababababab";
-    assert_eq!(array.as_string::<i32>().value(0), uuid);
+    assert_eq!(array.as_string_view().value(0), uuid);
     let bits: &[u8] = &[0, 0, 0, 4, 0b1010_0000];
     let array = read(Decoder::Bits, false, &[Some(bits)]).unwrap();
-    assert_eq!(array.as_binary::<i32>().value(0), b"1010");
+    assert_eq!(array.as_binary_view().value(0), b"1010");
     let one: &[u8] = &[0, 0, 0, 1, 0x80];
     let array = read(Decoder::OneBit, false, &[Some(one)]).unwrap();
     assert!(array.as_boolean().value(0));

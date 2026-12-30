@@ -68,6 +68,21 @@ fn build(
     IcebergSqlFactory.build(&d, deps)
 }
 
+/// [`embedded`] as a server's catalog, confined to the folders under `dir`.
+pub(super) fn confined(dir: &Path) -> Arc<dyn CallerCatalog> {
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let u = uri(&dir);
+    build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        DeclMode::Server,
+        &deps(DeclMode::Server, PrivateAddresses::Allow).with_local_roots(vec![dir.clone()]),
+    )
+    .unwrap()
+}
+
 pub(super) fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     let u = uri(dir);
     build(

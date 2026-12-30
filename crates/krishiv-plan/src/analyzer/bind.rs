@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 1, Bind: SQL text, functions, tables, pins and access decisions.
 
+mod authorize;
 mod descriptors;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -30,6 +31,10 @@ use crate::walk::{self, Node};
 use crate::{
     BoundColumn, Canonical, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId,
     SqlArgs, TableRead, TimeTravel,
+};
+use authorize::{
+    asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
+    securable_ident,
 };
 
 /// A table name as written in the plan, resolved.
@@ -1202,147 +1207,6 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
         case_sensitive,
         qualified: parts.len() > 1,
         temporary_only,
-    }
-}
-
-/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
-/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
-/// written for the name a user knows, in the session catalog's `default` namespace.
-fn securable_ident(ident: &TableIdent) -> TableIdent {
-    let mut ident = ident.clone();
-    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
-    {
-        ident.namespace = vec!["default".to_owned()];
-    }
-    ident
-}
-
-/// `ident` as a catalog resolving case-insensitively sees it.
-fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
-    if case_sensitive {
-        return ident.clone();
-    }
-    TableIdent {
-        catalog: ident.catalog.clone(),
-        namespace: ident
-            .namespace
-            .iter()
-            .map(|s| krishiv_types::fold_name(s))
-            .collect(),
-        name: krishiv_types::fold_name(&ident.name),
-    }
-}
-
-/// Asks the policy about the read of `securable` (a catalog table or view) once per query, as the
-/// analysis' [`AnalysisMode::read_privilege`](super::AnalysisMode::read_privilege) (`Select`, or
-/// `Browse` for a metadata analysis; paths always ask `Select`, see [`bind_files`]); a denial or
-/// any policy error fails closed, without the policy's reason or error text, and row filters and
-/// column masks on a `Select` are rejected until they can be applied.
-async fn authorize(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    securable: Securable,
-    origin: Origin,
-) -> Result<usize, AnalysisError> {
-    authorize_as(
-        ctx,
-        b,
-        checked,
-        securable,
-        ctx.mode.read_privilege(),
-        origin,
-    )
-    .await
-}
-
-/// Whether [`authorize`] would let `securable` be read, asked without telling the policy of a refusal.
-async fn reads(ctx: &AnalysisContext, b: &Bindings, securable: &Securable) -> bool {
-    let asked = asked_privilege(ctx, securable, ctx.mode.read_privilege());
-    b.under_definer || super::access::allowed(&*ctx.policy, &ctx.principal, securable, asked).await
-}
-
-/// [`reads`] of the table `ident`, as written and folded.
-async fn reads_table(ctx: &AnalysisContext, b: &Bindings, ident: &TableIdent) -> bool {
-    let folded = fold(ident, ctx.conf.case_sensitive);
-    reads(ctx, b, &Securable::Table(securable_ident(ident))).await
-        && reads(ctx, b, &Securable::Table(securable_ident(&folded))).await
-}
-
-/// `USAGE` on each secret scope in `scopes` (E12).
-async fn authorize_usage(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    scopes: &[String],
-    origin: Origin,
-) -> Result<(), AnalysisError> {
-    for scope in scopes {
-        let securable = Securable::Secret {
-            scope: scope.clone(),
-        };
-        authorize_as(ctx, b, checked, securable, Privilege::Usage, origin).await?;
-    }
-    Ok(())
-}
-
-/// [`authorize`] for `privilege`.
-async fn authorize_as(
-    ctx: &AnalysisContext,
-    b: &mut Bindings,
-    checked: &mut Vec<(Securable, usize)>,
-    securable: Securable,
-    privilege: Privilege,
-    origin: Origin,
-) -> Result<usize, AnalysisError> {
-    if let Some((_, i)) = checked
-        .iter()
-        .find(|(s, i)| *s == securable && b.securables[*i].1 == privilege)
-    {
-        return Ok(*i);
-    }
-    // A catalog table or view read under a definer view's text was asked of the view's owner
-    // (paths, secret scopes and store options are still the principal's).
-    if b.under_definer
-        && matches!(securable, Securable::Table(_) | Securable::View(_))
-        && matches!(privilege, Privilege::Select | Privilege::Browse)
-    {
-        b.securables.push((securable.clone(), privilege));
-        let i = b.securables.len() - 1;
-        b.definer_only.insert(i);
-        checked.push((securable, i));
-        return Ok(i);
-    }
-    // A policy that decides columns is asked only whether the schema may be seen here; the rows
-    // are asked per referenced column once the query is resolved (`authorize_columns`).
-    let asked = asked_privilege(ctx, &securable, privilege);
-    let policy =
-        super::access::authorize_read(&*ctx.policy, &ctx.principal, &securable, asked, privilege)
-            .await
-            .map_err(|e| AnalysisError::new(e, origin))?;
-    b.securables.push((securable.clone(), privilege));
-    let i = b.securables.len() - 1;
-    if let Some(policy) = policy {
-        b.policies.insert(i, Arc::new(policy));
-    }
-    checked.push((securable, i));
-    Ok(i)
-}
-
-/// The privilege [`authorize_as`] asks for `privilege` on `securable`: `Browse` for a table or
-/// view read under a policy that decides columns.
-fn asked_privilege(
-    ctx: &AnalysisContext,
-    securable: &Securable,
-    privilege: Privilege,
-) -> Privilege {
-    if privilege == Privilege::Select
-        && matches!(securable, Securable::Table(_) | Securable::View(_))
-        && ctx.policy.column_level()
-    {
-        Privilege::Browse
-    } else {
-        privilege
     }
 }
 

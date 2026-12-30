@@ -104,7 +104,7 @@ impl Query {
                 supports_available_now: true,
                 read_limit: None,
             },
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             parallelism: 2,
             settings: BTreeMap::new(),
             spark_line: "4.2".to_owned(),

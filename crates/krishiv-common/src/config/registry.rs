@@ -359,6 +359,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STREAM_STATE_TTL_CLOCK,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_CONNECTOR_SDK,
+    &EXPERIMENTAL_JDBC,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
@@ -1428,6 +1429,19 @@ pub static EXPERIMENTAL_CONNECTOR_SDK: ConfigEntry = ConfigEntry {
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The native `jdbc` reader.
+pub static EXPERIMENTAL_JDBC: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.jdbc",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: lets spark.read.format(\"jdbc\") read a PostgreSQL server.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    group: ConfigGroup::Egress,
     version_added: "0.4.0",
     spark_alias: None,
 };

@@ -23,14 +23,31 @@ use super::HiveFactory;
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps};
 use crate::hive::fake_metastore::{AlterFault, FakeMetastore, State, iceberg_table};
+use crate::hive::value::TValue;
+use thrift::protocol::TType;
 
 fn fake(table: &WrittenTable, state: State) -> FakeMetastore {
     let mut state = state;
-    state.tables.insert(
-        ("db".to_owned(), "t".to_owned()),
-        iceberg_table("db", "t", &table.metadata_location, &table.location),
-    );
+    let mut held = iceberg_table("db", "t", &table.metadata_location, &table.location);
+    // Iceberg writes the table's columns into the storage descriptor.
+    set_columns(&mut held, &[("id", "bigint"), ("name", "string")]);
+    state.tables.insert(("db".to_owned(), "t".to_owned()), held);
     FakeMetastore::start(state)
+}
+
+/// Sets the column list of `table`'s storage descriptor (field 7.1).
+fn set_columns(table: &mut TValue, columns: &[(&str, &str)]) {
+    let TValue::Struct(fields) = table else {
+        panic!("a table is a struct");
+    };
+    let Some((_, TValue::Struct(sd))) = fields.iter_mut().find(|(id, _)| *id == 7) else {
+        panic!("a table has a storage descriptor");
+    };
+    let columns = columns
+        .iter()
+        .map(|(n, t)| TValue::Struct(vec![(1, TValue::string(n)), (2, TValue::string(t))]))
+        .collect();
+    sd[0] = (1, TValue::List(TType::Struct, columns));
 }
 
 /// The declared catalog `hms` over `fake`, writing, its answers kept an hour.

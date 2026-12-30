@@ -440,7 +440,7 @@ fn a_rest_write_that_fails_after_a_lost_answer_says_the_outcome_is_unknown() {
 
 #[cfg(feature = "sqlite")]
 mod sql {
-    use super::super::sql_tests::{catalog_file, embedded};
+    use super::super::sql_tests::{catalog_file, confined, embedded};
     use super::*;
 
     /// A catalog file with the table `db.t`, in the layout that knows views.
@@ -518,7 +518,8 @@ mod sql {
         let outside = tempfile::tempdir().unwrap();
         catalog_in(dir.path());
         let io = LocalIo::new(dir.path()).unwrap();
-        let catalog = embedded(dir.path());
+        // A server's catalog: an embedded one is not confined by path.
+        let catalog = confined(dir.path());
         let views = catalog.as_sql_views().unwrap();
         let who = CatalogCaller::server("lake");
         let away = format!("file://{}/v", outside.path().display());

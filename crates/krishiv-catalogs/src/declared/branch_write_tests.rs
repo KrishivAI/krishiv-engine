@@ -206,18 +206,20 @@ fn the_qualifiers_of_a_ref_are_those_of_spark() {
     }
 }
 
-/// `MERGE INTO` an Iceberg table is not built yet; on a branch it must not fall back to `main`.
 #[test]
-fn merge_into_a_branch_is_refused_and_commits_nothing() {
+fn merge_into_a_branch_changes_the_branch_and_never_main() {
     let t = Table::new(false);
+    let main = t.head("main");
     let s = writable(&t.server);
-    let e = refused(
-        &t,
+    run(
         &s,
         "MERGE INTO lake.db.t.branch_b t USING (SELECT 1L AS id) s ON t.id = s.id \
          WHEN MATCHED THEN DELETE",
-    );
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    )
+    .unwrap();
+    assert_eq!(branch(&s, "b"), pairs(&[(2, "b")]));
+    assert_eq!(read_back(&s), main_rows());
+    assert_eq!(t.head("main"), main);
 }
 
 #[test]

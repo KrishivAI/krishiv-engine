@@ -87,7 +87,7 @@ pub struct ViewDraft {
     /// The properties the statement sets, the reserved ones of the writer among them. Replacing
     /// a view keeps its other properties.
     pub properties: BTreeMap<String, String>,
-    /// Properties a new view gets and a replaced one does not (`create_engine_version`).
+    /// Properties a new view gets, and a replaced one only where it lacks them (`create_engine_version`).
     pub create_properties: BTreeMap<String, String>,
     /// Where the view's metadata goes; `None` is the catalog's choice, or the replaced view's.
     pub location: Option<String>,

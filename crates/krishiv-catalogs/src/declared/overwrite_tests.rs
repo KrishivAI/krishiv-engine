@@ -176,7 +176,7 @@ fn difference(case: &Value) -> String {
 fn check(layout: &str) {
     let all = cases(GOLDENS[0]);
     let of_layout: Vec<_> = all.iter().filter(|c| c["layout"] == layout).collect();
-    assert_eq!(of_layout.len(), 78);
+    assert_eq!(of_layout.len(), 82);
     let wrong: Vec<_> = of_layout
         .into_iter()
         .map(difference)
@@ -226,6 +226,10 @@ fn every_spark_version_overwrites_the_same() {
     let answers = |golden: &str| -> Vec<Value> {
         let mut cases = cases(golden);
         for c in &mut cases {
+            // Spark 3.5 gives this refusal no SQLSTATE.
+            if c["name"] == "columns_static" {
+                c.as_object_mut().unwrap().remove("sqlState");
+            }
             if let Some(class) = c["error"].as_str().map(|e| class_of(e).to_owned()) {
                 c["error"] = class.into();
             }

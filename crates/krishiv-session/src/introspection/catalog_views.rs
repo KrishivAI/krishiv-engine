@@ -75,7 +75,7 @@ impl Session {
         if namespace.is_empty() {
             return Ok(None);
         }
-        let Some(found) = self.declared_catalogs().catalog(catalog) else {
+        let Some(found) = self.declared_view_catalogs().catalog(catalog) else {
             return Ok(None);
         };
         let Some(views) = found.as_sql_views() else {
@@ -137,8 +137,7 @@ impl Session {
                     }
                 };
                 Ok(Some(
-                    self.ordered_frame(cols::SHOW_TBLPROPERTIES, &[], rows)
-                        .await?,
+                    self.listed_frame(cols::SHOW_TBLPROPERTIES, rows).await?,
                 ))
             }
             ShowKind::CreateTable { name, serde, .. } => {
@@ -246,7 +245,7 @@ impl Session {
         let Some((catalog, namespace)) = self.declared_namespace_of(namespace, env)? else {
             return Ok(None);
         };
-        let Some(found) = self.declared_catalogs().catalog(&catalog) else {
+        let Some(found) = self.declared_view_catalogs().catalog(&catalog) else {
             return Ok(None);
         };
         let Some(views) = found.as_sql_views() else {
@@ -303,7 +302,7 @@ impl Session {
             Some(n) => crate::access::ddl_parts(n, env)?,
             None => Vec::new(),
         };
-        let declared = self.declared_catalogs();
+        let declared = self.declared_view_catalogs();
         if let [first, rest @ ..] = parts.as_slice() {
             if first.eq_ignore_ascii_case(CATALOG) {
                 return Ok(None);

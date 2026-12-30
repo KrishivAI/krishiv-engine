@@ -36,6 +36,8 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod theta_value_tests;
 #[cfg(test)]
+mod transform_conformance_tests;
+#[cfg(test)]
 mod version_tests;
 
 pub use bounds::{decode, encode};

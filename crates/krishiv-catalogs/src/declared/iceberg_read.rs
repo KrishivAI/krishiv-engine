@@ -83,10 +83,17 @@ pub(super) fn metadata_table_refused(
 }
 
 /// Whether a write can start from the state `meta` was loaded in through `read`: the table as it is now or the head
-/// of a branch, asked for without a time-travel clause or a pin.
+/// of a branch, asked for without a time-travel clause or a pin. A read the session's branch setting left on the
+/// table itself counts too: a row-level statement reads its target so, and is refused before this where the
+/// setting sends its write elsewhere.
 pub(super) fn is_writable(meta: &TableMeta, read: &TableRead) -> bool {
-    matches!(read, TableRead::Current | TableRead::WriteBranch(_))
-        && matches!(meta.canonical, Canonical::Current | Canonical::Branch(_))
+    match read {
+        TableRead::Current | TableRead::WriteBranch(_) => {
+            matches!(meta.canonical, Canonical::Current | Canonical::Branch(_))
+        }
+        TableRead::SessionBranch(_) => matches!(meta.canonical, Canonical::Current),
+        _ => false,
+    }
 }
 
 /// The branch a write to the table loaded as `meta` through `read` commits to: `None` for the table itself and for a

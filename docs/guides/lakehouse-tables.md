@@ -230,7 +230,8 @@ spark.sql("SELECT * FROM lake.db.events").show()
 - **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
   metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
   `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql`
-  catalog are not available yet: write with PyIceberg or Spark.
+  catalog are not available yet: write with PyIceberg or Spark. Creating, changing and dropping a view needs
+  `option.write = true`.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
@@ -269,6 +270,7 @@ CALL lake.system.compute_table_stats(table => 'sales.orders', columns => array('
 | `fast_forward` | `branch`, `to` | none |
 | `ancestors_of` | `snapshot_id` | none |
 | `compute_table_stats` | `snapshot_id`, `columns` | none |
+| `register_table` | `metadata_file` (required) | none |
 | `cherrypick_snapshot` | `snapshot_id` (required) | none |
 | `publish_changes` | `wap_id` (required) | none |
 | `add_files` | `source_table`, `partition_filter`, `check_duplicate_files`, `parallelism` | none |
@@ -342,6 +344,15 @@ error, `Cannot migrate a table from a non-Iceberg Spark Session Catalog`.
 refused with `KRISHIV_UNSUPPORTED_FEATURE`: no catalog can create a table and its files in one commit yet. The call
 leaves nothing behind.
 
+`register_table` adds a table to the catalog from an existing Iceberg `metadata.json`, and returns its current snapshot and
+row and data file counts. No file is copied: the new table uses the files the metadata names, so do not register the same
+metadata as two tables that are both written to. The table must not exist yet. Where the server confines paths to allowed
+prefixes, every path the metadata reaches must be inside them. With an access policy, the caller needs `MANAGE` on the
+cluster, `CREATE` on the namespace and `SELECT` on the path of the metadata file. Grants, row filters and column masks
+belong to a table's name: the new name has none of those set on another table over the same files. The call asks the
+catalog for no vended credentials: where paths are confined, the engine reads the files with its own storage
+credentials, and otherwise it reads none. `metadata_file` must be an absolute path or a URL.
+
 `convert_equality_deletes` turns the equality delete files of a table, which streaming writers such as Flink write, into
 deletion vectors. It is a Krishiv extension: Iceberg's Spark procedures have no counterpart. It needs a format version 3
 table and refuses a version 2 table. Each data file that loses rows gets one deletion vector, which also takes in the
@@ -358,7 +369,7 @@ one of the data files concerned, the commit is refused with `KRISHIV_ICEBERG_COM
 commit is a `delete` snapshot, so a Spark streaming read of the table needs `streaming-skip-delete-snapshots` set to
 `true` to pass it.
 
-Spark's other procedures (`register_table` and the rest) are not offered: a `CALL`
+Spark's other procedures (`create_changelog_view` and the rest) are not offered: a `CALL`
 to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
 not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
 `KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).

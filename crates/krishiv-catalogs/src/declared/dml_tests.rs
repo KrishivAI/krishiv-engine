@@ -174,13 +174,19 @@ fn deletes_of(snapshot: &serde_json::Value) -> (String, Vec<Option<String>>) {
     )
 }
 
+/// The snapshots of `metadata`, oldest first: the list itself is written from a hash map.
+fn in_commit_order(metadata: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let mut snapshots: Vec<_> = metadata["snapshots"].as_array().unwrap().iter().collect();
+    snapshots.sort_by_key(|s| s["sequence-number"].as_i64());
+    snapshots
+}
+
 /// The snapshots of `metadata` after the first `skip`, as [`deletes_of`] gives Spark's.
 fn snapshots_after(
     metadata: &serde_json::Value,
     skip: usize,
 ) -> Vec<(String, Vec<Option<String>>)> {
-    let snapshots = metadata["snapshots"].as_array().unwrap();
-    snapshots
+    in_commit_order(metadata)
         .iter()
         .skip(skip)
         .map(|s| deletes_of(&s["summary"]))
@@ -300,6 +306,8 @@ fn a_merge_after_a_delete_commits_as_in_spark() {
             for key in ["write.merge.mode", "write.delete.mode"] {
                 table.metadata["properties"][key] = mode.into();
             }
+            // Spark's table takes the source's `NULL` key.
+            table.metadata["schemas"][0]["fields"][0]["required"] = false.into();
             let (server, lake) = catalog(&table, &[]);
             let s = writable(&server);
             run(&s, "DELETE FROM lake.db.t WHERE id = 2").unwrap();
@@ -383,9 +391,7 @@ fn a_merge_races_another_writer_as_in_spark() {
         got.sort();
         assert_eq!(got, golden_rows(&race["rows"]), "{name}");
         let operation = |s: &serde_json::Value| s.as_str().unwrap().to_owned();
-        let committed: Vec<String> = lake.lock().unwrap().metadata["snapshots"]
-            .as_array()
-            .unwrap()
+        let committed: Vec<String> = in_commit_order(&lake.lock().unwrap().metadata)
             .iter()
             .skip(seeds)
             .map(|s| operation(&s["summary"]["operation"]))
@@ -482,7 +488,7 @@ fn a_merge_gives_the_same_rows_in_both_modes() {
             assert_eq!(got, expected, "{mode}: {clauses}");
             assert_eq!(operations(&server).len(), 1, "{mode}: {clauses}");
             let lake = lake.lock().unwrap();
-            let snapshots = lake.metadata["snapshots"].as_array().unwrap();
+            let snapshots = in_commit_order(&lake.metadata);
             let deletes = &snapshots.last().unwrap()["summary"]["added-position-deletes"];
             assert_eq!(
                 deletes.is_string(),

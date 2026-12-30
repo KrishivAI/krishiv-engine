@@ -366,8 +366,7 @@ pub(super) fn resolve(
     let mut other = ctx.clone();
     other.conf.ansi = !ctx.conf.ansi;
     let mut r = Resolver::new(ctx, &other, b);
-    // Fresh ids start past every id the input already holds (a plan that
-    // is resolved in part, or re-analysed).
+    // Fresh ids start past every id the input holds (a plan resolved in part, or re-analysed).
     r.next_id = first_free_id(plan.root())?;
     let start_id = r.next_id;
     let env = r.env(Vec::new(), 0, Vec::new());

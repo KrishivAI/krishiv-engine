@@ -16,9 +16,10 @@ use krishiv_exec::physical::{
 use krishiv_plan::TableVersion;
 
 use crate::decode::{
-    Decoder, aggregate, bound_column, enum_map, rank_like, read_source, required, sort_keys,
-    spark_type, usizes, window_function,
+    Decoder, aggregate, bound_column, enum_map, read_source, required, sort_keys, spark_type,
+    usizes,
 };
+use crate::decode_window::{rank_like, window_function};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
 
