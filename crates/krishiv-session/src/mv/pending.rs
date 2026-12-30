@@ -71,6 +71,8 @@ pub(super) struct Finished {
     pub(super) table_version: i64,
     /// What it read each source at, by table root.
     pub(super) source_reads: BTreeMap<String, SourceMark>,
+    /// The table's [`MvState::row_sum`] after the commit; `None` when it was not summed.
+    pub(super) row_sum: Option<String>,
 }
 
 impl MvState {
@@ -119,6 +121,7 @@ impl MvState {
             .map(|(root, at)| (root.clone(), format!("{}@{}", at.table_id, at.version)))
             .collect();
         self.source_reads = finished.source_reads;
+        self.row_sum = finished.row_sum;
         Ok(pending)
     }
 

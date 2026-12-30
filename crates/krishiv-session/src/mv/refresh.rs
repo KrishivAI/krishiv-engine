@@ -351,6 +351,7 @@ impl Session {
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
+        entry.state.row_sum = None;
         let query = entry.definition.query.clone();
         // Before `refreshed_def` changes: it says whether the last refresh ran this definition.
         before.record(&mut entry.state, &query, &inputs.sources);

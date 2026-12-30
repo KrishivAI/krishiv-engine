@@ -125,6 +125,10 @@ pub struct MvState {
     /// What each source was read at, by the root of its table.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_reads: BTreeMap<String, SourceMark>,
+    /// The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as
+    /// `<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_sum: Option<String>,
 }
 
 impl MvState {

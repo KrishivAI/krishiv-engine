@@ -94,7 +94,7 @@ impl StreamSinkWriter for Collector {
             crate::ivm_state::concat(std::slice::from_ref(batch), width).unwrap();
         let columns: Vec<&Int64Array> = columns
             .iter()
-            .map(|c| c.as_primitive::<Int64Type>())
+            .map(AsArray::as_primitive::<Int64Type>)
             .collect();
         let mut rows = self.0.lock().unwrap();
         for (row, weight) in weights.into_iter().enumerate() {

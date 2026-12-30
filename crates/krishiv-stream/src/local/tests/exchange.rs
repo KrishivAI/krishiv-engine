@@ -111,7 +111,7 @@ impl Graph {
     }
 
     fn start(self, setup: &Setup, tables: &MemoryTables) -> Result<LocalIo, KrishivError> {
-        let sink = MemorySink::open(tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+        let sink = MemorySink::open(tables, "t", sink_id(), OutputMode::Append, None)?;
         setup.start_tasks(Arc::new(sink), self.tasks, self.query, self.executor)
     }
 }
@@ -178,11 +178,7 @@ async fn a_task_reads_the_edges_of_two_sources() {
     let mut graph = Graph::new();
     for source in 0..2 {
         let to = LocalOutput::Exchange(plan(source));
-        graph.add(
-            at(source, 0),
-            LocalInput::Source(SourceId(source.into())),
-            to,
-        );
+        graph.add(at(source, 0), LocalInput::Source(SourceId(source)), to);
     }
     for p in 0..2 {
         let edges = vec![EdgeId(0), EdgeId(1)];
