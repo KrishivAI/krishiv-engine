@@ -399,11 +399,26 @@ impl StatisticsCommit<'_> {
                     };
                     class.map_or_else(|| answer.to_owned(), |c| format!("{answer}, class {c}"))
                 }
-                CommitOutcome::Refused { class, status } => {
-                    return Err(Failure::NotApplied(refused_error(name, class, status)));
-                }
                 CommitOutcome::Unknown(reason) => return Err(unknown(reason)),
                 CommitOutcome::Failed(e) => return Err(Failure::NotApplied(e)),
+                CommitOutcome::Refused { class, status } => {
+                    // Final. A copy of the request may have landed first, and
+                    // then the file must stay: only the table tells.
+                    let refused = refused_error(name.clone(), class, status);
+                    let now = match self.table.load(true).await {
+                        Ok(now) if now.uuid() == base.uuid() => now,
+                        Ok(_) => return Err(unknown(format!("{refused}; the table was replaced"))),
+                        Err(e) => return Err(unknown(format!("{refused}; then the table: {e}"))),
+                    };
+                    let landed = now
+                        .statistics_for_snapshot(snapshot_id)
+                        .is_some_and(|s| s.statistics_path == file.statistics_path);
+                    return if landed {
+                        Ok(())
+                    } else {
+                        Err(Failure::NotApplied(refused))
+                    };
+                }
             };
             let elapsed = u64::try_from(self.clock.now_ms().saturating_sub(started)).unwrap_or(0);
             let exhausted = attempts > self.budget.num_retries || elapsed > self.budget.total_ms;

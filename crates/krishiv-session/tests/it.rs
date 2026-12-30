@@ -506,6 +506,8 @@ mod plan_round_trip;
 mod plan_timing;
 #[path = "procedure_path.rs"]
 mod procedure_path;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
