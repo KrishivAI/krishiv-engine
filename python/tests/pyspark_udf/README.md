@@ -5,8 +5,11 @@
   and `_support.py`. `adapt.py` regenerates them from a checkout of the tag (`ADAPTATIONS` lists every edit of a
   test body: the scalar-iterator variants are dropped from the loops that cover both kinds, `Row` imports, and
   nested-column `createDataFrame` goes through a pyarrow table).
-- `manifest.toml`: every test method, `included` (must pass) or `excluded` with a category and a reason.
-  `conftest.py` skips the excluded ones; `test_manifest.py` checks the manifest is complete.
+- `manifest.toml`: every test method, `included` (must pass), `xfail` (must fail) or `excluded` (it crashes the
+  process, so it does not run); the last two carry a category and a reason. `conftest.py` marks `xfail` tests as
+  strict expected failures, so one that starts to pass fails the run until it is moved to `included`, and skips
+  the `excluded` ones. `strict = false` is for a test that fails in only some of its subtests, which pytest cannot
+  express as a strict failure. `test_manifest.py` checks the manifest is complete.
 - `coercion/` and `test_coercion_goldens.py`: Spark's four coercion golden tables and their harnesses, compared
   cell for cell; `KNOWN_GAPS` lists the differing cells with a reason.
 - `window_iter/` and `test_window_iter_goldens.py`: Krishiv-authored cases for window aggregates (eval types
