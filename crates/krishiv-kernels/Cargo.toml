@@ -52,6 +52,7 @@ collations-icu = [
 ]
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 # Benchmarks run under the shipped allocator (design note: relative, mimalloc).
 mimalloc.workspace = true
