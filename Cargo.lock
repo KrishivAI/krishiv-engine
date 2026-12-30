@@ -4779,6 +4779,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-types",
  "krishiv-workspace-hack",
+ "libc",
  "loom",
  "proptest",
  "rustix",

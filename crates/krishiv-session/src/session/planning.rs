@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Session methods that plan an analyzed query: listing and opening its files, optimizing, the physical plan.
 
+use krishiv_exec::planner::MemoryTarget;
+
 use super::*;
 
 /// The most times a plan is optimized again after key counts proved a new key
@@ -210,6 +212,18 @@ impl Session {
         Ok((optimized, physical))
     }
 
+    /// What `env`'s memory estimates are for: the target it asked for, else the session's task
+    /// slots with its effective memory limit (design 4.3).
+    pub(crate) fn memory_target(&self, env: &QueryEnv) -> MemoryTarget {
+        env.memory_target.unwrap_or_else(|| {
+            let limit = self.state.memory.effective_limit();
+            MemoryTarget::new(
+                self.state.runtime.executor.parallelism(),
+                limit.and_then(|l| u64::try_from(l).ok()),
+            )
+        })
+    }
+
     /// The physical plan of a streaming query, whose leaf is its source. Nothing is read to make it:
     /// no file is listed, no key counted and no scalar function of the user run ahead.
     #[cfg(feature = "streaming")]
@@ -379,7 +393,8 @@ impl Session {
             .with_inspection(inspected)
             .with_spark_version(self.state.profile.kernel_version())
             .with_decisions(decisions)
-            .with_metadata_answers(answers);
+            .with_metadata_answers(answers)
+            .with_memory_target(self.memory_target(env));
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
         // goes to another task (a one-thread executor would otherwise stall every other query).
@@ -402,6 +417,7 @@ impl Session {
                 &optimized,
                 &physical,
                 &env.catalog,
+                self.memory_target(env),
             ));
         }
         // Spark logs what analysis and planning ignore (hints) as
