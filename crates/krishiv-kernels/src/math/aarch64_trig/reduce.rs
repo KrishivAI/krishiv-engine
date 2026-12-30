@@ -119,9 +119,10 @@ fn large(x: f64, ix: u32) -> (i32, f64, f64) {
     }
 }
 
-/// `x * 2^n` for the small exponents the reduction meets.
+/// `x * 2^n` for the small exponents the reduction meets. The power of two is
+/// built from its bits: `powi` is not exact everywhere (Miri adds an error).
 fn scale(x: f64, n: i32) -> f64 {
-    x * 2.0_f64.powi(n)
+    x * f64::from_bits(u64::from(0x3ff_u32.saturating_add_signed(n)) << 52)
 }
 
 /// `__kernel_rem_pio2` at double precision: `x` holds the argument in pieces of
