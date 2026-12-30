@@ -15,7 +15,9 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
+use crate::backend::{
+    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+};
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot, check_sources};
 use crate::verify::{VerifyDepth, VerifyError};
@@ -123,12 +125,14 @@ impl StateBackend for MemoryBackend {
         ns: &'a StateNamespace,
         _generation: u32,
         groups: Range<u32>,
+        slots: &'a StateSlots,
         from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         let opened = (|| {
             if groups.start > groups.end || groups.end > KEY_GROUPS {
                 return Err(internal(format!("invalid key-group range {groups:?}")));
             }
+            slots.check(ns)?;
             let sources = from
                 .iter()
                 .map(|s| Ok((check_snapshot(ns, s)?, s.groups.clone())))
@@ -152,17 +156,24 @@ impl StateBackend for MemoryBackend {
                 !versions.is_empty()
             });
             drop(store);
-            Ok(Box::new(MemoryHandle {
+            let mut handle = MemoryHandle {
                 store: Arc::clone(&self.store),
                 id,
                 ns: ns.clone(),
                 groups,
+                slots: slots.clone(),
                 committed,
                 flushed: Vec::new(),
                 buffer: Vec::new(),
                 buffered: 0,
                 invalid: None,
-            }) as Box<dyn StateHandle>)
+            };
+            if committed.is_some() {
+                for (from, to) in slots.retired_ranges(handle.groups.clone()) {
+                    handle.push(Op::DeleteRange(from, to));
+                }
+            }
+            Ok(Box::new(handle) as Box<dyn StateHandle>)
         })();
         future::ready(opened).boxed()
     }
@@ -221,6 +232,7 @@ struct MemoryHandle {
     id: u64,
     ns: StateNamespace,
     groups: Range<u32>,
+    slots: StateSlots,
     /// The last committed epoch (reads see no later one).
     committed: Option<EpochId>,
     flushed: Vec<Op>,
@@ -272,23 +284,13 @@ impl MemoryHandle {
 
     fn check_key(&mut self, key: &[u8]) {
         if self.invalid.is_none() {
-            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.slots, &self.ns);
         }
     }
 
-    /// A range delete must stay in the handle's key groups: `from` in them,
-    /// `to` in them or the start of the next group (an exclusive bound).
     fn check_range(&mut self, from: &[u8], to: &[u8]) {
-        if self.invalid.is_some() || from >= to {
-            return;
-        }
-        let next = u16::try_from(self.groups.end).map(u16::to_be_bytes);
-        let to_ok = in_groups(to, &self.groups) || next.is_ok_and(|n| to == n);
-        if !in_groups(from, &self.groups) || !to_ok {
-            self.invalid = Some(InvalidWrite::OutsideGroups(format!(
-                "state range delete [{from:?}, {to:?}) outside key groups {:?} of {:?}",
-                self.groups, self.ns
-            )));
+        if self.invalid.is_none() {
+            self.invalid = InvalidWrite::check_range(from, to, &self.groups, &self.slots, &self.ns);
         }
     }
 

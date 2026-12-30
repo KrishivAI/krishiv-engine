@@ -10,23 +10,30 @@ use object_store::memory::InMemory;
 
 use super::super::{SlateDbOptions, StateStore};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::{KeyRef, encode_key};
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{KeyRef, StateSlot, encode_key};
 use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
 
 mod long_run;
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
 fn key(k: &str) -> Bytes {
     encode_key(
         KeyGroup::new(1).unwrap_or_else(|| unreachable!()),
+        S,
         k.as_bytes(),
     )
 }
@@ -48,6 +55,7 @@ async fn open(
         &ns(),
         generation,
         0..16,
+        &slots(),
         from.map_or(&[], std::slice::from_ref),
     )
     .await
@@ -278,7 +286,7 @@ async fn the_next_sweep_finishes_a_killed_one() {
         .unwrap_or_else(|e| panic!("{e}"));
     // A directory whose clone died before its first manifest.
     let torn = b.full(&Path::from(format!(
-        "state/3/agg/0-16/g1-{}/compacted/x.sst",
+        "state/3/0-16/g1-{}/compacted/x.sst",
         Uuid::new_v4()
     )));
     b.store

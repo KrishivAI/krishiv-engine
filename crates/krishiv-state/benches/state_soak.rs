@@ -27,7 +27,7 @@ use futures::stream::{self, StreamExt};
 use krishiv_state::key::{encode_window_key, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -37,6 +37,7 @@ use slatedb::admin::Admin;
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
 use support::{Event, Hist, SEC, event, index, mix};
 
+const SLOT: StateSlot = StateSlot(0);
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
 /// Checkpoints this many epochs old are released.
@@ -195,6 +196,7 @@ impl Instance {
                 for k in 0..5 {
                     out.push(encode_window_key(
                         kg(group(auction)),
+                        SLOT,
                         first + k * Q5_SLIDE,
                         &auction.to_be_bytes(),
                     ));
@@ -202,6 +204,7 @@ impl Instance {
             }
             Op::FindPerson { id, time } => out.push(encode_window_key(
                 kg(group(id)),
+                SLOT,
                 window_end(time, Q8_SIZE),
                 &id.to_be_bytes(),
             )),
@@ -230,21 +233,21 @@ impl Instance {
             }
             Op::Person { id, time } => {
                 let end = window_end(time, Q8_SIZE);
-                let key = encode_window_key(kg(group(id)), end, &id.to_be_bytes());
+                let key = encode_window_key(kg(group(id)), SLOT, end, &id.to_be_bytes());
                 self.write(key, Bytes::from(vec![1; 200]));
             }
             Op::Auction { id, seller, time } => {
                 let end = window_end(time, Q8_SIZE);
                 let mut user = seller.to_be_bytes().to_vec();
                 user.extend_from_slice(&id.to_be_bytes());
-                let key = encode_window_key(kg(group(seller)), end, &user);
+                let key = encode_window_key(kg(group(seller)), SLOT, end, &user);
                 self.write(key, Bytes::from(vec![2; 500]));
             }
             Op::FindAuctions { seller, time } => {
                 let g = kg(group(seller));
                 let end = window_end(time, Q8_SIZE);
-                let from = encode_window_key(g, end, &seller.to_be_bytes());
-                let to = encode_window_key(g, end, &(seller + 1).to_be_bytes());
+                let from = encode_window_key(g, SLOT, end, &seller.to_be_bytes());
+                let to = encode_window_key(g, SLOT, end, &(seller + 1).to_be_bytes());
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
                     row.map_err(text)?;
@@ -322,8 +325,8 @@ impl Instance {
             return Ok(());
         }
         for g in self.groups.clone() {
-            let from = encode_window_key(kg(g), 0, &[]);
-            let to = window_bound(kg(g), closed + 1);
+            let from = encode_window_key(kg(g), SLOT, 0, &[]);
+            let to = window_bound(kg(g), SLOT, closed + 1);
             if self.role == Role::Q5 {
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
@@ -401,17 +404,17 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
         ]
     };
     let mut out = Vec::new();
-    for (role, name, slot) in states {
+    for (role, name, part) in states {
+        let operator = operator(*role);
         let ns = StateNamespace {
             query: QueryId(if q5 { 5 } else { 8 }),
-            operator: StateOperatorId(if q5 { 5 } else { 8 }),
-            name: Arc::from(*name),
+            operator: StateOperatorId(operator),
         };
-        let n = share(*slot).clamp(1, GROUPS);
+        let n = share(*part).clamp(1, GROUPS);
         for i in 0..n {
             let groups = i * GROUPS / n..(i + 1) * GROUPS / n;
             let handle = backend
-                .open(&ns, 1, groups.clone(), &[])
+                .open(&ns, 1, groups.clone(), &StateSlots::new([SLOT], []), &[])
                 .await
                 .map_err(text)?;
             out.push(Instance {
@@ -429,12 +432,21 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
     Ok(out)
 }
 
-/// Finds each instance's directory (`<root>/state/<op>/<name>/<start>-<end>/g1-<uuid>`) for the releases.
+/// The operator of a state: q8's two are operators of their own, so that each has its instances.
+fn operator(role: Role) -> u32 {
+    match role {
+        Role::Q5 => 5,
+        Role::Persons => 8,
+        Role::Auctions => 9,
+    }
+}
+
+/// Finds each instance's directory (`<root>/state/<op>/<start>-<end>/g1-<uuid>`) for the releases.
 async fn find_paths(store: &Arc<dyn ObjectStore>, instances: &mut [Instance]) -> Res<()> {
     for inst in instances {
-        let op = if inst.role == Role::Q5 { "5" } else { "8" };
+        let op = operator(inst.role).to_string();
         let range = format!("{}-{}", inst.groups.start, inst.groups.end);
-        let prefix = Path::from_iter([ROOT, "state", op, inst.name, range.as_str()]);
+        let prefix = Path::from_iter([ROOT, "state", &op, &range]);
         let listed = store
             .list_with_delimiter(Some(&prefix))
             .await

@@ -103,7 +103,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
-  definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a
+  definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
+  `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
   restart.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
@@ -123,11 +124,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (own functions, arguments, outputs). A pipeline (`Lineage`) pairs by pinned `name`, then by hashes, and refuses a
   changed `detail`; a Spark-API query (`Ordinal`) ignores names, and a changed hash warns (`definition_changes`) or
   refuses (`OnDefinitionChange`, `krishiv.stream.restore.onDefinitionChange`). `check_plan_names`: 1 to 128
-  characters, unique.
+  characters, unique. `StoredOperator.places`: the slot and value schema of each state, by name.
+- `state_layout.rs`: where an operator's states are in its one handle. `OperatorLayout::assign` keeps the slots the
+  manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
+  `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their
+  rows in the first commit). `open_state` opens the handle; every stateful operator uses it.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
   as Spark's `DataType.json` strings; `detail` required, `name` optional), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
   manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
-  lives only in the private `wire` module.
+  lives only in the private `wire` module. An operator's `states` hold `slot`, `value_schemas` and the
+  `value_schema_id` new values have; the decoder refuses as damage a missing slot, one used twice or not below
+  `next_state_slot`, an unlisted schema id, and two snapshots of an operator that share key groups.
   `source_identities` and `high_water` are what each source held at the epoch's end offsets (no key when empty); the
   run driver fills them.
 - `ttl.rs` (+ `ttl/tests.rs`): state TTL (S14): `StateTtl`, `TtlClock`, `TtlState` (expiry stamps, expiry index, read

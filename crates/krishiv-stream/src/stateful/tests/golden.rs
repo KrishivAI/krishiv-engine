@@ -398,6 +398,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
     let no_watermark = kind == ProcessorKind::TransformWithState(TimeMode::ProcessingTime);
     let operator = StatefulOperator::new(StatefulOperatorSpec {
         operator: StateOperatorId(3),
+        layout: layout(),
         processor: ProcessorSpec {
             kind,
             key_fields: vec![int("k")].into(),

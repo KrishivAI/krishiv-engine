@@ -14,7 +14,9 @@ use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{KeyGroup, MemoryBackend, StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{
+    KeyGroup, MemoryBackend, StateBackend, StateOperatorId, StateSlot, StateSnapshot,
+};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, QueryId, TaskId, WatermarkView};
@@ -33,10 +35,17 @@ use super::{
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::state_layout::OperatorLayout;
 
 mod golden;
 
 const LATE_FREE: i64 = i64::MIN;
+
+/// The layout of an operator with one `LONG` key.
+fn layout() -> OperatorLayout {
+    let name = StatefulOperator::state_name(&[DataType::Long]).unwrap();
+    OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 6).unwrap()
+}
 
 fn int(name: &str) -> Field {
     Field::new(name, ArrowType::Int64, true)
@@ -337,6 +346,7 @@ impl Query {
         };
         let operator = StatefulOperator::new(StatefulOperatorSpec {
             operator: StateOperatorId(3),
+            layout: layout(),
             processor: ProcessorSpec {
                 kind: self.kind,
                 key_fields: vec![int("k")].into(),
@@ -491,6 +501,7 @@ fn state_key(group: u32, user: &'static [u8]) -> StateKey {
 
 const LAYOUT: Layout = Layout {
     operator: StateOperatorId(3),
+    slot: StateSlot(6),
 };
 
 #[test]
@@ -1071,6 +1082,7 @@ async fn a_restore_needs_a_snapshot_that_covers_the_task() {
 fn checks_spec(query: &Query) -> StatefulOperatorSpec {
     StatefulOperatorSpec {
         operator: StateOperatorId(3),
+        layout: layout(),
         processor: ProcessorSpec {
             kind: query.kind,
             key_fields: vec![int("k")].into(),

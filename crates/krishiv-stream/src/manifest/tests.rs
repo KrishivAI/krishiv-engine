@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
-use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateNamespace, StateOperatorId, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
     WatermarkId,
@@ -17,7 +17,16 @@ use crate::checkpoint_file::{CheckpointFileError, WriterId};
 const W: WriterId = WriterId([1; 16]);
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::state_layout::StatePlace;
 use crate::ttl::{StateTtl, TtlClock};
+
+/// A state's place at `slot`, with the first value schema.
+pub(crate) fn place(slot: u16) -> StatePlace {
+    StatePlace {
+        slot: StateSlot(slot),
+        value_schema: ValueSchemaId(0),
+    }
+}
 
 fn split(source: u32, name: &str) -> SourceSplit {
     SourceSplit {
@@ -43,7 +52,6 @@ pub(crate) fn sample() -> Manifest {
     let ns = StateNamespace {
         query,
         operator: StateOperatorId(4),
-        name: Arc::from("agg"),
     };
     Manifest {
         query_id: query,
@@ -102,6 +110,7 @@ pub(crate) fn sample() -> Manifest {
         ]),
         operators: sample_operators(),
         next_operator_id: 6,
+        next_state_slot: 9,
         engine_version: "0.4.0-test".to_owned(),
         late_rows: BTreeMap::from([(1, 7)]),
         future_rows: BTreeMap::from([(WatermarkId(0), 2)]),
@@ -174,6 +183,10 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 0,
                 lineage_version: 1,
                 descriptor: agg,
+                places: BTreeMap::from([
+                    ("default".to_owned(), place(0)),
+                    ("right".to_owned(), place(7)),
+                ]),
                 ttl: None,
             },
         ),
@@ -183,6 +196,7 @@ pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
                 ordinal: 1,
                 lineage_version: 1,
                 descriptor: dedupe,
+                places: BTreeMap::from([("default".to_owned(), place(8))]),
                 ttl: None,
             },
         ),
@@ -372,14 +386,26 @@ fn bad_fields_are_refused() {
         ("\"lineage\":\"fffffffffffffffe\"", "\"lineage\":\"x\""),
         // Not a struct; not a type.
         (
-            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
-            r#""value_schema":"\"long\"""#,
+            r#""schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""schema":"\"long\"""#,
         ),
         (
-            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
-            r#""value_schema":"{""#,
+            r#""schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""schema":"{""#,
         ),
         ("\"next_operator_id\":6", "\"next_operator_id\":5"),
+        // State slots: used once, below the next one, and there; the next one at most one past the last.
+        ("\"slot\":7,", "\"slot\":8,"),
+        ("\"slot\":7,", "\"slot\":9,"),
+        ("\"slot\":7,", ""),
+        ("\"slot\":7,", "\"slot\":65536,"),
+        ("\"next_state_slot\":9", "\"next_state_slot\":8"),
+        ("\"next_state_slot\":9", "\"next_state_slot\":65537"),
+        ("\"next_state_slot\":9,", ""),
+        // The schema new values have is one the state lists.
+        ("\"value_schema_id\":0", "\"value_schema_id\":1"),
+        // Two snapshots of an operator share key groups.
+        ("\"groups_start\":2048", "\"groups_start\":2047"),
         ("\"name\":\"right\"", "\"name\":\"default\""),
         ("\"id\":5", "\"id\":4"),
         ("\"ordinal\":1", "\"ordinal\":2"),

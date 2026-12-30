@@ -14,8 +14,7 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::{
-    InstanceBudget, SlateDbBackend, SlateDbOptions, StateHandle, StateOperatorId, StateSnapshot,
-    StateStore,
+    InstanceBudget, SlateDbBackend, SlateDbOptions, StateOperatorId, StateSnapshot, StateStore,
 };
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::cut::NoDataRule;
@@ -46,7 +45,7 @@ use krishiv_types::stream::{
 use object_store::path::Path;
 
 use crate::kill::{FINISHED, Point, Trap, say};
-use crate::query::{Kind, ROWS, apply, operator};
+use crate::query::{Kind, ROWS, apply, operator, places};
 use crate::sink::{FileSink, Mode, PARTITIONS, sink_id};
 use crate::skipped_entry;
 use crate::store::{Files, KillStore, ROOT};
@@ -110,20 +109,15 @@ impl Io {
     ) -> (Vec<Vec<String>>, Vec<StateSnapshot>) {
         let mut worker = self.worker.lock().await;
         let Worker { open, last, .. } = &mut *worker;
-        let mut by_partition: Vec<Vec<&mut Box<dyn StateHandle>>> =
-            (0..PARTITIONS).map(|_| Vec::new()).collect();
-        for handles in open.handles.values_mut() {
-            for (partition, handle) in by_partition.iter_mut().zip(handles) {
-                partition.push(handle);
-            }
-        }
+        let slots: Vec<_> = open.layouts[0].states.values().map(|p| p.slot).collect();
+        let handles = open.handles.get_mut(&StateOperatorId(0)).unwrap();
         let mut output = Vec::new();
-        for (p, handles) in (0..PARTITIONS).zip(by_partition) {
+        for (p, handle) in (0..PARTITIONS).zip(handles) {
             if p == PARTITIONS / 2 {
                 self.trap.at(Point::MidEpoch, epoch.0);
             }
             let groups = key_group_range(p, PARTITIONS);
-            output.push(apply(self.kind, handles, groups, *last, rows.clone()).await);
+            output.push(apply(self.kind, handle, &slots, groups, *last, rows.clone()).await);
         }
         self.store.committing(Some(epoch.0));
         let handles = open.handles.values_mut().flatten();
@@ -299,6 +293,7 @@ impl CheckpointWriter for Io {
             ordinal: 0,
             lineage_version: LINEAGE_VERSION,
             descriptor: operator(self.kind),
+            places: places(self.kind),
             ttl: None,
         };
         Ok(Manifest {
@@ -322,6 +317,7 @@ impl CheckpointWriter for Io {
             sinks: self.ledger.manifest_sinks(epoch, acks)?,
             operators: BTreeMap::from([(id, stored)]),
             next_operator_id: 1,
+            next_state_slot: u32::try_from(places(self.kind).len()).unwrap(),
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: BTreeSet::new(),
             source_identities: BTreeMap::new(),

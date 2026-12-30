@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `SlateDb` state backend (S0 §4, ADR 0019; SlateDB 0.18.1, WAL off).
 //!
-//! - **One instance per open handle**, at a new path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend
-//!   root. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
+//! - **One instance per open handle**, at a new path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root;
+//!   it holds every state name of the operator, each in its own slot. A clone into a path that already holds one returns it as it is (SlateDB `clone.rs`), so a fixed path
 //!   would let a replacement task read a dead attempt's flushed, uncommitted writes.
 //! - `put`/`delete`/`delete_range` buffer in the handle; `flush` writes them into the instance (memtable, then L0
 //!   files). Reads go through the SlateDB snapshot taken at the last `commit_epoch`, so flushed writes stay
@@ -64,7 +64,9 @@ use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
 pub use self::store::StateStore;
-use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
+use crate::backend::{
+    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+};
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
@@ -358,11 +360,13 @@ impl SlateDbBackend {
         ns: &StateNamespace,
         generation: u32,
         groups: Range<u32>,
+        slots: &StateSlots,
         from: &[StateSnapshot],
     ) -> Result<Box<dyn StateHandle>> {
         if groups.start > groups.end || groups.end > KEY_GROUPS {
             return Err(internal(format!("invalid key-group range {groups:?}")));
         }
+        slots.check(ns)?;
         let sources = from
             .iter()
             .map(|s| check_snapshot(ns, s))
@@ -376,7 +380,6 @@ impl SlateDbBackend {
         let rel = Path::from_iter([
             "state".to_owned(),
             ns.operator.to_string(),
-            ns.name.to_string(),
             format!("{}-{}", groups.start, groups.end),
             format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),
         ]);
@@ -428,12 +431,13 @@ impl SlateDbBackend {
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
-        Ok(Box::new(SlateDbHandle {
+        let mut handle = SlateDbHandle {
             db,
             admin,
             rel,
             ns: ns.clone(),
             groups,
+            slots: slots.clone(),
             snapshots,
             checkpoints: VecDeque::new(),
             history_complete: restored.is_none(),
@@ -447,7 +451,14 @@ impl SlateDbBackend {
             invalid: None,
             broken: None,
             closed: false,
-        }))
+        };
+        // Written in parts by the first flush: `Unflushed` limits what the memtable holds.
+        if restored.is_some() {
+            for (from, to) in slots.retired_ranges(handle.groups.clone()) {
+                handle.push_range(from, to);
+            }
+        }
+        Ok(Box::new(handle))
     }
 }
 
@@ -543,9 +554,11 @@ impl StateBackend for SlateDbBackend {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
+        slots: &'a StateSlots,
         from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
-        self.open_handle(ns, generation, groups, from).boxed()
+        self.open_handle(ns, generation, groups, slots, from)
+            .boxed()
     }
 
     fn verify<'a>(
@@ -701,6 +714,7 @@ struct SlateDbHandle {
     rel: Path,
     ns: StateNamespace,
     groups: Range<u32>,
+    slots: StateSlots,
     /// Snapshots of the newest committed epochs, oldest first.
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
     /// This instance's own checkpoints not yet released, oldest first.
@@ -753,13 +767,18 @@ enum Scan {
 impl SlateDbHandle {
     fn check_key(&mut self, key: &[u8]) {
         if self.invalid.is_none() {
-            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.slots, &self.ns);
         }
     }
 
     fn push(&mut self, op: Op, bytes: usize) {
         self.buffered += bytes;
         self.buffer.push(op);
+    }
+
+    fn push_range(&mut self, from: Bytes, to: Bytes) {
+        let bytes = from.len() + to.len();
+        self.push(Op::DeleteRange(from, to), bytes);
     }
 
     fn usable(&self) -> Result<()> {
@@ -964,10 +983,11 @@ impl StateHandle for SlateDbHandle {
     }
 
     fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>) {
-        self.push(
-            Op::DeleteRange(Bytes::copy_from_slice(from.0), Bytes::copy_from_slice(to.0)),
-            from.0.len() + to.0.len(),
-        );
+        if self.invalid.is_none() {
+            self.invalid =
+                InvalidWrite::check_range(from.0, to.0, &self.groups, &self.slots, &self.ns);
+        }
+        self.push_range(Bytes::copy_from_slice(from.0), Bytes::copy_from_slice(to.0));
     }
 
     fn buffered_bytes(&self) -> usize {

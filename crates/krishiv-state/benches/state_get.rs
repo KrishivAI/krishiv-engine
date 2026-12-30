@@ -17,30 +17,30 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use krishiv_state::key::encode_key;
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::runtime::Runtime;
 
+const SLOT: StateSlot = StateSlot(0);
 const KEYS: u32 = 10_000;
 const BATCH: u32 = 64;
 
 fn key(i: u32) -> Bytes {
     let g = KeyGroup::new(i % 16).unwrap_or_else(|| unreachable!("valid key group"));
-    encode_key(g, &i.to_be_bytes())
+    encode_key(g, SLOT, &i.to_be_bytes())
 }
 
 fn loaded(rt: &Runtime, be: &dyn StateBackend) -> Box<dyn StateHandle> {
     let ns = StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(1),
-        name: Arc::from("bench"),
     };
     rt.block_on(async {
         let mut h = be
-            .open(&ns, 1, 0..16, &[])
+            .open(&ns, 1, 0..16, &StateSlots::new([SLOT], []), &[])
             .await
             .unwrap_or_else(|e| panic!("open: {e}"));
         for i in 0..KEYS {

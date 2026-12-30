@@ -9,14 +9,41 @@ use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::QueryId;
 
 use super::*;
-use crate::key::{MAX_KEY_BYTES, encode_key, encode_window_key, group_start, window_bound};
+use crate::key::{self, KEY_HEAD_BYTES, MAX_KEY_BYTES, StateSlot};
 use crate::snapshot::{KeyGroup, StateOperatorId};
 
-fn ns(name: &str) -> StateNamespace {
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+/// The slots every handle is opened with.
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
+
+fn encode_key(group: KeyGroup, user: &[u8]) -> Bytes {
+    key::encode_key(group, S, user)
+}
+
+fn encode_window_key(group: KeyGroup, end: i64, user: &[u8]) -> Bytes {
+    key::encode_window_key(group, S, end, user)
+}
+
+fn window_bound(group: KeyGroup, end: i64) -> Bytes {
+    key::window_bound(group, S, end)
+}
+
+fn group_start(group: KeyGroup) -> Bytes {
+    key::slot_start(group, S)
+}
+
+fn group_end(group: KeyGroup) -> Bytes {
+    key::slot_end(group, S)
+}
+
+fn ns(operator: u32) -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
-        operator: StateOperatorId(3),
-        name: Arc::from(name),
+        operator: StateOperatorId(operator),
     }
 }
 
@@ -34,8 +61,14 @@ fn open(
     groups: Range<u32>,
     from: Option<&StateSnapshot>,
 ) -> Box<dyn StateHandle> {
-    block_on(be.open(n, 1, groups, from.map_or(&[], std::slice::from_ref)))
-        .unwrap_or_else(|e| panic!("open: {e}"))
+    block_on(be.open(
+        n,
+        1,
+        groups,
+        &slots(),
+        from.map_or(&[], std::slice::from_ref),
+    ))
+    .unwrap_or_else(|e| panic!("open: {e}"))
 }
 
 fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
@@ -59,7 +92,7 @@ fn scan(h: &dyn StateHandle, from: &[u8], to: &[u8], at: u64) -> Vec<(Bytes, Byt
 #[test]
 fn writes_are_visible_only_after_commit() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..16, None);
     let k = encode_key(g(3), b"k");
     h.put(k.clone(), b("v1"));
@@ -90,14 +123,14 @@ fn writes_are_visible_only_after_commit() {
 #[test]
 fn later_op_in_an_epoch_wins() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..16, None);
     let k = encode_key(g(1), b"k");
     h.put(k.clone(), b("a"));
     h.delete(k.clone());
     h.put(k.clone(), b("b"));
     let lo = group_start(g(1));
-    let hi = group_start(g(2));
+    let hi = group_end(g(1));
     h.delete_range(KeyRef(&lo), KeyRef(&hi));
     h.put(k.clone(), b("c"));
     // A delete after a put of one epoch removes it, a range delete too.
@@ -106,7 +139,7 @@ fn later_op_in_an_epoch_wins() {
     h.delete(deleted.clone());
     let ranged = encode_key(g(4), b"r");
     h.put(ranged.clone(), b("y"));
-    let (lo4, hi4) = (group_start(g(4)), group_start(g(5)));
+    let (lo4, hi4) = (group_start(g(4)), group_end(g(4)));
     h.delete_range(KeyRef(&lo4), KeyRef(&hi4));
     commit(&mut *h, 1);
     assert_eq!(get(&*h, &k, 1), Some(b("c")));
@@ -129,7 +162,7 @@ fn later_op_in_an_epoch_wins() {
 #[test]
 fn delete_range_evicts_windows_below_the_watermark() {
     let be = MemoryBackend::new();
-    let n = ns("win");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..16, None);
     let grp = g(5);
     let keys = [
@@ -169,7 +202,7 @@ fn delete_range_evicts_windows_below_the_watermark() {
 #[test]
 fn restore_returns_to_the_snapshot() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let k = encode_key(g(2), b"k");
     let mut h = open(&be, &n, 0..8, None);
     h.put(k.clone(), b("v1"));
@@ -191,14 +224,14 @@ fn restore_returns_to_the_snapshot() {
 #[test]
 fn restore_refuses_a_foreign_snapshot() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..8, None);
     let snap = commit(&mut *h, 1);
     let refused = |s: &StateSnapshot, groups: Range<u32>, ns: &StateNamespace| {
-        block_on(be.open(ns, 1, groups, std::slice::from_ref(s))).is_err()
+        block_on(be.open(ns, 1, groups, &slots(), std::slice::from_ref(s))).is_err()
     };
     assert!(refused(&snap, 0..9, &n), "range wider than the snapshot");
-    assert!(refused(&snap, 0..8, &ns("other")), "other namespace");
+    assert!(refused(&snap, 0..8, &ns(4)), "other namespace");
     let mut bad = snap.clone();
     bad.handle = Arc::from(&b"tampered-handle!"[..]);
     assert!(refused(&bad, 0..8, &n), "checksum");
@@ -231,11 +264,11 @@ fn restore_refuses_a_foreign_snapshot() {
     assert!(refused(&short, 0..8, &n), "malformed handle");
     let (start, end) = (4, 3);
     assert!(
-        block_on(be.open(&n, 1, start..end, &[])).is_err(),
+        block_on(be.open(&n, 1, start..end, &slots(), &[])).is_err(),
         "reversed range"
     );
     assert!(
-        block_on(be.open(&n, 1, 0..KEY_GROUPS + 1, &[])).is_err(),
+        block_on(be.open(&n, 1, 0..KEY_GROUPS + 1, &slots(), &[])).is_err(),
         "range past KEY_GROUPS"
     );
 }
@@ -243,7 +276,7 @@ fn restore_refuses_a_foreign_snapshot() {
 #[test]
 fn keys_outside_the_range_and_stale_epochs_fail() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..4, None);
     let outside = encode_key(g(4), b"k");
     let keys = [KeyRef(&outside)];
@@ -275,7 +308,7 @@ fn keys_outside_the_range_and_stale_epochs_fail() {
 #[test]
 fn ranges_of_one_namespace_are_independent() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut a = open(&be, &n, 0..2, None);
     let mut c = open(&be, &n, 2..4, None);
     let ka = encode_key(g(1), b"k");
@@ -295,16 +328,16 @@ fn ranges_of_one_namespace_are_independent() {
 #[test]
 fn a_key_over_max_key_bytes_fails_flush_and_every_commit() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut h = open(&be, &n, 0..4, None);
-    // The whole encoded key counts: 2 bytes of key group plus the user key.
-    let at_limit = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - 2]);
+    // The whole encoded key counts: the key group and the slot plus the user key.
+    let at_limit = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - KEY_HEAD_BYTES]);
     assert_eq!(at_limit.len(), MAX_KEY_BYTES);
     h.put(at_limit.clone(), b("v"));
     commit(&mut *h, 1);
     assert_eq!(get(&*h, &at_limit, 1), Some(b("v")));
 
-    let over = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - 1]);
+    let over = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - KEY_HEAD_BYTES + 1]);
     assert_eq!(over.len(), MAX_KEY_BYTES + 1);
     h.delete(over);
     h.put(encode_key(g(2), b"k"), b("w"));
@@ -330,9 +363,9 @@ fn a_key_over_max_key_bytes_fails_flush_and_every_commit() {
 fn a_namespace_leaves_the_live_list_when_its_last_handle_drops() {
     let be = MemoryBackend::new();
     let live = |be: &MemoryBackend| lock(&be.store).unwrap_or_else(|e| panic!("{e}")).live.len();
-    let a = open(&be, &ns("a"), 0..4, None);
-    let b1 = open(&be, &ns("b"), 0..4, None);
-    let b2 = open(&be, &ns("b"), 4..8, None);
+    let a = open(&be, &ns(1), 0..4, None);
+    let b1 = open(&be, &ns(2), 0..4, None);
+    let b2 = open(&be, &ns(2), 4..8, None);
     assert_eq!(live(&be), 2);
     drop(b1);
     assert_eq!(live(&be), 2, "b still has a handle");
@@ -345,7 +378,7 @@ fn a_namespace_leaves_the_live_list_when_its_last_handle_drops() {
 #[test]
 fn a_newer_open_of_overlapping_groups_fences_the_older_handle() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
+    let n = ns(3);
     let mut old = open(&be, &n, 0..16, None);
     let k = encode_key(g(1), b"k");
     old.put(k.clone(), b("v"));
@@ -353,7 +386,7 @@ fn a_newer_open_of_overlapping_groups_fences_the_older_handle() {
     old.put(k.clone(), b("v2"));
     commit(&mut *old, 2);
     // Another namespace's and a disjoint range's opens leave it live.
-    let _other = open(&be, &ns("other"), 0..16, None);
+    let _other = open(&be, &ns(4), 0..16, None);
     let _disjoint = open(&be, &n, 16..32, None);
     assert_eq!(get(&*old, &k, 2), Some(b("v2")));
     // A restore of epoch 1 over 8..24 overlaps: the old handle is fenced.
@@ -380,19 +413,22 @@ fn a_newer_open_of_overlapping_groups_fences_the_older_handle() {
 }
 
 #[test]
-fn a_range_delete_outside_the_groups_fails_the_commit() {
+fn a_range_delete_outside_one_slot_of_one_group_fails_the_commit() {
     let be = MemoryBackend::new();
-    let n = ns("agg");
-    // The start of the next group is a valid exclusive bound.
+    let n = ns(3);
+    // The end of the slot is a valid exclusive bound; an empty range touches nothing.
     let mut h = open(&be, &n, 2..4, None);
-    h.delete_range(KeyRef(&group_start(g(3))), KeyRef(&group_start(g(4))));
+    h.delete_range(KeyRef(&group_start(g(3))), KeyRef(&group_end(g(3))));
+    h.delete_range(KeyRef(&group_end(g(1))), KeyRef(&group_start(g(1))));
     commit(&mut *h, 1);
-    // A start below the range, or an end past the next group's start, fails
-    // every later commit.
+    // A start below the groups, an end past the slot, the next group's slot, or another slot fails every later
+    // commit.
+    let other = StateSlot(S.0 + 1);
     for (lo, hi) in [
-        (group_start(g(1)), group_start(g(3))),
-        (group_start(g(3)), encode_key(g(4), b"x")),
-        (group_start(g(3)), group_start(g(5))),
+        (group_start(g(1)), group_end(g(1))),
+        (group_start(g(3)), key::encode_key(g(3), other, b"x")),
+        (group_start(g(2)), group_start(g(3))),
+        (key::slot_start(g(3), other), key::slot_end(g(3), other)),
     ] {
         let mut h = open(&be, &n, 2..4, None);
         h.delete_range(KeyRef(&lo), KeyRef(&hi));
@@ -401,10 +437,34 @@ fn a_range_delete_outside_the_groups_fails_the_commit() {
         let again = block_on(h.commit_epoch(EpochId(2))).unwrap_err();
         assert!(again.to_string().contains("range delete"), "{again}");
     }
-    // The last group of all: its end is no key group, its 2-byte start bound.
-    let last = KEY_GROUPS - 1;
-    let mut h = open(&be, &n, last..KEY_GROUPS, None);
-    let end = u16::try_from(KEY_GROUPS).unwrap().to_be_bytes();
-    h.delete_range(KeyRef(&group_start(g(last))), KeyRef(&end));
+    // The last slot of the last group of all: its end is no key group, its 2-byte start bound.
+    let (group, last) = (g(KEY_GROUPS - 1), StateSlot(u16::MAX));
+    let mut h = block_on(be.open(
+        &n,
+        1,
+        KEY_GROUPS - 1..KEY_GROUPS,
+        &StateSlots::new([last], []),
+        &[],
+    ))
+    .unwrap();
+    let end = key::slot_end(group, last);
+    assert_eq!(end.len(), 2);
+    h.put(key::encode_key(group, last, b"k"), b("v"));
+    h.delete_range(KeyRef(&key::slot_start(group, last)), KeyRef(&end));
     commit(&mut *h, 1);
+    assert_eq!(get(&*h, &key::encode_key(group, last, b"k"), 1), None);
+}
+
+#[test]
+fn a_write_to_a_slot_that_is_not_open_fails_the_commit() {
+    let be = MemoryBackend::new();
+    for slot in [StateSlot(8), StateSlot(9)] {
+        // Slot 9 is retired: not to be written either.
+        let slots = StateSlots::new([S], [StateSlot(9)]);
+        let mut h = block_on(be.open(&ns(3), 1, 0..4, &slots, &[])).unwrap();
+        h.put(key::encode_key(g(1), slot, b"k"), b("v"));
+        assert!(block_on(h.commit_epoch(EpochId(1))).is_err(), "{slot}");
+    }
+    let twice = StateSlots::new([S], [S]);
+    assert!(block_on(be.open(&ns(3), 1, 0..4, &twice, &[])).is_err());
 }

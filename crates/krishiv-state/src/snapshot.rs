@@ -57,22 +57,21 @@ impl fmt::Display for StateOperatorId {
     }
 }
 
-/// Where one state lives: (query id, operator id, state name) (S0 §4).
+/// Where the states of one operator live: (query id, operator id) (S0 §4). Its state names share
+/// one instance per key-group range; [`crate::StateSlot`] tells their keys apart.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StateNamespace {
     /// The query.
     pub query: QueryId,
     /// The stateful operator.
     pub operator: StateOperatorId,
-    /// The operator's name for this state (an operator may keep several).
-    pub name: Arc<str>,
 }
 
 /// The snapshot of one state handle at a checkpoint (S0 §4, §5.2): namespace, key-group range,
 /// backend, format version, opaque handle bytes and their checksum.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StateSnapshot {
-    /// The state.
+    /// The operator.
     pub namespace: StateNamespace,
     /// The key groups `[start, end)` the handle owns; `end <= KEY_GROUPS`.
     pub groups: Range<u32>,
@@ -217,7 +216,6 @@ mod tests {
         let ns = StateNamespace {
             query: QueryId(7),
             operator: StateOperatorId(2),
-            name: Arc::from("agg"),
         };
         let mut s = StateSnapshot::new(ns, 0..2048, "memory", 1, b"handle");
         assert!(s.checksum_ok());

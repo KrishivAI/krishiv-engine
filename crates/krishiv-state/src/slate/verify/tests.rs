@@ -10,17 +10,23 @@ use krishiv_types::stream::{EpochId, QueryId};
 
 use super::super::{SlateDbOptions, StateStore};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::encode_key;
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{StateSlot, encode_key};
 use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
 
 const DEPTHS: [VerifyDepth; 2] = [VerifyDepth::Structure, VerifyDepth::Full];
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
@@ -121,7 +127,7 @@ struct Fixture {
 async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
     for g in 0..16 {
         let group = KeyGroup::new(g).unwrap_or_else(|| unreachable!());
-        let key = encode_key(group, format!("k{epoch}").as_bytes());
+        let key = encode_key(group, S, format!("k{epoch}").as_bytes());
         h.put(key, Bytes::from(vec![b'v'; 600]));
     }
     h.commit_epoch(EpochId(epoch))
@@ -138,7 +144,7 @@ async fn fixture() -> Fixture {
         &SlateDbOptions::default(),
     );
     let mut writer = backend
-        .open(&ns(), 1, 0..16, &[])
+        .open(&ns(), 1, 0..16, &slots(), &[])
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let snapshot = commit(&mut *writer, 1).await;
@@ -286,7 +292,7 @@ async fn the_files_of_the_instance_a_clone_came_from_are_checked() {
     let parent = f.files().await[0].path.clone();
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, std::slice::from_ref(&f.snapshot))
+        .open(&ns(), 2, 0..16, &slots(), std::slice::from_ref(&f.snapshot))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;
@@ -387,7 +393,7 @@ async fn each_file_of_a_snapshot_can_be_read_alone() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, std::slice::from_ref(&f.snapshot))
+        .open(&ns(), 2, 0..16, &slots(), std::slice::from_ref(&f.snapshot))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;

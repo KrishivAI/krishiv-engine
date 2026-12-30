@@ -14,10 +14,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
-use krishiv_state::key::{encode_key, encode_window_key, group_start, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSnapshot, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, key,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -27,11 +26,38 @@ use proptest::prelude::*;
 
 type Handle = Box<dyn StateHandle>;
 
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+/// The slots every handle is opened with.
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
+
+fn encode_key(group: KeyGroup, user: &[u8]) -> Bytes {
+    key::encode_key(group, S, user)
+}
+
+fn encode_window_key(group: KeyGroup, end: i64, user: &[u8]) -> Bytes {
+    key::encode_window_key(group, S, end, user)
+}
+
+fn window_bound(group: KeyGroup, end: i64) -> Bytes {
+    key::window_bound(group, S, end)
+}
+
+fn group_start(group: KeyGroup) -> Bytes {
+    key::slot_start(group, S)
+}
+
+fn group_end(group: KeyGroup) -> Bytes {
+    key::slot_end(group, S)
+}
+
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(7),
-        name: Arc::from("agg"),
     }
 }
 
@@ -61,9 +87,15 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 }
 
 async fn open(be: &dyn StateBackend, groups: Range<u32>, from: Option<&StateSnapshot>) -> Handle {
-    be.open(&ns(), 1, groups, from.map_or(&[], std::slice::from_ref))
-        .await
-        .unwrap_or_else(|e| panic!("open: {e}"))
+    be.open(
+        &ns(),
+        1,
+        groups,
+        &slots(),
+        from.map_or(&[], std::slice::from_ref),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open: {e}"))
 }
 
 async fn get(h: &dyn StateHandle, key: &Bytes, at: u64) -> Option<Bytes> {
@@ -227,7 +259,7 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let mut bad = s.clone();
         bad.checksum ^= 1;
         assert!(
-            be.open(&ns(), 1, 0..16, std::slice::from_ref(&bad))
+            be.open(&ns(), 1, 0..16, &slots(), std::slice::from_ref(&bad))
                 .await
                 .is_err(),
             "{name}"
@@ -235,13 +267,13 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
         let mut wider = s.clone();
         wider.groups = 0..32;
         assert!(
-            be.open(&ns(), 1, 0..32, std::slice::from_ref(&wider))
+            be.open(&ns(), 1, 0..32, &slots(), std::slice::from_ref(&wider))
                 .await
                 .is_err(),
             "{name}"
         );
         assert!(
-            be.open(&ns(), 1, 0..32, std::slice::from_ref(&s))
+            be.open(&ns(), 1, 0..32, &slots(), std::slice::from_ref(&s))
                 .await
                 .is_err(),
             "{name}"
@@ -254,7 +286,8 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
 enum Step {
     Put(u32, u8, u8),
     Delete(u32, u8),
-    DeleteRange(u32, u8, u32, u8),
+    /// Inside one key group: a range delete never leaves it.
+    DeleteRange(u32, u8, u8),
     Flush,
     Commit,
     Restore(usize),
@@ -264,7 +297,7 @@ fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         4 => (0..4_u32, 0..6_u8, any::<u8>()).prop_map(|(g, k, v)| Step::Put(g, k, v)),
         2 => (0..4_u32, 0..6_u8).prop_map(|(g, k)| Step::Delete(g, k)),
-        1 => (0..4_u32, 0..6_u8, 0..4_u32, 0..6_u8).prop_map(|(a, x, b, y)| Step::DeleteRange(a, x, b, y)),
+        1 => (0..4_u32, 0..6_u8, 0..6_u8).prop_map(|(g, x, y)| Step::DeleteRange(g, x, y)),
         1 => Just(Step::Flush),
         2 => Just(Step::Commit),
         1 => (0..8_usize).prop_map(Step::Restore),
@@ -279,7 +312,7 @@ type Model = BTreeMap<Bytes, Bytes>;
 
 /// Opens `groups` from several snapshots.
 async fn open_many(be: &dyn StateBackend, groups: Range<u32>, from: &[StateSnapshot]) -> Handle {
-    be.open(&ns(), 1, groups.clone(), from)
+    be.open(&ns(), 1, groups.clone(), &slots(), from)
         .await
         .unwrap_or_else(|e| panic!("open {groups:?}: {e}"))
 }
@@ -414,7 +447,7 @@ async fn snapshots_that_do_not_fit_together_are_refused() {
             (0..32, pick(&[(0, 16), (8, 32)]), "two snapshots own"),
             (0..64, pick(&[(0, 16), (16, 64)]), "different epochs"),
         ] {
-            let Err(e) = be.open(&ns(), 1, groups.clone(), &from).await else {
+            let Err(e) = be.open(&ns(), 1, groups.clone(), &slots(), &from).await else {
                 panic!("{name}: {groups:?} opened, want: {why}");
             };
             // The reason may be the error itself or a cause of it.
@@ -446,8 +479,8 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
                 h.delete(mkey(*gr, *k));
                 working.remove(&mkey(*gr, *k));
             }
-            Step::DeleteRange(a, x, b2, y) => {
-                let (from, to) = (mkey(*a, *x), mkey(*b2, *y));
+            Step::DeleteRange(gr, x, y) => {
+                let (from, to) = (mkey(*gr, *x), mkey(*gr, *y));
                 h.delete_range(KeyRef(&from), KeyRef(&to));
                 if from < to {
                     working.retain(|k, _| *k < from || *k >= to);

@@ -30,9 +30,8 @@ use super::{SLATEDB_BACKEND, SlateDbBackend, load_err};
 use crate::backend::{Result, SweepReport};
 use crate::snapshot::StateSnapshot;
 
-/// The directory levels between the backend root's `state/` and an instance: operator, state name, key groups,
-/// instance.
-const LEVELS: usize = 4;
+/// The directory levels between the backend root's `state/` and an instance: operator, key groups, instance.
+const LEVELS: usize = 3;
 
 /// The checkpoints a pinned instance had at its last collector pass.
 #[derive(Debug)]

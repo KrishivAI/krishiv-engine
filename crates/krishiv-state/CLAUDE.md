@@ -15,18 +15,23 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 ## Layout
 - `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
   serde: the manifest's JSON form is krishiv-stream's).
-- `backend.rs`: `StateBackend` (`open(ns, generation, groups, from: &[StateSnapshot])`, the only restore path;
+- `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: &[StateSnapshot])`, the only
+  restore path; one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
+  names the live ones and the retired ones, whose rows the first commit after the open deletes;
   several snapshots = a rescale: one epoch, disjoint, together covering `groups`, checked by `snapshot::check_sources`;
   `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, never fails) (S0 §4).
-- `key.rs`: `KeyRef` and the key layout `(key_group u16 BE, key)`, window-first `(key_group, window_end_us, key)`;
+- `key.rs`: `KeyRef`, `StateSlot` and the key layout `(key_group u16 BE, slot u16 BE, key)`, window-first
+  `(key_group, slot, window_end_us, key)`; the operator writes the slot when it encodes a key;
   signed parts order-preserving (`ordered_i64`: BE, sign bit flipped). `MAX_KEY_BYTES` = 65,535 for the whole encoded
   key (SlateDB stores key lengths as u16 and panics at flush past it); a handle refuses a longer key with
   `KRISHIV_STATE_KEY_TOO_LARGE` (54000) before any backend sees it.
+- `schema_id.rs`: the u16 id of the value schema, directly before the schema-bound bytes of a value; an id the
+  manifest does not list is damage.
 - `memory.rs`: `MemoryBackend` (S1 tests, krishiv-sim): versioned entries per epoch in process memory; handle bytes
   (format 1) = epoch + key-group range; restore drops the range's versions after the snapshot epoch, opening empty
-  forgets the range; a refused write (outside the handle's range: internal error; over `MAX_KEY_BYTES`: `KRISHIV_STATE_KEY_TOO_LARGE`)
+  forgets the range; a refused write (outside the handle's range or its live slots: internal error; over `MAX_KEY_BYTES`: `KRISHIV_STATE_KEY_TOO_LARGE`)
   is sticky: `put`/`delete` cannot fail (S0 §4), so it fails the next `flush` and every later `commit_epoch`. Tests `memory/tests.rs`.
 - `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
   (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else
@@ -35,7 +40,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
-  path `state/<op>/<name>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
+  path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
   it as it is, so a fixed path would let a replacement task read a dead attempt's flushed writes). Writes buffer in
   the handle; `flush` writes them into the instance; reads use the SlateDB snapshot of the last commit (the newest
   `READ_EPOCHS` = 4 epochs stay readable). An instance holds at most
@@ -66,14 +71,14 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `benches/state_idle.rs`: memory, tasks and CPU of 200, 600 and 1,024 idle instances (sizes
   `krishiv.state.maxInstancesPerWorker`).
 - `wide/` (0.4 S8, design `design/0.4-S8-wide-hot-keys.md` in krishiv-internal): state for wide keys that never
-  holds one key's rows in memory. `encode.rs` key layout: header `(kg)(key escaped)0x00`, row
-  `(kg)(key)0x01(sort cut at 256)(seq u64 BE)`, matched marker = row key + `0x01`. `header.rs` header format v1
+  holds one key's rows in memory. `encode.rs` key layout: header `(kg)(slot)(key escaped)0x00`, row
+  `(kg)(slot)(key)0x01(sort cut at 256)(seq u64 BE)`, matched marker = row key + `0x01`. `header.rs` header format v1
   (rows, bytes, `next_seq` from 1, earliest expiry, inline rows or not; `UNEXPECTED_VERSION` for a newer one) and the
   row value. `overlay.rs` reads that see the epoch's own writes (an `EpochOnly` barrier commits nothing); it holds
-  them until `commit_epoch`, and a scan jumps over the ranges the epoch deleted. With an `OverlaySpill`, `flush` moves
+  them until `committed()`, which the owner of the handle calls once the handle's commit is done, and a scan jumps over the ranges the epoch deleted. With an `OverlaySpill`, `spill()` moves
   them to a sorted run on local disk (`runs.rs`: 64 KiB frames in krishiv-memory spill files, one frame per run in
   memory, merged from 16 runs on; a range delete hides rows of older runs through `ranges.rs`), reads merge memory,
-  runs and committed rows, and the commit deletes the runs. A failed spill keeps the writes in memory. The caller
+  runs and committed rows, and `committed()` deletes the runs. No wide state owns a handle: each call takes it. A failed spill keeps the writes in memory. The caller
   supplies the blocking-work runner and the reservations. `state.rs` `WideKeyState`:
   `append`, `upsert`, `get`, `delete`, `set_matched`, chunked `rows` by byte budget and cursor, `evict_below` (counts the range in chunks, then one `delete_range`;
   the header's expiry becomes that of the first remaining row that has one, so expiries, where present, must not
@@ -86,6 +91,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`
   (one epoch over its budget, merges of many runs, failed spills; `KRISHIV_WIDE_KEY_MB=2048` for the full size).
+- `tests/slots.rs`: equal keys in two slots stay apart in reads, scans and range deletes, over both backends.
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
   narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.

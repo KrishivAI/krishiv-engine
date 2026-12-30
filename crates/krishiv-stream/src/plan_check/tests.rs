@@ -289,6 +289,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 1,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: dedupe(7),
+                places: BTreeMap::new(),
                 ttl: None,
             },
         ),
@@ -298,6 +299,7 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: agg(8),
+                places: BTreeMap::new(),
                 ttl: None,
             },
         ),
@@ -447,6 +449,7 @@ fn stored_as(
                     ordinal,
                     lineage_version: version,
                     descriptor: op.clone(),
+                    places: BTreeMap::new(),
                     ttl: None,
                 },
             )

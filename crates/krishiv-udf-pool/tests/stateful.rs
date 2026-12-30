@@ -30,6 +30,7 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::stateful::{
     GroupStateTimeout, ProcessorKind, ProcessorSpec, StatefulOperator, StatefulOperatorSpec,
     TimeMode,
@@ -40,6 +41,12 @@ use krishiv_types::{DataType, StructField, StructType};
 use krishiv_udf_pool::{
     Launcher, Owner, Pool, PoolConfig, PythonPayload, SessionUdfs, StatefulCallSpec,
 };
+
+/// The layout of an operator with one key of type `key`.
+fn layout(key: DataType) -> OperatorLayout {
+    let name = StatefulOperator::state_name(&[key]).expect("a state name");
+    OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 0).expect("a slot")
+}
 
 /// The child entry: run as the trampoline when started with `--` and spec arguments.
 #[test]
@@ -206,6 +213,7 @@ impl Task {
             .expect("callers");
         let operator = StatefulOperator::new(StatefulOperatorSpec {
             operator: StateOperatorId(3),
+            layout: layout(DataType::String),
             processor: ProcessorSpec {
                 kind,
                 key_fields: vec![Field::new("k", ArrowType::Utf8View, true)].into(),

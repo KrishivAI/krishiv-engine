@@ -19,7 +19,7 @@ use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
-use krishiv_state::{KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{KeyGroup, StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch};
@@ -34,6 +34,7 @@ use super::{
 };
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::state_layout::{OperatorLayout, open_state};
 
 /// The input port of the initial state.
 const INITIAL_STATE: u32 = 1;
@@ -44,6 +45,8 @@ const CHUNK_ROWS: usize = 8_192;
 pub struct StatefulOperatorSpec {
     /// The operator's id in the state.
     pub operator: StateOperatorId,
+    /// The slot of its state, [`StatefulOperator::state_name`].
+    pub layout: OperatorLayout,
     /// What the user's code is.
     pub processor: ProcessorSpec,
     /// The grouping columns in the input.
@@ -119,32 +122,22 @@ impl StatefulOperator {
         Ok(Self { spec })
     }
 
+    /// The name of the operator's one state for keys of `key_types`.
+    ///
+    /// # Errors
+    /// Those of [`NormKeyEncoder::new`] for a type that cannot be a key.
+    pub fn state_name(key_types: &[DataType]) -> Result<String> {
+        Ok(NormKeyEncoder::new(key_types)?.state_name(STATE_NAME))
+    }
+
     async fn open(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: spec.operator,
-            name: Arc::from(encoder.state_name(STATE_NAME)),
-        };
+        let place = spec.layout.place(&encoder.state_name(STATE_NAME))?;
         let groups = ctx.key_groups.clone();
-        // A rescale restores from several snapshots; the backend checks that they cover the groups.
-        let from: Vec<StateSnapshot> = spec
-            .restore
-            .iter()
-            .filter(|snapshot| snapshot.namespace == namespace)
-            .cloned()
-            .collect();
-        if from.is_empty() && !spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the state {} to restore",
-                namespace.name
-            )));
-        }
-        let handle = spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
+        let restores = !spec.restore.is_empty();
+        let backend = spec.backend.as_ref();
+        let handle = open_state(backend, ctx, spec.operator, &spec.layout, &spec.restore).await?;
         let store = Store::new(
             handle,
             ctx.exec.consumer().reservation(),
@@ -152,11 +145,12 @@ impl StatefulOperator {
         );
         let layout = Layout {
             operator: spec.operator,
+            slot: place.slot,
         };
         let restored = spec.restored_variables.clone();
         let mut server =
             KeyedStateServer::new(store, layout, spec.processor.kind, groups, restored);
-        if !from.is_empty() {
+        if restores {
             server.load_due().await?;
         }
         let mut caller = spec.callers.caller()?;
@@ -169,7 +163,7 @@ impl StatefulOperator {
             encoder,
             input: Buffer::default(),
             initial: Buffer::default(),
-            takes_initial: from.is_empty() && spec.processor.initial_state_schema.is_some(),
+            takes_initial: !restores && spec.processor.initial_state_schema.is_some(),
             epoch: None,
             phase: Phase::InitialState,
             sorted: None,
