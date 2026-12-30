@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
-//! §8), a stream join (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit
-//! (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window (`stream_window_v1`). Kept out of
-//! `decode.rs`, which is near the file-size cap.
+//! §8), a stream join (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication
+//! (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`) and a stream window
+//! (`stream_window_v1`). Kept out of `decode.rs`, which is near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
@@ -10,14 +10,14 @@ use krishiv_exec::physical::{
     StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan,
     StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
     StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
-    StreamWindowPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
 use crate::decode::{
-    Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
-    window_function,
+    Decoder, aggregate, bound_column, enum_map, rank_like, read_source, required, sort_keys,
+    spark_type, usizes, window_function,
 };
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
@@ -67,6 +67,14 @@ fn operator_id(id: u32) -> Result<OperatorId> {
         return Err(corrupt("a stream operator with id 0"));
     }
     Ok(OperatorId(id))
+}
+
+/// A streaming query's source.
+pub(crate) fn stream_source(s: &pb::StreamSourceNode) -> Result<PhysNode> {
+    Ok(PhysNode::StreamSource(StreamSourcePlan {
+        source: read_source(required(&s.source, "a streaming source")?)?,
+        output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
+    }))
 }
 
 fn position(value: u64) -> Result<usize> {

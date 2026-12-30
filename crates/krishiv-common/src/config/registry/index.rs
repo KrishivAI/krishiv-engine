@@ -209,6 +209,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_STORE_BYTES,
     ),
     (
+        "krishiv.stream.maxActiveQueries",
+        &STREAM_MAX_ACTIVE_QUERIES,
+    ),
+    (
         "krishiv.stream.maxEpochAttempts",
         &STREAM_MAX_EPOCH_ATTEMPTS,
     ),
@@ -676,6 +680,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
+        "krishiv.stream.authorizationInterval",
+        &STREAM_AUTHORIZATION_INTERVAL,
+    ),
+    (
         "krishiv.stream.recovery.closeTimeout",
         &STREAM_RECOVERY_CLOSE_TIMEOUT,
     ),
@@ -1082,6 +1090,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.stream.maxActiveQueriesPerPrincipal",
+        &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
     ),
     (
         "krishiv.stream.recovery.onCorruptCheckpoint",
