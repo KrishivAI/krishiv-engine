@@ -174,13 +174,20 @@ impl RankLoader {
             let places: usize = picks.iter().map(|(_, places)| places.len()).sum();
             let mut scratch = self.memory.reservation();
             scratch.try_grow(places.saturating_mul(size_of::<(usize, usize)>()))?;
+            // Taken before the batch is built, at the mean row of its windows.
             let mut reservation = self.memory.reservation();
+            reservation.try_grow(estimate(&picks))?;
             let batch = run_blocking(self.executor.as_ref(), move || {
                 let _scratch = scratch;
                 gather(&picks)
             })
             .await?;
-            reservation.try_grow(batch.get_array_memory_size())?;
+            let size = batch.get_array_memory_size();
+            if size > reservation.size() {
+                reservation.try_grow(size - reservation.size())?;
+            } else {
+                reservation.shrink(reservation.size() - size);
+            }
             place.send(Ok(Step {
                 step,
                 batch,
@@ -332,6 +339,22 @@ struct WindowRows {
     order: Option<Vec<u32>>,
     /// The memory of the batches and `order`, given back with them.
     _reservations: Vec<Reservation>,
+}
+
+/// The bytes the rows of `picks` take, at the mean row of each window.
+fn estimate(picks: &[(Arc<WindowRows>, std::ops::Range<u32>)]) -> usize {
+    picks
+        .iter()
+        .map(|(window, places)| {
+            let rows: usize = window.batches.iter().map(RecordBatch::num_rows).sum();
+            let bytes: usize = window
+                .batches
+                .iter()
+                .map(RecordBatch::get_array_memory_size)
+                .sum();
+            bytes.saturating_mul(places.len()) / rows.max(1)
+        })
+        .sum()
 }
 
 /// Picks the rows of a step.

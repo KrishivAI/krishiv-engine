@@ -75,12 +75,29 @@ pub(super) fn admin_router(
         .unwrap_or_default();
     let alias_guard = Arc::clone(&guard);
     let mut admin = krishiv_server::admin_v1::SessionAdmin::new(Arc::clone(runtime))
-        .with_denials(admin_denials)
+        .with_denials(Arc::clone(&admin_denials))
         .with_startup_auth(startup_auth)
         .with_member_id(member_id)
         .with_ops(Arc::clone(ops));
     if let Some(auth) = revocable {
         admin = admin.with_auth(auth);
+    }
+    // An authenticated caller's pipeline operations run in the session Spark Connect would give
+    // it: the same role matrix, path confinement and permission providers.
+    let mut admin_base = None;
+    if authenticated {
+        let base = profiled(
+            Session::builder().runtime(Arc::clone(runtime)),
+            profile_choice(config)?,
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+        admin_base = Some(base.id().to_owned());
+        let factory = caller_sessions(base, config, admin_denials)?;
+        // Transport::Embedded: the denials count under `connect`, the factory's default.
+        admin = admin.with_caller_sessions(Arc::new(move |caller: &Authenticated| {
+            factory(caller, Transport::Embedded, None)
+        }));
     }
     let admin_v1 = krishiv_server::admin_v1::router(
         Arc::new(admin),
@@ -94,6 +111,7 @@ pub(super) fn admin_router(
         if let Some(read) = udf_workers {
             source = source.with_udf_workers(read);
         }
+        templates.extend(admin_base);
         if let Some(denials) = denials {
             // The editor runs a statement as the authenticated caller, in the session a Spark Connect session of
             // that caller gets: the same role matrix and path confinement.

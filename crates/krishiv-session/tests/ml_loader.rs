@@ -356,6 +356,8 @@ fn accepted_casts_and_functions_ignore_the_time_zone() {
             })
             .collect()
     };
+    // The expected values are Spark's casts and functions of the written rows, worked by hand:
+    // ids 1 to 9 pass the filter, `d` is 2024-03-08 plus the id and `x` is the id times 1.5.
     let days: Vec<String> = (9..=17).map(|d| format!("2024-03-{d:02}")).collect();
     for name in ["d_text", "s_date", "either"] {
         let expected = if name == "either" {
@@ -369,6 +371,12 @@ fn accepted_casts_and_functions_ignore_the_time_zone() {
         "1.5", "3.0", "4.5", "6.0", "7.5", "9.0", "10.5", "12.0", "13.5",
     ];
     assert_eq!(column("x_text"), x);
+    assert_eq!(column("size"), x);
+    assert_eq!(column("n_date"), vec!["2024-03-10"; 9]);
+    let wall: Vec<String> = column("n_text");
+    assert_eq!(wall, vec!["2024-03-10 02:30:00"; 9]);
+    let midnights: Vec<String> = days.iter().map(|d| format!("{d}T00:00:00")).collect();
+    assert_eq!(column("d_ntz"), midnights);
     assert_eq!(
         column("x_int"),
         ["1", "3", "4", "6", "7", "9", "10", "12", "13"]

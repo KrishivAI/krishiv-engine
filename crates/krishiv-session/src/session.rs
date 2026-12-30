@@ -153,6 +153,9 @@ pub(crate) struct SessionState {
     pub(crate) policy: Arc<dyn AccessPolicy>,
     /// How the session is restricted (read-only, no-paths): `policy` is a [`crate::ReadOnlyPolicy`] of that kind.
     pub(crate) mode: SessionMode,
+    /// Whether the session is data-only ([`Session::is_data_only`]): `policy` holds that wrapper, under
+    /// the mode's own.
+    pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
@@ -444,6 +447,7 @@ impl SessionBuilder {
             functions: self.functions,
             admission: self.admission,
             mode: SessionMode::Full,
+            data_only: false,
             managed: None,
         };
         // With declared catalogs an unknown default already stopped the runtime.
@@ -476,6 +480,7 @@ struct SessionParts {
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
     mode: SessionMode,
+    data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
 }
 
@@ -646,6 +651,7 @@ impl Session {
             Statement::CreateNamespace(n) => self.exec_create_namespace(&n, query).await,
             Statement::DropNamespace(n) => self.exec_drop_namespace(&n).await,
             Statement::AlterNamespace(a) => self.exec_alter_namespace(&a, query).await,
+            Statement::AlterPipeline(a) => self.exec_alter_pipeline(&a).await,
             Statement::Repair(r) => self.exec_repair(&r).await,
             Statement::Use(u) => self.exec_use(&u).await,
             Statement::Show(s) => Box::pin(self.exec_show(&s, query)).await,
@@ -1866,7 +1872,7 @@ impl Session {
                 drop(
                     self.state.runtime.executor.spawn(
                         WorkloadClass::Interactive,
-                        Box::pin(
+                        krishiv_exec::inherit(Box::pin(
                             async move {
                                 let result = worker.after_reads(&plan, reading, submit).await;
                                 let started = result.is_ok();
@@ -1877,7 +1883,7 @@ impl Session {
                                 let _ = done_tx.send(started);
                             }
                             .instrument(tracing::Span::current()),
-                        ),
+                        )),
                     ),
                 );
                 stream_rx
