@@ -12,8 +12,9 @@ faster and has no sandbox.
 
 To write the function in JavaScript or TypeScript instead, see [JavaScript functions](javascript-udfs.md).
 
-Krishiv must be built with the feature `extensions-wasm`, which is not part of `full`. Without it `CREATE FUNCTION`
-fails and names the feature.
+The engine must be built with the Cargo feature `extensions-wasm`, which is not part of `full`; the published
+packages do not include it. A Rust application gets it by enabling that feature of the `krishiv` crate. Without it
+`CREATE FUNCTION` fails and names the feature.
 
 ## Write the function
 
@@ -46,6 +47,7 @@ cargo build --release --target wasm32-unknown-unknown
 base64 -w0 target/wasm32-unknown-unknown/release/is_blank.wasm
 ```
 
+<!-- no-run: needs an engine built with extensions-wasm -->
 ```sql
 CREATE TEMPORARY FUNCTION is_blank(s STRING) RETURNS BOOLEAN
 LANGUAGE WASM
