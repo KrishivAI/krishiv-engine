@@ -34,6 +34,8 @@ pub struct FileAction {
     pub path: String,
     /// The partition values by physical name (`None`: a NULL value).
     pub partition_values: HashMap<String, Option<String>>,
+    /// `false` for a file that only rewrites rows the table already holds.
+    pub data_change: bool,
 }
 
 /// A protocol action.
@@ -466,6 +468,7 @@ fn file_action(body: &Value, source: &str) -> Result<FileAction, KrishivError> {
     Ok(FileAction {
         path: path.to_owned(),
         partition_values,
+        data_change: changes_data(body),
     })
 }
 
