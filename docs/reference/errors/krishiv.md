@@ -177,6 +177,14 @@ SQLSTATE `57014`.
 The connector <connector> stopped because the query was cancelled.
 ~~~
 
+## KRISHIV_CONNECTOR_DUPLICATE
+
+SQLSTATE `42710`.
+
+~~~text
+The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once.
+~~~
+
 ## KRISHIV_CONNECTOR_INVALID_OPTION
 
 SQLSTATE `42000`.
@@ -343,6 +351,46 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again.
+~~~
+
+## KRISHIV_ICEBERG_ALTER_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg table <table>: <message>
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES
+
+SQLSTATE `0A000`.
+
+~~~text
+Delete files are currently not supported in changelog scans. Set the read option "krishiv.read-delete-files" to "true" to apply them.
+~~~
+
+## KRISHIV_ICEBERG_CHANGELOG_OPTION
+
+SQLSTATE `22023`.
+
+~~~text
+<message>
 ~~~
 
 ## KRISHIV_ICEBERG_COMMIT_CONFLICT
@@ -676,6 +724,30 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST
+
+SQLSTATE `22000`.
+
+~~~text
+<message>
+~~~
+
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KINESIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_LISTENER_IO_ERROR
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -850,6 +922,14 @@ SQLSTATE `58030`.
 
 ~~~text
 The embedded engine could not be loaded: <reason>.
+~~~
+
+## KRISHIV_NATS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
@@ -1116,6 +1196,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PULSAR_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_PYTHON_ARTIFACT_REFUSED
 
 SQLSTATE `22023`.
@@ -1218,6 +1306,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_REDIS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -1618,6 +1714,14 @@ SQLSTATE `55000`.
 
 ~~~text
 Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files.
+~~~
+
+## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
 ~~~
 
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT

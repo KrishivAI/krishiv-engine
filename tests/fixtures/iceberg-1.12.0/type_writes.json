@@ -1,0 +1,1028 @@
+{
+ "spark": "4.1.0",
+ "iceberg": "1.12.0",
+ "cases": [
+  {
+   "case": "uuid",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('f79c3e09-677c-4bbd-a479-3f349cb785e7'), (NULL), ('00000000-0000-0000-0000-000000000001')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "00000000-0000-0000-0000-000000000001"
+    },
+    {
+     "u": "f79c3e09-677c-4bbd-a479-3f349cb785e7"
+    },
+    {
+     "u": null
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  optional fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 3
+     },
+     "null_value_counts": {
+      "1": 1
+     },
+     "lower_bounds": {
+      "1": "00000000000000000000000000000001"
+     },
+     "upper_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     }
+    }
+   ]
+  },
+  {
+   "case": "uuid upper case",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('F79C3E09-677C-4BBD-A479-3F349CB785E7')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "f79c3e09-677c-4bbd-a479-3f349cb785e7"
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     },
+     "upper_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     }
+    }
+   ]
+  },
+  {
+   "case": "uuid short groups",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('1-2-3-4-5')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "00000001-0002-0003-0004-000000000005"
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "00000001000200030004000000000005"
+     },
+     "upper_bounds": {
+      "1": "00000001000200030004000000000005"
+     }
+    }
+   ]
+  },
+  {
+   "case": "uuid long group",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('123456789-2-3-4-5')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "23456789-0002-0003-0004-000000000005"
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "23456789000200030004000000000005"
+     },
+     "upper_bounds": {
+      "1": "23456789000200030004000000000005"
+     }
+    }
+   ]
+  },
+  {
+   "case": "uuid not a uuid",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('not a uuid')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 20.0 failed 1 times, most recent failure: Lost task 0.0 in stage 20.0 (TID 16) (localhost executor driver): java.lang.IllegalArgumentException: Invalid UUID string: not a uuid"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Invalid UUID string: not a uuid"
+    }
+   ]
+  },
+  {
+   "case": "uuid empty",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 21.0 failed 1 times, most recent failure: Lost task 0.0 in stage 21.0 (TID 17) (localhost executor driver): java.lang.IllegalArgumentException: Invalid UUID string: "
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Invalid UUID string: "
+    }
+   ]
+  },
+  {
+   "case": "uuid without dashes",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('f79c3e09677c4bbda4793f349cb785e7')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 22.0 failed 1 times, most recent failure: Lost task 0.0 in stage 22.0 (TID 18) (localhost executor driver): java.lang.IllegalArgumentException: Invalid UUID string: f79c3e09677c4bbda4793f349cb785e7"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Invalid UUID string: f79c3e09677c4bbda4793f349cb785e7"
+    }
+   ]
+  },
+  {
+   "case": "uuid with braces",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('{f79c3e09-677c-4bbd-a479-3f349cb785e7}')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 23.0 failed 1 times, most recent failure: Lost task 0.0 in stage 23.0 (TID 19) (localhost executor driver): java.lang.IllegalArgumentException: UUID string too large"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "UUID string too large"
+    }
+   ]
+  },
+  {
+   "case": "uuid trailing space",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('f79c3e09-677c-4bbd-a479-3f349cb785e7 ')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 24.0 failed 1 times, most recent failure: Lost task 0.0 in stage 24.0 (TID 20) (localhost executor driver): java.lang.IllegalArgumentException: UUID string too large"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "UUID string too large"
+    }
+   ]
+  },
+  {
+   "case": "uuid not hex",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('g79c3e09-677c-4bbd-a479-3f349cb785e7')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 25.0 failed 1 times, most recent failure: Lost task 0.0 in stage 25.0 (TID 21) (localhost executor driver): java.lang.NumberFormatException: Error at index 0 in: \"g79c3e09\""
+    },
+    {
+     "class": "java.lang.NumberFormatException",
+     "message": "Error at index 0 in: \"g79c3e09\""
+    }
+   ]
+  },
+  {
+   "case": "uuid too many groups",
+   "columns": "u uuid",
+   "partition": "",
+   "source": "VALUES ('1-2-3-4-5-6')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 26.0 failed 1 times, most recent failure: Lost task 0.0 in stage 26.0 (TID 22) (localhost executor driver): java.lang.IllegalArgumentException: Invalid UUID string: 1-2-3-4-5-6"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Invalid UUID string: 1-2-3-4-5-6"
+    }
+   ]
+  },
+  {
+   "case": "uuid identity partition",
+   "columns": "u uuid",
+   "partition": "u",
+   "source": "VALUES ('f79c3e09-677c-4bbd-a479-3f349cb785e7'), ('00000000-0000-0000-0000-000000000001')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "00000000-0000-0000-0000-000000000001"
+    },
+    {
+     "u": "f79c3e09-677c-4bbd-a479-3f349cb785e7"
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/u=00000000-0000-0000-0000-000000000001",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "00000000000000000000000000000001"
+     },
+     "upper_bounds": {
+      "1": "00000000000000000000000000000001"
+     }
+    },
+    {
+     "directory": "data/u=f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     },
+     "upper_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     }
+    }
+   ]
+  },
+  {
+   "case": "uuid bucket partition",
+   "columns": "u uuid",
+   "partition": "bucket(16, u)",
+   "source": "VALUES ('f79c3e09-677c-4bbd-a479-3f349cb785e7'), ('00000000-0000-0000-0000-000000000001')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "u",
+      "nullable": true,
+      "type": "string"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "u": "00000000-0000-0000-0000-000000000001"
+    },
+    {
+     "u": "f79c3e09-677c-4bbd-a479-3f349cb785e7"
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/u_bucket=12",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     },
+     "upper_bounds": {
+      "1": "f79c3e09677c4bbda4793f349cb785e7"
+     }
+    },
+    {
+     "directory": "data/u_bucket=3",
+     "parquet": "message table {\n  required fixed_len_byte_array(16) u (UUID) = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "00000000000000000000000000000001"
+     },
+     "upper_bounds": {
+      "1": "00000000000000000000000000000001"
+     }
+    }
+   ]
+  },
+  {
+   "case": "fixed",
+   "columns": "f fixed[4]",
+   "partition": "",
+   "source": "VALUES (X'0001FEFF'), (NULL), (X'00000000')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "f": "AAAAAA=="
+    },
+    {
+     "f": "AAH+/w=="
+    },
+    {
+     "f": null
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  optional fixed_len_byte_array(4) f = 1;\n}\n",
+     "value_counts": {
+      "1": 3
+     },
+     "null_value_counts": {
+      "1": 1
+     },
+     "lower_bounds": {
+      "1": "00000000"
+     },
+     "upper_bounds": {
+      "1": "0001feff"
+     }
+    }
+   ]
+  },
+  {
+   "case": "fixed short",
+   "columns": "f fixed[4]",
+   "partition": "",
+   "source": "VALUES (X'0001')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 46.0 failed 1 times, most recent failure: Lost task 0.0 in stage 46.0 (TID 37) (localhost executor driver): java.lang.IllegalArgumentException: Fixed Binary size 2 does not match field type length 4"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Fixed Binary size 2 does not match field type length 4"
+    }
+   ]
+  },
+  {
+   "case": "fixed long",
+   "columns": "f fixed[4]",
+   "partition": "",
+   "source": "VALUES (X'0001020304')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 47.0 failed 1 times, most recent failure: Lost task 0.0 in stage 47.0 (TID 38) (localhost executor driver): java.lang.IllegalArgumentException: Fixed Binary size 5 does not match field type length 4"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Fixed Binary size 5 does not match field type length 4"
+    }
+   ]
+  },
+  {
+   "case": "fixed empty",
+   "columns": "f fixed[4]",
+   "partition": "",
+   "source": "VALUES (X'')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 48.0 failed 1 times, most recent failure: Lost task 0.0 in stage 48.0 (TID 39) (localhost executor driver): java.lang.IllegalArgumentException: Fixed Binary size 0 does not match field type length 4"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Fixed Binary size 0 does not match field type length 4"
+    }
+   ]
+  },
+  {
+   "case": "fixed 20 bytes",
+   "columns": "f fixed[20]",
+   "partition": "",
+   "source": "VALUES (X'000102030405060708090A0B0C0D0E0F10111213')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "f": "AAECAwQFBgcICQoLDA0ODxAREhM="
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  required fixed_len_byte_array(20) f = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "000102030405060708090a0b0c0d0e0f10111213"
+     },
+     "upper_bounds": {
+      "1": "000102030405060708090a0b0c0d0e0f10111213"
+     }
+    }
+   ]
+  },
+  {
+   "case": "fixed identity partition",
+   "columns": "f fixed[4]",
+   "partition": "f",
+   "source": "VALUES (X'0001FEFF')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "f": "AAH+/w=="
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/f=AAH%2B%2Fw%3D%3D",
+     "parquet": "message table {\n  required fixed_len_byte_array(4) f = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "0001feff"
+     },
+     "upper_bounds": {
+      "1": "0001feff"
+     }
+    }
+   ]
+  },
+  {
+   "case": "fixed bucket partition",
+   "columns": "f fixed[4]",
+   "partition": "bucket(16, f)",
+   "source": "VALUES (X'0001FEFF')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "f",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "f": "AAH+/w=="
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/f_bucket=2",
+     "parquet": "message table {\n  required fixed_len_byte_array(4) f = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "0001feff"
+     },
+     "upper_bounds": {
+      "1": "0001feff"
+     }
+    }
+   ]
+  },
+  {
+   "case": "variant",
+   "columns": "v variant",
+   "partition": "",
+   "source": "SELECT parse_json(j) FROM VALUES ('{\"a\":1,\"b\":[true,null]}'), ('\"x\"'), ('null'), (NULL) AS t(j)",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "v",
+      "nullable": true,
+      "type": "variant"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "v": "x"
+    },
+    {
+     "v": null
+    },
+    {
+     "v": null
+    },
+    {
+     "v": {
+      "a": 1,
+      "b": [
+       true,
+       null
+      ]
+     }
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  optional group v (VARIANT(1)) = 1 {\n    required binary metadata;\n    required binary value;\n  }\n}\n",
+     "value_counts": {
+      "1": 4
+     },
+     "null_value_counts": {
+      "1": 1
+     },
+     "lower_bounds": {},
+     "upper_bounds": {}
+    }
+   ]
+  },
+  {
+   "case": "nested",
+   "columns": "s struct<u: uuid, f: fixed[4]>, l list<uuid>, m map<string, fixed[4]>",
+   "partition": "",
+   "source": "SELECT named_struct('u', 'f79c3e09-677c-4bbd-a479-3f349cb785e7', 'f', X'0001FEFF'), array('00000000-0000-0000-0000-000000000001', NULL), map('k', X'0001FEFF')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "s",
+      "nullable": true,
+      "type": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "u",
+         "nullable": true,
+         "type": "string"
+        },
+        {
+         "metadata": {},
+         "name": "f",
+         "nullable": true,
+         "type": "binary"
+        }
+       ],
+       "type": "struct"
+      }
+     },
+     {
+      "metadata": {},
+      "name": "l",
+      "nullable": true,
+      "type": {
+       "containsNull": true,
+       "elementType": "string",
+       "type": "array"
+      }
+     },
+     {
+      "metadata": {},
+      "name": "m",
+      "nullable": true,
+      "type": {
+       "keyType": "string",
+       "type": "map",
+       "valueContainsNull": true,
+       "valueType": "binary"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "s": {
+      "u": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+      "f": "AAH+/w=="
+     },
+     "l": [
+      "00000000-0000-0000-0000-000000000001",
+      null
+     ],
+     "m": {
+      "k": "AAH+/w=="
+     }
+    }
+   ],
+   "files": [
+    {
+     "directory": "data",
+     "parquet": "message table {\n  required group s = 1 {\n    required fixed_len_byte_array(16) u (UUID) = 4;\n    required fixed_len_byte_array(4) f = 5;\n  }\n  required group l (LIST) = 2 {\n    repeated group list {\n      optional fixed_len_byte_array(16) element (UUID) = 6;\n    }\n  }\n  required group m (MAP) = 3 {\n    repeated group key_value {\n      required binary key (STRING) = 7;\n      required fixed_len_byte_array(4) value = 8;\n    }\n  }\n}\n",
+     "value_counts": {
+      "4": 1,
+      "5": 1
+     },
+     "null_value_counts": {
+      "4": 0,
+      "5": 0
+     },
+     "lower_bounds": {
+      "4": "f79c3e09677c4bbda4793f349cb785e7",
+      "5": "0001feff"
+     },
+     "upper_bounds": {
+      "4": "f79c3e09677c4bbda4793f349cb785e7",
+      "5": "0001feff"
+     }
+    }
+   ]
+  },
+  {
+   "case": "nested bad fixed",
+   "columns": "l list<fixed[4]>",
+   "partition": "",
+   "source": "SELECT array(X'00')",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "l",
+      "nullable": true,
+      "type": {
+       "containsNull": true,
+       "elementType": "binary",
+       "type": "array"
+      }
+     }
+    ],
+    "type": "struct"
+   },
+   "error": [
+    {
+     "class": "org.apache.spark.SparkException",
+     "message": "Job aborted due to stage failure: Task 0 in stage 78.0 failed 1 times, most recent failure: Lost task 0.0 in stage 78.0 (TID 62) (localhost executor driver): java.lang.IllegalArgumentException: Fixed Binary size 1 does not match field type length 4"
+    },
+    {
+     "class": "java.lang.IllegalArgumentException",
+     "message": "Fixed Binary size 1 does not match field type length 4"
+    }
+   ]
+  },
+  {
+   "case": "binary identity partition",
+   "columns": "b binary",
+   "partition": "b",
+   "source": "VALUES (X'0001FEFF'), (X''), (NULL)",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "b",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "b": ""
+    },
+    {
+     "b": "AAH+/w=="
+    },
+    {
+     "b": null
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/b=",
+     "parquet": "message table {\n  optional binary b = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": ""
+     },
+     "upper_bounds": {
+      "1": ""
+     }
+    },
+    {
+     "directory": "data/b=AAH%2B%2Fw%3D%3D",
+     "parquet": "message table {\n  optional binary b = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "0001feff"
+     },
+     "upper_bounds": {
+      "1": "0001feff"
+     }
+    },
+    {
+     "directory": "data/b=null",
+     "parquet": "message table {\n  optional binary b = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 1
+     },
+     "lower_bounds": {},
+     "upper_bounds": {}
+    }
+   ]
+  },
+  {
+   "case": "binary truncate partition",
+   "columns": "b binary",
+   "partition": "truncate(2, b)",
+   "source": "VALUES (X'FEFF0001'), (NULL)",
+   "spark_schema": {
+    "fields": [
+     {
+      "metadata": {},
+      "name": "b",
+      "nullable": true,
+      "type": "binary"
+     }
+    ],
+    "type": "struct"
+   },
+   "rows": [
+    {
+     "b": "/v8AAQ=="
+    },
+    {
+     "b": null
+    }
+   ],
+   "files": [
+    {
+     "directory": "data/b_trunc=%2Fv8%3D",
+     "parquet": "message table {\n  optional binary b = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 0
+     },
+     "lower_bounds": {
+      "1": "feff0001"
+     },
+     "upper_bounds": {
+      "1": "feff0001"
+     }
+    },
+    {
+     "directory": "data/b_trunc=null",
+     "parquet": "message table {\n  optional binary b = 1;\n}\n",
+     "value_counts": {
+      "1": 1
+     },
+     "null_value_counts": {
+      "1": 1
+     },
+     "lower_bounds": {},
+     "upper_bounds": {}
+    }
+   ]
+  }
+ ]
+}
