@@ -5,10 +5,11 @@
 use std::ops::Range;
 
 use arrow_array::{Array, ArrayRef};
-use arrow_schema::ArrowError;
+use arrow_schema::{ArrowError, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
+use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
 use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
@@ -57,6 +58,39 @@ pub(crate) fn sources(
     Ok(from)
 }
 
+/// What evaluating an epoch's Δ did.
+pub(crate) enum Evaluated {
+    /// The Δ is in the overlay; its output, if any row changed.
+    Done(Option<Batch>),
+    /// The pool refused these bytes and nothing changed, so the barrier can be tried again.
+    NeedMemory(usize),
+}
+
+/// Gives back all of `memory` but `held` after the pool refused `missing` bytes. The retry asks for all of it again,
+/// so what was given back is part of what it needs.
+pub(crate) fn refused(memory: &mut Reservation, held: usize, missing: usize) -> Evaluated {
+    let released = memory.size().saturating_sub(held);
+    memory.shrink(released);
+    Evaluated::NeedMemory(released.saturating_add(missing))
+}
+
+/// Makes `memory` hold `bytes`; returns the bytes that are missing when the pool refuses them.
+pub(crate) fn resize(memory: &mut Reservation, bytes: usize) -> Option<usize> {
+    let size = memory.size();
+    if bytes <= size {
+        memory.shrink(size - bytes);
+        return None;
+    }
+    let missing = bytes - size;
+    memory.try_grow(missing).is_err().then_some(missing)
+}
+
+/// What an epoch's Δ of `rows` rows in `pending_bytes` of batches needs before any state is read: its columns joined,
+/// its encoded keys, and its rows consolidated.
+pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
+    3 * pending_bytes + rows * 128
+}
+
 /// One state namespace of a task: what is committed, and the writes since.
 pub(crate) struct Table {
     pub(crate) handle: Box<dyn StateHandle>,
@@ -84,9 +118,10 @@ impl Table {
         })
     }
 
-    /// Every entry whose state key starts with `norm_key`, without its key group, and its weight.
+    /// Every entry whose state key starts with `norm_key`, without its key group, and its weight; not charged.
     ///
     /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
+    #[cfg(test)]
     pub(crate) async fn entries(
         &mut self,
         norm_key: &[u8],
@@ -173,6 +208,17 @@ impl Table {
     }
 }
 
+/// The output schema of an aggregate node a stream evaluates whole.
+///
+/// # Errors
+/// An internal error for a partial aggregate; the errors of [`AggregateSpec::output_schema`].
+pub(crate) fn final_schema(aggregate: &AggregateSpec) -> Result<SchemaRef> {
+    if aggregate.output != AggregateOutput::Final {
+        return Err(internal("a stream aggregate must return final values"));
+    }
+    aggregate.output_schema()
+}
+
 pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
     InternalError {
         message: message.into(),
@@ -236,4 +282,20 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
         }
     }
     Ok((joined, weights))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_positive_stored_weight_is_read() {
+        assert_eq!(weight_of(&weight_value(3)).expect("a weight"), 3);
+        for bad in [0, -1, i64::MIN] {
+            weight_of(&weight_value(bad)).expect_err("no entry has this weight");
+        }
+        let value = weight_value(1);
+        weight_of(&value[..8]).expect_err("cut short");
+        weight_of(&[&[1], &value[1..]].concat()).expect_err("another flag");
+    }
 }

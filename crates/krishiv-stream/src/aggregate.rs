@@ -331,7 +331,8 @@ impl StreamAggregate {
         if self.spec.key_types.is_empty() || end >= num_rows {
             end = num_rows;
         }
-        // A refusal is reported by `process`, which charges the bytes again.
+        // What was found is kept on a refusal: the driver holds the reservation `budget` came from until the slice is
+        // processed, and does not read it again. `process` refuses until these bytes are charged as well.
         task.pinned.shrink(task.pinned.size());
         let _refused = task.pinned.try_grow(bytes);
         task.cursor = Some(Cursor {

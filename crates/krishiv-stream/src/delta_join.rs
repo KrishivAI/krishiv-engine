@@ -31,13 +31,22 @@ use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
-use crate::ivm_state::{Table, arrow_error, concat, internal, own_group, weight_value};
+use crate::ivm_state::{
+    Evaluated, Table, arrow_error, concat, epoch_scratch, internal, own_group, refused, resize,
+    weight_value,
+};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
 #[cfg(test)]
 mod tests;
+
+/// What a joined row takes besides its bytes: its vectors and its weight.
+const ROW_BYTES: usize = 128;
+
+/// What a row takes in a column besides its bytes: a view or a fixed-width value.
+const COLUMN_BYTES: usize = 16;
 
 /// One input of a [`StreamDeltaJoin`].
 #[derive(Debug, Clone)]
@@ -84,7 +93,7 @@ pub struct StreamDeltaJoin {
 /// One task's state.
 pub(crate) struct Task {
     pub(crate) groups: Range<u32>,
-    memory: Reservation,
+    pub(crate) memory: Reservation,
     /// The epoch under way.
     pub(crate) epoch: Option<EpochId>,
     /// One arrangement's rows per input; a match join adds its counts behind them.
@@ -99,10 +108,32 @@ pub(crate) struct Task {
 pub(crate) type Writes = Vec<(Bytes, i64)>;
 
 impl Task {
+    /// The bytes of the held batches and of the writes since the last checkpoint.
+    fn held_bytes(&self) -> usize {
+        let writes: usize = self.tables.iter().map(|t| t.overlay.held_bytes()).sum();
+        self.pending_bytes + writes
+    }
+
+    /// Ends an evaluation the pool refused `missing` bytes for.
+    pub(crate) fn refused(&mut self, missing: usize) -> Evaluated {
+        let held = self.held_bytes();
+        refused(&mut self.memory, held, missing)
+    }
+
+    /// Charges what the held changes need before any state is read; returns the bytes when the pool refuses them.
+    pub(crate) fn charge_epoch(&mut self) -> Option<usize> {
+        let rows = self.pending.iter().flatten().map(Batch::num_rows).sum();
+        self.charge(epoch_scratch(self.pending_bytes, rows))
+    }
+
+    /// Charges `bytes`; returns them when the pool refuses.
+    pub(crate) fn charge(&mut self, bytes: usize) -> Option<usize> {
+        self.memory.try_grow(bytes).is_err().then_some(bytes)
+    }
+
     /// Gives back the memory that neither held batches nor held writes use.
     fn settle_memory(&mut self) {
-        let writes: usize = self.tables.iter().map(|t| t.overlay.held_bytes()).sum();
-        let held = self.pending_bytes + writes;
+        let held = self.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
 
@@ -111,14 +142,9 @@ impl Task {
         self.pending.iter().any(|p| !p.is_empty())
     }
 
-    /// Writes an evaluated epoch, `writes` in table order, and lets go of its batches.
-    pub(crate) fn apply(&mut self, writes: Vec<Writes>, late_dropped: u64) -> Result<()> {
-        let bytes = writes
-            .iter()
-            .flatten()
-            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
-            .sum();
-        self.memory.try_grow(bytes)?;
+    /// Writes an evaluated epoch, `writes` in table order, and lets go of its batches. The [`write_bytes`] of the
+    /// writes are charged already.
+    pub(crate) fn apply(&mut self, writes: Vec<Writes>, late_dropped: u64) {
         for (table, writes) in self.tables.iter_mut().zip(writes) {
             for (key, weight) in writes {
                 table.set_weight(key, weight);
@@ -130,7 +156,6 @@ impl Task {
         }
         self.pending_bytes = 0;
         self.settle_memory();
-        Ok(())
     }
 
     /// Commits every table, in order.
@@ -142,6 +167,72 @@ impl Task {
         self.settle_memory();
         Ok(snapshots)
     }
+}
+
+/// What `writes` take once they are in the overlay.
+pub(crate) fn write_bytes(writes: &[(Bytes, i64)]) -> usize {
+    writes
+        .iter()
+        .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
+        .sum()
+}
+
+/// The most rows a join of `deltas` with `arrangements` builds, and the bytes of the stored rows they are made of.
+///
+/// A key's change is the join of its rows after the epoch less that of its rows before, so with `b` rows before and
+/// at most `a = b + Δ` after, it has at most `Π a − Π b` rows; the bytes follow the same way.
+pub(crate) fn joined_size(
+    arrangements: &[Arrangement],
+    deltas: &[PreparedDelta],
+) -> (usize, usize) {
+    let mut changed: BTreeMap<&[u8], Vec<(usize, usize)>> = BTreeMap::new();
+    for (input, delta) in deltas.iter().enumerate() {
+        for (key, row, _) in delta.rows() {
+            let sizes = changed
+                .entry(key)
+                .or_insert_with(|| vec![(0, 0); deltas.len()]);
+            if let Some((rows, bytes)) = sizes.get_mut(input) {
+                *rows += 1;
+                *bytes += row.len();
+            }
+        }
+    }
+    let product = |sizes: &[(usize, usize)]| {
+        sizes
+            .iter()
+            .fold((1_usize, 0_usize), |(rows, bytes), &(n, size)| {
+                let bytes = bytes.saturating_mul(n);
+                (
+                    rows.saturating_mul(n),
+                    bytes.saturating_add(rows.saturating_mul(size)),
+                )
+            })
+    };
+    let (mut rows, mut bytes) = (0_usize, 0_usize);
+    for (key, mut sizes) in changed {
+        let before: Vec<(usize, usize)> = arrangements
+            .iter()
+            .map(|arrangement| {
+                let stored = arrangement.probe(key);
+                stored.fold((0, 0), |(n, size), (row, _)| (n + 1, size + row.len()))
+            })
+            .collect();
+        for (size, (n, stored)) in sizes.iter_mut().zip(&before) {
+            size.0 += n;
+            size.1 += stored;
+        }
+        let (after, before) = (product(&sizes), product(&before));
+        rows = rows.saturating_add(after.0.saturating_sub(before.0));
+        bytes = bytes.saturating_add(after.1.saturating_sub(before.1));
+    }
+    (rows, bytes)
+}
+
+/// What a join takes while it builds `rows` rows of `width` columns from `bytes` of stored rows: the rows as they are
+/// joined, then their columns.
+pub(crate) fn build_bytes(rows: usize, bytes: usize, width: usize) -> usize {
+    rows.saturating_mul(ROW_BYTES + width.saturating_mul(COLUMN_BYTES))
+        .saturating_add(bytes.saturating_mul(2))
 }
 
 /// The state entries `delta` changes, with the weights `weight` gives them.
@@ -203,6 +294,15 @@ pub(crate) struct Touched {
 pub(crate) struct Joined {
     pub(crate) batches: Vec<RecordBatch>,
     pub(crate) weights: Vec<i64>,
+    /// The bytes of both.
+    bytes: usize,
+}
+
+impl Joined {
+    /// What [`StreamDeltaJoin::output`] takes on top: the batches joined, then the rows the residual keeps.
+    pub(crate) fn output_bytes(&self) -> usize {
+        2 * self.bytes
+    }
 }
 
 impl StreamDeltaJoin {
@@ -234,7 +334,13 @@ impl StreamDeltaJoin {
                 .iter()
                 .map(|k| DataType::from_arrow_field(field(k)?))
                 .collect::<Result<Vec<_>>>()?;
-            if types.len() != spec.null_safe.len() || keys.as_ref().is_some_and(|k| *k != types) {
+            if types.len() != spec.null_safe.len()
+                || keys.as_ref().is_some_and(|keys| {
+                    // Field names and nullability inside a type do not change its encoding.
+                    let mut pairs = keys.iter().zip(&types);
+                    !pairs.all(|(a, b)| a.equals_structurally(b, true))
+                })
+            {
                 return Err(internal(format!(
                     "the key columns of input {i} of a stream delta join do not match the others: {types:?}"
                 )));
@@ -417,21 +523,27 @@ impl StreamDeltaJoin {
         Ok((changes, touched))
     }
 
-    /// Every input's arrangement with the stored rows of the touched keys.
+    /// Loads the stored rows of the touched keys into every input's arrangement; returns the bytes that are missing
+    /// when the pool refuses them.
     pub(crate) async fn load(
         &self,
-        tables: &mut [Table],
+        task: &mut Task,
         touched: &Touched,
-    ) -> Result<Vec<Arrangement>> {
-        let mut arrangements = self.arrangements()?;
-        for (arrangement, table) in arrangements.iter_mut().zip(tables) {
+        arrangements: &mut [Arrangement],
+    ) -> Result<Option<usize>> {
+        for (arrangement, table) in arrangements.iter_mut().zip(&mut task.tables) {
             for key in &touched.keys {
-                for (row, weight) in table.entries(key, touched.group).await? {
-                    arrangement.load_row(row, weight);
+                let missing = table
+                    .load_entries(key, touched.group, &mut task.memory, |row, weight| {
+                        arrangement.load_row(row, weight);
+                    })
+                    .await?;
+                if missing.is_some() {
+                    return Ok(missing);
                 }
             }
         }
-        Ok(arrangements)
+        Ok(None)
     }
 
     /// Every input's changes in one key group, as columns and prepared for its arrangement.
@@ -456,14 +568,15 @@ impl StreamDeltaJoin {
         Ok((parts, deltas))
     }
 
-    /// Adds the inner join's change in key group `raw` to `joined`, and `deltas` to the arrangements.
+    /// Adds the inner join's change in key group `raw` to `joined`, and `deltas` to the arrangements; returns the
+    /// bytes `joined` grew by. The caller has charged [`build_bytes`].
     pub(crate) fn join(
         &self,
         arrangements: &mut [Arrangement],
         deltas: &[PreparedDelta],
         raw: u16,
         joined: &mut Joined,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let order: Vec<usize> = (0..deltas.len()).collect();
         let rows = delta_join(
             &mut arrangements.iter_mut().collect::<Vec<_>>(),
@@ -471,38 +584,60 @@ impl StreamDeltaJoin {
             &order,
         )?;
         if rows.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let inputs: Vec<&Arrangement> = arrangements.iter().collect();
         let (columns, weights) = joined_columns(&rows, &inputs, &self.fields, raw)?;
-        joined
-            .batches
-            .push(counted_batch(&self.spec.schema, columns, weights.len())?);
+        let batch = counted_batch(&self.spec.schema, columns, weights.len())?;
+        let bytes = batch.get_array_memory_size() + weights.len() * size_of::<i64>();
+        joined.batches.push(batch);
+        joined.bytes += bytes;
         joined.weights.extend(weights);
-        Ok(())
+        Ok(bytes)
     }
 
     /// The join's change for the held batches, which it adds to the state; `None` when no row changed.
-    async fn evaluate(&self, task: &mut Task) -> Result<Option<Batch>> {
+    async fn evaluate(&self, task: &mut Task) -> Result<Evaluated> {
+        if let Some(missing) = task.charge_epoch() {
+            return Ok(task.refused(missing));
+        }
+        // What stays charged from one key group to the next.
+        let mut kept = task.memory.size();
         let (changes, groups) = self.epoch_changes(task)?;
         let mut joined = Joined::default();
         let mut written: Vec<Writes> = vec![Vec::new(); changes.len()];
         let mut late_dropped = 0;
         for (raw, touched) in groups {
-            let mut arrangements = self.load(&mut task.tables, &touched).await?;
+            let mut arrangements = self.arrangements()?;
+            if let Some(missing) = self.load(task, &touched, &mut arrangements).await? {
+                return Ok(task.refused(missing));
+            }
             let (_, deltas) = self.deltas(&changes, &touched, &arrangements)?;
-            self.join(&mut arrangements, &deltas, raw, &mut joined)?;
+            let (rows, bytes) = joined_size(&arrangements, &deltas);
+            let width = self.spec.schema.fields().len();
+            if let Some(missing) = task.charge(build_bytes(rows, bytes, width)) {
+                return Ok(task.refused(missing));
+            }
+            kept += self.join(&mut arrangements, &deltas, raw, &mut joined)?;
             for ((delta, arrangement), written) in
                 deltas.iter().zip(&arrangements).zip(&mut written)
             {
                 late_dropped += delta.late_retractions_dropped();
-                written.extend(writes(delta, touched.group, |key| arrangement.weight(key)));
+                let new = writes(delta, touched.group, |key| arrangement.weight(key));
+                kept += write_bytes(&new);
+                written.extend(new);
             }
+            if let Some(missing) = resize(&mut task.memory, kept) {
+                return Ok(task.refused(missing));
+            }
+        }
+        if let Some(missing) = task.charge(joined.output_bytes()) {
+            return Ok(task.refused(missing));
         }
         // The output may fail on its residual condition, so the state is written after it.
         let output = self.output(joined)?;
-        task.apply(written, late_dropped)?;
-        Ok(output)
+        task.apply(written, late_dropped);
+        Ok(Evaluated::Done(output))
     }
 
     /// The rows of `joined` that pass the residual condition.
@@ -535,10 +670,12 @@ impl StreamDeltaJoin {
                 frame.epoch.0, task.epoch
             )));
         }
-        if task.has_pending()
-            && let Some(output) = self.evaluate(task).await?
-        {
-            return Ok(EmitStep::Batch(output));
+        if task.has_pending() {
+            match self.evaluate(task).await? {
+                Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
+                Evaluated::Done(None) => {}
+                Evaluated::NeedMemory(bytes) => return Ok(EmitStep::NeedMemory { bytes }),
+            }
         }
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));

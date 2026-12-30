@@ -67,6 +67,21 @@ fn list<'a>(value: &'a Value, name: &str) -> &'a Vec<Value> {
     value[name].as_array().unwrap_or_else(|| panic!("{name}"))
 }
 
+/// Checks the operator's columns against Spark's: their order, names, types and nullability.
+fn check_schema(name: &str, case: &Value, run: &Run) {
+    let found: Vec<Value> = run
+        .op
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| {
+            let data_type = DataType::from_arrow_field(field).expect("a type");
+            json!([field.name(), data_type.simple_string(), field.is_nullable()])
+        })
+        .collect();
+    assert_eq!(&found, list(case, "schema"), "{name}: the result columns");
+}
+
 fn input(step: &Value) -> RecordBatch {
     let found: Vec<Row<'_>> = list(step, "input")
         .iter()
@@ -89,6 +104,7 @@ fn mode(case: &Value) -> StreamAggregateOutput {
 async fn replay(name: &str, case: &Value, checkpoint_every: u64) {
     let keyed = !name.starts_with("global");
     let mut run = Run::new(spec(&Arc::new(MemoryBackend::new()), keyed, mode(case))).await;
+    check_schema(name, case, &run);
     let mut replayed = 0;
     for step in list(case, "steps") {
         if step["input"].is_null() {
@@ -344,6 +360,7 @@ async fn sparks_functions_over_one_batch_and_over_a_restart() {
             // The whole result, so that the groups of the first part are in the last output.
             let output = if cut == 0 { mode(&case) } else { Complete };
             let mut run = Run::new(spec_of(&backend, schema, &[key], exprs, output)).await;
+            check_schema(&name, &case, &run);
             if cut > 0 {
                 run.begin().await;
                 run.push(function_input(0..cut)).await;
@@ -380,6 +397,7 @@ async fn sparks_long_sum_over_its_range() {
             };
             assert_eq!(case["errors"][0]["error_class"], error.error_class().name());
         } else {
+            check_schema(name, case, &run);
             run.push(input.clone()).await;
             let found = json_rows(&run.barrier(BarrierKind::EpochOnly).await.batches);
             assert_eq!(found, normal(list(case, "rows").clone()));

@@ -40,8 +40,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, corrupt, internal, own_group,
-    weight_value,
+    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, corrupt, internal, own_group,
+    refused, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -195,30 +195,20 @@ impl DistinctTask {
         Ok(None)
     }
 
-    /// Gives back what a refused step held; the retry asks for all of it again, with the `missing` bytes.
+    /// The bytes of the held batches and of the writes since the last checkpoint.
+    fn held_bytes(&self) -> usize {
+        self.pending_bytes + self.rows.overlay.held_bytes() + self.reps.overlay.held_bytes()
+    }
+
     fn refused(&mut self, missing: usize) -> Evaluated {
-        let before = self.memory.size();
-        self.settle_memory();
-        Evaluated::NeedMemory(
-            before
-                .saturating_sub(self.memory.size())
-                .saturating_add(missing),
-        )
+        let held = self.held_bytes();
+        refused(&mut self.memory, held, missing)
     }
 
     fn settle_memory(&mut self) {
-        let held =
-            self.pending_bytes + self.rows.overlay.held_bytes() + self.reps.overlay.held_bytes();
+        let held = self.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
-}
-
-/// What [`StreamDistinct::evaluate`] did.
-enum Evaluated {
-    /// The Δ is in the overlay; its output, if the set of rows changed.
-    Done(Option<Batch>),
-    /// The pool refused these bytes and nothing changed.
-    NeedMemory(usize),
 }
 
 fn load_rep(state: &mut DistinctRows, norm_key: &[u8], value: &[u8]) -> Result<()> {

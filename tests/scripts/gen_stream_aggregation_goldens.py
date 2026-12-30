@@ -5,7 +5,8 @@
 Runs a REAL Spark (never from memory). Every case feeds one JSON file per step into a file-source stream, waits
 until the query is idle (including the no-data batches Spark schedules when the watermark moves), and records, per
 micro-batch, the rows handed to `foreachBatch` (the sink view of the output mode) plus the `stateOperators` and
-`eventTime` fields of that batch's progress. Output order inside a batch is Spark's state-store iteration order
+`eventTime` fields of that batch's progress. `schema` holds the result columns of a case in order, as
+[name, type, nullable]. Output order inside a batch is Spark's state-store iteration order
 (`shuffle.partitions=1`); consumers must compare as multisets unless a case says otherwise. Nothing here is
 transcribed from the Scala source: every value is captured from the run.
 
@@ -133,6 +134,11 @@ def settle(q, captured):
         last = n
 
 
+def schema_of(df):
+    """The result columns in order: name, type as Spark writes it, nullable."""
+    return [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields]
+
+
 def strip_progress(p):
     ops = []
     for s in p.get("stateOperators", []):
@@ -160,9 +166,10 @@ def run_stream(spark, build, mode, steps, conf=None):
     try:
         src, ckpt = os.path.join(tmp, "src"), os.path.join(tmp, "ckpt")
         os.makedirs(src)
-        captured = []
+        captured, schemas = [], []
 
         def sink(b, bid):
+            schemas.append(schema_of(b))
             captured.append({"batchId": bid, "rows": [r.asDict(recursive=True) for r in b.collect()]})
 
         try:
@@ -198,7 +205,7 @@ def run_stream(spark, build, mode, steps, conf=None):
         finally:
             with contextlib.suppress(Exception):
                 q.stop()
-        return {"mode": mode, "conf": conf, "steps": out_steps}
+        return {"mode": mode, "conf": conf, "schema": schemas[0] if schemas else None, "steps": out_steps}
     finally:
         for k in conf:
             spark.conf.unset(k)
@@ -563,12 +570,13 @@ def agg_fn_cases(spark):
             with open(os.path.join(src, "p0.json"), "w") as f:
                 for r in rows:
                     f.write(json.dumps(r) + "\n")
-            captured = []
+            captured, schemas = [], []
 
             sink_errors = []
 
             def sink(b, bid):
                 try:
+                    schemas.append(schema_of(b))
                     captured.append([json.loads(x) for x in b.toJSON().collect()])
                 except Exception as e:
                     sink_errors.append(chain(e))
@@ -593,6 +601,7 @@ def agg_fn_cases(spark):
                     "sql": sql,
                     "mode": mode,
                     "outcome": "ran",
+                    "schema": schemas[0] if schemas else None,
                     "rows": sorted(captured[0], key=lambda r: json.dumps(r, sort_keys=True)) if captured else [],
                 }
             except Exception as e:

@@ -492,6 +492,87 @@ async fn the_memory_of_an_epoch_is_given_back_at_the_checkpoint() {
     assert_eq!(run.held(), 0);
 }
 
+/// What a barrier builds is charged before it is built: a Δ that fits the pool, but whose evaluation does not, is
+/// refused as often as it is tried and keeps its rows, so a retry with enough memory can still run it.
+#[tokio::test]
+async fn a_barrier_that_does_not_fit_the_pool_asks_for_memory() {
+    let changes = vec![(A, Some(1), 1); 4096];
+    for (limit, fits) in [(None, true), (Some(512 * 1024), false)] {
+        let backend = Arc::new(MemoryBackend::default());
+        let op =
+            StreamRecomputeGroups::new(spec(&backend, true, vec![max()])).expect("an operator");
+        let mut local = op.local_state(&context(limit)).await.expect("a task");
+        op.emit(&epoch_start(1), &mut local)
+            .await
+            .expect("an epoch");
+        let step = op.process(0, &batch(&changes), &mut local).expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{step:?}"
+        );
+        let held = task_of(&mut local).expect("the task").memory.size();
+        let barrier = barrier(1, BarrierKind::EpochOnly);
+        for _ in 0..2 {
+            let step = op.emit(&barrier, &mut local).await.expect("a step");
+            if fits {
+                assert!(!matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+                break;
+            }
+            assert!(matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+            let task = task_of(&mut local).expect("the task");
+            assert_eq!(task.memory.size(), held, "only the Δ is still held");
+        }
+    }
+}
+
+/// A row of a large weight is folded in few steps, not copy by copy.
+#[tokio::test]
+async fn a_row_with_a_large_weight_is_folded_by_doubling() {
+    let backend = Arc::new(MemoryBackend::default());
+    let aggregates = vec![max(), sum_half(), AggregateExpr::count_star("c")];
+    let mut run = Run::new(spec(&backend, true, aggregates)).await;
+    run.step(&[&[(A, Some(2), 1_000_000_007), (A, Some(4), 1)]])
+        .await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[A, Some("4"), Some("1000000009.0"), Some("1000000008")]])
+    );
+}
+
+/// A touched group whose output row stays the same writes its stored rows only.
+#[tokio::test]
+async fn an_unchanged_output_row_is_not_written_again() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(spec(&backend, true, vec![max()])).await;
+    run.checkpoint(&[&[(A, Some(3), 1)]]).await;
+    assert_eq!(run.step(&[&[(A, Some(1), 1)]]).await, 0);
+    let task = task_of(&mut run.local).expect("the task");
+    assert!(task.rows.overlay.held_bytes() > 0);
+    assert_eq!(task.out.overlay.held_bytes(), 0);
+}
+
+/// The output schema of a float inside a grouping column is that of the plan, not of the normalized key.
+#[test]
+fn a_nested_float_key_is_taken() {
+    let backend = Arc::new(MemoryBackend::default());
+    StreamRecomputeGroups::new(nested_float_key(spec(&backend, true, vec![max()])))
+        .expect("an operator");
+}
+
+/// `spec` grouped by a column `struct<x: double>`.
+fn nested_float_key(mut spec: StreamRecomputeSpec) -> StreamRecomputeSpec {
+    let mut fields: Vec<Field> = schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    let inner = Field::new("x", ArrowType::Float64, true);
+    fields[0] = Field::new("k", ArrowType::Struct(vec![inner].into()), true);
+    spec.key_types = vec![DataType::from_arrow_field(&fields[0]).expect("a type")];
+    spec.aggregate.input = Arc::new(Schema::new(fields));
+    spec
+}
+
 #[tokio::test]
 async fn a_step_that_does_not_fit_the_operator_is_refused() {
     let backend = Arc::new(MemoryBackend::default());

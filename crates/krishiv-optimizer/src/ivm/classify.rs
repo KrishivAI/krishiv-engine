@@ -205,7 +205,11 @@ impl<'a> Walk<'a> {
                 kind,
                 condition,
             } => {
-                let mut conds = above;
+                // Conjuncts above or on an inner or cross join also hold for the rows of the joins under it. A
+                // preserved side's rows need not meet the condition, so an outer, semi, anti or existence join
+                // has the equalities of its own condition for a key, and no other join sees them.
+                let passes = matches!(kind, JoinKind::Inner | JoinKind::Cross);
+                let mut conds = if passes { above } else { Vec::new() };
                 if let JoinCondition::On(on) = condition {
                     conds.extend(expr::conjuncts(on));
                 }
@@ -218,8 +222,9 @@ impl<'a> Walk<'a> {
                     None => {
                         // The join's arrangement key: both sides of each equality.
                         self.route(equi_sides(left, right, &conds));
-                        pass_through(left, conds.clone());
-                        pass_through(right, conds);
+                        let below = if passes { conds } else { Vec::new() };
+                        pass_through(left, below.clone());
+                        pass_through(right, below);
                     }
                 }
             }

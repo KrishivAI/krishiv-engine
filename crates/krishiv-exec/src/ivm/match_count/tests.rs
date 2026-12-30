@@ -244,6 +244,25 @@ fn counts_survive_a_reload() {
     assert_eq!(counts.count(b"absent"), 0);
 }
 
+/// A new row meets the rows the other side holds after the epoch: never one that leaves in it, and one whose weight
+/// changes once, with its new weight.
+#[test]
+fn a_new_row_meets_the_other_side_as_it_is_after_the_epoch() {
+    let side = arrangement(0, false);
+    let other = holding(1, &[(Some(1.0), 3, 1), (Some(1.0), 4, 1)]);
+    let new = prepare(&side, &[(Some(1.0), 1, 1)]);
+    let pairs = |changes: &[Row]| -> Vec<(i64, i64)> {
+        candidate_pairs(&side, &new, &other, &prepare(&other, changes), 0)
+            .expect("pairs")
+            .pairs
+            .iter()
+            .map(|pair| (decode(&pair.rows[1]).1, pair.weight))
+            .collect()
+    };
+    assert_eq!(pairs(&[(Some(1.0), 3, -1)]), [(4, 1)]);
+    assert_eq!(pairs(&[(Some(1.0), 3, 2)]), [(3, 3), (4, 1)]);
+}
+
 #[test]
 fn inconsistent_states_are_internal_errors() {
     let side = holding(0, &[(Some(1.0), 1, 1)]);

@@ -379,6 +379,59 @@ async fn the_memory_of_an_epoch_is_given_back_at_the_checkpoint() {
     assert_eq!(task_of(&mut run.local).expect("the task").memory.size(), 0);
 }
 
+/// What a barrier builds is charged before it is built: a Δ that fits the pool, but whose evaluation does not, is
+/// refused as often as it is tried and keeps its rows, so a retry with enough memory can still run it.
+#[tokio::test]
+async fn a_barrier_that_does_not_fit_the_pool_asks_for_memory() {
+    let changes = vec![(A, ONE, 1); 4096];
+    for (limit, fits) in [(None, true), (Some(512 * 1024), false)] {
+        let backend = Arc::new(MemoryBackend::default());
+        let op = StreamDeltaJoin::new(spec(&backend, 2)).expect("an operator");
+        let mut local = op.local_state(&context(limit)).await.expect("a task");
+        op.emit(&epoch_start(1), &mut local)
+            .await
+            .expect("an epoch");
+        let step = op.process(0, &batch(&changes), &mut local).expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{step:?}"
+        );
+        let held = task_of(&mut local).expect("the task").memory.size();
+        let barrier = EmitTrigger::Barrier(BarrierFrame {
+            epoch: EpochId(1),
+            kind: BarrierKind::EpochOnly,
+        });
+        for _ in 0..2 {
+            let step = op.emit(&barrier, &mut local).await.expect("a step");
+            if fits {
+                assert!(!matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+                break;
+            }
+            assert!(matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+            let task = task_of(&mut local).expect("the task");
+            assert_eq!(task.memory.size(), held, "only the Δ is still held");
+        }
+    }
+}
+
+/// Field names and nullability inside a key's type do not change its encoding.
+#[test]
+fn struct_keys_whose_field_names_differ_are_one_type() {
+    let backend = Arc::new(MemoryBackend::default());
+    let keyed = |name: &str, nullable: bool| {
+        let inner = Field::new(name, arrow_schema::DataType::Int64, nullable);
+        let key = arrow_schema::DataType::Struct(vec![inner].into());
+        Arc::new(Schema::new(vec![
+            Field::new("k", key, true),
+            Field::new("v", arrow_schema::DataType::Utf8, true),
+        ]))
+    };
+    let mut spec = spec(&backend, 2);
+    spec.inputs[0].schema = keyed("a", true);
+    spec.inputs[1].schema = keyed("b", false);
+    StreamDeltaJoin::new(spec).expect("the key types are equal");
+}
+
 #[tokio::test]
 async fn a_batch_that_does_not_fit_the_operator_is_refused() {
     let backend = Arc::new(MemoryBackend::default());

@@ -6,7 +6,8 @@
 //! The state is that of [`RecomputeGroups`], per key group: `groups` (`norm(g)` ‖ `RowValue(g, args)` → weight) and
 //! `out` (`norm(g)` → the last emitted output row).
 //!
-//! One group is folded at a time, [`CHUNK_ROWS`] rows a step, by an aggregate over the argument columns alone. The
+//! One group is folded at a time, [`CHUNK_ROWS`] rows a step, by an aggregate over the argument columns alone. A row
+//! with a larger weight is folded once and its state doubled, so its cost follows the bits of its weight. The
 //! grouping columns come from the group's representative row, so keys that are equal but not identical (collated
 //! strings) stay one group.
 //!
@@ -31,7 +32,7 @@ use futures::future::BoxFuture;
 use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::{KeyedAggregate, Reserve};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::ivm::recompute::{Group, RecomputeGroups};
+use krishiv_exec::ivm::recompute::{Group, OutputRow, RecomputeGroups};
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
@@ -47,7 +48,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, internal, own_group, weight_value,
+    Evaluated, LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, epoch_scratch,
+    final_schema, internal, own_group, refused, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -56,8 +58,12 @@ pub mod lower;
 #[cfg(test)]
 mod tests;
 
-/// Rows decoded and folded at a time.
+/// Rows decoded and folded at a time, and the most copies of a row that are folded one by one.
 const CHUNK_ROWS: usize = 8192;
+
+/// What an output row takes in a column besides its bytes, and what a loaded or changed one takes besides its row.
+const COLUMN_BYTES: usize = 16;
+const ROW_BYTES: usize = 128;
 
 /// A recomputed aggregate over a change stream: its input and its state.
 #[derive(Debug, Clone)]
@@ -114,28 +120,47 @@ fn task_of(local: &mut LocalState) -> Result<&mut RecomputeTask> {
 }
 
 impl RecomputeTask {
-    /// Loads the stored rows and output rows of `keys`, the waiting writes over the committed ones.
+    /// Loads the stored rows and output rows of `keys`, the waiting writes over the committed ones; returns the bytes
+    /// that are missing when the pool refuses them.
     async fn load(
         &mut self,
         keys: &BTreeMap<Vec<u8>, KeyGroup>,
         state: &mut RecomputeGroups,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         for (norm_key, &group) in keys {
-            for (state_key, weight) in self.rows.entries(norm_key, group).await? {
-                state.load_row(state_key, weight);
+            let missing = self
+                .rows
+                .load_entries(norm_key, group, &mut self.memory, |state_key, weight| {
+                    state.load_row(state_key, weight);
+                })
+                .await?;
+            if missing.is_some() {
+                return Ok(missing);
             }
+        }
+        // The keys that are looked up, and those of the loaded rows.
+        let bytes = keys.keys().map(|key| 2 * key.len() + ROW_BYTES).sum();
+        if self.memory.try_grow(bytes).is_err() {
+            return Ok(Some(bytes));
         }
         let mut wanted = Vec::new();
         for (norm_key, &group) in keys {
             let key = encode_key(group, norm_key);
             match self.out.overlay.get(&key) {
-                Some(Some(value)) => load_out(state, norm_key, value)?,
+                Some(Some(value)) => {
+                    // The row, its copy to compare with, and the one in the output when it is retracted.
+                    let bytes = 3 * value.len();
+                    if self.memory.try_grow(bytes).is_err() {
+                        return Ok(Some(bytes));
+                    }
+                    load_out(state, norm_key, value)?;
+                }
                 Some(None) => {}
                 None => wanted.push((norm_key, key)),
             }
         }
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let refs: Vec<KeyRef<'_>> = wanted.iter().map(|(_, key)| KeyRef(key)).collect();
         let found = self.out.handle.multi_get(&refs, LAST_COMMIT).await?;
@@ -146,17 +171,31 @@ impl RecomputeTask {
                 wanted.len()
             )));
         }
+        // The rows as they were read, and the same three copies.
+        let bytes = found.iter().flatten().map(|value| 4 * value.len()).sum();
+        if self.memory.try_grow(bytes).is_err() {
+            return Ok(Some(bytes));
+        }
         for ((norm_key, _), value) in wanted.iter().zip(&found) {
             if let Some(value) = value {
                 load_out(state, norm_key, value)?;
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The bytes of the held batches and of the writes since the last checkpoint.
+    fn held_bytes(&self) -> usize {
+        self.pending_bytes + self.rows.overlay.held_bytes() + self.out.overlay.held_bytes()
+    }
+
+    fn refused(&mut self, missing: usize) -> Evaluated {
+        let held = self.held_bytes();
+        refused(&mut self.memory, held, missing)
     }
 
     fn settle_memory(&mut self) {
-        let held =
-            self.pending_bytes + self.rows.overlay.held_bytes() + self.out.overlay.held_bytes();
+        let held = self.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
 }
@@ -193,7 +232,7 @@ impl StreamRecomputeGroups {
         }
         // Fails here, not in the first epoch, for types that cannot be keys.
         RecomputeGroups::new(spec.operator.0, &spec.key_types)?;
-        let schema = Arc::clone(KeyedAggregate::new(spec.aggregate.clone())?.output_schema());
+        let schema = final_schema(&spec.aggregate)?;
 
         let mut args: Vec<usize> = Vec::new();
         let mut inner = spec.aggregate.clone();
@@ -317,14 +356,14 @@ impl StreamRecomputeGroups {
 
     /// Integrates the epoch's Δ into the overlay and returns the changes of the output rows. `touch_global` evaluates
     /// the group of an aggregate without grouping columns even when no row touches it.
-    async fn evaluate(
-        &self,
-        task: &mut RecomputeTask,
-        touch_global: bool,
-    ) -> Result<Option<Batch>> {
+    async fn evaluate(&self, task: &mut RecomputeTask, touch_global: bool) -> Result<Evaluated> {
+        let num_rows = task.pending.iter().map(Batch::num_rows).sum();
+        let scratch = epoch_scratch(task.pending_bytes, num_rows);
+        if task.memory.try_grow(scratch).is_err() {
+            return Ok(task.refused(scratch));
+        }
         let (group, args, weights) = self.delta(&task.pending)?;
         let mut state = RecomputeGroups::new(self.spec.operator.0, &self.spec.key_types)?;
-        let num_rows = weights.len();
         let norm = state.encoder().encode(&group, num_rows)?;
         let groups = state.encoder().key_groups(&group, num_rows)?;
         let mut keys = BTreeMap::new();
@@ -336,16 +375,32 @@ impl StreamRecomputeGroups {
                 .map_err(|_| internal("the empty key's group is out of range"))?;
             keys.insert(Vec::new(), own_group(empty, &task.groups)?);
         }
-        task.load(&keys, &mut state).await?;
-        // Released by `settle_memory`.
-        let loaded = state.groups().map(|(key, _)| key.len() + 64).sum();
-        task.memory.try_grow(loaded)?;
+        if let Some(missing) = task.load(&keys, &mut state).await? {
+            return Ok(task.refused(missing));
+        }
+        let stored: BTreeMap<Vec<u8>, Vec<u8>> = state
+            .out()
+            .map(|(key, row)| (key.to_vec(), row.to_vec()))
+            .collect();
         let delta = state.prepare(&group, &args, &weights, self.spec.late)?;
-        let output = state.apply(&delta, touch_global, |group| {
-            self.evaluate_group(group, &mut task.memory)
-        })?;
+        let mut missing = None;
+        let applied = state.apply(&delta, touch_global, |group| {
+            match self.evaluate_group(group, &mut task.memory)? {
+                Ok(row) => Ok(row),
+                Err(bytes) => {
+                    missing = Some(bytes);
+                    Err(internal("the pool refused a group's evaluation"))
+                }
+            }
+        });
+        // `state` is of this evaluation alone, so a refusal has changed nothing.
+        if let Some(missing) = missing {
+            return Ok(task.refused(missing));
+        }
+        let output = applied?;
 
-        // What changed: the weight of every row of the Δ and the output row of every key.
+        // What changed: the weight of every row of the Δ and the output row of every key whose
+        // row changed.
         let mut rows = Vec::new();
         for (norm_key, row, _) in delta.rows() {
             let group = keys
@@ -356,6 +411,9 @@ impl StreamRecomputeGroups {
         }
         let out: Vec<(Bytes, Option<Bytes>)> = keys
             .iter()
+            .filter(|(norm_key, _)| {
+                stored.get(*norm_key).map(Vec::as_slice) != state.out_row(norm_key)
+            })
             .map(|(norm_key, &group)| {
                 let value = state
                     .out_row(norm_key)
@@ -371,8 +429,14 @@ impl StreamRecomputeGroups {
                 Overlay::entry_bytes(key, value.as_ref().unwrap_or(&Bytes::new()))
             }))
             .sum();
-        // The barrier cannot ask the driver to wait, so this is a hard failure of the epoch.
-        task.memory.try_grow(bytes)?;
+        let built: usize = output
+            .iter()
+            .map(|row| row.row.len() + self.schema.fields().len() * COLUMN_BYTES + ROW_BYTES)
+            .sum();
+        if task.memory.try_grow(bytes + built).is_err() {
+            return Ok(task.refused(bytes + built));
+        }
+        let output = self.output(&output)?;
         for (key, weight) in rows {
             task.rows.set_weight(key, weight);
         }
@@ -388,10 +452,14 @@ impl StreamRecomputeGroups {
         task.seeded = true;
         task.settle_memory();
 
-        if output.is_empty() {
+        Ok(Evaluated::Done(output))
+    }
+
+    fn output(&self, rows: &[OutputRow]) -> Result<Option<Batch>> {
+        if rows.is_empty() {
             return Ok(None);
         }
-        let values: Vec<&[u8]> = output.iter().map(|row| row.row.as_slice()).collect();
+        let values: Vec<&[u8]> = rows.iter().map(|row| row.row.as_slice()).collect();
         let columns = decode_rows(self.schema.fields(), &values)
             .map_err(|e| corrupt(format!("a recompute output row could not be decoded: {e}")))?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(|e| {
@@ -399,34 +467,39 @@ impl StreamRecomputeGroups {
                 "a stream recompute could not build its output: {e}"
             ))
         })?;
-        let weights = Int64Array::from_iter_values(output.iter().map(|row| row.weight));
+        let weights = Int64Array::from_iter_values(rows.iter().map(|row| row.weight));
         Ok(Some(Batch::with_weights(data, Weights::Column(weights))?))
     }
 
-    /// The output row of `group`, as a `RowValue`.
-    fn evaluate_group(&self, group: &Group<'_>, memory: &mut Reservation) -> Result<Vec<u8>> {
+    /// The output row of `group`, as a `RowValue`, or the bytes that are missing when the pool refuses them. The row
+    /// stays charged.
+    fn evaluate_group(
+        &self,
+        group: &Group<'_>,
+        memory: &mut Reservation,
+    ) -> Result<std::result::Result<Vec<u8>, usize>> {
         let base = memory.size();
-        let mut refused = None;
+        let mut missing = None;
         let result = self.evaluate_rows(group, &mut |bytes| {
-            let (wanted, size) = (base.saturating_add(bytes), memory.size());
-            if wanted <= size {
-                return true;
+            let grow = base.saturating_add(bytes).saturating_sub(memory.size());
+            let granted = grow == 0 || memory.try_grow(grow).is_ok();
+            if !granted {
+                missing = Some(grow);
             }
-            match memory.try_grow(wanted - size) {
-                Ok(()) => true,
-                Err(error) => {
-                    refused = Some(error);
-                    false
-                }
-            }
+            granted
         });
+        let Some(row) = result? else {
+            let missing = missing
+                .ok_or_else(|| internal("an aggregate stopped without a refused request"))?;
+            return Ok(Err(missing));
+        };
         memory.shrink(memory.size().saturating_sub(base));
-        // The barrier cannot ask the driver to wait, so a refusal is a hard failure of the epoch.
-        match (result?, refused) {
-            (Some(row), _) => Ok(row),
-            (None, Some(error)) => Err(error.into()),
-            (None, None) => Err(internal("an aggregate stopped without a refused request")),
+        // The row in the state, in the output and in the overlay.
+        let bytes = 3 * row.len() + ROW_BYTES;
+        if memory.try_grow(bytes).is_err() {
+            return Ok(Err(bytes));
         }
+        Ok(Ok(row))
     }
 
     /// [`Self::evaluate_group`] under `reserve`; `None` when it refused.
@@ -436,21 +509,33 @@ impl StreamRecomputeGroups {
         for entries in group.rows.chunks(CHUNK_ROWS) {
             let columns = self.decode(entries)?;
             let args = columns.get(self.spec.key_types.len()..).unwrap_or_default();
+            let decoded: usize = columns.iter().map(|c| c.get_array_memory_size()).sum();
+            let mut reserve = |bytes: usize| reserve(bytes.saturating_add(decoded));
             for (row, &(_, weight)) in (0u32..).zip(entries) {
                 let mut left = usize::try_from(weight)
                     .map_err(|_| internal("a stored row with a negative weight"))?;
+                if left > CHUNK_ROWS {
+                    // The rows before it first: the fold follows the order of the state keys.
+                    if (!taken.is_empty()
+                        && !self.fold(args, &mut taken, &mut state, &mut reserve)?)
+                        || !self.fold_copies(args, row, left, &mut state, &mut reserve)?
+                    {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 while left > 0 {
                     let copies = left.min(CHUNK_ROWS - taken.len());
                     taken.extend(std::iter::repeat_n(row, copies));
                     left -= copies;
                     if taken.len() == CHUNK_ROWS
-                        && !self.fold(args, &mut taken, &mut state, &mut *reserve)?
+                        && !self.fold(args, &mut taken, &mut state, &mut reserve)?
                     {
                         return Ok(None);
                     }
                 }
             }
-            if !taken.is_empty() && !self.fold(args, &mut taken, &mut state, &mut *reserve)? {
+            if !taken.is_empty() && !self.fold(args, &mut taken, &mut state, &mut reserve)? {
                 return Ok(None);
             }
         }
@@ -508,6 +593,50 @@ impl StreamRecomputeGroups {
         Ok(state.is_some())
     }
 
+    /// Folds `copies` copies of `row` onto `state`: the state of one copy is merged with itself, so there are two merges
+    /// at most per bit of `copies`; `false` when `reserve` refused.
+    fn fold_copies(
+        &self,
+        args: &[ArrayRef],
+        row: u32,
+        copies: usize,
+        state: &mut Option<RecordBatch>,
+        reserve: Reserve<'_>,
+    ) -> Result<bool> {
+        let held = state.as_ref().map_or(0, RecordBatch::get_array_memory_size);
+        let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
+        let mut power = None;
+        if !self.fold(args, &mut vec![row], &mut power, &mut reserve)? {
+            return Ok(false);
+        }
+        let mut left = copies;
+        while let Some(double) = power.take() {
+            let size = double.get_array_memory_size();
+            let mut reserve = |bytes: usize| reserve(bytes.saturating_add(size));
+            if left & 1 == 1 {
+                let sum = match state.take() {
+                    None => Some(double.clone()),
+                    Some(old) => self.evaluator.merge(&old, &double, &mut reserve)?,
+                };
+                if sum.is_none() {
+                    return Ok(false);
+                }
+                *state = sum;
+            }
+            left >>= 1;
+            if left == 0 {
+                break;
+            }
+            let summed = state.as_ref().map_or(0, RecordBatch::get_array_memory_size);
+            let mut reserve = |bytes: usize| reserve(bytes.saturating_add(summed));
+            power = self.evaluator.merge(&double, &double, &mut reserve)?;
+            if power.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The columns of stored rows: grouping columns, then arguments.
     fn decode(&self, entries: &[(&[u8], i64)]) -> Result<Vec<ArrayRef>> {
         let values: Vec<&[u8]> = entries.iter().map(|(row, _)| *row).collect();
@@ -557,10 +686,12 @@ impl StreamRecomputeGroups {
         let touch_global = self.spec.key_types.is_empty()
             && !task.seeded
             && task.groups.contains(&EMPTY_KEY_GROUP);
-        if (!task.pending.is_empty() || touch_global)
-            && let Some(output) = self.evaluate(task, touch_global).await?
-        {
-            return Ok(EmitStep::Batch(output));
+        if !task.pending.is_empty() || touch_global {
+            match self.evaluate(task, touch_global).await? {
+                Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
+                Evaluated::Done(None) => {}
+                Evaluated::NeedMemory(bytes) => return Ok(EmitStep::NeedMemory { bytes }),
+            }
         }
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
