@@ -5,6 +5,14 @@ use std::time::Duration;
 
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &UDF_WASM_ENABLED,
+    &UDF_WASM_MEMORY_LIMIT,
+    &UDF_WASM_BATCH_TIMEOUT,
+    &UDF_JAVASCRIPT_MEMORY_LIMIT,
+];
+
 /// `krishiv.udf.wasm.enabled`: whether a session may create WebAssembly functions.
 pub static UDF_WASM_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.udf.wasm.enabled",
