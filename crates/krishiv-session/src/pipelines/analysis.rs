@@ -41,7 +41,7 @@ fn registered(key: &str) -> &str {
 }
 
 /// Whether `conf` says that names are case sensitive, if it says.
-pub(super) fn case_sensitivity(conf: &BTreeMap<String, String>) -> Option<bool> {
+pub(crate) fn case_sensitivity(conf: &BTreeMap<String, String>) -> Option<bool> {
     let wanted = registered(CASE_SENSITIVE);
     conf.iter()
         .find(|(key, _)| registered(key) == wanted || key.eq_ignore_ascii_case(CASE_SENSITIVE))
@@ -129,7 +129,7 @@ pub(super) struct MemberError {
 }
 
 /// `name` as the catalog spells it.
-pub(super) fn folded(name: &str, case_sensitive: bool) -> String {
+pub(crate) fn folded(name: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         name.to_owned()
     } else {
