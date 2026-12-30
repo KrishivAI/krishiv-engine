@@ -63,6 +63,8 @@ use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
 mod builtins_only;
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -719,6 +721,12 @@ impl Session {
             Statement::LoadExtension(l) => Box::pin(self.exec_load(l, &env)).await,
             Statement::InstallExtension(i) => Box::pin(self.exec_install(i, &env)).await,
             Statement::ShowExtensions(_) => Box::pin(self.exec_show_extensions()).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1828,7 +1836,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, env, physical),
+                start: QueryStart::capture(&self.state, env, Some(physical)),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 _running: self.state.runtime.work.run(query.class()),

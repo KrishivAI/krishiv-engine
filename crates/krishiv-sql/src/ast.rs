@@ -222,6 +222,9 @@ pub enum Statement {
     LoadExtension(LoadExtension),
     /// `SHOW EXTENSIONS` (a Krishiv extension).
     ShowExtensions(ShowExtensions),
+    /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
+    /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
+    DeltaCommand(DeltaCommand),
     /// `OPTIMIZE table ...` (Delta Lake).
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
@@ -285,6 +288,7 @@ impl Statement {
             Self::InstallExtension(i) => i.span,
             Self::LoadExtension(l) => l.span,
             Self::ShowExtensions(s) => s.span,
+            Self::DeltaCommand(c) => c.span(),
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
         }
@@ -880,3 +884,6 @@ pub use ddl_nodes::*;
 
 mod pipeline_nodes;
 pub use pipeline_nodes::*;
+
+mod delta_nodes;
+pub use delta_nodes::*;

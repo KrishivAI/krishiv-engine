@@ -148,6 +148,7 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::InstallExtension(_)
             | Statement::LoadExtension(_)
             | Statement::ShowExtensions(_)
+            | Statement::DeltaCommand(_)
             | Statement::AccessControl(_)
             | Statement::AlterPipeline(_) => return Ok(()),
             Statement::Call(c) => return call(c, sql, opts),
@@ -957,7 +958,6 @@ impl Checker<'_> {
             DescribeKind::Function { name, .. } | DescribeKind::Namespace { name, .. } => {
                 self.ddl_name(name)
             }
-            DescribeKind::History { table, .. } => self.ddl_name(table),
             DescribeKind::Query { query, .. } => self.query(query),
         }
     }
