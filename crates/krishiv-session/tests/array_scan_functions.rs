@@ -275,6 +275,9 @@ fn constant_charset_fails_over_no_rows() {
     ] {
         assert!(run(&s, sql).unwrap().is_empty(), "{sql}");
     }
+    // A constant that has its one value only over a row still folds.
+    let sql = "SELECT encode(cast(abs((1.0D / 1.0D) / 1.0D) as string), 'utf-8') FROM range(3)";
+    assert_eq!(run(&s, sql).expect(sql).len(), 3, "{sql}");
     // The constant is evaluated, so its own error comes first.
     let sql = "SELECT encode(cast(1/0 as string), 'bogus') FROM range(0)";
     let err = run(&s, sql).expect_err(sql);

@@ -75,7 +75,9 @@ impl Expand {
         }
         let all = arrow_select::concat::concat_batches(&self.schema, &copies)
             .map_err(|e| internal(format!("concatenating the copies of an expansion: {e}")))?;
-        Ok(OperatorOutput::NeedMoreInput(Some(Batch::new(all))))
+        Ok(OperatorOutput::NeedMoreInput(Some(
+            Batch::new(all).with_split(input.split()),
+        )))
     }
 }
 

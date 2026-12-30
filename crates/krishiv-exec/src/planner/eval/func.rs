@@ -5,7 +5,9 @@
 use std::sync::{Arc, OnceLock};
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, ListArray, MapArray, RecordBatch, StructArray};
+use arrow_array::{
+    Array, ArrayRef, ListArray, MapArray, RecordBatch, RecordBatchOptions, StructArray,
+};
 use arrow_schema::DataType as ArrowType;
 use krishiv_functions::scalar::{Arg, BindArg, BindOptions, ScalarFunction, bind_scalar};
 use krishiv_kernels::map::DedupPolicy;
@@ -248,9 +250,15 @@ fn constant_value(
     if lazy || !args.iter().all(|a| a.is_constant()) {
         return Ok(None);
     }
-    let no_rows = RecordBatch::new_empty(Arc::new(arrow_schema::Schema::empty()));
-    Ok(match arg.eval(&no_rows, 0)? {
-        Value::Scalar(v) if v.len() == 1 => Some(v),
+    // One row, not none: some expressions give a constant only over a row.
+    let one_row = RecordBatch::try_new_with_options(
+        Arc::new(arrow_schema::Schema::empty()),
+        Vec::new(),
+        &RecordBatchOptions::new().with_row_count(Some(1)),
+    )
+    .map_err(|e| internal(&e.to_string()))?;
+    Ok(match arg.eval(&one_row, 0)? {
+        Value::Scalar(v) | Value::Array(v) if v.len() == 1 => Some(v),
         _ => None,
     })
 }

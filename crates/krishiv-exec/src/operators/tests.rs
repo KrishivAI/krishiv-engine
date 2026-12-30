@@ -1063,6 +1063,12 @@ fn expand_streams_one_copy_per_projection_and_keeps_weights() {
         unreachable!("every copy in one batch")
     };
     assert_eq!(all.data().num_rows(), 3);
+    // The one batch is still of the input's scan split.
+    let tagged = ints(&[7]).with_split(Some(5));
+    let Ok(OperatorOutput::NeedMoreInput(Some(all))) = op.execute(&tagged, &mut local) else {
+        unreachable!("every copy in one batch")
+    };
+    assert_eq!(all.split(), Some(5));
 }
 
 #[test]
