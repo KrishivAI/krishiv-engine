@@ -128,6 +128,8 @@ mod mv_delta_interop_tests;
 #[cfg(test)]
 mod mv_delta_tests;
 #[cfg(test)]
+mod mv_fence_tests;
+#[cfg(test)]
 mod mv_overwrite_tests;
 #[cfg(test)]
 mod mv_race_tests;

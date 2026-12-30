@@ -28,6 +28,7 @@ use serde_json::Value;
 
 use crate::commit::actions::{self, Injected, OnIct};
 use crate::commit::committer::{cube_columns, flag, parse};
+use crate::commit::fence::FenceTxn;
 use crate::commit::run::Prepared;
 use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id, with_record_counts};
 use crate::engine::KrishivEngineData;
@@ -383,7 +384,8 @@ fn add(
     f.action("add")
 }
 
-/// The `txn` actions: the idempotency key's, the streaming sink's, then the sink's writer's.
+/// The `txn` actions, in the kernel path's order: the idempotency key's, the streaming sink's, its
+/// writer's, then its fence's.
 fn txns(p: &Prepared, stamp: &Stamp) -> KernelResult<Option<RecordBatch>> {
     let key = p.staged.idempotency_key.as_deref();
     let ids: Vec<(String, i64)> = key
@@ -391,7 +393,10 @@ fn txns(p: &Prepared, stamp: &Stamp) -> KernelResult<Option<RecordBatch>> {
         .into_iter()
         .chain(p.staged.sink.iter().flat_map(|s| {
             let writer = s.writer.as_ref().map(|w| (w.app_id(), w.stamp()));
-            std::iter::once((s.app_id.clone(), s.version)).chain(writer)
+            let fence = s.fence.iter().flat_map(FenceTxn::txns).cloned();
+            std::iter::once((s.app_id.clone(), s.version))
+                .chain(writer)
+                .chain(fence)
         }))
         .collect();
     if ids.is_empty() {

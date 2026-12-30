@@ -16,6 +16,7 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivStreamCommitMarkLost, KrishivStreamStagedFileMissing,
 };
 use krishiv_exec::files::PathLocator;
+use krishiv_exec::mv_table::{SINK_FENCE, SinkFence};
 use krishiv_io::IoContext;
 
 use super::super::append::{
@@ -69,6 +70,9 @@ pub(crate) struct SinkContext<'a, S> {
     pub(crate) query_id: &'a str,
     /// The sink's id, in each snapshot.
     pub(crate) sink_id: &'a str,
+    /// The start's writer token. Every state a table is loaded in is compared with it, and every
+    /// append stores it. `None`: no check.
+    pub(crate) fence: Option<&'a SinkFence>,
 }
 
 /// One table of the sink.
@@ -192,6 +196,13 @@ impl<S> SinkTable<'_, S> {
                 self.catalog.name(),
                 self.uuid
             ))));
+        }
+        // Before the marks are read: a replaced run must not hear that its group has landed.
+        if let Some(fence) = self.sink.fence {
+            let stored = metadata.properties().get(&fence.property());
+            fence
+                .admit_text(&self.catalog.name(), stored.map(String::as_str))
+                .map_err(Failure::Undecided)?;
         }
         let head = metadata
             .snapshot_for_ref(self.branch)
@@ -405,10 +416,14 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
                 return Err(Refused::Failed(failure(e)));
             }
         };
-        let extra = [
+        let mut extra = vec![
             (SINK_ID_PROP, self.sink.sink_id.to_owned()),
             (EPOCH_PROP, mark.to_string()),
         ];
+        if let Some(fence) = self.sink.fence {
+            extra.push((SINK_FENCE, fence.to_text()));
+            new.properties.push((fence.property(), fence.to_text()));
+        }
         let ids = WriteIds {
             branch: self.branch,
             write_id: &write_id,

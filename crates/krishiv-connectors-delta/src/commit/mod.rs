@@ -43,6 +43,7 @@ pub mod actions;
 pub mod column_mapping;
 mod committer;
 pub mod conflict;
+pub mod fence;
 pub(crate) mod metadata;
 mod own;
 pub(crate) use own::{check_writable, in_use, kernel_refuses, plannable};
@@ -230,6 +231,9 @@ pub struct SinkTxn {
     /// The writer's `txn` ([`writer`]). Every attempt is refused when the sink's newest commit
     /// is of a run outside its lineage, before the epoch is compared. Its tag is in `tags`.
     pub writer: Option<writer::WriterTxn>,
+    /// The writer token's `txn`s ([`fence`]), checked on every attempt beside `writer`. Its tag
+    /// is in `tags`.
+    pub fence: Option<fence::FenceTxn>,
 }
 
 /// The bounds of the commit loop.

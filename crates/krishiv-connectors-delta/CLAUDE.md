@@ -24,7 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
-- `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
+- `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit; `fence.rs` the writer token
 - `src/commit/own/` commits without a kernel transaction: writer 3-6 tables, and all with `krishiv.experimental.delta.ownCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
 - `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort; `checkpoint.rs` `.crc` and checkpoints after a commit; `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics

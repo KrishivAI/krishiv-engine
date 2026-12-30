@@ -5,9 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use krishiv_exec::mv_table::{MvCommit, SINK_WRITER, SinkLineage, SinkMark, SinkWriter};
+use krishiv_exec::mv_table::{
+    MvCommit, SINK_FENCE, SINK_WRITER, SinkFence, SinkLineage, SinkMark, SinkWriter,
+};
 
 use super::*;
+use crate::commit::fence::FenceTxn;
 use crate::commit::writer::WriterTxn;
 
 mod history;
@@ -24,6 +27,7 @@ fn sink_commit(write_id: &str, file: &str, epoch: i64) -> StagedCommit {
             r#"{"s":"4"}"#.to_owned(),
         )],
         writer: None,
+        fence: None,
     });
     c
 }
@@ -256,4 +260,122 @@ fn the_lineages_commits_and_commits_without_a_writer_pass() {
     let old = written_by("w5", 5, SinkLineage::new(run(7, 2)));
     let (c, m) = class(env.commit(&env.snapshot(), old));
     assert_eq!(c, ErrorClass::KrishivSinkWriterConflict, "{m}");
+}
+
+/// The query a full refresh of [`APP`]'s started.
+const REFRESHED: &str = "00000000-0000-0000-0000-000000000002/mv";
+
+/// The fence of the sink `app` in pipeline `pipe`.
+fn fence(app: &str, token: Option<u64>, generation: u64) -> SinkFence {
+    let mark = SinkMark::from_delta_app_id(app).unwrap();
+    SinkFence::new(mark, Some("pipe"), token, generation).unwrap()
+}
+
+/// `sink_commit` of the sink `app` under `fence`.
+fn fenced_by(write_id: &str, app: &str, epoch: i64, fence: SinkFence) -> StagedCommit {
+    let mut c = sink_commit(write_id, &format!("{write_id}.parquet"), epoch);
+    let mark = SinkMark::from_delta_app_id(app).unwrap();
+    let of = MvCommit::new(mark, 1, BTreeMap::new()).with_fence(fence);
+    let sink = c.sink.as_mut().unwrap();
+    app.clone_into(&mut sink.app_id);
+    sink.fence = FenceTxn::of(&of).unwrap();
+    sink.tags.extend(sink.fence.as_ref().map(FenceTxn::tag));
+    c
+}
+
+#[test]
+fn a_sink_commit_records_its_token_and_generation() {
+    let env = Env::new();
+    let f = fence(APP, Some(5), 2);
+    let done = env
+        .commit(&env.snapshot(), fenced_by("w", APP, 3, f.clone()))
+        .unwrap();
+    let log = env.log(done.version);
+    for (app, version) in [
+        (f.delta_token_app_id(), 5),
+        (f.delta_generation_app_id(), 2),
+    ] {
+        assert!(
+            log.iter()
+                .any(|a| a["txn"]["appId"] == app.as_str() && a["txn"]["version"] == version),
+            "{app}: {log:?}"
+        );
+    }
+    let info = log.iter().find_map(|a| a.get("commitInfo")).unwrap();
+    assert_eq!(info["tags"][SINK_FENCE], f.to_text());
+}
+
+#[test]
+fn a_fenced_writer_is_refused_whatever_its_epoch() {
+    let cases = [
+        (
+            APP,
+            Some(4),
+            9,
+            ErrorClass::KrishivSinkWriterFencedLowerToken,
+        ),
+        (
+            APP,
+            None,
+            9,
+            ErrorClass::KrishivSinkWriterFencedTokenRequired,
+        ),
+        (APP, Some(5), 1, ErrorClass::KrishivSinkWriterFencedReplaced),
+        // The query from before a full refresh: only the shared scope tells it.
+        (
+            REFRESHED,
+            Some(4),
+            9,
+            ErrorClass::KrishivSinkWriterFencedLowerToken,
+        ),
+    ];
+    for (app, token, generation, reason) in cases {
+        for epoch in [1, 2, 3] {
+            let env = Env::new();
+            let s = env.snapshot();
+            env.commit(&s, fenced_by("o", APP, 2, fence(APP, Some(5), 2)))
+                .unwrap();
+            let latest = env.latest();
+            // A winner of the stale snapshot, then the fresh snapshot's `txn`s.
+            for from in [s, env.snapshot()] {
+                let mine = fenced_by("w", app, epoch, fence(app, token, generation));
+                let (c, m) = class(env.commit(&from, mine));
+                assert_eq!(c, reason, "{m}");
+            }
+            assert_eq!(env.latest(), latest, "nothing was committed");
+        }
+    }
+}
+
+#[test]
+fn a_higher_token_passes_and_fences_the_writer_before_it() {
+    let env = Env::new();
+    let commit =
+        |id: &str, app: &str, epoch, f| env.commit(&env.snapshot(), fenced_by(id, app, epoch, f));
+    // A table no fenced writer has written, then a token over none.
+    commit("w0", APP, 1, fence(APP, None, 1)).unwrap();
+    commit("w1", APP, 2, fence(APP, Some(5), 1)).unwrap();
+    // The next generation; a new token starts its generations again.
+    commit("w2", APP, 3, fence(APP, Some(5), 2)).unwrap();
+    commit("w3", APP, 4, fence(APP, Some(6), 1)).unwrap();
+    // The same group again is still a duplicate.
+    let again = commit("w4", APP, 4, fence(APP, Some(6), 1)).unwrap();
+    assert!(again.deduplicated);
+    // A full refresh: another query id, its epochs from 1.
+    let done = commit("w5", REFRESHED, 1, fence(REFRESHED, Some(7), 1)).unwrap();
+    assert!(!done.deduplicated);
+    let latest = env.latest();
+    let (c, m) = class(commit("w6", APP, 5, fence(APP, Some(6), 9)));
+    assert_eq!(c, ErrorClass::KrishivSinkWriterFencedLowerToken, "{m}");
+    assert_eq!(env.latest(), latest);
+}
+
+#[test]
+fn a_stored_token_that_is_no_token_refuses_the_commit() {
+    let env = Env::new();
+    let f = fence(APP, Some(5), 1);
+    let txn = serde_json::json!({"txn": {"appId": f.delta_token_app_id(), "version": -1}});
+    env.write_commit(env.latest() + 1, &[txn]);
+    let (c, m) = class(env.commit(&env.snapshot(), fenced_by("w", APP, 1, f)));
+    assert_eq!(c, ErrorClass::KrishivSinkWriterFencedUnreadable, "{m}");
 }

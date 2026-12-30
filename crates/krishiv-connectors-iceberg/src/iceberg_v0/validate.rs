@@ -103,7 +103,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
+use krishiv_exec::mv_table::{SINK_WRITER, SinkFence, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -284,6 +284,9 @@ pub(crate) struct Validation {
     /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
     /// in place of the checks above.
     pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
+    /// The writer token and generation of a stream sink's commit, checked against the table
+    /// property of its scope on every attempt's base ([`Self::admit_fence`]). `None`: no check.
+    pub(crate) fence: Option<SinkFence>,
 }
 
 impl Default for Validation {
@@ -320,6 +323,7 @@ impl Validation {
             load_first: false,
             writer: None,
             cherry_pick: None,
+            fence: None,
         }
     }
 
@@ -369,6 +373,15 @@ impl Validation {
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, s)| s)
+    }
+
+    /// Refuses a commit whose writer token or generation is below the one `m` stores for its
+    /// scope, or whose stored text cannot be read (`KRISHIV_SINK_WRITER_FENCED`).
+    pub(crate) fn admit_fence(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        match &self.fence {
+            Some(f) => f.admit_text(table, m.properties().get(&f.property()).map(String::as_str)),
+            None => Ok(()),
+        }
     }
 
     /// Refuses the write when the sink's newest commit on `branch` of `m` is of a run outside

@@ -23,6 +23,7 @@ use krishiv_common::error::{
 use super::actions;
 use super::committer::{KrishivCommitter, Marked};
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
+use super::fence::FenceTxn;
 use super::own::{
     End, OnConflict, OwnPut, Path, Puts, Sent, Stamp, TableLog, build, commit_bytes, kernel_refuses,
 };
@@ -383,7 +384,11 @@ fn check_winners(
     // Before the epoch: another run's commit of this group is no deduplicated write.
     let refused = p
         .sink_writer()
-        .and_then(|writer| writer.check_winners(&winners, &p.staged.table).err());
+        .and_then(|writer| writer.check_winners(&winners, &p.staged.table).err())
+        .or_else(|| {
+            p.sink_fence()
+                .and_then(|fence| fence.check_winners(&winners, &p.staged.table).err())
+        });
     if refused.is_none()
         && let Some(w) = winners.iter().find(|w| p.keyed_by(w))
     {
@@ -445,10 +450,14 @@ async fn keyed_version(
     }
     let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
     let writer = p.sink_writer().cloned();
+    let fence = p.sink_fence().cloned();
     let found = engine
         .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
             if let Some(writer) = &writer {
                 writer.check_snapshot(e, &s, &table)?;
+            }
+            if let Some(fence) = &fence {
+                fence.check_snapshot(e, &s, &table)?;
             }
             for (app, min) in &keys {
                 let v = s
@@ -480,6 +489,10 @@ impl Prepared {
 
     fn sink_writer(&self) -> Option<&WriterTxn> {
         self.staged.sink.as_ref()?.writer.as_ref()
+    }
+
+    fn sink_fence(&self) -> Option<&FenceTxn> {
+        self.staged.sink.as_ref()?.fence.as_ref()
     }
 
     /// Whether winner `w` already committed this statement's key or sink group.
@@ -743,6 +756,9 @@ pub(super) fn transaction(
         txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
         if let Some(writer) = &sink.writer {
             txn = txn.with_transaction_id(writer.app_id(), writer.stamp());
+        }
+        for (app, version) in sink.fence.iter().flat_map(FenceTxn::txns) {
+            txn = txn.with_transaction_id(app.clone(), *version);
         }
     }
     for add in &p.staged.adds {

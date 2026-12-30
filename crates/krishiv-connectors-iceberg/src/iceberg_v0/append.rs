@@ -209,7 +209,7 @@ pub(crate) struct NewManifests {
     /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
     /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
     /// change landing at any point before the request is applied is reverted too. Empty:
-    /// properties are kept.
+    /// properties are kept. A stream sink's writer fence is one of them, on an append too.
     pub(crate) properties: Vec<(String, String)>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,

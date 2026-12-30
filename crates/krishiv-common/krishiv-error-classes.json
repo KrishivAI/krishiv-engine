@@ -1125,6 +1125,35 @@
     "sqlState" : "55000",
     "audience" : "operator"
   },
+  "KRISHIV_SINK_WRITER_FENCED" : {
+    "message" : [
+      "The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed:"
+    ],
+    "subClass" : {
+      "LOWER_TOKEN" : {
+        "message" : [
+          "it has the writer token <token>, and the table has already seen <maxToken>. A newer deployment of the query writes to the table. Stop this run."
+        ]
+      },
+      "REPLACED" : {
+        "message" : [
+          "a newer start of the query (generation <maxGeneration>) has written to the table, and this run is generation <generation>. Stop this run; the newer one continues."
+        ]
+      },
+      "TOKEN_REQUIRED" : {
+        "message" : [
+          "the table has the writer token <maxToken>, and this run has none. Set \"krishiv.stream.writerToken\" to <maxToken> or more only if this deployment is the newest one."
+        ]
+      },
+      "UNREADABLE" : {
+        "message" : [
+          "the table's record of the newest writer, <stored>, is not one this version can read. Run the version that wrote it, or a newer one."
+        ]
+      }
+    },
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
       "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."

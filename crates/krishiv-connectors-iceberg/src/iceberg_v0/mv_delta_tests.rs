@@ -431,6 +431,45 @@ fn another_runs_commit_in_the_window_is_refused_not_retried() {
     assert_eq!(files_settled_at(&f, files), files);
 }
 
+/// A delta stores the writer token, and one under a lower token is refused on its base and
+/// when the higher one lands in the window.
+#[test]
+fn a_delta_stores_its_token_and_a_lower_one_is_refused() {
+    use super::mv_fence_tests::{assert_fenced, fenced, stored};
+    use krishiv_common::error::ErrorClass::KrishivSinkWriterFencedLowerToken as LowerToken;
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let delta = keyed(&[(0, "n0", -1), (5, "n5", 1)]);
+    apply(&f, &sink, &fenced(own(), 2, Some(5), 1), first, &delta).unwrap();
+    let text = stored(&f).unwrap();
+    assert!(text.starts_with("v1:5/"), "{text}");
+    let rows = rendered(&[(1, "n1"), (5, "n5")]);
+    assert_eq!(read_back(&f.env, &f.catalog), rows);
+
+    let delta = keyed(&[(1, "n1", -1)]);
+    let old = fenced(own(), 3, Some(4), 9);
+    let err = apply(&f, &sink, &old, f.head("main"), &delta).unwrap_err();
+    assert_fenced(&err, LowerToken);
+
+    let other = f.sink("main");
+    let head = f.head("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        let newer = fenced(own(), 3, Some(6), 1);
+        f.append(&other, &newer, vec![named(&[(10, "n10")])])
+            .unwrap();
+    });
+    let theirs = landed.0.current_snapshot_id();
+    let files = parquet_files(&f.env, false).len();
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let mine = fenced(own(), 3, Some(5), 1);
+    let err = apply(&f, &sink, &mine, head, &delta).unwrap_err();
+    assert_fenced(&err, LowerToken);
+    assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+    assert_eq!(f.catalog.metadata().current_snapshot_id(), theirs);
+    assert_eq!(files_settled_at(&f, files), files);
+}
+
 #[test]
 fn a_foreign_append_in_the_window_loses_the_race_and_the_next_check_reports_it() {
     let f = Fixture::new(ixn_schema());

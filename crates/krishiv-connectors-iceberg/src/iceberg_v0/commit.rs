@@ -895,15 +895,18 @@ impl Loop<'_> {
         }
     }
 
-    /// The sink's newest commit in `m` must be of this write's lineage
+    /// `m` must not hold a higher writer token than this write's ([`Validation::admit_fence`]),
+    /// and the sink's newest commit in it must be of this write's lineage
     /// ([`Validation::admit_writer`]). Runs after [`Self::found`] and [`Self::resolve`]: this
     /// write's own snapshot is absent, so an attempt whose base the branch left is settled.
     fn check_writer(&self, m: &TableMetadata) -> Result<(), End> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(());
         }
+        let table = self.table.name();
         self.validation
-            .admit_writer(m, self.ids.branch, &self.table.name())
+            .admit_fence(m, &table)
+            .and_then(|()| self.validation.admit_writer(m, self.ids.branch, &table))
             .map_err(End::Error)
     }
 
