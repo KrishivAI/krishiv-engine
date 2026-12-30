@@ -130,6 +130,7 @@ impl Session {
             catalog.clone(),
             Some(std::sync::Arc::clone(&self.state.memory)),
         )
+        .with_confined(confines)
         .with_current_catalog(self.state.catalog.current_catalog());
         let privilege = if loaded.creates_table() {
             Some(krishiv_plan::analyzer::Privilege::Create)
@@ -148,12 +149,19 @@ impl Session {
             .map(|t| table_ident(&catalog, &t))
             .transpose()?;
         // `CALL` itself needs `MANAGE` on the cluster (checked before dispatch); a procedure that
-        // changes a table also needs the write privilege on it, one that creates a table the create
-        // privilege on it and on a location it is given, and one that tells about a table the read
-        // privilege, asked before it opens the table.
+        // changes a table also needs the write privilege on it, and one that tells about a table
+        // the read privilege, asked before it opens the table. One that creates its table needs
+        // the create privilege on the namespace, as `CREATE TABLE` does, and on a location it is given.
         if let (Some(id), Some(privilege)) = (&named, privilege) {
             let table = krishiv_plan::analyzer::Securable::Table(id.clone());
-            self.authorize_privilege(&table, privilege, krishiv_sql::StatementClass::Admin)
+            let securable = if loaded.creates_table() {
+                let mut parts = vec![id.catalog.clone()];
+                parts.extend(id.namespace.iter().cloned());
+                krishiv_plan::analyzer::Securable::Namespace(parts)
+            } else {
+                table.clone()
+            };
+            self.authorize_privilege(&securable, privilege, krishiv_sql::StatementClass::Admin)
                 .await?;
             // The statement's own targets name the cluster only. With the table among its writes,
             // each query a maintenance procedure runs reports the version it committed.
@@ -163,6 +171,20 @@ impl Session {
                 used.note_write(&table, privilege);
             }
         }
+        // A file the arguments name is read with the server's or the catalog's credentials, so it
+        // needs the read privilege on its path, in the qualified form a read by path asks.
+        if let Some(path) = loaded.read_path(&args) {
+            let qualified = self.qualify_path(&path)?;
+            self.authorize_privilege(
+                &krishiv_plan::analyzer::Securable::Path(
+                    krishiv_common::secret::OptionValue::from_user("path", qualified),
+                ),
+                krishiv_plan::analyzer::Privilege::Select,
+                krishiv_sql::StatementClass::Admin,
+            )
+            .await?;
+        }
+        // A location given for the new table needs the create privilege on its path.
         if let Some(location) = loaded.new_location(&args).filter(|l| !l.is_empty()) {
             let qualified = self.qualify_path(&location)?;
             self.authorize_privilege(
@@ -182,7 +204,7 @@ impl Session {
             };
         }
         // The table whose cached state the call makes stale.
-        let target = named.filter(|_| loaded.modifies_table());
+        let target = named.filter(|_| loaded.modifies_table() || loaded.creates_table());
         if loaded.name() == "rewrite_position_delete_files"
             && let Some(id) = &target
             && let Some(ProcedureValue::String(text)) = args.get(2)

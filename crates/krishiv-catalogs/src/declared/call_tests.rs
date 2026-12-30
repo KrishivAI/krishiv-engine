@@ -190,7 +190,7 @@ fn a_null_array_element_is_refused() {
 }
 
 /// A session over `server` with `lake` writable (`option.write`) when `write` holds.
-fn lake_session(server: &Server, write: bool) -> Session {
+pub(super) fn lake_session(server: &Server, write: bool) -> Session {
     let mut pairs = vec![
         ("krishiv.catalog.lake.type", "iceberg-rest"),
         ("krishiv.catalog.lake.uri", server.base.as_str()),

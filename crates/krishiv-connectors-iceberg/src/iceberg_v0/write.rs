@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One write task's data files for an append (P3-T027, PR-36a; design note
 //! §6.1, distribution `none`): rows of the table's Arrow schema
-//! ([`arrow_schema`]) in, Parquet files with the table's field ids out, each
+//! (`arrow_schema`) in, Parquet files with the table's field ids out, each
 //! described by a [`WrittenDataFile`] for its manifest entry.
 //!
 //! Java references are apache-iceberg 1.12.0 classes and methods (no line
@@ -68,9 +68,9 @@
 //!   statistics), never the write. [`DataFileWriter::take_sketches`] hands
 //!   them out before [`DataFileWriter::finish`].
 //!
-//! Columns of type `uuid` or `fixed` are refused: Java writes them as
-//! `FIXED_LEN_BYTE_ARRAY`, the Spark schema carries them as string and
-//! binary. Files carry no `split_offsets` (the writer's statistics have no
+//! `uuid` and `fixed` columns, strings and binaries in Spark's schema, are
+//! written as Java writes them, `FIXED_LEN_BYTE_ARRAY` ([`file_schema`]); a
+//! value that is not one fails the write (`uuid.rs`). Files carry no `split_offsets` (the writer's statistics have no
 //! row-group offsets) and no `iceberg.schema` footer key.
 
 use std::collections::HashMap;
@@ -83,12 +83,18 @@ use arrow_array::types::{
     Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{
-    Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, StructArray, UInt32Array,
+    Array, ArrayRef, BooleanArray, LargeListArray, ListArray, MapArray, OffsetSizeTrait,
+    RecordBatch, StructArray, UInt32Array,
 };
+use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, TimeUnit};
-use iceberg::spec::{PartitionSpecRef, PrimitiveType, SchemaRef, Struct, TableMetadata, Type};
+use arrow_select::nullif::nullif;
+use arrow_select::take::take;
+use iceberg::spec::{PartitionSpecRef, SchemaRef, Struct, TableMetadata};
 use krishiv_common::config::Config;
-use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    ErrorClass, InternalError, KrishivError, KrishivUnsupportedFeature, TaskWriteFailed,
+};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_exec::planner::WriteClustering;
@@ -104,8 +110,10 @@ use super::statistics_file::{TaskSketches, task_dropped};
 #[cfg(test)]
 use super::storage::StorageRegistration;
 use super::storage::{Registered, warn_left};
-use super::types::arrow_schema;
+use super::types::file_schema;
+use super::uuid;
 use super::write_metrics::WriteMetricsConfig;
+use crate::plan::bounds::uuid_string;
 use crate::plan::file_metrics::{file_metrics, variant_metrics};
 use crate::plan::transform::partition_value;
 use crate::plan::types::{IcebergType, SchemaField, Transform};
@@ -193,6 +201,8 @@ pub(crate) struct DataFileWriter {
     variants: Vec<(i32, krishiv_io::ColumnPath)>,
     metrics: WriteMetricsConfig,
     locations: DataLocations,
+    /// The table's location, which errors name.
+    table: String,
     options: FormatOptions,
     target_file_bytes: u64,
     /// The table sort order the batches come sorted by.
@@ -233,10 +243,9 @@ impl DataFileWriter {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a format other than Parquet, a codec
-    /// Krishiv cannot write, a size property that is not a number, a `uuid`,
-    /// `fixed` column, a partition source Krishiv cannot read
-    /// (inside a list or map), and [`DataLocations::for_table`]'s; the
-    /// schema's conversion errors ([`arrow_schema`]); `INTERNAL_ERROR` when
+    /// Krishiv cannot write, a size property that is not a number, a
+    /// partition source Krishiv cannot read (inside a list or map), and [`DataLocations::for_table`]'s; the
+    /// schema's conversion errors ([`file_schema`]); `INTERNAL_ERROR` when
     /// the registration is gone.
     #[cfg(test)]
     pub(crate) fn new(
@@ -271,10 +280,7 @@ impl DataFileWriter {
             )));
         }
         let schema = Arc::clone(metadata.current_schema());
-        for f in schema.as_struct().fields() {
-            check_writable(&f.name, &f.field_type)?;
-        }
-        let arrow = arrow_schema(&schema)?;
+        let arrow = file_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
         let fields = partition_plan(metadata, &schema, &arrow)?;
         let options = parquet_options(props)?;
@@ -292,6 +298,7 @@ impl DataFileWriter {
                 Some(metadata.default_sort_order()),
             ),
             locations: DataLocations::for_table(metadata)?,
+            table: metadata.location().to_owned(),
             target_file_bytes: target_file_bytes(props)?,
             sort_order_id: None,
             schema,
@@ -396,7 +403,7 @@ impl DataFileWriter {
     /// cannot compute (`KRISHIV_UNSUPPORTED_FEATURE`); encode, upload and
     /// memory errors. The writer should then be aborted.
     pub(crate) async fn write(&mut self, batch: &RecordBatch) -> Result<(), KrishivError> {
-        let batch = conform(&self.arrow, batch)?;
+        let batch = conform(&self.arrow, batch, &self.table)?;
         if batch.num_rows() == 0 {
             return Ok(());
         }
@@ -703,6 +710,154 @@ impl Drop for DataFileWriter {
     }
 }
 
+/// Per field, the arrays down to its source column in `batch`; `None` for `void`.
+fn source_chains(
+    fields: &[FieldPlan],
+    batch: &RecordBatch,
+) -> Result<Vec<Option<Vec<ArrayRef>>>, KrishivError> {
+    fields
+        .iter()
+        .map(|f| {
+            f.source
+                .as_ref()
+                .map(|(i, path, _)| source_chain(batch.column(*i), path))
+                .transpose()
+        })
+        .collect()
+}
+
+/// The partition values of `row`, into `values`.
+fn row_values(
+    fields: &[FieldPlan],
+    sources: &[Option<Vec<ArrayRef>>],
+    row: usize,
+    values: &mut Vec<Option<ScalarValue>>,
+) -> Result<(), KrishivError> {
+    values.clear();
+    for (f, chain) in fields.iter().zip(sources) {
+        let value = match (chain, &f.source) {
+            (Some(chain), Some((_, _, ty))) => {
+                let v = value_at(chain, row)?.map(|v| source_value(v, ty));
+                partition_value(f.transform, ty, v.as_ref())?
+            }
+            _ => None,
+        };
+        values.push(value);
+    }
+    Ok(())
+}
+
+/// Hash write distribution (`write.distribution-mode=hash`): a row's cluster
+/// key is its partition key as the writer groups it, so one writer gets every
+/// row of a partition value.
+#[derive(Debug)]
+pub(super) struct IcebergClustering {
+    arrow: arrow_schema::SchemaRef,
+    fields: Vec<FieldPlan>,
+    table: String,
+}
+
+impl IcebergClustering {
+    /// The clustering for writes to `metadata`'s default spec; `None` when
+    /// that spec has no partition field.
+    pub(super) fn new(metadata: &TableMetadata) -> Result<Option<Self>, KrishivError> {
+        let schema = Arc::clone(metadata.current_schema());
+        let arrow = file_schema(&schema)?;
+        let fields = partition_plan(metadata, &schema, &arrow)?;
+        Ok(fields.iter().any(|f| f.source.is_some()).then_some(Self {
+            arrow,
+            fields,
+            table: metadata.location().to_owned(),
+        }))
+    }
+}
+
+impl WriteClustering for IcebergClustering {
+    fn keys(&self, batch: &RecordBatch) -> krishiv_exec::Result<Vec<ArrayRef>> {
+        let batch = conform(&self.arrow, batch, &self.table)?;
+        let sources = source_chains(&self.fields, &batch)?;
+        let mut keys = BinaryBuilder::new();
+        let mut values = Vec::with_capacity(self.fields.len());
+        let mut key = Vec::new();
+        for row in 0..batch.num_rows() {
+            row_values(&self.fields, &sources, row, &mut values)?;
+            key.clear();
+            key_bytes(&values, &mut key);
+            keys.append_value(&key);
+        }
+        Ok(vec![Arc::new(keys.finish())])
+    }
+}
+
+/// How each field of `metadata`'s default partition spec is read.
+fn partition_plan(
+    metadata: &TableMetadata,
+    schema: &SchemaRef,
+    arrow: &arrow_schema::SchemaRef,
+) -> Result<Vec<FieldPlan>, KrishivError> {
+    metadata
+        .default_partition_spec()
+        .fields()
+        .iter()
+        .map(|f| {
+            let transform = plan_transform(f.transform);
+            refuse_uuid_identity(schema, f.source_id, transform)?;
+            field_plan(schema, arrow, f.source_id, transform)
+        })
+        .collect()
+}
+
+/// iceberg-rust 0.11 cannot put a uuid partition value in a manifest (its
+/// Avro encoder writes bytes where the schema says uuid), so such a write is
+/// refused before any data file exists.
+fn refuse_uuid_identity(
+    schema: &SchemaRef,
+    source_id: i32,
+    transform: Transform,
+) -> Result<(), KrishivError> {
+    let uuid = schema.field_by_id(source_id).is_some_and(|f| {
+        matches!(
+            f.field_type.as_primitive_type(),
+            Some(iceberg::spec::PrimitiveType::Uuid)
+        )
+    });
+    if transform == Transform::Identity && uuid {
+        return Err(unsupported(
+            "writing an Iceberg table partitioned by the identity of a uuid column".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// `batch` under the table's Arrow schema `arrow` (field ids included).
+pub(super) fn conform(
+    arrow: &arrow_schema::SchemaRef,
+    batch: &RecordBatch,
+    at: &str,
+) -> Result<RecordBatch, KrishivError> {
+    let fields = arrow.fields();
+    let got = batch.schema();
+    if got.fields().len() != fields.len()
+        || got
+            .fields()
+            .iter()
+            .zip(fields.iter())
+            .any(|(a, b)| a.name() != b.name())
+    {
+        return Err(internal(format!(
+            "an Iceberg write of {arrow} got a batch of {got}"
+        )));
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(fields.iter())
+        .map(|(c, f)| retype(c, f.data_type(), at))
+        .collect::<Result<Vec<_>, _>>()?;
+    RecordBatch::try_new(Arc::clone(arrow), columns)
+        .map_err(|e| internal(format!("an Iceberg write's batch: {e}")))
+}
+
 async fn drain(f: &mut OpenFile) -> Result<(), KrishivError> {
     while let Some(bytes) = f.encoder.take_bytes() {
         f.upload.write(bytes).await?;
@@ -800,143 +955,6 @@ fn bad_property(key: &str, value: &str) -> KrishivError {
     ))
 }
 
-/// Refuses column types Krishiv cannot write as Java does.
-fn check_writable(name: &str, ty: &Type) -> Result<(), KrishivError> {
-    match ty {
-        Type::Primitive(PrimitiveType::Uuid | PrimitiveType::Fixed(_)) => Err(unsupported(
-            format!("writing the Iceberg column {name} of type {ty}"),
-        )),
-        Type::Primitive(_) | Type::Variant(_) => Ok(()),
-        Type::Struct(s) => s
-            .fields()
-            .iter()
-            .try_for_each(|f| check_writable(&f.name, &f.field_type)),
-        Type::List(l) => check_writable(name, &l.element_field.field_type),
-        Type::Map(m) => {
-            check_writable(name, &m.key_field.field_type)?;
-            check_writable(name, &m.value_field.field_type)
-        }
-    }
-}
-
-/// Per field, the arrays down to its source column in `batch`; `None` for `void`.
-fn source_chains(
-    fields: &[FieldPlan],
-    batch: &RecordBatch,
-) -> Result<Vec<Option<Vec<ArrayRef>>>, KrishivError> {
-    fields
-        .iter()
-        .map(|f| {
-            f.source
-                .as_ref()
-                .map(|(i, path, _)| source_chain(batch.column(*i), path))
-                .transpose()
-        })
-        .collect()
-}
-
-/// The partition values of `row`, into `values`.
-fn row_values(
-    fields: &[FieldPlan],
-    sources: &[Option<Vec<ArrayRef>>],
-    row: usize,
-    values: &mut Vec<Option<ScalarValue>>,
-) -> Result<(), KrishivError> {
-    values.clear();
-    for (f, chain) in fields.iter().zip(sources) {
-        let value = match (chain, &f.source) {
-            (Some(chain), Some((_, _, ty))) => {
-                partition_value(f.transform, ty, value_at(chain, row)?.as_ref())?
-            }
-            _ => None,
-        };
-        values.push(value);
-    }
-    Ok(())
-}
-
-/// Hash write distribution (`write.distribution-mode=hash`): a row's cluster
-/// key is its partition key as the writer groups it, so one writer gets every
-/// row of a partition value.
-#[derive(Debug)]
-pub(super) struct IcebergClustering {
-    arrow: arrow_schema::SchemaRef,
-    fields: Vec<FieldPlan>,
-}
-
-impl IcebergClustering {
-    /// The clustering for writes to `metadata`'s default spec; `None` when
-    /// that spec has no partition field.
-    pub(super) fn new(metadata: &TableMetadata) -> Result<Option<Self>, KrishivError> {
-        let schema = Arc::clone(metadata.current_schema());
-        let arrow = arrow_schema(&schema)?;
-        let fields = partition_plan(metadata, &schema, &arrow)?;
-        Ok(fields
-            .iter()
-            .any(|f| f.source.is_some())
-            .then_some(Self { arrow, fields }))
-    }
-}
-
-impl WriteClustering for IcebergClustering {
-    fn keys(&self, batch: &RecordBatch) -> krishiv_exec::Result<Vec<ArrayRef>> {
-        let batch = conform(&self.arrow, batch)?;
-        let sources = source_chains(&self.fields, &batch)?;
-        let mut keys = BinaryBuilder::new();
-        let mut values = Vec::with_capacity(self.fields.len());
-        let mut key = Vec::new();
-        for row in 0..batch.num_rows() {
-            row_values(&self.fields, &sources, row, &mut values)?;
-            key.clear();
-            key_bytes(&values, &mut key);
-            keys.append_value(&key);
-        }
-        Ok(vec![Arc::new(keys.finish())])
-    }
-}
-
-/// How each field of `metadata`'s default partition spec is read.
-fn partition_plan(
-    metadata: &TableMetadata,
-    schema: &SchemaRef,
-    arrow: &arrow_schema::SchemaRef,
-) -> Result<Vec<FieldPlan>, KrishivError> {
-    metadata
-        .default_partition_spec()
-        .fields()
-        .iter()
-        .map(|f| field_plan(schema, arrow, f.source_id, plan_transform(f.transform)))
-        .collect()
-}
-
-/// `batch` under the table's Arrow schema `arrow` (field ids included).
-pub(super) fn conform(
-    arrow: &arrow_schema::SchemaRef,
-    batch: &RecordBatch,
-) -> Result<RecordBatch, KrishivError> {
-    let fields = arrow.fields();
-    let got = batch.schema();
-    if got.fields().len() != fields.len()
-        || got
-            .fields()
-            .iter()
-            .zip(fields.iter())
-            .any(|(a, b)| a.name() != b.name())
-    {
-        return Err(internal(format!(
-            "an Iceberg write of {arrow} got a batch of {got}"
-        )));
-    }
-    let columns = batch
-        .columns()
-        .iter()
-        .zip(fields.iter())
-        .map(|(c, f)| retype(c, f.data_type()))
-        .collect::<Result<Vec<_>, _>>()?;
-    RecordBatch::try_new(Arc::clone(arrow), columns)
-        .map_err(|e| internal(format!("an Iceberg write's batch: {e}")))
-}
-
 /// How the partition field over `source_id` with `transform` is read.
 pub(super) fn field_plan(
     schema: &SchemaRef,
@@ -1026,10 +1044,23 @@ pub(crate) fn value_at(
         DataType::Binary => ScalarValue::Binary(a.as_binary::<i32>().value(row).to_vec()),
         DataType::LargeBinary => ScalarValue::Binary(a.as_binary::<i64>().value(row).to_vec()),
         DataType::BinaryView => ScalarValue::Binary(a.as_binary_view().value(row).to_vec()),
+        DataType::FixedSizeBinary(_) => {
+            ScalarValue::Binary(a.as_fixed_size_binary().value(row).to_vec())
+        }
         other => {
             return Err(internal(format!("partition source of Arrow type {other}")));
         }
     }))
+}
+
+/// `v` of a data file's column of type `ty` as the transforms take it: a `uuid` as its text.
+fn source_value(v: ScalarValue, ty: &IcebergType) -> ScalarValue {
+    if let (IcebergType::Uuid, ScalarValue::Binary(b)) = (ty, &v)
+        && let Ok(b) = <[u8; 16]>::try_from(b.as_slice())
+    {
+        return ScalarValue::Utf8(uuid_string(b));
+    }
+    v
 }
 
 /// A partition key as bytes: equal tuples give equal bytes. Floats compare by
@@ -1066,12 +1097,16 @@ pub(super) fn key_bytes(values: &[Option<ScalarValue>], out: &mut Vec<u8>) {
 }
 
 /// `array` with the type `target`: the same data with the target's nested
-/// field names, nullability and metadata (field ids).
+/// field names, nullability and metadata (field ids), strings as `uuid` bytes
+/// and binaries as `fixed` ones where the target holds them. `at` is the
+/// table's location.
 ///
 /// # Errors
+/// `TASK_WRITE_FAILED` for a value that is no `uuid` or not of the `fixed`
+/// length, with Java's message as the cause;
 /// `INTERNAL_ERROR` when the shapes differ (another type, another struct
 /// field name or count).
-fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError> {
+fn retype(array: &ArrayRef, target: &DataType, at: &str) -> Result<ArrayRef, KrishivError> {
     if array.data_type() == target {
         return Ok(Arc::clone(array));
     }
@@ -1098,7 +1133,17 @@ fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError>
                 .columns()
                 .iter()
                 .zip(fields.iter())
-                .map(|(c, f)| retype(c, f.data_type()))
+                .map(|(c, f)| {
+                    // A child's slot under a null struct holds anything: not a value to check.
+                    let c = match s.nulls() {
+                        Some(nulls) if c.data_type() != f.data_type() => {
+                            let null = BooleanArray::new(!nulls.inner(), None);
+                            nullif(c, &null).map_err(arrow_err)?
+                        }
+                        _ => Arc::clone(c),
+                    };
+                    retype(&c, f.data_type(), at)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             Arc::new(
                 StructArray::try_new(fields.clone(), children, s.nulls().cloned())
@@ -1106,33 +1151,36 @@ fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError>
             )
         }
         (DataType::List(_), DataType::List(f)) => {
+            let array = compacted(array, array.as_list::<i32>().offsets())?;
             let l = array.as_list::<i32>();
             Arc::new(
                 ListArray::try_new(
                     Arc::clone(f),
                     l.offsets().clone(),
-                    retype(l.values(), f.data_type())?,
+                    retype(l.values(), f.data_type(), at)?,
                     l.nulls().cloned(),
                 )
                 .map_err(arrow_err)?,
             )
         }
         (DataType::LargeList(_), DataType::LargeList(f)) => {
+            let array = compacted(array, array.as_list::<i64>().offsets())?;
             let l = array.as_list::<i64>();
             Arc::new(
                 LargeListArray::try_new(
                     Arc::clone(f),
                     l.offsets().clone(),
-                    retype(l.values(), f.data_type())?,
+                    retype(l.values(), f.data_type(), at)?,
                     l.nulls().cloned(),
                 )
                 .map_err(arrow_err)?,
             )
         }
         (DataType::Map(_, _), DataType::Map(f, sorted)) => {
+            let array = compacted(array, array.as_map().offsets())?;
             let m = array.as_map();
             let entries: ArrayRef = Arc::new(m.entries().clone());
-            let entries = retype(&entries, f.data_type())?;
+            let entries = retype(&entries, f.data_type(), at)?;
             Arc::new(
                 MapArray::try_new(
                     Arc::clone(f),
@@ -1155,8 +1203,46 @@ fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError>
                 .as_primitive::<Int16Type>()
                 .unary::<_, Int32Type>(i32::from),
         ),
+        (_, DataType::FixedSizeBinary(length)) => {
+            // Only `uuid` columns are strings in Spark's schema and bytes in the file.
+            match uuid::uuids(array).or_else(|| uuid::fixed(array, *length)) {
+                Some(values) => values.map_err(|reason| {
+                    KrishivError::from(TaskWriteFailed {
+                        path: at.to_owned(),
+                    })
+                    .with_cause(internal(reason))
+                })?,
+                None => return Err(mismatch()),
+            }
+        }
         _ => return Err(mismatch()),
     })
+}
+
+/// The list or map `array` without the elements no row holds (under a null row,
+/// or outside a slice), so that only the rows' values are checked.
+fn compacted<O: OffsetSizeTrait>(
+    array: &ArrayRef,
+    offsets: &OffsetBuffer<O>,
+) -> Result<ArrayRef, KrishivError> {
+    let err = |e: arrow_schema::ArrowError| internal(format!("an Iceberg write's column: {e}"));
+    let held = offsets.last().as_usize();
+    let values = match array.data_type() {
+        DataType::Map(_, _) => array.as_map().entries().len(),
+        _ => match array.to_data().child_data().first() {
+            Some(child) => child.len(),
+            None => 0,
+        },
+    };
+    if array.null_count() == 0 && offsets.first().as_usize() == 0 && held == values {
+        return Ok(Arc::clone(array));
+    }
+    let rows = u32::try_from(array.len())
+        .map_err(|e| internal(format!("an Iceberg write's column: {e}")))?;
+    let indices: UInt32Array = (0..rows)
+        .map(|row| array.is_valid(row as usize).then_some(row))
+        .collect();
+    take(array, &indices, None).map_err(err)
 }
 
 fn unsupported(feature: String) -> KrishivError {
@@ -1191,5 +1277,57 @@ mod key_tests {
         assert_eq!(f32_key(f32::NAN), f32_key(f32::from_bits(0x7f80_0001)));
         assert_ne!(f64_key(0.0), f64_key(-0.0));
         assert_ne!(f32_key(0.0), f32_key(-0.0));
+    }
+}
+
+#[cfg(test)]
+mod retype_tests {
+    use arrow_array::StringArray;
+    use arrow_buffer::NullBuffer;
+    use arrow_schema::Field;
+
+    use super::*;
+
+    fn texts() -> ArrayRef {
+        Arc::new(StringArray::from(vec![
+            "not a uuid",
+            "00000000-0000-0000-0000-000000000001",
+        ]))
+    }
+
+    fn uuid_field() -> Arc<Field> {
+        Arc::new(Field::new("item", DataType::FixedSizeBinary(16), true))
+    }
+
+    #[test]
+    fn a_value_under_a_null_struct_is_not_checked() {
+        let text = Arc::new(Field::new("item", DataType::Utf8, true));
+        let target = DataType::Struct(vec![uuid_field()].into());
+        let under = |nulls: Vec<bool>| -> ArrayRef {
+            Arc::new(StructArray::new(
+                vec![Arc::clone(&text)].into(),
+                vec![texts()],
+                Some(NullBuffer::from(nulls)),
+            ))
+        };
+        let out = retype(&under(vec![false, true]), &target, "c").unwrap();
+        assert!(out.is_null(0) && out.is_valid(1));
+        assert!(retype(&under(vec![true, true]), &target, "c").is_err());
+    }
+
+    #[test]
+    fn a_value_under_a_null_list_is_not_checked() {
+        let target = DataType::List(uuid_field());
+        let under = |nulls: Vec<bool>| -> ArrayRef {
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("item", DataType::Utf8, true)),
+                OffsetBuffer::from_lengths([1, 1]),
+                texts(),
+                Some(NullBuffer::from(nulls)),
+            ))
+        };
+        let out = retype(&under(vec![false, true]), &target, "c").unwrap();
+        assert!(out.is_null(0) && out.is_valid(1));
+        assert!(retype(&under(vec![true, true]), &target, "c").is_err());
     }
 }

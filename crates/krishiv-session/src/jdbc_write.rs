@@ -320,10 +320,14 @@ impl Session {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        let user = std::env::var("USER").unwrap_or_default();
+        let user =
+            crate::jdbc_read::os_user(crate::jdbc_read::is_local_user(&self.state.principal));
         // The URL may hold a password: messages name the option only.
         let resolved = url::resolve(address, &properties, &user)
             .map_err(|e| invalid("url", &e.to_string()))?;
+        if resolved.get("user").is_none_or(str::is_empty) {
+            return Err(invalid("user", "it is required"));
+        }
         // It would make the engine read a file of its own machine for the caller.
         if root_file(&resolved).is_some() {
             return Err(unsupported("the JDBC connection property sslrootcert"));
@@ -521,7 +525,7 @@ impl<T> Drop for Task<T> {
     }
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -529,7 +533,7 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 /// A refused option. The value is left out: a URL or an option may hold a password.
-fn invalid(option: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(option: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: "(not shown)".to_owned(),
         option: format!("\"{option}\""),
@@ -540,7 +544,7 @@ fn invalid(option: &str, reason: &str) -> KrishivError {
 }
 
 /// The Spark release whose option and type rules apply; 3.5 reads them as 4.0.
-fn release(profile: SparkProfile) -> Release {
+pub(crate) fn release(profile: SparkProfile) -> Release {
     match profile {
         SparkProfile::V3_5 | SparkProfile::V4_0 => Release::V4_0,
         SparkProfile::V4_1 => Release::V4_1,
