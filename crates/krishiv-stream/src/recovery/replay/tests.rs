@@ -33,6 +33,7 @@ fn files(restored: Option<u64>, epochs: &[(u64, Option<u64>, bool)]) -> ReplayFi
                     batch_timestamp_us: 0,
                     watermark: WatermarkView::both(0),
                 },
+                sources: Vec::new(),
                 end_offsets: None,
                 start_offsets: BTreeMap::new(),
                 static_versions: BTreeMap::new(),

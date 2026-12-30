@@ -51,6 +51,12 @@ pub use krishiv_common::error::{ErrorClass, ErrorQueryContext, KrishivError as E
 pub use krishiv_session::pipeline_graph;
 /// Declarative pipelines: [`Session::pipelines`] with its requests, plans, statuses and run records.
 pub use krishiv_session::pipelines;
+/// The handle of a streaming query, its reports, and the queries of a session (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::stream::{
+    SinkProgress, SourceProgress, StreamingQuery, StreamingQueryManager, StreamingQueryProgress,
+    StreamingQueryStatus,
+};
 pub use krishiv_session::{
     AggregateProperties, AggregateUdf, ArgField, CancelReason, Column, CounterSample, DataFrame,
     DataFrameReader, DataFrameWriter, EngineRuntime, EngineRuntimeBuilder, Estimate, ExplainMode,
@@ -61,6 +67,9 @@ pub use krishiv_session::{
     TextOptions, UdfArg, UdfError, UdfInputType, UdfLibrary, UdfProperties, agent, dot_of_profile,
     functions, mermaid_of_profile, register_build_features,
 };
+/// Structured Streaming's builders and what they take (feature `streaming`).
+#[cfg(feature = "streaming")]
+pub use krishiv_session::{DataStreamReader, DataStreamWriter, ForeachWriter, Trigger};
 /// Spark SQL data types, for [`Column::cast`].
 pub use krishiv_types::DataType;
 

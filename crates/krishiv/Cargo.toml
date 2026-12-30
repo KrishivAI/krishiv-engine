@@ -48,6 +48,8 @@ delta = ["krishiv-session/delta"]
 extensions-wasm = ["krishiv-session/extensions-wasm"]
 # `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
 extensions-js = ["krishiv-session/extensions-js"]
+# Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
+streaming = ["krishiv-session/streaming"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.
 vortex = ["krishiv-session/vortex"]
 # `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
@@ -75,4 +77,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "unity", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]
+full = ["iceberg", "unity", "delta", "streaming", "connect", "flight-sql", "mcp", "ui", "cloud"]
