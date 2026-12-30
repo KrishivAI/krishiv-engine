@@ -2005,10 +2005,10 @@ fn release_publishing_is_manual_and_gated() {
     // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
     // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
-    // because krishiv-session depends on them (#1630, V5). krishiv-ext-wasm, krishiv-ext-js and the
-    // guest library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner
-    // 2026-12-29).
-    assert_eq!(listed.len(), 39, "the release publishes 39 crates");
+    // because krishiv-session depends on them (#1630, V5). krishiv-connectors-kafka is listed because the
+    // krishiv crate depends on it (owner 2026-12-30). krishiv-ext-wasm, krishiv-ext-js and the guest
+    // library krishiv-ext-guest are the optional, experimental WebAssembly functions (owner 2026-12-29).
+    assert_eq!(listed.len(), 40, "the release publishes 40 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));
