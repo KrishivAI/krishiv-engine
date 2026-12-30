@@ -12,12 +12,13 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{
     KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature, TableOrViewNotFound,
 };
-use krishiv_memory::{RelationLease, SpillFile};
+use krishiv_memory::{MemoryPool, RelationLease, SpillFile};
 use krishiv_optimizer::{Statistics, TableStats};
 use krishiv_plan::{ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::error::Result;
+use crate::mv_table::MvTarget;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
 use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
@@ -176,6 +177,17 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         let _ = op;
         None
+    }
+
+    /// The sink a refresh writes this table's branch `ref_name` through, reserving its memory in
+    /// `pool`. `None`, the default: the table takes no refresh (a read-only one, or a format
+    /// without such a sink).
+    ///
+    /// # Errors
+    /// A table the format can write but not as a refresh's target.
+    fn mv_sink(&self, ref_name: &str, pool: Arc<dyn MemoryPool>) -> Result<Option<MvTarget>> {
+        let _ = (ref_name, pool);
+        Ok(None)
     }
 
     /// Whether every scan of this provider reads the same rows (a table-format snapshot at one

@@ -482,6 +482,12 @@ SQLSTATE `55000`.
 
 ~~~text
 Another call has taken over the ingest stream <streamId> of the table <tableName>: the table holds the offset <found>, this call expected <expected>. Nothing of this group was written. If no other program uses this stream id, open the stream again and go on after the offset it answers.
+## KRISHIV_IMPERSONATION_DATA_ONLY
+
+SQLSTATE `42501`.
+
+~~~text
+This session acts for another user and may only work with data, so it does not allow <what>. The operator set this with "impersonationDataOnly" ("krishiv.auth.principals.*.impersonationDataOnly") for the service that acts for the user.
 ~~~
 
 ## KRISHIV_INGEST_HISTORY_GAP
@@ -842,6 +848,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_TABLE_METADATA_UNSUPPORTED
+
+SQLSTATE `55000`.
+
+~~~text
+The refresh of the materialized view <mvName> cannot write its table: <change>. Nothing was written. Undo the change of the table, or recreate the table, then refresh <mvName> again.
 ~~~
 
 ## KRISHIV_MV_TABLE_STATE_MISMATCH

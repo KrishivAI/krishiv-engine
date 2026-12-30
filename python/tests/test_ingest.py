@@ -42,6 +42,7 @@ class Table(flight.FlightServerBase):
         self.before_answer: list[Callable[[], None]] = []
         self.at_open: list[Callable[[], None]] = []
         self.after_answer: list[Callable[[], None]] = []
+        self.at_gate = threading.Event()
 
     def do_put(self, context, descriptor, reader, writer) -> None:
         any_message = _fields(descriptor.command)
@@ -76,6 +77,7 @@ class Table(flight.FlightServerBase):
 
     def commit(self, writer, staged: list[int], last: int | None) -> None:
         assert last is not None
+        self.at_gate.set()
         self.gate.wait(20)
         if self.before_commit:
             self.before_commit.pop(0)()
@@ -181,8 +183,16 @@ def test_a_restarted_producer_goes_on_after_the_committed_offset(table: Table) -
     assert table.ids == [7, 8, 9]
 
 
-def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table) -> None:
+def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
     ended = threading.Event()
+    handled = threading.Event()
+    can_try_again = ingest._can_try_again
+
+    def seen(error: BaseException) -> bool:
+        handled.set()
+        return can_try_again(error)
+
+    monkeypatch.setattr(ingest, "_can_try_again", seen)
 
     def idle() -> None:
         ended.set()
@@ -193,6 +203,7 @@ def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table) -> None:
         stream.append(rows(1), 1)
         stream.flush(20)
         assert ended.wait(20)
+        assert handled.wait(20)
         time.sleep(0.3)
         assert table.starts == [1]
         stream.append(rows(2), 2)
@@ -299,6 +310,7 @@ def test_abort_does_not_wait(table: Table) -> None:
     table.gate.clear()
     stream = connect(table)
     stream.append(rows(1), 1)
+    assert table.at_gate.wait(20)
     stream.__exit__(KeyError, KeyError(), None)
     assert table.ids == [], "abort returned while the commit is still held"
     with pytest.raises(ValueError, match="closed"):

@@ -473,3 +473,24 @@ fn a_write_refused_at_the_commit_leaves_no_data_file() {
         .collect();
     assert_eq!(left, Vec::<String>::new());
 }
+
+#[test]
+fn a_write_with_a_mark_and_an_idempotency_key_is_refused() {
+    let (s, _dir) = table();
+    block_on(async {
+        let refused = s
+            .sql("SELECT CAST(1 AS INT) AS id")
+            .await
+            .unwrap()
+            .write_to_table("t")
+            .option("krishiv.write.ingestMark", "a::1")
+            .option("krishiv.write.idempotencyKey", "k")
+            .append()
+            .await;
+        assert_eq!(
+            refused.unwrap_err().error_class(),
+            ErrorClass::KrishivUnsupportedFeature
+        );
+    });
+    assert_eq!(ids(&s), Vec::<i32>::new());
+}

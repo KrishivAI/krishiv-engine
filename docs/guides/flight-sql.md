@@ -41,7 +41,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
         print(cur.fetch_arrow_table())
 ```
 
-To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
+To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md), which also covers Tableau and Power BI.
 
 A request's `traceparent` header is recorded as `client_trace_id` and `client_span_id` on the queries and updates
 it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in
@@ -157,10 +157,11 @@ After any error, open the stream again and go on after `Opened.committed`.
 | Stream ids in an Iceberg table | 1,000 |
 
 - Every commit adds a table version and at least one file. Use a longer wait where the rows are not needed at once.
-- Streams that are open on one table at the same time, on one server, share a commit when they have the same user,
-  session settings and Arrow schema, so ten such producers do not add ten versions.
+- Streams that are open on one table at the same time, on one server, can share a commit when they have the same user,
+  session settings and Arrow schema and wait at the same moment, so ten such producers need not add ten versions.
 - One producer at a time uses a stream id. On the same server a newer call ends the older one at once with
-  `KRISHIV_INGEST_FENCED`; across servers the later commit of the two is the one that fails.
+  `KRISHIV_INGEST_FENCED`; across servers a commit fails with it when the table's offset is no longer the one its
+  stream knows.
 - `system.ingest_streams` lists the open and recent streams with their offsets, rows and errors.
 - A batch without rows moves the offset on, but it is committed and answered only with the next rows.
 - A server that shuts down commits and answers the rows it has read, then ends the call with

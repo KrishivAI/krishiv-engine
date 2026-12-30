@@ -32,6 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/gate.rs` `FlightGate`: the tonic `FlightService` in front of the arrow-rs dispatch
 - `src/service.rs` the arrow-rs `FlightSqlService` impl
 - Read-only sessions: Connect's `AuthLayer` reads `x-krishiv-read-only: true` for Flight SQL too, and the flag is part of `SessionOwner` (`tests/service/read_only.rs`, `tests/access_audit.rs`, `tests/read_only.rs`)
+- Data-only sessions a service opens for a user (`impersonationDataOnly`): `tests/service/data_only.rs`
 - `tests/service.rs` end to end over a Connect listener with token auth
 - `src/session_options.rs` Flight's session options
 - `src/xdbc_info.rs` `xdbc_type_info_data()`: the `GetXdbcTypeInfo` table, built once in `Inner`, one row per Spark type a column can have

@@ -87,6 +87,19 @@ impl Instantiation<'_> {
             }
             .into());
         }
+        // The key would make a later group a duplicate that writes nothing. Checked on the
+        // request itself: a `SET` can come after push ingest has looked at the session.
+        if let TableWriteRequest::Write(w) = request
+            && !w.ingest_marks()?.is_empty()
+            && w.idempotency_key().is_some()
+        {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "krishiv.write.idempotencyKey with push ingest, which deduplicates by \
+                          offset; unset it"
+                    .to_owned(),
+            }
+            .into());
+        }
         let sink = match request {
             TableWriteRequest::Write(w) => {
                 // The table may ask for the rows of one partition on one driver.

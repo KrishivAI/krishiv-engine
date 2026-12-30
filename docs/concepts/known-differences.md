@@ -103,7 +103,7 @@ external, so `DROP TABLE` leaves its files. A partitioned table shows no rows un
 
 ## Time zone rules newer than Spark's
 
-Krishiv ships one set of time zone rules (IANA 2026e) and uses it under every Spark profile. Spark takes the rules
+Krishiv ships one set of time zone rules (IANA 2026f) and uses it under every Spark profile. Spark takes the rules
 from its JVM, so they are as old as the JVM it runs on. Where a zone's rules changed in between, a conversion between
 an instant and local time differs by one hour from that Spark version. Measured against the Apache Spark images at
 the 15th of each month of 2026 and 2027:
@@ -114,6 +114,9 @@ the 15th of each month of 2026 and 2027:
 | `America/Edmonton`, `America/Inuvik`, `America/Yellowknife`, `Canada/Mountain` | UTC-7 from November to early March | UTC-6 all year, from November 2026 |
 | `America/Winnipeg`, `America/Rainy_River`, `Canada/Central` | UTC-6 from November to early March | UTC-5 all year, from November 2026 |
 | `Africa/Casablanca`, `Africa/El_Aaiun` | UTC+1 outside Ramadan | UTC+0 from October 2026 |
+
+Krishiv's rules for `America/Havana` and `Cuba` are newer than those of all four images, 4.3.0 included: UTC-4
+through the winter of 2026 to 2027, where the images have UTC-5 from November to mid-March.
 
 Every other zone the images know gave the same offsets at those instants. A Spark installation on a newer JVM, or one
 whose zone data was updated, has the newer rules too. Instants, and results in `UTC` or a fixed offset, do not depend
@@ -947,6 +950,21 @@ the masked values, `EXPLAIN` prints `SecurityBarrier [<table>]` in place of the 
 the table writes nothing, and an error the filter or a mask raises is `KRISHIV_INSUFFICIENT_PERMISSIONS`. A session
 without such a policy behaves as Spark does.
 
+## `SparkContext` and `SparkConf` are stand-ins
+
+`spark.sparkContext`, `krishiv.SparkContext` and `krishiv.SparkConf` exist so that setup code runs. A context
+is a view of a session: there are no RDDs, broadcast variables, accumulators or JVM, and those members raise
+`KRISHIV_UNSUPPORTED_FEATURE`. Besides that:
+
+- `getConf()` returns the settings the context started with and `spark.app.id`; Spark also lists its own
+  `spark.driver.*`, `spark.executor.*` and other defaults.
+- `setLogLevel` sets the level of the `krishiv` Python logger only; the engine's own log output is unchanged.
+- `applicationId` is `local-<milliseconds>` of the context's start.
+- `addPyFile` and `pyFiles` raise `NOT_IMPLEMENTED`, as `spark.addArtifacts` does.
+- `SparkConf` starts empty: it reads no `spark.*` system properties. `setSparkHome`, `setExecutorEnv` and
+  `toDebugString` raise.
+- `SQLContext` and `HiveContext` do not exist, and the JavaScript and Rust packages have no `SparkContext`.
+
 ## `remote("local")` is not supported
 
 In Spark 4.3, `SparkSession.builder.remote("local")` starts a JVM `SparkContext` with the Connect plugin and
@@ -1450,15 +1468,25 @@ both forms, so a sketch written by one engine can be estimated or unioned by the
 
 ## Several grouped-aggregate pandas UDFs in one `agg`
 
-Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. Krishiv gives each UDF
-its own Python UDF worker, because each is a task that holds its worker until its partition ends. On the
-default (`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1),
-`df.groupBy(k).agg(udf1(x), udf2(y))` with two such UDFs therefore fails with
-`KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the default is the
-executor thread count, so with two or more executor threads two grouped-aggregate UDFs can run without that error.
-Raise `krishiv.python.udf.threads` to the number of grouped-aggregate UDFs in the `agg` plus one (one thread stays
-free for scalar UDFs that feed them) and the query runs. The setting is startup-only: an existing session rejects a
-runtime change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
+Spark runs every grouped-aggregate pandas UDF of one `agg` in a single Python worker. The embedded runtime does the
+same for `df.groupBy(k).agg(udf1(x), udf2(y))` when every UDF of the `agg` is a grouped-aggregate pandas or Arrow UDF
+that takes whole columns, not an iterator of batches: they share one Python UDF worker, so they run on a one-worker pool.
+
+Some calls still take one Python UDF worker each, because each is a task that holds its worker until its partition
+ends: the UDFs over a window, all UDFs of an `agg` that has an iterator aggregate among them, and the UDFs of one
+`agg` on the server's worker pool. In the embedded runtime, on the default
+(`krishiv.python.udf.threads` = 0, which is one worker on a GIL build, or when the value is set to 1), two such UDFs
+fail with `KRISHIV_PYTHON_WORKER_LIMIT` (SQLSTATE 54000), which names the setting. On a free-threaded build the
+default is the executor thread count, so with two or more executor threads they can run without that error. Raise
+`krishiv.python.udf.threads` to the number of such UDFs plus one (one thread stays free for scalar UDFs that feed
+them) and the query runs. That setting does not size the server's worker pool: see
+[Python UDF workers per session](#python-udf-workers-per-session-server-mode) for the limits there.
+
+The embedded runtime does not run a grouped-aggregate UDF that is locked to one call at a time
+(`thread_safe=False`): the query fails with `KRISHIV_UNSUPPORTED_FEATURE` at any thread count.
+
+The setting is startup-only: an existing session rejects a runtime
+change with `CANNOT_MODIFY_STATIC_CONFIG`. The pool is made when the first Python UDF query starts and is not
 resized, so put the value in the configuration passed when the session is created (or set it at engine startup, or
 start a fresh interpreter with the higher value).
 A single-thread pool starts one spare thread for scalar UDF calls (which still run one at a time), so a scalar UDF

@@ -57,8 +57,8 @@ because it was dropped and made again, the open fails with `KRISHIV_INGEST_MARK_
 ## Stream ids
 
 A stream id is 1 to 64 letters, digits, `_` or `-`. One program at a time uses it. When a second program opens the same
-id on the same server, the older stream ends at once with `KRISHIV_INGEST_FENCED`. On another server both stay open, and
-the one that commits second fails with that error. Use one id per partition of the source, and keep it across restarts.
+id on the same server, the older stream ends at once with `KRISHIV_INGEST_FENCED`. On another server both stay open: a
+commit fails with that error when the table no longer holds the offset its stream knows, whichever stream opened first. Use one id per partition of the source, and keep it across restarts.
 
 The offset is the last one committed, not the last one visible: after a table is rolled back, the rows the rollback
 removed are not sent again.

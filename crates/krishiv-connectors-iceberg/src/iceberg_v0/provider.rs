@@ -41,6 +41,7 @@ use krishiv_common::config::{
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
 };
+use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
     TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
@@ -56,6 +57,7 @@ use krishiv_io::{
     NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
     VersionToken, WithoutFieldIds,
 };
+use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
@@ -726,6 +728,22 @@ impl TableProvider for IcebergTableProvider {
             self.clone(),
             op,
         )))
+    }
+
+    fn mv_sink(
+        &self,
+        ref_name: &str,
+        pool: Arc<dyn MemoryPool>,
+    ) -> krishiv_exec::Result<Option<MvTarget>> {
+        let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
+            return Ok(None);
+        };
+        let table_id = source.table.table.metadata().uuid().to_string();
+        let sink = source.table.mv_sink(ref_name, pool)?;
+        Ok(sink.map(|sink| MvTarget {
+            table_id,
+            sink: Arc::new(sink),
+        }))
     }
 
     fn write_clustering(
