@@ -25,10 +25,22 @@
 use std::sync::{Arc, OnceLock};
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use krishiv_common::error::{InvalidTimezone, KrishivError};
 
 use crate::cast::{FixedOffset, TimeZoneRules};
+
+/// The tz database every zone name resolves against: the one bundled in
+/// `jiff-tzdb` (ADR 0028), never the host's. `TimeZone::get` reads `jiff`'s
+/// global database instead, which prefers the host's `/usr/share/zoneinfo`
+/// as soon as any crate in the build turns on `jiff`'s `tzdb-zoneinfo`
+/// (Vortex does, through its default features); results would then depend
+/// on the host's tzdata.
+#[must_use]
+pub fn bundled_db() -> &'static TimeZoneDatabase {
+    static DB: OnceLock<TimeZoneDatabase> = OnceLock::new();
+    DB.get_or_init(TimeZoneDatabase::bundled)
+}
 
 /// Microseconds in a second.
 const MICROS: i128 = 1_000_000;
@@ -146,8 +158,8 @@ impl TimeZoneRules for ZoneRef {
                 // time and the resulting instant.
                 let local = fold_seconds(local_seconds);
                 let resolved = Timestamp::from_second(local)
-                    .map(|t| t.to_zoned(TimeZone::UTC).datetime())
-                    .and_then(|dt| zone.to_ambiguous_zoned(dt).compatible());
+                    .map(|t| t.to_zoned_datetime(TimeZone::UTC).datetime())
+                    .and_then(|dt| zone.to_ambiguous_zoned_datetime(dt).compatible());
                 resolved
                     .ok()
                     .and_then(|z| i32::try_from(local.checked_sub(z.timestamp().as_second())?).ok())
@@ -420,7 +432,9 @@ fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
         return Ok(match offset_seconds(id) {
             Some(secs) => ZoneRef::Fixed(FixedOffset(secs)),
             // A short id that names a region resolves like one.
-            None => ZoneRef::Named(Region::new(TimeZone::get(id).map_err(|_| invalid(text))?)),
+            None => ZoneRef::Named(Region::new(
+                bundled_db().get(id).map_err(|_| invalid(text))?,
+            )),
         });
     }
     if matches!(padded.as_str(), "Z" | "UTC" | "GMT" | "UT") {
@@ -457,10 +471,11 @@ fn resolve_uncached(text: &str) -> Result<ZoneRef, KrishivError> {
         };
         return Ok(ZoneRef::Fixed(FixedOffset(secs)));
     }
-    TimeZone::get(&padded)
+    bundled_db()
+        .get(&padded)
         .map_err(|_| invalid(text))
         .and_then(|zone| {
-            // `TimeZone::get` matches case-insensitively; Spark's
+            // The database's `get` matches case-insensitively; Spark's
             // `ZoneId.of` does not, so only the database's own spelling
             // resolves (`etc/utc` is not a zone).
             if zone.iana_name().is_some_and(|name| name == padded) {
@@ -607,6 +622,22 @@ mod tests {
         assert!(!utc.local_time_turns_back_near(micros("2024-11-03T08:55:00Z"), true));
         // Past the database's range no claim is made.
         assert!(la.local_time_turns_back_near(i64::MAX, true));
+    }
+
+    /// Zone names resolve against the bundled database even when the build
+    /// turns on `jiff`'s host lookup (`tzdb-zoneinfo`, unified in by Vortex):
+    /// `Zulu` and `Etc/Zulu` are in the bundled `backward` file, while many
+    /// hosts' tzdata (Debian and Ubuntu's `tzdata` without `tzdata-legacy`)
+    /// lack `Zulu`. The answer is the same on every host.
+    #[test]
+    fn zone_names_resolve_against_the_bundled_database() {
+        for name in ["Zulu", "Etc/Zulu", "America/Nuuk", "Asia/Kolkata"] {
+            assert!(
+                matches!(resolve_zone(name), Ok(ZoneRef::Named(_))),
+                "{name}"
+            );
+        }
+        assert!(bundled_db().get("Zulu").is_ok());
     }
 
     /// `resolve_zone` and [`TimeZoneRules`] agree with Spark's documented
@@ -805,7 +836,7 @@ mod tests {
         let local = |y, m, d, h, mi| {
             jiff::civil::date(y, m, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -859,7 +890,7 @@ mod tests {
         let utc = |y, mo, d, h, mi| {
             jiff::civil::date(y, mo, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -867,7 +898,7 @@ mod tests {
         let local = |y, mo, d, h, mi| {
             jiff::civil::date(y, mo, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -899,7 +930,7 @@ mod tests {
         let utc = |y, mo, d| {
             jiff::civil::date(y, mo, d)
                 .at(12, 0, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()

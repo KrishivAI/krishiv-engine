@@ -48,6 +48,8 @@ delta = ["krishiv-session/delta"]
 extensions-wasm = ["krishiv-session/extensions-wasm"]
 # `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
 extensions-js = ["krishiv-session/extensions-js"]
+# Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.
+vortex = ["krishiv-session/vortex"]
 # `df.write.format("jdbc")` to PostgreSQL. In no artifact yet.
 jdbc = ["krishiv-session/jdbc"]
 # Serve a session over Spark Connect: `krishiv::connect`.
