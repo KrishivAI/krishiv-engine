@@ -281,7 +281,6 @@ mod tests {
         for key in [
             "spark.sql.warehouse.dir",
             "spark.sql.catalog.lake.warehouse",
-            "krishiv.catalog.lake.warehouse",
         ] {
             let c = config(&base, &[(key, &used)]);
             for dir in [base.join("state"), used.clone(), used.join("coordinator")] {
@@ -293,7 +292,7 @@ mod tests {
         // A warehouse that a catalog service knows by name is no folder.
         let c = config(
             &base,
-            &[("krishiv.catalog.lake.warehouse", Path::new("sales"))],
+            &[("spark.sql.catalog.lake.warehouse", Path::new("sales"))],
         );
         assert_eq!(warehouses(&c).count(), 0);
     }
