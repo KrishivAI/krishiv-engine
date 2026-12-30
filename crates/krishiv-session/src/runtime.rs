@@ -604,7 +604,7 @@ impl EngineRuntime {
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(FormatRegistry::with_defaults()),
+            formats: Arc::new(crate::vortex::formats()?),
             pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),

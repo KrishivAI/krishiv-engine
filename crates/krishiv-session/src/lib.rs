@@ -148,6 +148,8 @@ mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
 mod telemetry;
 mod trace_context;
@@ -157,6 +159,7 @@ mod variable_substitution;
 mod variables;
 mod view_schema;
 mod view_session_refs;
+mod vortex;
 mod window;
 mod work_clock;
 

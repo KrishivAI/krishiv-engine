@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, StructArray};
-use krishiv_types::DataType;
+use krishiv_types::{DataType, MapType, StructField, StructType};
 
 use super::{Call, DescriptorArg, DescriptorSet, ParseMode, ProtoOptions};
 
@@ -800,4 +800,83 @@ fn a_drive_loses_the_slashes_before_it() {
         "/tmp/g.desc"
     );
     assert_eq!(super::without_slashes_before_drive("/ab:/x"), "/ab:/x");
+}
+
+/// The bodies of the length-delimited fields `number` of the message `bytes`.
+fn bodies(bytes: &[u8], number: u64) -> Vec<&[u8]> {
+    fn varint(b: &[u8], at: &mut usize) -> u64 {
+        let (mut v, mut shift) = (0, 0);
+        loop {
+            let byte = b[*at];
+            *at += 1;
+            v |= u64::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte < 0x80 {
+                return v;
+            }
+        }
+    }
+    let (mut at, mut out) = (0, Vec::new());
+    while at < bytes.len() {
+        let key = varint(bytes, &mut at);
+        let value = varint(bytes, &mut at);
+        if key & 7 == 2 {
+            let end = at + usize::try_from(value).unwrap();
+            if key >> 3 == number {
+                out.push(&bytes[at..end]);
+            }
+            at = end;
+        }
+    }
+    out
+}
+
+/// The `DescriptorProto` of `t.M` built for rows of `fields`.
+fn built(fields: Vec<StructField>) -> Result<Vec<u8>, String> {
+    let set = super::build::descriptor_set("t", "M", &StructType::new(fields), "data")?;
+    let file = bodies(&set, 1).pop().unwrap();
+    Ok(bodies(file, 4)[0].to_vec())
+}
+
+fn field_of(name: &str, ty: DataType) -> StructField {
+    StructField::new(name, ty, true)
+}
+
+#[test]
+fn a_built_map_of_structs_declares_the_value_beside_its_entry() {
+    let value = DataType::Struct(StructType::new(vec![field_of("v", DataType::Integer)]));
+    let map = DataType::Map(MapType::new(DataType::String, value, true).into());
+    let m = built(vec![field_of("m", map)]).unwrap();
+    let nested = bodies(&m, 3);
+    let names: Vec<&[u8]> = nested.iter().map(|n| bodies(n, 1)[0]).collect();
+    assert_eq!(names, [&b"MType"[..], b"MEntry"]);
+    assert!(bodies(nested[1], 3).is_empty());
+    assert_eq!(bodies(bodies(nested[1], 2)[1], 6), [&b".t.M.MType"[..]]);
+}
+
+#[test]
+fn a_built_map_whose_entry_name_a_field_has_is_refused() {
+    let map = DataType::Map(MapType::new(DataType::String, DataType::Integer, true).into());
+    let err = built(vec![
+        field_of("x", map),
+        field_of("XEntry", DataType::Integer),
+    ])
+    .unwrap_err();
+    assert!(err.contains("XEntry") && err.contains("data.x"), "{err}");
+}
+
+#[test]
+fn a_built_message_skips_the_field_numbers_protobuf_keeps() {
+    let fields = (0..19_001)
+        .map(|i| field_of(&format!("f{i}"), DataType::Integer))
+        .collect();
+    let m = built(fields).unwrap();
+    let fields = bodies(&m, 2);
+    // Field 3 of a `FieldDescriptorProto` is its number.
+    for (at, number) in [(18_998, 18_999), (18_999, 20_000)] {
+        let mut want = vec![0x18];
+        build::varint(&mut want, number);
+        let field = fields[at];
+        assert!(field.windows(want.len()).any(|w| w == want), "{field:?}");
+    }
 }
