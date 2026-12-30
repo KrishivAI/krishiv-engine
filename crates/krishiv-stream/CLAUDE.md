@@ -7,7 +7,9 @@
 Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, IVM operators.
 
 ## Invariants
-- batch == stream invariant holds for every supported query (CI test).
+- batch == stream: a bounded replay gives the batch answer. The CI test (`krishiv-testkit`,
+  `batch_stream.rs`) covers what a streaming query can run today, projections and filters over
+  `rate-micro-batch`; add each operator there when it runs.
 - Delivery guarantees and watermark semantics per ADR 0016; checkpoints/barriers are Opus work.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
@@ -25,14 +27,25 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `context.rs` `StreamTaskContext`, the per-task context
 - `operator.rs` `StreamStateOp`, the stateful operator trait
 - `join.rs` + `join/` the symmetric stream-stream join
-- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, file and `cloudFiles`)
+- `columns.rs` the key columns and event times the stateful operators read from a batch
+- `dedup.rs` + `dedup/` `StreamDedup`: `dropDuplicates` and `dropDuplicatesWithinWatermark`
+- `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
+- `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
+- `window.rs` + `window/` `StreamWindow`: the window functions of a stream
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
+- `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
+- `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
+- `sources/time_string.rs` Spark's `timeStringAsMs` for source options
 - `sink.rs` the sink traits; `sinks.rs` + `sinks/` the built-in ones (console, memory, foreach)
 - `checkpoint_file.rs` the versioned, checksummed form of every checkpoint file
 - `checkpoint_root.rs` create-if-absent over the checkpoint folder
 - `checkpoint_log.rs` the typed layer over the root
+- `metadata.rs` the query id file
 - `log_entry.rs` the numbered log's entries (`log/<n>.json`); `log_view.rs` what a listing of the log says
 - `source_log.rs` a file source's batches (`sources/<id>/<n>`)
 - `generation.rs` generation, restore and end files; the downgrade check
+- `source_ids.rs` the ids a plan's sources keep across starts
 - `recovery.rs` the failed-start count; `recovery/start.rs` the start steps; `recovery/background.rs` the background `Full` check
 - `recovery/token.rs` the writer token (ADR 0085); `recovery/operator.rs` the entries written without a run (fence, seal)
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
@@ -47,6 +60,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `coordinator/data_time.rs` a stream's data time; `coordinator/facts.rs` what each epoch hands to `CoordinatorIo`
 - `released.rs` the newest epoch the coordinator released
 - `trigger.rs` Spark's triggers and the profile each one runs
+- `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
+  the session's only entry
+- `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
@@ -62,20 +78,15 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `bad_records.rs` the dead-letter table's writer (`onBadRecord=dead_letter`) and the sinks it needs
 - `future_rows.rs` the guard against event times too far in the future; `tally.rs` the counts it shares with late rows
 - `delivery.rs` the delivery mode
+- `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
-- `operator.rs`'s `PrefetchStep`: a batch may be processed in budgeted slices
-- `join.rs` + `join/` `SymmetricJoin`, the inner, outer or left semi join of two streams (S13)
-- `columns.rs` key columns and event times the stateful operators read from a batch
-- `dedup.rs` `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark`
-- `aggregate.rs` `StreamAggregate`, a plain `GROUP BY` in update or complete mode
-- `aggregate/incremental.rs` `StreamIncAggregate`, `GROUP BY` over a change stream with invertible aggregates
-- `limit.rs` `StreamLimit`; `topn.rs` `StreamTopN`; `window.rs` `StreamWindow`
-- `delta_join.rs` `StreamDeltaJoin`, the inner join of change streams on one key
-- `match_join.rs` `StreamMatchJoin`, the outer, semi, anti and existence join of two change streams
-- `recompute.rs` `StreamRecomputeGroups`, aggregates that cannot be inverted
-- `distinct.rs` `StreamDistinct`; `delta_scan.rs` `StreamDeltaScan`, a table's changes between two versions
-- `ivm.rs` `ivm_operator`, plan node to operator; `ivm_state.rs` the tables these operators share
+- `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
+- `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
+- `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
+- `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
+- `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
+- `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

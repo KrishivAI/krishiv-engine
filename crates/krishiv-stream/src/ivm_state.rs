@@ -10,6 +10,7 @@ use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
 use krishiv_exec::rows::norm_key::prefix_successor;
+use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
 use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateNamespace, StateSnapshot};
 use krishiv_types::batch::{Batch, Weights};
@@ -21,6 +22,9 @@ use crate::released::ReleasedThrough;
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
+
+/// The bytes of one slice of a key's stored entries.
+pub(crate) const LOAD_SLICE_BYTES: usize = 64 * 1024;
 
 /// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
 pub(crate) const NO_TTL: u8 = 0x00;
@@ -111,6 +115,48 @@ impl Table {
             .collect()
     }
 
+    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group, and its weight. The
+    /// entries are read in slices, and each slice is charged to `memory` before it is copied; returns the bytes that
+    /// are missing when the pool refuses one.
+    pub(crate) async fn load_entries(
+        &mut self,
+        norm_key: &[u8],
+        group: KeyGroup,
+        memory: &mut Reservation,
+        mut each: impl FnMut(Vec<u8>, i64) + Send,
+    ) -> Result<Option<usize>> {
+        let mut from = encode_key(group, norm_key);
+        let to =
+            prefix_successor(&from).ok_or_else(|| internal("a state key without a successor"))?;
+        let skip = from.len() - norm_key.len();
+        loop {
+            let span = Span {
+                from: &from,
+                to: &to,
+                committed_from: &from,
+            };
+            let chunk = self
+                .overlay
+                .read(self.handle.as_ref(), LAST_COMMIT, span, LOAD_SLICE_BYTES)
+                .await?;
+            let bytes = chunk
+                .entries
+                .iter()
+                .map(|(key, value)| Overlay::entry_bytes(key, value))
+                .sum();
+            if memory.try_grow(bytes).is_err() {
+                return Ok(Some(bytes));
+            }
+            for (key, value) in chunk.entries {
+                each(key.get(skip..).unwrap_or(&[]).to_vec(), weight_of(&value)?);
+            }
+            match chunk.next {
+                Some(next) => from = next,
+                None => return Ok(None),
+            }
+        }
+    }
+
     /// Holds the entry's new weight until the next checkpoint; a weight of zero deletes it.
     pub(crate) fn set_weight(&mut self, key: Bytes, weight: i64) {
         if weight == 0 {
@@ -157,6 +203,8 @@ pub(crate) fn weight_of(value: &[u8]) -> Result<i64> {
         Some((&NO_TTL, weight)) => <[u8; 8]>::try_from(weight).ok().map(i64::from_be_bytes),
         _ => None,
     }
+    // An entry of weight 0 is deleted, so a stored weight is positive.
+    .filter(|&weight| weight > 0)
     .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
 }
 

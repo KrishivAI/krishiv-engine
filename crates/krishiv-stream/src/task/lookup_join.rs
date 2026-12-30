@@ -29,9 +29,10 @@
 //! cancel-safe: it changes state only after an await returned.
 //!
 //! The output is the input's columns, then the source's (nullable in a left outer join), each row with its input
-//! row's weight; the planner projects it. One input row matching `n` source rows gives `n` output rows.
+//! row's weight; the planner projects it. One input row matching `n` source rows gives `n` output rows, and a
+//! joined batch leaves in batches of at most 8,192 rows.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry as Slot};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,7 +40,7 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_cast::cast;
 use arrow_row::{RowConverter, SortField};
-use arrow_schema::{ArrowError, Field, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use arrow_select::concat::concat_batches;
 use arrow_select::take::{take, take_record_batch};
 use futures::future::{BoxFuture, Either, select};
@@ -137,6 +138,8 @@ pub struct LookupJoinInput<I> {
     max_batch_keys: usize,
     /// Frames read and not yet emitted; an emitted unordered batch leaves a `None` until it reaches the front.
     entries: VecDeque<Option<Entry>>,
+    /// The batch whose output is going out.
+    joining: Option<Joining>,
     /// The sequence number of `entries[0]`.
     front_seq: u64,
     /// Calls not yet started: (entry sequence, chunk, keys).
@@ -182,6 +185,25 @@ struct DataEntry {
     weight: usize,
 }
 
+/// The most rows of one output batch: a batch whose keys match many rows leaves in several.
+const OUTPUT_ROWS: usize = 8_192;
+
+/// An answered batch being emitted.
+struct Joining {
+    index: usize,
+    left: Batch,
+    /// As [`DataEntry::key_of_row`].
+    key_of_row: Vec<Option<u32>>,
+    /// The source's rows of all answers.
+    right: RecordBatch,
+    /// Key `k` matches `matches[starts[k]..starts[k + 1]]`, rows of `right`.
+    starts: Vec<usize>,
+    matches: Vec<u32>,
+    /// The next input row, and how many of its matches went out.
+    row: usize,
+    taken: usize,
+}
+
 struct CallResult {
     seq: u64,
     chunk: usize,
@@ -197,7 +219,8 @@ impl<I: FrameInput> LookupJoinInput<I> {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the settings do not fit the schemas: a key count other than the source's, a key
-    /// index out of range, a source key that is not a source column, a zero capacity or attempt count.
+    /// index out of range, a source key that is not a source column, an input key type that could change value
+    /// when cast to the source's, a zero capacity or attempt count.
     pub fn new(
         inner: I,
         left_schema: &SchemaRef,
@@ -232,13 +255,21 @@ impl<I: FrameInput> LookupJoinInput<I> {
             )));
         }
         let mut key_fields = Vec::with_capacity(names.len());
-        for name in names {
+        for (name, &left) in names.iter().zip(&config.left_keys) {
             let field = right.field_with_name(name).map_err(|_| {
                 internal(format!(
                     "lookup join on {}: the source has no key column `{name}`",
                     config.relation
                 ))
             })?;
+            let from = left_schema.field(left).data_type();
+            if !keeps_values(from, field.data_type()) {
+                return Err(internal(format!(
+                    "lookup join on {}: an input key of type {from} can change value as {} of `{name}`",
+                    config.relation,
+                    field.data_type()
+                )));
+            }
             key_fields.push(field.clone().with_nullable(false));
         }
         let converter = RowConverter::new(
@@ -273,6 +304,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
             converter,
             max_batch_keys,
             entries: VecDeque::new(),
+            joining: None,
             front_seq: 0,
             waiting: VecDeque::new(),
             in_flight: FuturesUnordered::new(),
@@ -402,19 +434,27 @@ impl<I: FrameInput> LookupJoinInput<I> {
             .converter
             .convert_columns(&columns)
             .map_err(|e| self.arrow(&e))?;
+        // A dictionary's NULL values and a NULL array have no validity buffer of their own.
+        let nulls: Vec<_> = columns
+            .iter()
+            .filter_map(arrow_array::Array::logical_nulls)
+            .collect();
         let mut seen: HashMap<&[u8], u32> = HashMap::new();
         let mut firsts: Vec<u32> = Vec::new();
         let mut key_of_row = Vec::with_capacity(rows);
         for row in 0..rows {
-            if columns.iter().any(|c| c.is_null(row)) {
+            if nulls.iter().any(|n| n.is_null(row)) {
                 key_of_row.push(None);
                 continue;
             }
             let next = u32::try_from(firsts.len()).map_err(|_| self.too_many())?;
-            let id = *seen.entry(key_rows.row(row).data()).or_insert_with(|| {
-                firsts.push(u32::try_from(row).unwrap_or(u32::MAX));
-                next
-            });
+            let id = match seen.entry(key_rows.row(row).data()) {
+                Slot::Occupied(entry) => *entry.get(),
+                Slot::Vacant(entry) => {
+                    firsts.push(u32::try_from(row).map_err(|_| self.too_many())?);
+                    *entry.insert(next)
+                }
+            };
             key_of_row.push(Some(id));
         }
         let distinct = firsts.len();
@@ -523,7 +563,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
                         .sent_bytes
                         .get(start..start + done.keys)
                         .unwrap_or(&[]);
-                    fill_cache(cache, keys, &answer, done.asked_at)
+                    fill_cache(cache, keys, &answer, done.asked_at, self.clock.now())
                         .map_err(|e| lookup_error(&self.config, &e))?;
                 }
                 *a = Some(answer);
@@ -540,6 +580,14 @@ impl<I: FrameInput> LookupJoinInput<I> {
     /// The next frame that may go out, if any (module docs: order and control frames).
     fn pop_ready(&mut self) -> Result<Option<(usize, StreamFrame)>, KrishivError> {
         loop {
+            // A joined batch goes out whole before anything after it.
+            if let Some(mut joining) = self.joining.take()
+                && let Some(batch) = self.next_output(&mut joining)?
+            {
+                let index = joining.index;
+                self.joining = Some(joining);
+                return Ok(Some((index, StreamFrame::Data(batch))));
+            }
             while matches!(self.entries.front(), Some(None)) {
                 self.entries.pop_front();
                 self.front_seq += 1;
@@ -585,18 +633,14 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 }
                 Entry::Data(entry) => {
                     self.keys_unemitted = self.keys_unemitted.saturating_sub(entry.weight);
-                    let index = entry.index;
-                    if let Some(batch) = self.join(entry)? {
-                        return Ok(Some((index, StreamFrame::Data(batch))));
-                    }
+                    self.joining = Some(self.join(entry)?);
                 }
             }
         }
     }
 
-    /// The output rows of one answered batch; `None` when it has none.
-    fn join(&self, entry: DataEntry) -> Result<Option<Batch>, KrishivError> {
-        let outer = self.config.join_type == LookupJoinType::LeftOuter;
+    /// The matches of one answered batch, to be emitted by [`Self::next_output`].
+    fn join(&self, entry: DataEntry) -> Result<Joining, KrishivError> {
         let mut parts = Vec::with_capacity(entry.answers.len());
         // Per distinct key, its answer rows in the concatenated answers (CSR: `starts`, `rows`).
         let mut counts = vec![0_usize; entry.distinct + 1];
@@ -647,37 +691,63 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 *slot += 1;
             }
         }
+        let right = concat_batches(&self.source.schema(), &parts).map_err(|e| self.arrow(&e))?;
+        Ok(Joining {
+            index: entry.index,
+            left: entry.left,
+            key_of_row: entry.key_of_row,
+            right,
+            starts: counts,
+            matches,
+            row: 0,
+            taken: 0,
+        })
+    }
+
+    /// The next at most [`OUTPUT_ROWS`] output rows of a joined batch; `None` when none are left.
+    fn next_output(&self, joining: &mut Joining) -> Result<Option<Batch>, KrishivError> {
+        let outer = self.config.join_type == LookupJoinType::LeftOuter;
         let mut left_rows: Vec<u32> = Vec::new();
         let mut right_rows: Vec<Option<u32>> = Vec::new();
-        for (row, key) in entry.key_of_row.iter().enumerate() {
-            let row = u32::try_from(row).map_err(|_| self.too_many())?;
+        while left_rows.len() < OUTPUT_ROWS {
+            let Some(key) = joining.key_of_row.get(joining.row) else {
+                break;
+            };
+            let row = u32::try_from(joining.row).map_err(|_| self.too_many())?;
             let found = key.map_or(&[][..], |k| {
                 let k = k as usize;
-                matches.get(counts[k]..counts[k + 1]).unwrap_or(&[])
+                (joining.starts.get(k).zip(joining.starts.get(k + 1)))
+                    .and_then(|(&from, &to)| joining.matches.get(from..to))
+                    .unwrap_or(&[])
             });
-            if found.is_empty() {
-                if outer {
-                    left_rows.push(row);
-                    right_rows.push(None);
-                }
-                continue;
-            }
-            for at in found {
+            let rest = found.get(joining.taken..).unwrap_or(&[]);
+            let room = OUTPUT_ROWS - left_rows.len();
+            for at in rest.iter().take(room) {
                 left_rows.push(row);
                 right_rows.push(Some(*at));
+            }
+            if found.is_empty() && outer {
+                left_rows.push(row);
+                right_rows.push(None);
+            }
+            if rest.len() > room {
+                joining.taken += room;
+            } else {
+                joining.row += 1;
+                joining.taken = 0;
             }
         }
         if left_rows.is_empty() {
             return Ok(None);
         }
-        let right = concat_batches(&self.source.schema(), &parts).map_err(|e| self.arrow(&e))?;
+        let left = &joining.left;
         let left_rows = UInt32Array::from(left_rows);
         let right_rows = UInt32Array::from(right_rows);
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.output_schema.fields().len());
-        for column in entry.left.data().columns() {
+        for column in left.data().columns() {
             columns.push(take(column.as_ref(), &left_rows, None).map_err(|e| self.arrow(&e))?);
         }
-        for column in right.columns() {
+        for column in joining.right.columns() {
             columns.push(take(column.as_ref(), &right_rows, None).map_err(|e| self.arrow(&e))?);
         }
         let data = RecordBatch::try_new_with_options(
@@ -686,7 +756,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
             &RecordBatchOptions::new().with_row_count(Some(left_rows.len())),
         )
         .map_err(|e| self.arrow(&e))?;
-        let weights = match entry.left.weights() {
+        let weights = match left.weights() {
             Weights::Const(w) => Weights::Const(*w),
             Weights::Column(w) => {
                 let taken = take(w, &left_rows, None).map_err(|e| self.arrow(&e))?;
@@ -698,7 +768,7 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 Weights::Column(taken)
             }
         };
-        let batch = Batch::with_weights(data, weights)?.with_split(entry.left.split());
+        let batch = Batch::with_weights(data, weights)?.with_split(left.split());
         Ok(Some(batch))
     }
 
@@ -749,6 +819,7 @@ fn fill_cache(
     keys: &[Arc<[u8]>],
     answer: &LookupAnswer,
     read_at: Instant,
+    now: Instant,
 ) -> Result<(), ArrowError> {
     let mut rows_of_key: Vec<Vec<u32>> = vec![Vec::new(); keys.len()];
     for (row, key) in (0_u32..).zip(answer.key_index.values().iter()) {
@@ -769,9 +840,28 @@ fn fill_cache(
                 .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
             Some(copy.data().clone())
         };
-        cache.insert(Arc::clone(key), rows, read_at);
+        cache.insert(Arc::clone(key), rows, read_at, now);
     }
     Ok(())
+}
+
+/// Whether an answer's columns are the source's: as many, of the same types, and without a NULL where the source
+/// has none.
+fn check_columns(rows: &RecordBatch, schema: &Schema) -> Result<(), String> {
+    let fits = rows.num_columns() == schema.fields().len()
+        && (rows.columns().iter().zip(schema.fields())).all(|(column, field)| {
+            column.data_type() == field.data_type()
+                && (field.is_nullable() || column.logical_null_count() == 0)
+        });
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid lookup answer: columns {:?} do not fit the source's {:?}",
+            rows.schema().fields(),
+            schema.fields()
+        ))
+    }
 }
 
 /// One call with its retries under one timeout; `'static`, so it owns what it reads.
@@ -790,18 +880,24 @@ fn call(
             Err(e) => Err(e),
             Ok(mut expiry) => {
                 let mut found = Found::new(&keys);
+                let deadline = asked_at + config.timeout;
                 loop {
                     let start = clock.now();
                     // The call's future ends here: it borrows `found`. `None` is the timeout.
-                    let asked = match select(source.lookup(&found.asking), &mut expiry).await {
-                        Either::Left((answer, _)) => Some(answer),
-                        Either::Right(((), _)) => None,
+                    // The timer is polled first: a call that resolves at once must not outlast it.
+                    let asked = match select(&mut expiry, source.lookup(&found.asking)).await {
+                        Either::Left(((), _)) => None,
+                        Either::Right((answer, _)) => Some(answer),
                     };
                     // `None` when only misses are left to retry.
                     let cause = match asked {
                         Some(Ok(answer)) => {
-                            if let Err(e) = answer.validate(found.asking.num_rows()) {
-                                break Err(failed(&config, attempt, &e.to_string()));
+                            let checked = answer
+                                .validate(found.asking.num_rows())
+                                .map_err(|e| e.to_string())
+                                .and_then(|()| check_columns(&answer.rows, &source.schema()));
+                            if let Err(e) = checked {
+                                break Err(failed(&config, attempt, &e));
                             }
                             if found.parts.is_empty() {
                                 asked_at = start;
@@ -841,6 +937,13 @@ fn call(
                                 None => found.answer(&config),
                             };
                         }
+                    }
+                    // The timer may not have run when a retry without a delay is due.
+                    if clock.now() >= deadline {
+                        break match cause {
+                            Some(cause) => Err(failed(&config, attempt, &cause)),
+                            None => found.answer(&config),
+                        };
                     }
                     attempt += 1;
                 }
@@ -956,6 +1059,36 @@ fn failed(config: &LookupJoinConfig, attempts: u32, cause: &str) -> KrishivError
         cause: cause.to_owned(),
     }
     .into()
+}
+
+/// Whether casting a key of type `from` to `to` keeps every value apart and unchanged, so that a match means the
+/// input's key equals the source's.
+fn keeps_values(from: &DataType, to: &DataType) -> bool {
+    use DataType as T;
+    match (from, to) {
+        _ if from.equals_datatype(to) => true,
+        (T::Dictionary(_, value), _) => keeps_values(value, to),
+        (T::Int8, T::Int16 | T::Int32 | T::Int64)
+        | (T::Int16, T::Int32 | T::Int64)
+        | (T::Int32, T::Int64)
+        | (T::UInt8, T::UInt16 | T::UInt32 | T::UInt64 | T::Int16 | T::Int32 | T::Int64)
+        | (T::UInt16, T::UInt32 | T::UInt64 | T::Int32 | T::Int64)
+        | (T::UInt32, T::UInt64 | T::Int64)
+        | (T::Float32, T::Float64)
+        | (T::Utf8 | T::LargeUtf8 | T::Utf8View, T::Utf8 | T::LargeUtf8 | T::Utf8View)
+        | (
+            T::Binary | T::LargeBinary | T::BinaryView,
+            T::Binary | T::LargeBinary | T::BinaryView,
+        ) => true,
+        (T::Decimal128(p, s), T::Decimal128(to_p, to_s)) => {
+            to_s >= s && i16::from(*to_p) - i16::from(*to_s) >= i16::from(*p) - i16::from(*s)
+        }
+        // One unit, and both instants or both local times; the zone's name does not change a value.
+        (T::Timestamp(unit, zone), T::Timestamp(to_unit, to_zone)) => {
+            unit == to_unit && zone.is_some() == to_zone.is_some()
+        }
+        _ => false,
+    }
 }
 
 fn internal(message: String) -> KrishivError {

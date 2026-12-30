@@ -125,7 +125,7 @@ time limit of a call (`krishiv.mcp.limits.timeout`).
 
 The server has one list for all its endpoints. `--principal` therefore also refuses the principal's static token, client
 certificate and older OpenID Connect tokens on Spark Connect, Flight SQL and the HTTP endpoints. See
-[Revoke a credential](single-node-server-security.md#revoke-a-credential).
+[Revoke a credential](../deploy/single-node-server-security.md#revoke-a-credential).
 
 **An `mcp-revoke --principal` entry ends by itself**, after the longest time a token can live plus twice the allowance
 for clock differences. From then on the principal's static token and client certificate work again. If one of those

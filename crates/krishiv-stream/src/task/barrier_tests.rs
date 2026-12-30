@@ -236,7 +236,7 @@ impl StreamStateOp for Recorder {
         &'a self,
         _input: u32,
         _batch: &'a Batch,
-        _budget: usize,
+        budget: usize,
         local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<PrefetchStep>> {
         self.note("prefetch");
@@ -245,6 +245,7 @@ impl StreamStateOp for Recorder {
         let step = if s.prefetches > self.slices {
             PrefetchStep::Ready
         } else {
+            assert!(budget > 0, "a free pool gives a slice a budget");
             PrefetchStep::More
         };
         Box::pin(async move { Ok(step) })
@@ -979,6 +980,45 @@ async fn in_band_starts_from_the_epochs_watermark_after_a_restore() {
     let notes = log.lock().unwrap().clone();
     assert!(notes.contains(&"0:wm7000/9000".to_owned()), "{notes:?}");
     assert!(!notes.iter().any(|n| n.contains("/6000")), "{notes:?}");
+}
+
+#[tokio::test]
+async fn a_sliced_batch_is_finished_before_the_barrier_behind_it() {
+    let q = query(pool(1 << 30));
+    let log: Log = Log::default();
+    let mut op = Recorder::new(0, &log);
+    Arc::get_mut(&mut op).unwrap().slices = 1;
+    let mut s = BarrierStep::new(
+        vec![Stage::Stateful(op)],
+        WatermarkFrom::Record,
+        task(&q),
+        contexts(&q, Arc::default()),
+    )
+    .unwrap();
+    feed(&mut s, start(1, 0, 0)).await.unwrap();
+    log.lock().unwrap().clear();
+    let mut out = feed(&mut s, StreamFrame::Data(batch(3))).await.unwrap();
+    out.extend(
+        feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        describe(&out),
+        ["data[0, 1, 2]", "data[0, 1, 2]", "barrier1"]
+    );
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(
+        &seen[..6],
+        [
+            "0:prefetch",
+            "0:need",
+            "0:spill64",
+            "0:process0",
+            "0:prefetch",
+            "0:process0",
+        ]
+    );
 }
 
 #[tokio::test]

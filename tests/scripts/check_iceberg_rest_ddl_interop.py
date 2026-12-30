@@ -32,7 +32,7 @@ expect("schemas", schemas, ["interop"])
 schema = dict(rows("DESCRIBE NAMESPACE EXTENDED r.interop"))
 expect("schema comment", schema.get("Comment"), "made by krishiv")
 expect("schema property", "(k,v)" in schema.get("Properties", ""), True)
-expect("tables", sorted(r[1] for r in rows("SHOW TABLES IN r.interop")), ["emptied", "t"])
+expect("tables", sorted(r[1] for r in rows("SHOW TABLES IN r.interop")), ["emptied", "merged", "t"])
 
 expect("rows", rows("SELECT id, name FROM r.interop.t ORDER BY id"), [(1, "a"), (2, "b")])
 expect("property", dict(rows("SHOW TBLPROPERTIES r.interop.t")).get("a"), "1")
@@ -40,6 +40,12 @@ described = {r[0]: r[1] for r in rows("DESCRIBE TABLE EXTENDED r.interop.t")}
 expect("table comment", described.get("Comment"), "a table")
 expect("partitions", sorted(r[0].name for r in rows("SELECT partition FROM r.interop.t.partitions")), ["a", "b"])
 expect("truncated", rows("SELECT id FROM r.interop.emptied"), [])
+
+expect(
+    "merged rows",
+    rows("SELECT id, name FROM r.interop.merged ORDER BY id"),
+    [(1, "m"), (3, "c"), (4, "n")],
+)
 
 # Spark can write the table Krishiv made.
 spark.sql("INSERT INTO r.interop.t VALUES (3, 'c')")

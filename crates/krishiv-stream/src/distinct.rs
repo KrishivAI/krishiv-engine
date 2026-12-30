@@ -10,8 +10,8 @@
 //!
 //! The input Δ of an epoch is held until the barrier and evaluated as one, so a retraction that arrives before its
 //! insertion in the same epoch is not late. The held batches are charged to the task's reservation and do not
-//! spill. Only the keys the Δ touches are read. Writes stay in the [`Overlay`] until a checkpoint barrier commits
-//! them.
+//! spill. Only the keys the Δ touches are read, and what evaluating them builds is charged before it is built.
+//! Writes stay in the [`Overlay`] until a checkpoint barrier commits them.
 //!
 //! [`lower`] makes the operator's [`StreamDistinctSpec`] from its plan node.
 
@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -40,7 +40,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    LAST_COMMIT, NO_TTL, Table, concat, corrupt, internal, own_group, weight_value,
+    LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, corrupt, internal, own_group,
+    weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -48,6 +49,12 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 pub mod lower;
 #[cfg(test)]
 mod tests;
+
+/// The rows encoded between two charges to the pool.
+const SCRATCH_ROWS: usize = 1024;
+
+/// What a row's vectors and map entries take besides its encoded bytes.
+const ROW_SCRATCH_BYTES: usize = 64;
 
 /// A distinct over a change stream: its input and its state.
 #[derive(Debug, Clone)]
@@ -101,44 +108,102 @@ fn task_of(local: &mut LocalState) -> Result<&mut DistinctTask> {
 }
 
 impl DistinctTask {
-    /// Loads the stored entries and representatives of `keys`, the waiting writes over the committed ones.
+    /// Loads the stored entries and representatives of `keys`, the waiting writes over the committed ones; returns
+    /// the bytes that are missing when the pool refuses them.
     async fn load(
         &mut self,
         keys: &BTreeMap<Vec<u8>, KeyGroup>,
         state: &mut DistinctRows,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
+        // Per key with a stored row, its longest `RowValue`. The representative is one of those rows.
+        let mut longest: BTreeMap<&[u8], usize> = BTreeMap::new();
         for (norm_key, &group) in keys {
-            for (state_key, weight) in self.rows.entries(norm_key, group).await? {
-                state.load_row(state_key, weight);
+            // A key holds any number of byte-distinct variants.
+            let missing = self
+                .rows
+                .load_entries(norm_key, group, &mut self.memory, |state_key, weight| {
+                    let row = state_key.len().saturating_sub(norm_key.len());
+                    let most = longest.entry(norm_key.as_slice()).or_default();
+                    *most = (*most).max(row);
+                    state.load_row(state_key, weight);
+                })
+                .await?;
+            if missing.is_some() {
+                return Ok(missing);
             }
         }
+        // Representatives are read in slices, each charged before it is read: the read value and its copy in
+        // `state` are each no longer than the key's longest row and its flag byte.
         let mut wanted = Vec::new();
+        let mut bytes = 0;
         for (norm_key, &group) in keys {
+            let Some(&row) = longest.get(norm_key.as_slice()) else {
+                // A key without a row has no representative.
+                continue;
+            };
             let key = encode_key(group, norm_key);
-            match self.reps.overlay.get(&key) {
+            let size = 2 * (row + 1) + norm_key.len() + key.len();
+            if bytes + size > LOAD_SLICE_BYTES && !wanted.is_empty() {
+                if let Some(missing) = self.load_reps(&wanted, bytes, state).await? {
+                    return Ok(Some(missing));
+                }
+                wanted.clear();
+                bytes = 0;
+            }
+            bytes += size;
+            wanted.push((norm_key.as_slice(), key));
+        }
+        self.load_reps(&wanted, bytes, state).await
+    }
+
+    /// Loads the representatives of `wanted` (state name keys, sorted) after charging `bytes` for them; returns
+    /// `bytes` when the pool refuses.
+    async fn load_reps(
+        &mut self,
+        wanted: &[(&[u8], Bytes)],
+        bytes: usize,
+        state: &mut DistinctRows,
+    ) -> Result<Option<usize>> {
+        if self.memory.try_grow(bytes).is_err() {
+            return Ok(Some(bytes));
+        }
+        let mut stored = Vec::with_capacity(wanted.len());
+        for (norm_key, key) in wanted {
+            match self.reps.overlay.get(key) {
                 Some(Some(value)) => load_rep(state, norm_key, value)?,
                 Some(None) => {}
-                None => wanted.push((norm_key, key)),
+                None => stored.push((*norm_key, key)),
             }
         }
-        if wanted.is_empty() {
-            return Ok(());
+        if stored.is_empty() {
+            return Ok(None);
         }
-        let refs: Vec<KeyRef<'_>> = wanted.iter().map(|(_, key)| KeyRef(key)).collect();
+        let refs: Vec<KeyRef<'_>> = stored.iter().map(|(_, key)| KeyRef(key)).collect();
         let found = self.reps.handle.multi_get(&refs, LAST_COMMIT).await?;
-        if found.len() != wanted.len() {
+        if found.len() != stored.len() {
             return Err(internal(format!(
                 "{} state values for {} keys",
                 found.len(),
-                wanted.len()
+                stored.len()
             )));
         }
-        for ((norm_key, _), value) in wanted.iter().zip(&found) {
+        for ((norm_key, _), value) in stored.iter().zip(&found) {
             if let Some(value) = value {
                 load_rep(state, norm_key, value)?;
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Gives back what a refused step held; the retry asks for all of it again, with the `missing` bytes.
+    fn refused(&mut self, missing: usize) -> Evaluated {
+        let before = self.memory.size();
+        self.settle_memory();
+        Evaluated::NeedMemory(
+            before
+                .saturating_sub(self.memory.size())
+                .saturating_add(missing),
+        )
     }
 
     fn settle_memory(&mut self) {
@@ -146,6 +211,14 @@ impl DistinctTask {
             self.pending_bytes + self.rows.overlay.held_bytes() + self.reps.overlay.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
     }
+}
+
+/// What [`StreamDistinct::evaluate`] did.
+enum Evaluated {
+    /// The Δ is in the overlay; its output, if the set of rows changed.
+    Done(Option<Batch>),
+    /// The pool refused these bytes and nothing changed.
+    NeedMemory(usize),
 }
 
 fn load_rep(state: &mut DistinctRows, norm_key: &[u8], value: &[u8]) -> Result<()> {
@@ -250,19 +323,52 @@ impl StreamDistinct {
     }
 
     /// Integrates the epoch's Δ into the overlay and returns the rows that appeared or disappeared.
-    async fn evaluate(&self, task: &mut DistinctTask) -> Result<Option<Batch>> {
+    async fn evaluate(&self, task: &mut DistinctTask) -> Result<Evaluated> {
+        // The joined columns are about as large as the batches they join.
+        let joined = task.pending_bytes;
+        if task.memory.try_grow(joined).is_err() {
+            return Ok(task.refused(joined));
+        }
         let (columns, weights) = concat(&task.pending, self.types.len())?;
         let mut state = DistinctRows::new(self.spec.operator.0, &self.types)?;
         let num_rows = weights.len();
-        let norm = state.encoder().encode(&columns, num_rows)?;
-        let groups = self
-            .router
-            .key_groups(&columns[..self.spec.group_columns], num_rows)?;
+        // The norm keys are charged a slice at a time, their length being known only once encoded.
+        let mut norm = Vec::with_capacity(num_rows.min(SCRATCH_ROWS));
+        let mut groups = Vec::with_capacity(num_rows.min(SCRATCH_ROWS));
+        let mut encoded = 0;
+        for from in (0..num_rows).step_by(SCRATCH_ROWS) {
+            let rows = SCRATCH_ROWS.min(num_rows - from);
+            let slice: Vec<ArrayRef> = columns.iter().map(|c| c.slice(from, rows)).collect();
+            let keys = state.encoder().encode(&slice, rows)?;
+            let bytes: usize = keys.iter().map(Vec::len).sum();
+            let charge = bytes + rows * ROW_SCRATCH_BYTES;
+            if task.memory.try_grow(charge).is_err() {
+                return Ok(task.refused(charge));
+            }
+            encoded += bytes;
+            groups.extend(
+                self.router
+                    .key_groups(&slice[..self.spec.group_columns], rows)?,
+            );
+            norm.extend(keys);
+        }
+        // The Δ by key and row, the state's new rows and the writes to make are each about as large as the
+        // encoded rows; all are charged before they are built.
+        let scratch = 4 * encoded + joined + num_rows * ROW_SCRATCH_BYTES;
+        if task.memory.try_grow(scratch).is_err() {
+            return Ok(task.refused(scratch));
+        }
         let mut keys = BTreeMap::new();
         for (norm_key, group) in norm.into_iter().zip(groups) {
             keys.insert(norm_key, own_group(group, &task.groups)?);
         }
-        task.load(&keys, &mut state).await?;
+        if let Some(bytes) = task.load(&keys, &mut state).await? {
+            return Ok(task.refused(bytes));
+        }
+        let before: Vec<Option<Vec<u8>>> = keys
+            .keys()
+            .map(|norm_key| state.rep(norm_key).map(<[u8]>::to_vec))
+            .collect();
         let delta = state.prepare(&columns, &weights, self.spec.late)?;
         let output = state.apply(&delta)?;
 
@@ -277,7 +383,9 @@ impl StreamDistinct {
         }
         let reps: Vec<(Bytes, Option<Bytes>)> = keys
             .iter()
-            .map(|(norm_key, &group)| {
+            .zip(&before)
+            .filter(|((norm_key, _), before)| state.rep(norm_key) != before.as_deref())
+            .map(|((norm_key, &group), _)| {
                 let value = state
                     .rep(norm_key)
                     .map(|rep| [&[NO_TTL][..], rep].concat().into());
@@ -291,9 +399,12 @@ impl StreamDistinct {
             .chain(reps.iter().map(|(key, value)| {
                 Overlay::entry_bytes(key, value.as_ref().unwrap_or(&Bytes::new()))
             }))
+            // The output is decoded from its rows, after the state is written.
+            .chain(output.iter().map(|row| 2 * row.row.len() + 8))
             .sum();
-        // The barrier cannot ask the driver to wait, so this is a hard failure of the epoch.
-        task.memory.try_grow(bytes)?;
+        if task.memory.try_grow(bytes).is_err() {
+            return Ok(task.refused(bytes));
+        }
         for (key, weight) in rows {
             task.rows.set_weight(key, weight);
         }
@@ -306,10 +417,9 @@ impl StreamDistinct {
         task.late_dropped += delta.late_retractions_dropped();
         task.pending.clear();
         task.pending_bytes = 0;
-        task.settle_memory();
-
         if output.is_empty() {
-            return Ok(None);
+            task.settle_memory();
+            return Ok(Evaluated::Done(None));
         }
         let values: Vec<&[u8]> = output.iter().map(|row| row.row.as_slice()).collect();
         let columns = decode_rows(self.output.fields(), &values)
@@ -317,7 +427,10 @@ impl StreamDistinct {
         let data = RecordBatch::try_new(Arc::clone(&self.output), columns)
             .map_err(|e| internal(format!("a stream distinct could not build its output: {e}")))?;
         let weights = Int64Array::from_iter_values(output.iter().map(|row| row.weight));
-        Ok(Some(Batch::with_weights(data, Weights::Column(weights))?))
+        let batch = Batch::with_weights(data, Weights::Column(weights))?;
+        // The batch leaves the task here; its bytes are the next operator's.
+        task.settle_memory();
+        Ok(Evaluated::Done(Some(batch)))
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut DistinctTask) -> Result<EmitStep> {
@@ -327,10 +440,12 @@ impl StreamDistinct {
                 frame.epoch.0, task.epoch
             )));
         }
-        if !task.pending.is_empty()
-            && let Some(output) = self.evaluate(task).await?
-        {
-            return Ok(EmitStep::Batch(output));
+        if !task.pending.is_empty() {
+            match self.evaluate(task).await? {
+                Evaluated::NeedMemory(bytes) => return Ok(EmitStep::NeedMemory { bytes }),
+                Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
+                Evaluated::Done(None) => {}
+            }
         }
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
-//! §8), a stream join (`stream_join_v1`), a stream deduplication (`stream_dedup_v1`), a stream limit
-//! (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join (`lookup_join_v1`, 0.4 S18 part B) and a
-//! stream window (`stream_window_v1`). Kept out of `decode.rs`, which is near the file-size cap.
+//! §8), a stream join (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication
+//! (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join
+//! (`lookup_join_v1`, 0.4 S18 part B) and a stream window (`stream_window_v1`). Kept out of `decode.rs`, which is
+//! near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
@@ -11,17 +12,18 @@ use krishiv_exec::physical::{
     StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
-    StreamWindowPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 
 use crate::arrow::schema_from;
 use crate::decode::{
-    Decoder, aggregate, enum_map, rank_like, required, sort_keys, spark_type, usizes,
-    window_function,
+    Decoder, aggregate, bound_column, enum_map, read_source, required, sort_keys, spark_type,
+    usizes,
 };
 use crate::decode_join::join_type;
+use crate::decode_window::{rank_like, window_function};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
 
@@ -102,6 +104,14 @@ fn operator_id(id: u32) -> Result<OperatorId> {
         return Err(corrupt("a stream operator with id 0"));
     }
     Ok(OperatorId(id))
+}
+
+/// A streaming query's source.
+pub(crate) fn stream_source(s: &pb::StreamSourceNode) -> Result<PhysNode> {
+    Ok(PhysNode::StreamSource(StreamSourcePlan {
+        source: read_source(required(&s.source, "a streaming source")?)?,
+        output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
+    }))
 }
 
 fn position(value: u64) -> Result<usize> {
@@ -365,6 +375,13 @@ impl Decoder {
         if let Some(problem) = lookup_join_problem(j.left_keys.len(), j.capacity, j.max_attempts) {
             return Err(corrupt(format!("a lookup join with {problem}")));
         }
+        if j.relation.is_empty() {
+            return Err(corrupt("a lookup join without a relation"));
+        }
+        let source_schema = schema_from(&j.source_schema)?;
+        if source_schema.fields().is_empty() {
+            return Err(corrupt("a lookup join whose source has no column"));
+        }
         let join_type = match pb::LookupJoinType::try_from(j.join_type) {
             Ok(pb::LookupJoinType::Inner) => LookupJoinType::Inner,
             Ok(pb::LookupJoinType::LeftOuter) => LookupJoinType::LeftOuter,
@@ -395,7 +412,7 @@ impl Decoder {
                 max_bytes: c.max_bytes,
                 missing_keys: c.missing_keys,
             }),
-            source_schema: schema_from(&j.source_schema)?,
+            source_schema,
         })))
     }
 }

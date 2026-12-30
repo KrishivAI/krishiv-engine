@@ -226,4 +226,21 @@ fn each_refusal_and_each_change_leaves_exactly_one_record() {
     }
     block_on(async { root.sql("SHOW GRANTS").await?.collect().await }).unwrap();
     assert!(take().is_empty());
+
+    // A data-only session's refusal to change grants leaves its one record too.
+    let data_only = root.new_data_only_session_with_profile(root.spark_profile());
+    let e = block_on(async {
+        data_only
+            .sql("GRANT SELECT ON t2 TO user:ana")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_IMPERSONATION_DATA_ONLY");
+    let records = take();
+    assert_eq!(records.len(), 1, "{records:?}");
+    for part in ["principal=root", "decision=\"deny\"", "provider=\"roles\""] {
+        assert!(records[0].contains(part), "{part}: {records:?}");
+    }
 }

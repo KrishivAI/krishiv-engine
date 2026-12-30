@@ -47,6 +47,8 @@ struct Fake {
     late: Vec<(usize, i64, &'static str)>,
     block: bool,
     invalid: bool,
+    /// Answers without the source's second column.
+    narrow: bool,
     calls: Mutex<Vec<Vec<i64>>>,
     key: Vec<String>,
 }
@@ -154,7 +156,11 @@ impl LookupSource for Fake {
             // Built by field, unchecked, so the fake can return an invalid answer.
             let mut answer = LookupAnswer::empty(right_schema());
             answer.key_index = UInt32Array::from(index);
-            answer.rows = rows;
+            answer.rows = if self.narrow {
+                rows.project(&[0]).unwrap()
+            } else {
+                rows
+            };
             Ok(answer)
         })
     }
@@ -517,6 +523,27 @@ async fn the_timeout_covers_every_attempt_and_fails_the_query() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_timeout_runs_on_through_a_second_attempt() {
+    let mut fake = Fake::new(table());
+    fake.delay.insert(3, Duration::from_millis(600));
+    fake.fail_first.store(1, Ordering::Relaxed);
+    let fake = Arc::new(fake);
+    let mut cfg = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+    cfg.max_attempts = 2;
+    let (mut j, _) = join(
+        vec![left(&[1], &[Some(3)]), StreamFrame::End],
+        Arc::clone(&fake),
+        cfg,
+    );
+    let start = tokio::time::Instant::now();
+    let err = drain(&mut j).await.unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
+    assert!(err.to_string().contains("timed out"), "{err}");
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn retries_wait_the_delay_within_the_timeout() {
     for (delay_ms, retries, elapsed_ms) in [(300, 2, 600), (600, 1, 1000)] {
         let fake = Fake::new(table());
@@ -860,4 +887,77 @@ fn settings_come_from_the_plan_node() {
     );
     plan.cache = None;
     assert!(LookupJoinConfig::from_plan(&plan).1.is_none());
+}
+
+#[test]
+fn a_key_type_that_could_change_value_is_refused() {
+    let new = |key: DataType| {
+        let input = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("key", key, true),
+        ]));
+        let source = Arc::new(Fake::new(table()));
+        let config = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+        LookupJoinInput::new(
+            ListInput::new(Vec::new()).0,
+            &input,
+            source,
+            config,
+            Arc::new(TokioClock),
+        )
+        .map(|_| ())
+    };
+    for key in [DataType::Int64, DataType::Int32, DataType::UInt32] {
+        assert!(new(key.clone()).is_ok(), "{key}");
+    }
+    for key in [DataType::Float64, DataType::UInt64, DataType::Utf8] {
+        let error = new(key.clone()).expect_err("a lossy key type").to_string();
+        assert!(error.contains("can change value"), "{key}: {error}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_a_column_of_the_source_fails_the_lookup() {
+    let mut fake = Fake::new(table());
+    fake.narrow = true;
+    let (mut j, _) = join(
+        vec![left(&[1], &[Some(3)]), StreamFrame::End],
+        Arc::new(fake),
+        config(LookupJoinType::Inner, LookupOutputMode::Ordered),
+    );
+    let err = drain(&mut j).await.unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
+    assert!(err.to_string().contains("do not fit"), "{err}");
+}
+
+/// A key with many source rows leaves in batches of at most 8,192 rows, in input order and before the barrier.
+#[tokio::test(start_paused = true)]
+async fn a_key_with_many_matches_leaves_in_bounded_batches() {
+    let fake = Arc::new(Fake::new(vec![(1, "a"); 9_000]));
+    let (mut j, _) = join(
+        vec![
+            left(&[10, 11, 12, 13], &[Some(1), Some(9), Some(1), Some(1)]),
+            barrier(1),
+        ],
+        fake,
+        config(LookupJoinType::LeftOuter, LookupOutputMode::Ordered),
+    );
+    let mut sizes = Vec::new();
+    let mut rows = Vec::new();
+    while let Some((_, frame)) = j.next().await.unwrap() {
+        match &frame {
+            StreamFrame::Data(batch) => {
+                sizes.push(batch.num_rows());
+                rows.extend(show(&frame).split(' ').map(str::to_owned));
+            }
+            _ => rows.push(show(&frame)),
+        }
+    }
+    assert_eq!(sizes, [8_192, 8_192, 8_192, 2_425]);
+    let mut expected = vec!["10:a".to_owned(); 9_000];
+    expected.push("11:-".to_owned());
+    expected.extend(vec!["12:a".to_owned(); 9_000]);
+    expected.extend(vec!["13:a".to_owned(); 9_000]);
+    expected.push("B1".to_owned());
+    assert_eq!(rows, expected);
 }

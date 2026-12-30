@@ -346,15 +346,22 @@ fn ids(rows: &[Row]) -> Vec<i64> {
 }
 
 /// The first L4 property: each input row's values are a value list its key held during one answered call that
-/// started no earlier than `max_age` before the row was read and answered before the row came out.
+/// answered before the row came out, its values current no earlier than `max_age` before the row was read. The
+/// fake records versions, so a call with no write since that cutoff reads the same as one made at it; the age of
+/// the call itself is the cache's unit tests' to check.
 fn check_values(world: &World, rows: &[Row], max_age: Duration) -> Result<(), String> {
     let calls = world.fake.calls();
     let read_at = world.read_at.lock().map_err(|e| e.to_string())?;
     for group in rows.chunk_by(|a, b| a.id == b.id) {
         let row = &group[0];
-        let values: Vec<String> = group.iter().filter_map(|r| r.value.clone()).collect();
+        // Every output row counts, a NULL-extended one too: the join is left outer.
+        let values: Vec<Option<String>> = group.iter().map(|r| r.value.clone()).collect();
+        let joined = |list: &[String]| match list {
+            [] => vec![None],
+            list => list.iter().cloned().map(Some).collect(),
+        };
         let held = match row.key {
-            None => values.is_empty(),
+            None => values == [None],
             Some(k) => {
                 let from = world.version_before(read_at[&row.id] - max_age);
                 let during = |c: &CallRecord| {
@@ -366,7 +373,8 @@ fn check_values(world: &World, rows: &[Row], max_age: Duration) -> Result<(), St
                                 && world
                                     .fake
                                     .values_between(k, c.start_version, end)
-                                    .contains(&values)
+                                    .iter()
+                                    .any(|list| joined(list) == values)
                         })
                 };
                 calls.iter().any(during)

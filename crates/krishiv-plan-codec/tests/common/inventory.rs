@@ -25,8 +25,8 @@ use krishiv_exec::physical::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
-    StreamWindowPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1856,6 +1856,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 to: None,
             })),
         ),
+        (
+            "stream_source_format",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: ReadSource::files(
+                    "rate-micro-batch".to_owned(),
+                    Vec::new(),
+                    BTreeMap::from([(
+                        "rowsPerBatch".to_owned(),
+                        OptionValue::Plain("10".to_owned()),
+                    )]),
+                ),
+                output: scan_columns(),
+            }),
+        ),
+        (
+            "stream_source_table",
+            PhysNode::StreamSource(StreamSourcePlan {
+                source: table_scan().scan.source,
+                output: scan_columns(),
+            }),
+        ),
         ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
         (
             "ivm_match_join",
@@ -2865,6 +2886,31 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "nested_loop_split",
+            PhysNode::NestedLoopJoin(NestedLoopPlan {
+                probe_schema: None,
+                probe: boxed(scan()),
+                build: boxed(PhysNode::ExchangeSource {
+                    id: ExchangeId(19),
+                    partitioning: Partitioning::Broadcast,
+                    schema: schema(),
+                }),
+                join_type: JoinType::FullOuter,
+                marks: Some(krishiv_exec::physical::MarksId(2)),
+                residual: Some(residual()),
+            }),
+        ),
+        (
+            "unmatched_build",
+            PhysNode::UnmatchedBuild(krishiv_exec::physical::UnmatchedBuildPlan {
+                marks: krishiv_exec::physical::MarksId(2),
+                join_type: JoinType::RightOuter,
+                exchange: ExchangeId(19),
+                probe_schema: schema(),
+                build_schema: schema(),
+            }),
+        ),
+        (
             "lookup_join_ordered_cached",
             PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {
                 input: boxed(scan()),
@@ -2922,31 +2968,6 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 cache: None,
                 source_schema: lookup_schema(),
             })),
-        ),
-        (
-            "nested_loop_split",
-            PhysNode::NestedLoopJoin(NestedLoopPlan {
-                probe_schema: None,
-                probe: boxed(scan()),
-                build: boxed(PhysNode::ExchangeSource {
-                    id: ExchangeId(19),
-                    partitioning: Partitioning::Broadcast,
-                    schema: schema(),
-                }),
-                join_type: JoinType::FullOuter,
-                marks: Some(krishiv_exec::physical::MarksId(2)),
-                residual: Some(residual()),
-            }),
-        ),
-        (
-            "unmatched_build",
-            PhysNode::UnmatchedBuild(krishiv_exec::physical::UnmatchedBuildPlan {
-                marks: krishiv_exec::physical::MarksId(2),
-                join_type: JoinType::RightOuter,
-                exchange: ExchangeId(19),
-                probe_schema: schema(),
-                build_schema: schema(),
-            }),
         ),
     ]
 }

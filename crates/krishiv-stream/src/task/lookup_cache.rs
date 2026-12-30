@@ -90,11 +90,21 @@ impl LookupCache {
 
     /// Caches `rows` (its own copy, not a slice of an answer) for `key`, read by a call started at `read_at`,
     /// evicting older entries for the room. Left out when it does not fit, or when a later read is cached.
-    pub(super) fn insert(&mut self, key: Arc<[u8]>, rows: Option<RecordBatch>, read_at: Instant) {
+    pub(super) fn insert(
+        &mut self,
+        key: Arc<[u8]>,
+        rows: Option<RecordBatch>,
+        read_at: Instant,
+        now: Instant,
+    ) {
         if self.slots.get(&key).is_some_and(|s| s.read_at > read_at) {
             return;
         }
         self.remove(&key);
+        // A call as long as the time-to-live answers what has already expired: it displaces nothing.
+        if (self.config.ttl).is_some_and(|ttl| now.saturating_duration_since(read_at) >= ttl) {
+            return;
+        }
         let bytes = ENTRY_BYTES
             .saturating_add(key.len())
             .saturating_add(rows.as_ref().map_or(0, RecordBatch::get_array_memory_size));
@@ -110,14 +120,17 @@ impl LookupCache {
             // Make the entry's own room, once: a pool that still refuses is short for another reason, and emptying
             // the cache would not help it.
             let mut freed = 0;
-            while freed < bytes {
+            loop {
                 match self.evict_oldest() {
                     0 => return,
                     n => freed += n,
                 }
-            }
-            if self.reservation.try_grow(bytes).is_err() {
-                return;
+                if self.reservation.try_grow(bytes).is_ok() {
+                    break;
+                }
+                if freed >= bytes {
+                    return;
+                }
             }
         }
         self.bytes += bytes;
@@ -199,10 +212,10 @@ mod tests {
     fn the_least_recently_used_entry_goes_first() {
         let mut c = cache(&pool(1 << 24), None, 2 * entry(4));
         let now = Instant::now();
-        c.insert(key(1), rows(4), now);
-        c.insert(key(2), rows(4), now);
+        c.insert(key(1), rows(4), now, now);
+        c.insert(key(2), rows(4), now, now);
         assert_eq!(c.get(&[1], now), Some(rows(4)));
-        c.insert(key(3), rows(4), now);
+        c.insert(key(3), rows(4), now, now);
         assert_eq!(c.get(&[2], now), None);
         assert_eq!(c.get(&[1], now), Some(rows(4)));
         assert_eq!(c.get(&[3], now), Some(rows(4)));
@@ -214,7 +227,7 @@ mod tests {
         let ttl = Duration::from_secs(10);
         let mut c = cache(&pool(1 << 24), Some(ttl), 1 << 20);
         let read = Instant::now();
-        c.insert(key(1), None, read);
+        c.insert(key(1), None, read, read);
         // A use does not extend it.
         assert_eq!(
             c.get(&[1], read + ttl - Duration::from_millis(1)),
@@ -229,10 +242,20 @@ mod tests {
     fn an_older_read_does_not_replace_a_newer_one() {
         let mut c = cache(&pool(1 << 24), None, 1 << 20);
         let t = Instant::now();
-        c.insert(key(1), rows(2), t + Duration::from_secs(1));
-        c.insert(key(1), rows(1), t);
+        c.insert(
+            key(1),
+            rows(2),
+            t + Duration::from_secs(1),
+            t + Duration::from_secs(1),
+        );
+        c.insert(key(1), rows(1), t, t);
         assert_eq!(c.get(&[1], t), Some(rows(2)));
-        c.insert(key(1), rows(3), t + Duration::from_secs(2));
+        c.insert(
+            key(1),
+            rows(3),
+            t + Duration::from_secs(2),
+            t + Duration::from_secs(2),
+        );
         assert_eq!(c.get(&[1], t), Some(rows(3)));
         assert_eq!(c.reservation.size(), entry(3));
     }
@@ -241,8 +264,8 @@ mod tests {
     fn an_entry_past_the_limit_is_left_out_and_evicts_nothing() {
         let mut c = cache(&pool(1 << 24), None, entry(4));
         let now = Instant::now();
-        c.insert(key(1), rows(4), now);
-        c.insert(key(2), rows(1000), now);
+        c.insert(key(1), rows(4), now, now);
+        c.insert(key(2), rows(1000), now, now);
         assert_eq!(c.get(&[2], now), None);
         assert_eq!(c.get(&[1], now), Some(rows(4)));
     }
@@ -254,7 +277,7 @@ mod tests {
         let mut c = cache(&pool, None, usize::MAX);
         let now = Instant::now();
         for k in 0..100 {
-            c.insert(key(k), rows(4000), now);
+            c.insert(key(k), rows(4000), now, now);
             assert!(c.reservation.size() <= limit);
             assert_eq!(c.reservation.size(), c.bytes);
         }
@@ -262,5 +285,29 @@ mod tests {
         assert_eq!(c.slots.len(), c.by_use.len());
         assert_eq!(c.get(&[99], now), Some(rows(4000)));
         assert_eq!(c.get(&[0], now), None);
+    }
+
+    #[test]
+    fn an_entry_that_fits_an_emptied_pool_is_cached() {
+        let now = Instant::now();
+        let small = entry(4);
+        let large = entry(100);
+        assert!(small < large);
+        // The pool keeps part of its limit back: this one has room for the large entry, not for both.
+        let mut c = cache(&pool(large + large / 4), None, 1 << 20);
+        c.insert(key(1), rows(4), now, now);
+        c.insert(key(2), rows(100), now, now);
+        assert_eq!(c.get(&[2], now), Some(rows(100)));
+        assert_eq!(c.reservation.size(), large);
+    }
+
+    #[test]
+    fn an_answer_that_has_already_expired_displaces_nothing() {
+        let ttl = Duration::from_secs(1);
+        let mut c = cache(&pool(1 << 24), Some(ttl), entry(4));
+        let read = Instant::now();
+        c.insert(key(1), rows(4), read + ttl, read + ttl);
+        c.insert(key(2), rows(4), read, read + ttl);
+        assert_eq!(c.get(&[1], read + ttl), Some(rows(4)));
     }
 }

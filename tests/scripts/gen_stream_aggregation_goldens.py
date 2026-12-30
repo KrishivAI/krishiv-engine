@@ -832,22 +832,27 @@ def main() -> None:
     def want(name):
         return not only or any(name.startswith(p) for p in only)
 
+    def want_group(group):
+        # A prefix may name the group or one of its cases.
+        return not only or any(group.startswith(p) or p.startswith(group) for p in only)
+
     result = {}
     for name, (build, mode, steps, conf) in stream_cases().items():
         if want(name):
             log(f"case {name}")
             result[name] = run_stream(spark, build, mode, steps, conf)
-    if want("expansion"):
+    if want_group("expansion"):
         result.update(expansion_cases(spark))
-    if want("agg_fn"):
+    if want_group("agg_fn"):
         for k, v in agg_fn_cases(spark).items():
-            log(f"case {k}")
-            result[k] = v
+            if want(k) or want("agg_fn"):
+                log(f"case {k}")
+                result[k] = v
     for name, base, changed, conf in RESTART:
         if want(name):
             log(f"case {name}")
             result[name] = restart_case(spark, name, base, changed, conf)
-    if want("state_format"):
+    if want_group("state_format"):
         result.update(state_format_extras(spark))
     result["_meta"] = {
         "spark_version": spark.version,

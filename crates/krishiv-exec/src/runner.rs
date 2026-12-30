@@ -88,7 +88,9 @@ impl QueryRunner {
         plan: Arc<dyn ExecNode>,
         query: Arc<QueryContext>,
     ) -> Result<BoxStream<'static, Result<Batch>>> {
-        let capacity = query.config().result_buffer_per_slot * self.executor.parallelism();
+        // Within the query's core limit, when it has one: everything below runs on this.
+        let executor = crate::cores::for_query(&self.executor, &query);
+        let capacity = query.config().result_buffer_per_slot * executor.parallelism();
         let channel = Channel::new(capacity);
         // Under `krishiv.deterministicOrder` every pipeline runs one driver
         // (lanes aside, `start_members`), and a plan chosen from this value
@@ -96,7 +98,7 @@ impl QueryRunner {
         let parallelism = if query.config().deterministic_order {
             1
         } else {
-            self.executor.parallelism()
+            executor.parallelism()
         };
         let mut b = PipelineBuilder::new(Arc::new(ResultSink {
             channel: Arc::clone(&channel),
@@ -131,7 +133,7 @@ impl QueryRunner {
                 );
             }
         });
-        query.start_clock(self.executor.now());
+        query.start_clock(executor.now());
         {
             let mut running = lock(&self.running);
             running.retain(|_, q| q.upgrade().is_some_and(|q| !q.is_finished()));
@@ -145,27 +147,27 @@ impl QueryRunner {
         }
         let finish = Finish {
             query: Arc::clone(&query),
-            executor: Arc::clone(&self.executor),
+            executor: Arc::clone(&executor),
             channel: Arc::clone(&channel),
             running: Arc::clone(&self.running),
             completed: false,
         };
-        let executor = Arc::clone(&self.executor);
+        let tasks = Arc::clone(&executor);
         let q = Arc::clone(&query);
         // The pipeline task runs inside the span that submitted it (the caller's `krishiv.execute`).
         let span = tracing::Span::current();
-        drop(self.executor.spawn(
+        drop(executor.spawn(
             query.class(),
-            Box::pin(tracing::Instrument::instrument(
+            crate::kept::inherit(Box::pin(tracing::Instrument::instrument(
                 async move {
-                    if let Err(e) = run_pipelines(&executor, &q, pipelines).await {
+                    if let Err(e) = run_pipelines(&tasks, &q, pipelines).await {
                         q.fail(e);
                     }
                     q.blocking_done().await;
                     finish.complete();
                 },
                 span,
-            )),
+            ))),
         ));
         Ok(Box::pin(ResultStream { channel, query }))
     }

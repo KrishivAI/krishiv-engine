@@ -28,9 +28,11 @@ pub trait StreamStateOp: Send + Sync {
     /// Async, before [`process`](Self::process): reads the committed state that `batch` (of input
     /// `input`) touches, a sorted `multi_get` or a range scan, and pins it in `local`.
     ///
-    /// `budget` is the bytes this call may pin; the task driver passes a fixed slice size. An operator
-    /// whose state for one batch can pass it stops there and returns [`PrefetchStep::More`]; one
-    /// that needs no slices ignores the budget and returns [`PrefetchStep::Ready`].
+    /// `budget` is the bytes this call may pin. The driver reserves them from the task's memory
+    /// before the call and holds them until the slice is processed; it is 0 when the pool has no
+    /// room. An operator whose state for one batch can pass the budget stops there and returns
+    /// [`PrefetchStep::More`]; one that needs no slices ignores it and returns
+    /// [`PrefetchStep::Ready`].
     ///
     /// The sliced-batch contract (S0 §3.2). The driver:
     /// - repeats `prefetch`, then `process`, with the same `(input, batch)` while `prefetch`
