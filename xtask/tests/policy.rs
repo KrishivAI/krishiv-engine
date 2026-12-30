@@ -562,7 +562,9 @@ fn ci_policy_wiring() {
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
         "    needs: changes\n",
-        "        run: cargo \"+$NIGHTLY\" fuzz build --target x86_64-unknown-linux-gnu\n",
+        "        run: cargo \"+$NIGHTLY\" fuzz build $PROFILE_FLAG --target x86_64-unknown-linux-gnu\n",
+        // A pull request's build is cold, so it skips optimisation; other runs build optimised with debug assertions.
+        "          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '' }}\n",
     ] {
         // Whole lines: a deeper-indented step-level `if:` or `run:` must not match.
         assert!(
