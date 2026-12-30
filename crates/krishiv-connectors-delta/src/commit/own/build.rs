@@ -26,7 +26,7 @@ use delta_kernel::{Engine, FilteredEngineData, KernelError, KernelResult, Snapsh
 use krishiv_common::error::{DeltaCannotModifyAppendOnly, KrishivError};
 use serde_json::Value;
 
-use crate::commit::actions::{self, Injected, OnIct};
+use crate::commit::actions::{self, Injected, OnIct, Restore};
 use crate::commit::committer::{cube_columns, flag, parse};
 use crate::commit::fence::FenceTxn;
 use crate::commit::run::Prepared;
@@ -143,7 +143,8 @@ fn check(snapshot: &Snapshot, p: &Prepared, injected: &Injected) -> KernelResult
     let removes_rows = !staged.removes.is_empty() || !staged.dv_descriptors.is_empty();
     let properties = snapshot.table_properties();
     if removes_rows
-        && !staged.adds.is_empty()
+        && (!staged.adds.is_empty()
+            || (staged.actions.restore.as_ref()).is_some_and(Restore::has_files))
         && injected.cdc.is_empty()
         && staged.operation.data_change()
         && properties.enable_change_data_feed == Some(true)
@@ -183,6 +184,9 @@ fn all_actions(
     }
     for adds in &staged.adds {
         out.push(add(adds, data_change, &injected.cubes)?);
+    }
+    for adds in staged.actions.restore.iter().flat_map(|r| &r.adds) {
+        out.push(add_again(&selected(adds)?, data_change)?);
     }
     out.extend(txns(p, stamp)?);
     for r in &staged.removes {
@@ -380,6 +384,32 @@ fn add(
         for (name, column) in cube_columns(paths.as_string::<i32>(), cubes)? {
             f.push(name, column);
         }
+    }
+    f.action("add")
+}
+
+/// The `add` actions of the scan rows `rows`, files an earlier version of the table held, as they
+/// were there.
+fn add_again(rows: &RecordBatch, data_change: bool) -> KernelResult<RecordBatch> {
+    let mut f = Fields::default();
+    let constant = |name| column(rows, &["fileConstantValues", name]);
+    for (name, values) in [
+        ("path", column(rows, &["path"])?),
+        ("partitionValues", constant("partitionValues")?),
+        ("size", column(rows, &["size"])?),
+        ("modificationTime", column(rows, &["modificationTime"])?),
+    ] {
+        if values.null_count() > 0 {
+            return Err(internal(format!("a restored file without `{name}`")));
+        }
+        f.push(name, values);
+    }
+    f.push("dataChange", all(data_change, rows.num_rows()));
+    f.push("stats", stats(rows)?);
+    f.push("tags", constant("tags")?);
+    f.push("deletionVector", column(rows, &["deletionVector"])?);
+    for name in ["baseRowId", "defaultRowCommitVersion", "clusteringProvider"] {
+        f.push(name, constant(name)?);
     }
     f.action("add")
 }

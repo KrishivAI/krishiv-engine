@@ -167,7 +167,7 @@ impl CommitOperation {
 
 /// Files a commit removes: rows of the kernel's scan metadata, as its scan returned them, and
 /// which of them are removed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StagedRemoves {
     /// The scan metadata rows (`path`, `fileConstantValues.partitionValues`, …).
     pub scan_rows: RecordBatch,

@@ -119,7 +119,7 @@ impl DeltaMvTable {
         })
     }
 
-    async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -142,7 +142,7 @@ impl DeltaMvTable {
     }
 
     /// The head snapshot, as a new read of the log.
-    async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -498,7 +498,7 @@ impl DeltaMvTable {
 
     /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
     /// Another run's newest commit is refused first.
-    async fn holds_mark(
+    pub(super) async fn holds_mark(
         &self,
         snapshot: &SnapshotRef,
         txn: &SinkTxn,
@@ -535,7 +535,7 @@ fn properties_hold(
 
 /// A revert that found a commit at `version` already: Delta's concurrent-modification error
 /// for the next attempt (or for the caller, past the bounds).
-fn lost_race(version: u64) -> KrishivError {
+pub(super) fn lost_race(version: u64) -> KrishivError {
     krishiv_common::error::DeltaConcurrentTransaction {
         conflicting_commit: format!("{{\"version\":{version}}}"),
         doc_link: crate::commit::conflict::DOC_LINK.to_owned(),
@@ -736,6 +736,15 @@ impl MvSink for DeltaMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         self.apply_boxed(commit, table_id, head, delta)
+    }
+
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, krishiv_exec::Result<SinkCommit>> {
+        self.run_restore(commit, table_id, to).boxed()
     }
 }
 

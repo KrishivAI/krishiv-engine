@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A sink's table put back to an earlier snapshot (`mv_restore.rs`): the rows, the token and the
+//! mark move in one commit, and neither an older run nor the restarted one loses or doubles rows.
+
+use std::sync::atomic::Ordering;
+
+use iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::mv_table::{
+    MetadataChange, MvCommit, MvSink as _, SINK_FENCE, SinkCommit, TableCheck, TableVersion,
+};
+
+use super::mv::IcebergMvTable;
+use super::mv_fence_tests::{assert_fenced, fenced, stored};
+use super::mv_race_tests::{foreign_change, in_the_window, staged};
+use super::mv_sink_tests::{Fixture, commit, foreign, own, snapshot_of, summary};
+use super::provider_tests::ixn_schema;
+use super::sink_tests::{expected, range, read_back};
+
+fn restore(
+    f: &Fixture,
+    sink: &IcebergMvTable,
+    commit: &MvCommit,
+    to: &TableVersion,
+) -> Result<SinkCommit, KrishivError> {
+    let uuid = f.uuid();
+    f.env.rt.block_on(sink.restore(commit, &uuid, to))
+}
+
+fn committed(done: SinkCommit) -> TableVersion {
+    match done {
+        SinkCommit::Committed { version } => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Epochs 1 to `n` by the run of token 5, two rows each; the version after each.
+fn epochs(f: &Fixture, sink: &IcebergMvTable, n: i64) -> Vec<TableVersion> {
+    (1..=n)
+        .map(|e| {
+            let c = fenced(own(), e.unsigned_abs(), Some(5), 1);
+            f.append(sink, &c, vec![range(2 * e - 2, 2 * e)]).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn a_restore_undoes_later_epochs_and_the_restarted_run_writes_them_again() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 4);
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..8));
+    let snapshots = f.catalog.metadata().snapshots().count();
+
+    let start = fenced(own(), 2, Some(6), 1);
+    let done = committed(restore(&f, &sink, &start, &v[1]).unwrap());
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+    let m = f.catalog.metadata();
+    let id = snapshot_of(&done);
+    assert_eq!(m.snapshots().count(), snapshots + 1, "one commit");
+    assert_eq!(m.current_snapshot_id(), Some(id));
+    let made = m.snapshot_by_id(id).unwrap();
+    assert_eq!(made.parent_snapshot_id(), Some(snapshot_of(&v[1])));
+    let text = start.fence().unwrap().to_text();
+    assert_eq!(summary(&m, id, SINK_FENCE), Some(text.clone()));
+    assert_eq!(summary(&m, id, "krishiv.epoch").as_deref(), Some("2"));
+    assert_eq!(summary(&m, id, "total-records").as_deref(), Some("4"));
+    assert_eq!(stored(&f), Some(text));
+
+    // The old run's late commit.
+    let late = fenced(own(), 5, Some(5), 1);
+    let err = f.append(&sink, &late, vec![range(8, 10)]).unwrap_err();
+    assert_fenced(&err, ErrorClass::KrishivSinkWriterFencedLowerToken);
+
+    // The restarted run writes epoch 3 again, and a replay of it is a no-op.
+    let third = fenced(own(), 3, Some(6), 1);
+    let done = f.commit_append(&sink, &third, f.head("main"), vec![range(4, 6)]);
+    assert!(matches!(done, SinkCommit::Committed { .. }), "{done:?}");
+    let done = f.commit_append(&sink, &third, f.head("main"), vec![range(4, 6)]);
+    assert!(matches!(done, SinkCommit::NoOp { .. }), "{done:?}");
+    f.append(&sink, &fenced(own(), 4, Some(6), 1), vec![range(6, 8)])
+        .unwrap();
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..8));
+}
+
+#[test]
+fn a_table_still_at_the_version_gets_the_restore_commit_too() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 1);
+    let start = fenced(own(), 1, Some(6), 1);
+    let done = committed(restore(&f, &sink, &start, &v[0]).unwrap());
+    assert_ne!(done, v[0]);
+    assert_eq!(stored(&f), Some(start.fence().unwrap().to_text()));
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..2));
+    let late = fenced(own(), 2, Some(5), 1);
+    let err = f.append(&sink, &late, vec![range(2, 4)]).unwrap_err();
+    assert_fenced(&err, ErrorClass::KrishivSinkWriterFencedLowerToken);
+}
+
+/// The old run read its base, the restore lands, then the old run's request arrives. The table
+/// was still at the version restored to, so only the new snapshot can stop the request.
+#[test]
+fn a_commit_in_flight_during_the_restore_is_refused() {
+    for epochs_after in [0, 2] {
+        let f = Fixture::new(ixn_schema());
+        let sink = f.sink("main");
+        let other = f.sink("main");
+        let v = epochs(&f, &sink, 1 + epochs_after);
+        let start = fenced(own(), 1, Some(6), 1);
+        let landed = staged(&f, || {
+            committed(restore(&f, &other, &start, &v[0]).unwrap());
+        });
+        let fired = in_the_window(&f.catalog, landed);
+        let late = fenced(own(), 9, Some(5), 1);
+        let err = f.append(&sink, &late, vec![range(20, 22)]).unwrap_err();
+        assert_fenced(&err, ErrorClass::KrishivSinkWriterFencedLowerToken);
+        assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+        assert_eq!(read_back(&f.env, &f.catalog), expected(0..2));
+        assert_eq!(f.pool.reserved(), 0);
+    }
+}
+
+/// The other order: the old run's commit lands while the restore is in flight and is undone.
+#[test]
+fn a_commit_landing_during_the_restore_is_undone() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let other = f.sink("main");
+    let v = epochs(&f, &sink, 1);
+    let landed = staged(&f, || {
+        let late = fenced(own(), 2, Some(5), 1);
+        f.append(&other, &late, vec![range(2, 4)]).unwrap();
+    });
+    let fired = in_the_window(&f.catalog, landed);
+    let start = fenced(own(), 1, Some(6), 1);
+    committed(restore(&f, &sink, &start, &v[0]).unwrap());
+    assert!(fired.load(Ordering::SeqCst), "it landed in the window");
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..2));
+    let again = fenced(own(), 2, Some(6), 1);
+    let done = f.commit_append(&sink, &again, f.head("main"), vec![range(2, 4)]);
+    assert!(matches!(done, SinkCommit::Committed { .. }), "{done:?}");
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+}
+
+#[test]
+fn a_repeated_restore_of_one_start_changes_nothing() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 2);
+    let start = fenced(own(), 1, Some(6), 1);
+    let first = committed(restore(&f, &sink, &start, &v[0]).unwrap());
+    f.append(&sink, &fenced(own(), 2, Some(6), 1), vec![range(2, 4)])
+        .unwrap();
+    let head = f.head("main");
+    match restore(&f, &sink, &start, &v[0]).unwrap() {
+        SinkCommit::NoOp { version } => assert_eq!(version, first),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.head("main"), head, "epoch 2 stays");
+
+    // A start of a later token restores again, and the one before it is refused.
+    let next = fenced(own(), 1, Some(7), 1);
+    committed(restore(&f, &sink, &next, &v[0]).unwrap());
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..2));
+    let err = restore(&f, &sink, &start, &v[0]).unwrap_err();
+    assert_fenced(&err, ErrorClass::KrishivSinkWriterFencedLowerToken);
+}
+
+#[test]
+fn the_schema_of_the_version_comes_back() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 1);
+    let old = f.catalog.metadata().current_schema().as_struct().clone();
+    let mut fields = old.fields().to_vec();
+    let id = f.catalog.metadata().last_column_id() + 1;
+    fields.push(NestedField::optional(id, "z", Type::Primitive(PrimitiveType::String)).into());
+    let wider = Schema::builder().with_fields(fields).build().unwrap();
+    let state = foreign_change(&f.catalog, |b| b.add_current_schema(wider).unwrap());
+    f.catalog.restore(state);
+    assert_ne!(*f.catalog.metadata().current_schema().as_struct(), old);
+
+    let start = fenced(own(), 1, Some(6), 1);
+    committed(restore(&f, &sink, &start, &v[0]).unwrap());
+    assert_eq!(*f.catalog.metadata().current_schema().as_struct(), old);
+    f.append(&sink, &fenced(own(), 2, Some(6), 1), vec![range(2, 4)])
+        .unwrap();
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+}
+
+#[test]
+fn a_restore_that_would_lose_or_double_rows_is_refused() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v = epochs(&f, &sink, 3);
+    let head = f.head("main");
+    let unsupported = ErrorClass::KrishivUnsupportedFeature;
+
+    // Without a token, to a version holding a later epoch, and to a snapshot that is gone.
+    let err = restore(&f, &sink, &commit(own(), 2), &v[1]).unwrap_err();
+    assert_eq!(err.error_class(), unsupported, "{err}");
+    let err = restore(&f, &sink, &fenced(own(), 2, None, 2), &v[1]).unwrap_err();
+    assert_eq!(err.error_class(), unsupported, "{err}");
+    let start = fenced(own(), 1, Some(6), 1);
+    let err = restore(&f, &sink, &start, &v[1]).unwrap_err();
+    assert_eq!(err.error_class(), unsupported, "{err}");
+    assert!(err.to_string().contains("holds epoch 2"), "{err}");
+    let named = |snapshot_id, table_uuid| TableVersion::Iceberg {
+        table_uuid,
+        ref_name: "main".to_owned(),
+        snapshot_id,
+    };
+    let err = restore(&f, &sink, &start, &named(Some(7), f.uuid())).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivTimeTravelNotFound);
+    let err = restore(&f, &sink, &start, &named(None, f.uuid())).unwrap_err();
+    assert_eq!(err.error_class(), unsupported, "{err}");
+
+    // Another table's version.
+    let other = named(Some(snapshot_of(&v[0])), "another".to_owned());
+    match restore(&f, &sink, &start, &other).unwrap() {
+        SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
+            assert_eq!(change, MetadataChange::TableReplaced);
+        }
+        done => panic!("{done:?}"),
+    }
+    assert_eq!(f.head("main"), head);
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..6));
+
+    // The marks of another query do not count.
+    let refresh = fenced(foreign(), 1, Some(6), 1);
+    committed(restore(&f, &sink, &refresh, &v[1]).unwrap());
+    assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));
+}

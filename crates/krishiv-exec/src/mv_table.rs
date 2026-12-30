@@ -569,6 +569,30 @@ pub trait MvSink: MvTable {
         let _ = (commit, table_id, head, delta);
         self::delta::unsupported("this format's")
     }
+
+    /// Puts the table back to `to`, a version this sink's table had, in one commit that also
+    /// carries `commit`'s mark and stores its fence (`SinkFence`, whose token is required): the
+    /// first commit of a start after a rollback, made on a table whose head is still `to` too.
+    /// `commit`'s epoch is the last one the start keeps; the epochs after it are written again.
+    /// Commits of other writers after `to` are undone as well.
+    ///
+    /// `NoOp` when this start restored the table to `to` before.
+    ///
+    /// The default refuses (`KRISHIV_UNSUPPORTED_FEATURE`).
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, Result<SinkCommit>> {
+        let _ = (commit, table_id, to);
+        Box::pin(async {
+            Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "restoring a stream sink's table of this format".to_owned(),
+            }
+            .into())
+        })
+    }
 }
 
 /// The table a refresh writes, as [`TableProvider::mv_sink`](crate::planner::TableProvider::mv_sink)

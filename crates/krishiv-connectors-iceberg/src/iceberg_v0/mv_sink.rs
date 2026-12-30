@@ -278,7 +278,7 @@ fn with_current_schema(
 }
 
 impl IcebergMvTable {
-    fn writer(&self) -> Result<&MvWriter, KrishivError> {
+    pub(super) fn writer(&self) -> Result<&MvWriter, KrishivError> {
         self.writer.as_ref().ok_or_else(|| {
             internal(format!(
                 "the MV table {} was opened for checks only",
@@ -665,5 +665,14 @@ impl MvSink for IcebergMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt, KrishivError>> {
         self.run_apply(commit, head, delta).boxed()
+    }
+
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, Result<SinkCommit, KrishivError>> {
+        self.run_restore(commit, table_id, to).boxed()
     }
 }
