@@ -10,6 +10,11 @@ mod history;
 )]
 mod lost_state;
 mod planning;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the incremental refresh of IVM A keeps the sum")
+)]
+mod row_sum;
 
 pub(crate) use history::history_floors;
 pub(super) use planning::planning_failed;

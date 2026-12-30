@@ -4,7 +4,9 @@
 //! executor's I/O runtime, and the plan-time distinct-value samples that
 //! follow ([`super::ndv_sampling`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "delta")]
+use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
