@@ -270,6 +270,11 @@ pub(crate) fn unsupported(feature: &str, span: Span) -> ParseError {
     )
 }
 
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a streaming construct of Spark's SQL grammar.
+pub(crate) fn streaming_sql(feature: &str, span: Span) -> ParseError {
+    unsupported(&format!("{feature} in SQL"), span)
+}
+
 /// `KRISHIV_UNSUPPORTED_FEATURE` for `EXPLAIN FORMAT JSON PHYSICAL`, reserved
 /// for a JSON plan tree.
 pub(crate) fn explain_json_physical(span: Span) -> ParseError {

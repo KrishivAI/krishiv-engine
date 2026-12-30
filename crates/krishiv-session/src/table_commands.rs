@@ -1892,7 +1892,7 @@ use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};

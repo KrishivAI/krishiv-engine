@@ -70,7 +70,7 @@ impl SourceFacts {
 }
 
 /// Refuses a restore of `manifest` when a source that may not lose rows holds other data now.
-pub(super) fn check_sources(
+pub(crate) fn check_sources(
     sources: &[SourceFacts],
     manifest: &Manifest,
 ) -> Result<(), KrishivError> {
@@ -88,7 +88,7 @@ pub(super) fn check_sources(
 }
 
 /// The sources that may lose rows and hold other data now, each with its reason.
-pub(super) fn changed_sources(
+fn changed_sources(
     sources: &[SourceFacts],
     manifest: &Manifest,
 ) -> Result<Vec<String>, KrishivError> {
@@ -99,6 +99,23 @@ pub(super) fn changed_sources(
         }
     }
     Ok(changed)
+}
+
+/// The WARN text for a start that goes on although a source now holds other data, `None` when no
+/// source changed.
+pub(crate) fn source_warning(
+    sources: &[SourceFacts],
+    manifest: &Manifest,
+) -> Result<Option<String>, KrishivError> {
+    let changed = changed_sources(sources, manifest)?;
+    Ok((!changed.is_empty()).then(|| {
+        format!(
+            "The query continues from the offsets of checkpoint epoch {}, but they belong to data \
+             that is gone ({}). Rows may be missed. failOnDataLoss is false, so the query starts.",
+            manifest.epoch.0,
+            changed.join("; ")
+        )
+    }))
 }
 
 #[cfg(test)]
