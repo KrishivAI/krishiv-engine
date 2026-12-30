@@ -21,7 +21,7 @@ use krishiv_connectors_delta::mv::{DeltaMvTable, MvWriter};
 use krishiv_exec::mv_table::{
     MvCommit, MvTable, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
 };
-use krishiv_memory::{ConsumerId, MemoryPool};
+use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
@@ -34,6 +34,7 @@ use crate::mv::store::{
     RefreshOutcome, RefreshRecord, RefreshTrigger, StoredMv,
 };
 use crate::result_cache::survey;
+use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
 
 /// How many refresh records a view keeps.
@@ -552,40 +553,6 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
         source_versions,
         sources: env.catalog.delta_sources(plan.root()).await?,
     })
-}
-
-/// The rows of a refresh, charged to the engine's memory pool until they are written.
-struct RowsReservation {
-    pool: Arc<dyn MemoryPool>,
-    consumer: ConsumerId,
-    bytes: usize,
-}
-
-impl RowsReservation {
-    fn new(memory: &Arc<dyn MemoryPool>) -> Self {
-        let pool = memory.child("mv_refresh", None);
-        let consumer = pool.register("mv_refresh", None);
-        Self {
-            pool,
-            consumer,
-            bytes: 0,
-        }
-    }
-
-    fn reserve(&mut self, bytes: usize) -> Result<(), KrishivError> {
-        self.pool.try_reserve(self.consumer, bytes)?;
-        self.bytes = self.bytes.saturating_add(bytes);
-        Ok(())
-    }
-}
-
-impl Drop for RowsReservation {
-    fn drop(&mut self) {
-        if self.bytes > 0 {
-            self.pool.release(self.consumer, self.bytes);
-        }
-        self.pool.unregister(self.consumer);
-    }
 }
 
 /// The rows of the view's query, with every field nullable as the view's table holds them.

@@ -229,12 +229,29 @@ pub struct CancelQueriesByTagRequest {
     pub selector: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub request_id: ::prost::alloc::string::String,
+    /// How long to wait for the matched statements to end, at most 60000; 0 answers at once.
+    #[prost(uint32, tag = "3")]
+    pub wait_ms: u32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CancelQueriesByTagResponse {
     /// The queries cancelled.
     #[prost(string, repeated, tag = "1")]
     pub query_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Whether no matched statement has work left, a running commit included. It speaks for `scope`
+    /// and `server_instance` only, and not for statements that arrive after the answer.
+    #[prost(bool, tag = "2")]
+    pub ended: bool,
+    /// When not `ended`: the ids of matched statements that have not ended, at most 1000. A
+    /// statement with no id yet is not listed.
+    #[prost(string, repeated, tag = "3")]
+    pub running_ids: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// `own`: only the caller's statements were matched. `all`: every principal's.
+    #[prost(string, tag = "4")]
+    pub scope: ::prost::alloc::string::String,
+    /// The server process that answered; it changes on restart.
+    #[prost(string, tag = "5")]
+    pub server_instance: ::prost::alloc::string::String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetReadinessRequest {}
