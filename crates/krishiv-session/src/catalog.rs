@@ -1008,6 +1008,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             // instantiation refuses them), so they add no split leaves.
             | PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
@@ -1049,6 +1050,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::TableWrite { input, .. } => go(input, out),
             PhysNode::Exchange(e) => go(&e.input, out),
             PhysNode::StreamExchange(e) => go(&e.input, out),
+            PhysNode::StreamLookupJoin(j) => go(&j.input, out),
             PhysNode::HashJoin(join) => go(&join.probe, out),
             PhysNode::SortMergeJoin(join) => go(&join.probe, out),
             PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
