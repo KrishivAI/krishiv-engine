@@ -175,7 +175,6 @@ impl Work {
 
 struct Instance {
     role: Role,
-    name: &'static str,
     groups: Range<u32>,
     handle: Box<dyn StateHandle>,
     /// The epoch's writes (and reads, `None` when absent), put at the close.
@@ -395,16 +394,13 @@ fn route(args: &Args, instances: &[Instance], q5: bool, epoch: u64) -> Vec<Vec<O
 async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Instance>> {
     // n instances over three states: q5, then q8's persons and auctions (600 = 200 each).
     let share = |i: u32| (args.instances + 2 - i) / 3;
-    let states: &[(Role, &'static str, u32)] = if q5 {
-        &[(Role::Q5, "counts", 0)]
+    let states: &[(Role, u32)] = if q5 {
+        &[(Role::Q5, 0)]
     } else {
-        &[
-            (Role::Persons, "persons", 1),
-            (Role::Auctions, "auctions", 2),
-        ]
+        &[(Role::Persons, 1), (Role::Auctions, 2)]
     };
     let mut out = Vec::new();
-    for (role, name, part) in states {
+    for (role, part) in states {
         let operator = operator(*role);
         let ns = StateNamespace {
             query: QueryId(if q5 { 5 } else { 8 }),
@@ -419,7 +415,6 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
                 .map_err(text)?;
             out.push(Instance {
                 role: *role,
-                name,
                 groups,
                 handle,
                 cache: HashMap::new(),

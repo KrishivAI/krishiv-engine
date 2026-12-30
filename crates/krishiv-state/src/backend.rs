@@ -242,15 +242,20 @@ impl InvalidWrite {
         if from >= to {
             return None;
         }
-        Self::check(from, groups, slots, ns).or_else(|| {
-            let end = key_group_of(from).zip(slot_of(from));
-            let inside = end.is_some_and(|(g, s)| to <= &slot_end(g, s)[..]);
-            (!inside).then(|| {
-                Self::Misplaced(format!(
-                    "state range delete [{from:?}, {to:?}) of {ns:?} leaves its slot"
-                ))
-            })
-        })
+        let why = match Self::check(from, groups, slots, ns) {
+            Some(Self::Misplaced(why)) => why,
+            Some(too_large) => return Some(too_large),
+            None => {
+                let end = key_group_of(from).zip(slot_of(from));
+                if end.is_some_and(|(g, s)| to <= &slot_end(g, s)[..]) {
+                    return None;
+                }
+                format!("it leaves its slot of {ns:?}")
+            }
+        };
+        Some(Self::Misplaced(format!(
+            "state range delete [{from:?}, {to:?}): {why}"
+        )))
     }
 
     pub(crate) fn to_error(&self) -> KrishivError {

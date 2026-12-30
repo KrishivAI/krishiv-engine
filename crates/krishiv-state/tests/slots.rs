@@ -46,7 +46,7 @@ fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
 
 async fn open(
     be: &dyn StateBackend,
-    generation: u64,
+    generation: u32,
     groups: Range<u32>,
     slots: &StateSlots,
     from: &[StateSnapshot],
@@ -125,7 +125,7 @@ async fn equal_keys_of_two_slots_stay_apart() {
             assert_eq!(rows(&*h, slot, 0..2, 1).await, want, "{name}: slot {slot}");
         }
         // The whole of `A` in one key group, its last key too; nothing of `B`, of the other group or of the end.
-        h.delete_range(slot_start(g(0), A), slot_end(g(0), A));
+        h.delete_range(KeyRef(&slot_start(g(0), A)), KeyRef(&slot_end(g(0), A)));
         commit(&mut *h, 2).await;
         assert_eq!(rows(&*h, A, 0..2, 2).await, expected(A, 1..2), "{name}");
         assert_eq!(rows(&*h, B, 0..2, 2).await, expected(B, 0..2), "{name}");
