@@ -82,6 +82,10 @@ pub(super) fn attach_analysis(e: AnalysisError, text: Option<&RedactedSql>) -> K
 pub(super) fn parser_options(config: &Config, profile: SparkProfile) -> ParserOptions {
     let values = conf_values(config, &PARSER_KEYS);
     ParserOptions {
+        delta_grammar: krishiv_sql::delta_grammar_on(
+            cfg!(feature = "delta"),
+            conf::get(config, "spark.sql.extensions").as_deref(),
+        ),
         stream_relations: profile >= SparkProfile::V4_1,
         ..ParserOptions::from_conf(|k| values.get(k).map(String::as_str))
             .for_release(profile.code())
@@ -99,6 +103,8 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
 #[derive(Clone)]
 pub(crate) struct QueryEnv {
     pub(crate) config: Arc<Config>,
+    /// What an estimate asked its memory totals for (MEM-EST, design 4.3); `None`: this session.
+    pub(crate) memory_target: Option<krishiv_exec::planner::MemoryTarget>,
     /// Set by a file write, whose profile is recorded after its commit: see [`crate::profile_history::HistoryHold`].
     pub(crate) history_hold: Option<Arc<crate::profile_history::HistoryHold>>,
     /// Where a write into a table keeps the records `onBadRecord=dead_letter` skips: see [`crate::dead_letters`].
@@ -403,6 +409,21 @@ impl Session {
         .with_formats(Arc::clone(&self.state.runtime.formats))
         .with_config(Arc::clone(&env.config))
         .with_execution_reads(Arc::default());
+        self.with_python_runtime(worker)
+    }
+
+    /// What a streaming query's operators are instantiated with. It holds no reference to the
+    /// session, whose last handle going away must stop the query, so there is no spill scope here:
+    /// the operators a streaming plan is lowered to (projections and filters) never spill.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn stream_worker(&self, env: &QueryEnv) -> WorkerContext {
+        let worker = WorkerContext::new(
+            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        )
+        .with_udfs(Arc::clone(&self.state.udfs))
+        .with_io(env.io.clone())
+        .with_formats(Arc::clone(&self.state.runtime.formats))
+        .with_config(Arc::clone(&env.config));
         self.with_python_runtime(worker)
     }
 }

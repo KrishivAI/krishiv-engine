@@ -43,8 +43,8 @@ use krishiv_types::bad_record::BadRecord;
 use crate::error::{FormatError, FormatResult, internal};
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema};
-use crate::request::ScanRequest;
-use crate::stats::FileStatistics;
+use crate::request::{ColumnPath, ScanRequest};
+use crate::stats::{ColumnStatistics, FileStatistics};
 
 /// One file format (Parquet, CSV, Vortex, ...), implemented once.
 ///
@@ -245,6 +245,21 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         None
     }
+
+    /// The compressed bytes each column takes in the file, as the footer
+    /// records them, by the file's own path of the column. Empty when the
+    /// format does not record them. For a table format that lists a file in
+    /// its metadata; a scan does not need them.
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        Vec::new()
+    }
+
+    /// The column statistics the footer holds, also where
+    /// [`Self::statistics`] leaves them out of a scan's planning (ORC). For a
+    /// table format that lists a file in its metadata.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        self.statistics().columns
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.
@@ -415,6 +430,10 @@ pub struct ScanUnitMetrics {
     pub units_pruned_dictionary: u64,
     /// Units whose dictionary page failed a check and was not used.
     pub dictionary_rejected: u64,
+    /// Units whose rows a runtime filter selected by dictionary code.
+    pub units_code_filtered: u64,
+    /// Rows those selections dropped (units dropped whole included).
+    pub code_rows_dropped: u64,
     /// Bytes of page-index reads (not part of `bytes_pushed`).
     pub index_bytes: u64,
     /// Rows decoded.

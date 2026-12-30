@@ -89,16 +89,16 @@
     ],
     "sqlState" : "0A000"
   },
-  "KRISHIV_COMMIT_LOG_CORRUPT" : {
+  "KRISHIV_COMMITTED_FILE_MISSING" : {
     "message" : [
-      "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."
+      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
   },
-  "KRISHIV_COMMITTED_FILE_MISSING" : {
+  "KRISHIV_COMMIT_LOG_CORRUPT" : {
     "message" : [
-      "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."
+      "The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under \"_krishiv_log\" needs the directory restored from a copy."
     ],
     "sqlState" : "58030",
     "audience" : "operator"
@@ -133,6 +133,12 @@
       "The connector <connector> stopped because the query was cancelled."
     ],
     "sqlState" : "57014"
+  },
+  "KRISHIV_CONNECTOR_DUPLICATE" : {
+    "message" : [
+      "The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once."
+    ],
+    "sqlState" : "42710"
   },
   "KRISHIV_CONNECTOR_INVALID_OPTION" : {
     "message" : [
@@ -175,6 +181,12 @@
       "The feature <feature> is experimental and off. Set \"<key>\" to \"true\" to use it."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_DELTA_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the \"commitInfo\" of version <version> in \"_delta_log\". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear."
+    ],
+    "sqlState" : "40003"
   },
   "KRISHIV_FILE_CHANGED_DURING_READ" : {
     "message" : [
@@ -262,6 +274,36 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg table <table> was not applied in any of <attempts> requests: other commits changed the table each time. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's schema, partition spec, sort order (each with its default ID) and properties before running it again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_ALTER_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg table <table>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_ICEBERG_CHANGELOG_DELETE_FILES" : {
+    "message" : [
+      "Delete files are currently not supported in changelog scans. Set the read option \"krishiv.read-delete-files\" to \"true\" to apply them."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_ICEBERG_CHANGELOG_OPTION" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_ICEBERG_COMMIT_CONFLICT" : {
     "message" : [
       "The commit of snapshot <snapshotId> to the Iceberg table <table> conflicts with the table at snapshot <conflictingSnapshotId> (<check>): <message> The write is not committed; <files>."
@@ -273,6 +315,12 @@
       "The commit of snapshot <snapshotId> (write <writeId>) to the Iceberg table <table> was not applied in any of <attempts> requests, the last answered with: <reason>. The write is not committed; <files>. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
     ],
     "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_COMMIT_REFUSED" : {
+    "message" : [
+      "The catalog refused the commit to the Iceberg table <table> with its error class <catalogClass> (HTTP <status>). The write is not committed and was not sent again: resolve what the class names before running it again."
+    ],
+    "sqlState" : "40000"
   },
   "KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN" : {
     "message" : [
@@ -294,12 +342,6 @@
       "The expiry of snapshots <snapshotIds> from the Iceberg table <table> may or may not have been applied: <reason>. No file was deleted. Look whether these snapshot ids are still in the table's snapshots before running it again."
     ],
     "sqlState" : "40003"
-  },
-  "KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED" : {
-    "message" : [
-      "<message>"
-    ],
-    "sqlState" : "55000"
   },
   "KRISHIV_ICEBERG_INVALID_DELETES" : {
     "message" : [
@@ -337,6 +379,12 @@
       "<message>"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND" : {
     "message" : [
@@ -423,21 +471,15 @@
     ],
     "sqlState" : "22023"
   },
-  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
-    "message" : [
-      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
-    ],
-    "sqlState" : "22023"
-  },
-  "KRISHIV_INVALID_PYTHON_RELATION" : {
-    "message" : [
-      "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
-    ],
-    "sqlState" : "42000"
-  },
   "KRISHIV_INVALID_OPERATION_TAG" : {
     "message" : [
       "<reason>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_INVALID_PARTITION_NUMBER" : {
+    "message" : [
+      "Number of partitions (<numPartitions>) must be positive."
     ],
     "sqlState" : "22023"
   },
@@ -447,9 +489,15 @@
     ],
     "sqlState" : "22000"
   },
-  "KRISHIV_INVALID_PARTITION_NUMBER" : {
+  "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
-      "Number of partitions (<numPartitions>) must be positive."
+      "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
+    ],
+    "sqlState" : "42000"
+  },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
     ],
     "sqlState" : "22023"
   },
@@ -484,17 +532,17 @@
     ],
     "sqlState" : "22003"
   },
-  "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
-    "message" : [
-      "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
-    ],
-    "sqlState" : "53200"
-  },
   "KRISHIV_JDBC_MESSAGE_TOO_LARGE" : {
     "message" : [
       "The Postgres server sent a message of <length> bytes, over the limit of <limit> bytes. One row is one message, so a row this large cannot be read."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
+    "message" : [
+      "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
+    ],
+    "sqlState" : "53200"
   },
   "KRISHIV_JSON_NUMBER_NOT_DECIMAL" : {
     "message" : [
@@ -507,6 +555,24 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_KINESIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Kinesis client could not <operation>: <reason>. Check the options of the stream and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_LISTENER_IO_ERROR" : {
     "message" : [
@@ -661,6 +727,13 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE" : {
+    "message" : [
+      "Krishiv cannot commit safely to <location>: a second \"create if absent\" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
   "KRISHIV_OBJECT_STORE_REQUEST_FAILED" : {
     "message" : [
       "Reading the file <path> failed: the object store did not complete the request after <attempts> attempt(s): <reason>. This is a storage failure, not a corrupt file, so it is never skipped by \"ignoreCorruptFiles\". Retry the query, or check the store's availability and permissions."
@@ -777,6 +850,12 @@
     ],
     "sqlState" : "42K0F"
   },
+  "KRISHIV_PIPELINE_STALE_PARENT" : {
+    "message" : [
+      "The deploy of the pipeline <pipeline> expected version <expected> to be live, but it is at version <version> (0 means that no version is live). Nothing was changed. Read the live version and deploy again."
+    ],
+    "sqlState" : "40001"
+  },
   "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED" : {
     "message" : [
       "The pipeline's storage location cannot be used: it does not allow this user to write there, or it belongs to a pipeline that this user cannot manage. Nothing was changed."
@@ -843,6 +922,12 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_PULSAR_CLIENT_ERROR" : {
+    "message" : [
+      "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_PYTHON_ARTIFACT_REFUSED" : {
     "message" : [
@@ -922,6 +1007,18 @@
       "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
+  },
+  "KRISHIV_NATS_CLIENT_ERROR" : {
+    "message" : [
+      "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_REDIS_CLIENT_ERROR" : {
+    "message" : [
+      "The Redis client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED" : {
     "message" : [
@@ -1205,6 +1302,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
@@ -1222,6 +1325,37 @@
       "Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_COMMIT_MARK_LOST" : {
+    "message" : [
+      "The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID" : {
+    "message" : [
+      "The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT" : {
+    "message" : [
+      "The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table."
+    ],
+    "sqlState" : "42K09"
+  },
+  "KRISHIV_STREAM_DYNAMIC_TABLE_FAILED" : {
+    "message" : [
+      "The dynamic streaming sink stopped at table <tableName>: <reason>"
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
@@ -1241,6 +1375,18 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_QUERY_ID_ACTIVE" : {
+    "message" : [
+      "Cannot start query with id <id> as another query with same id is already active. Perhaps you are attempting to restart a query from checkpoint that is already active. You may stop the old query by setting the SQL configuration: spark.conf.set(\"spark.sql.streaming.stopActiveRunOnRestart\", true) and retry."
+    ],
+    "sqlState" : "42710"
+  },
+  "KRISHIV_STREAM_QUERY_NAME_ACTIVE" : {
+    "message" : [
+      "Cannot start query with name <name> as a query with that name is already active in this SparkSession"
+    ],
+    "sqlState" : "42710"
+  },
   "KRISHIV_STREAM_REAL_TIME_BATCH_DURATION" : {
     "message" : [
       "requirement failed: the batch duration should not be negative"
@@ -1252,6 +1398,27 @@
       "Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own \"cloudFiles.schemaLocation\"; a query with a new checkpoint needs a new one too."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE" : {
+    "message" : [
+      "The upsertKey of the streaming sink has no usable unique index on the table <table>. Create one, or name the columns of an existing one: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_KEY_UNPROVEN" : {
+    "message" : [
+      "The query does not prove that its rows for the table <table> are unique by the upsertKey<hint>, so which row stays could depend on the order of tasks. Choose a key that it proves, or set the option allowUnprovenKey to true to write anyway."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
+  "KRISHIV_STREAM_SINK_MARK_TABLE" : {
+    "message" : [
+      "The streaming sink cannot use its mark table <table>: <reason>. Have its owner run: <sql>"
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
   },
   "KRISHIV_STREAM_SOURCE_CHANGED" : {
     "message" : [
@@ -1271,11 +1438,41 @@
     ],
     "sqlState" : "55000"
   },
+  "KRISHIV_STREAM_STAGED_FILE_MISSING" : {
+    "message" : [
+      "The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files."
+    ],
+    "sqlState" : "58030"
+  },
   "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
     "message" : [
       "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
     ],
     "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STOP_TIMEOUT" : {
+    "message" : [
+      "Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread."
+    ],
+    "sqlState" : "57014"
+  },
+  "KRISHIV_STREAM_TIMEOUT_NOT_POSITIVE" : {
+    "message" : [
+      "requirement failed: Timeout has to be positive"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_TOO_MANY_QUERIES" : {
+    "message" : [
+      "Cannot start the streaming query: <active> streaming queries are already active <scope>, and <key> is <limit>. Stop a query first, or have the operator raise <key> at start-up."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_WAIT_ON_OWN_THREAD" : {
+    "message" : [
+      "Cannot wait for a query state from the same thread that is running the query"
+    ],
+    "sqlState" : "55000"
   },
   "KRISHIV_STREAM_WRITER_FENCED" : {
     "message" : [
@@ -1304,6 +1501,24 @@
       }
     },
     "sqlState" : "40001"
+  },
+  "KRISHIV_SUBSCRIPTION_EXPIRED" : {
+    "message" : [
+      "Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
   },
   "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
     "message" : [
@@ -1338,24 +1553,6 @@
     },
     "sqlState" : "0A000"
   },
-  "KRISHIV_SUBSTITUTION_LIMIT" : {
-    "message" : [
-      "The <what> of a ${..} substitution exceeds <limit>."
-    ],
-    "sqlState" : "54000"
-  },
-  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
-    "message" : [
-      "requirement failed: Circular reference in <text>: <reference>"
-    ],
-    "sqlState" : "22023"
-  },
-  "KRISHIV_STATISTICS_REQUIREMENT" : {
-    "message" : [
-      "requirement failed: <message>"
-    ],
-    "sqlState" : "22023"
-  },
   "KRISHIV_THREAD_START_FAILED" : {
     "message" : [
       "The operating system refused a new thread for <purpose>. Run fewer queries at once, or raise the thread and memory limits of the process."
@@ -1367,12 +1564,6 @@
       "<message>"
     ],
     "sqlState" : "42K0E"
-  },
-  "KRISHIV_UNKNOWN_CONFIG" : {
-    "message" : [
-      "The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference."
-    ],
-    "sqlState" : "42K0I"
   },
   "KRISHIV_UDF_NOT_AVAILABLE" : {
     "message" : [
@@ -1387,6 +1578,12 @@
     ],
     "sqlState" : "0A000",
     "audience" : "operator"
+  },
+  "KRISHIV_UNKNOWN_CONFIG" : {
+    "message" : [
+      "The config <key> is not a known Krishiv config. Verify the spelling, or see the configuration reference."
+    ],
+    "sqlState" : "42K0I"
   },
   "KRISHIV_UNKNOWN_FIELD_IN_RECORD" : {
     "message" : [

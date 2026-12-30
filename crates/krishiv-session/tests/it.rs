@@ -346,6 +346,8 @@ mod interval_storage;
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "jdbc_read.rs"]
+mod jdbc_read;
 #[path = "jdbc_write.rs"]
 mod jdbc_write;
 #[path = "join_condition_exprs.rs"]
@@ -504,6 +506,10 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_path.rs"]
+mod procedure_path;
+#[path = "procedure_source.rs"]
+mod procedure_source;
 #[path = "profile_ansi.rs"]
 mod profile_ansi;
 #[path = "profile_json_tpch.rs"]
@@ -660,6 +666,8 @@ mod sql_query;
 mod statement_info;
 #[path = "stream_join_temporal_goldens.rs"]
 mod stream_join_temporal_goldens;
+#[path = "streaming_support_table.rs"]
+mod streaming_support_table;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
@@ -818,6 +826,9 @@ mod variant_error_timing;
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
 mod variant_parquet;
+#[expect(clippy::unwrap_used, reason = "test code")]
+#[path = "variant_pruning.rs"]
+mod variant_pruning;
 #[path = "vector_alloc.rs"]
 mod vector_alloc;
 #[path = "vector_carrier.rs"]

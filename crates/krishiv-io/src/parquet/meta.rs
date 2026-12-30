@@ -28,8 +28,10 @@ use super::thrift_guard;
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use parquet::DecodeResult;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
-use parquet::basic::{ConvertedType, LogicalType, Type as PhysicalType};
-use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData, ParquetMetaDataPushDecoder};
+use parquet::basic::{ConvertedType, Encoding, LogicalType, Type as PhysicalType};
+use parquet::file::metadata::{
+    ColumnChunkMetaData, PageIndexPolicy, ParquetMetaData, ParquetMetaDataPushDecoder,
+};
 use parquet::file::statistics::Statistics;
 use parquet::schema::types::ColumnDescriptor;
 
@@ -37,7 +39,7 @@ use crate::error::{FormatError, FormatResult};
 use crate::format::FileMetadata;
 use crate::io::{FileRef, IoContext};
 use crate::request::{ColumnPath, ScalarValue};
-use crate::stats::{ColumnStatistics, FileStatistics, Precision};
+use crate::stats::{ColumnStatistics, FileStatistics, Precision, ValueBytes};
 
 /// Footer magic of plaintext and encrypted-footer files.
 const MAGIC: &[u8; 4] = b"PAR1";
@@ -145,6 +147,66 @@ impl FileMetadata for ParquetMetadata {
 
     fn whole_file(&self) -> Option<&bytes::Bytes> {
         self.whole_file.as_ref()
+    }
+
+    /// A string or binary bound whose footer does not call it exact (parquet-mr writes no
+    /// such flag) is still a bound, and Java lists it, so it is returned as one here. The
+    /// deprecated `min`/`max` of those columns are ordered by signed bytes and stay inexact.
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        let mut columns = self.statistics.columns.clone();
+        if self.legacy_writer {
+            return columns;
+        }
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        for column in &mut columns {
+            let Some(j) = descr.columns().iter().position(|d| {
+                d.path().parts() == column.path.0.as_slice()
+                    && matches!(
+                        d.physical_type(),
+                        PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+                    )
+            }) else {
+                continue;
+            };
+            // Every row group must bound its values, or hold only nulls.
+            let bounded = meta.row_groups().iter().all(|rg| {
+                let chunk = rg.column(j);
+                chunk.statistics().is_some_and(|s| {
+                    !s.is_min_max_deprecated()
+                        && (s.min_bytes_opt().is_some() && s.max_bytes_opt().is_some()
+                            || s.null_count_opt() == u64::try_from(chunk.num_values()).ok())
+                })
+            });
+            if !bounded {
+                continue;
+            }
+            for bound in [&mut column.min, &mut column.max] {
+                if let Precision::Inexact(v) = bound {
+                    *bound = Precision::Exact(v.clone());
+                }
+            }
+        }
+        columns
+    }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        let meta = self.reader.metadata();
+        let descr = meta.file_metadata().schema_descr();
+        descr
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(j, d)| {
+                let bytes = meta
+                    .row_groups()
+                    .iter()
+                    .filter_map(|rg| rg.columns().get(j))
+                    .map(|c| u64::try_from(c.compressed_size()).unwrap_or(0))
+                    .fold(0, u64::saturating_add);
+                (ColumnPath(d.path().parts().to_vec()), bytes)
+            })
+            .collect()
     }
 }
 
@@ -374,13 +436,9 @@ fn describe_checked(
             let Some(dt) = leaf_type(&schema, &path.0) else {
                 continue;
             };
-            columns.push(column_statistics(
-                path,
-                &d,
-                dt,
-                col.statistics(),
-                legacy_writer,
-            ));
+            let mut stats = column_statistics(path, &d, dt, col.statistics(), legacy_writer);
+            stats.value_bytes = value_bytes(col, &d, stats.null_count.exact().copied());
+            columns.push(stats);
         }
         planned.push(RowGroup {
             first_row,
@@ -689,6 +747,49 @@ pub(super) fn column_statistics(
     c
 }
 
+/// A flat byte-array chunk's decoded value bytes (design `0.4-MEM-EST` 4.5), in this order: the
+/// size statistics its writer recorded (`unencoded_byte_array_data_bytes`); else, for a chunk
+/// with neither a dictionary nor a delta encoding (values `PLAIN`), its uncompressed size less the 4-byte
+/// length before each value (page headers and levels stay in, so a little over). A dictionary or
+/// delta encoded chunk without size statistics stores indices or suffixes, far fewer bytes than
+/// its values hold, and its dictionary page is not read at planning: unknown. `nulls` is the
+/// chunk's exact null count (unknown nulls in a nullable column: unknown).
+pub(super) fn value_bytes(
+    col: &ColumnChunkMetaData,
+    d: &ColumnDescriptor,
+    nulls: Option<u64>,
+) -> Option<ValueBytes> {
+    if d.physical_type() != PhysicalType::BYTE_ARRAY || d.max_rep_level() > 0 {
+        return None;
+    }
+    let nulls = if d.max_def_level() == 0 { 0 } else { nulls? };
+    let values = u64::try_from(col.num_values()).ok()?.checked_sub(nulls)?;
+    if let Some(bytes) = col.unencoded_byte_array_data_bytes() {
+        return Some(ValueBytes {
+            bytes: u64::try_from(bytes).ok()?,
+            values,
+        });
+    }
+    let plain = col.dictionary_page_offset().is_none()
+        && !col.encodings().any(|e| {
+            matches!(
+                e,
+                Encoding::PLAIN_DICTIONARY
+                    | Encoding::RLE_DICTIONARY
+                    | Encoding::DELTA_LENGTH_BYTE_ARRAY
+                    | Encoding::DELTA_BYTE_ARRAY
+            )
+        });
+    if !plain {
+        return None;
+    }
+    let size = u64::try_from(col.uncompressed_size()).ok()?;
+    Some(ValueBytes {
+        bytes: size.saturating_sub(values.saturating_mul(4)),
+        values,
+    })
+}
+
 /// Microseconds per stored unit of a timestamp leaf (`None`: another
 /// unit, or not a timestamp): a millisecond column reads as microseconds,
 /// so its statistics are scaled the same way.
@@ -735,7 +836,7 @@ fn scalar_bounds(
     let bytes = |b: &[u8]| -> Option<ScalarValue> {
         Some(match dt {
             DataType::Utf8View => ScalarValue::Utf8(std::str::from_utf8(b).ok()?.to_owned()),
-            DataType::BinaryView => ScalarValue::Binary(b.to_vec()),
+            DataType::BinaryView | DataType::FixedSizeBinary(_) => ScalarValue::Binary(b.to_vec()),
             DataType::Decimal64(p, sc) | DataType::Decimal128(p, sc) => ScalarValue::Decimal128 {
                 unscaled: be_i128(b)?,
                 precision: *p,
@@ -805,6 +906,7 @@ fn file_statistics(row_groups: &[RowGroup]) -> FileStatistics {
                 None => {}
                 Some(m) => {
                     m.unit_width_sum = m.unit_width_sum.zip(unit_width(c)).map(|(a, b)| a + b);
+                    m.value_bytes = m.value_bytes.zip(c.value_bytes).map(|(a, b)| a.add(b));
                     m.null_count = sum(&m.null_count, &c.null_count);
                     m.nan_count = sum(&m.nan_count, &c.nan_count);
                     m.min = bound(&m.min, &c.min, std::cmp::Ordering::Less);
@@ -949,6 +1051,47 @@ mod tests {
         };
         assert_eq!(statistics_heap(&strings), slot + 4 + 100 + 50);
         assert_eq!(statistics_heap(&FileStatistics::default()), 0);
+    }
+
+    /// A truncated string bound is inexact for planning, and still listed by a table format.
+    #[test]
+    fn a_truncated_string_bound_is_listed() {
+        let schema = Arc::new(Schema::new(vec![arrow_schema::Field::new(
+            "s",
+            DataType::Utf8,
+            true,
+        )]));
+        let batch = arrow_array::RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow_array::StringArray::from(vec!["abcdef"]))],
+        )
+        .unwrap();
+        let props = parquet::file::properties::WriterProperties::builder()
+            .set_statistics_truncate_length(Some(3))
+            .build();
+        let mut bytes = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let size = bytes.len() as u64;
+        let options = SchemaOptions {
+            binary_as_string: false,
+            int96_as_timestamp: true,
+            legacy_rebase: false,
+            nanos_as_long: false,
+            nanos_types_known: false,
+        };
+        let footer = parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes::Bytes::from(bytes))
+            .unwrap();
+        let meta = describe(&Arc::new(footer), size, options).unwrap();
+        let low = ScalarValue::Utf8("abc".to_owned());
+        assert_eq!(
+            meta.statistics().columns[0].min,
+            Precision::Inexact(low.clone())
+        );
+        assert_eq!(meta.footer_columns()[0].min, Precision::Exact(low));
     }
 
     /// Spatial columns weigh their slots and names.

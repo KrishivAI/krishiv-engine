@@ -67,6 +67,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
     ("spark.sql.exchange.reuse", &EXCHANGE_REUSE),
     ("krishiv.events.http.kinds", &EVENTS_HTTP_KINDS),
+    ("krishiv.experimental.jdbc", &EXPERIMENTAL_JDBC),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
     ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),
@@ -207,6 +208,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxStoreBytes",
         &STATEMENT_MAX_STORE_BYTES,
+    ),
+    (
+        "krishiv.stream.maxActiveQueries",
+        &STREAM_MAX_ACTIVE_QUERIES,
     ),
     (
         "krishiv.stream.maxEpochAttempts",
@@ -501,6 +506,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.optimizer.ndvSampling.rows", &NDV_SAMPLING_ROWS),
     ("krishiv.optimizer.rollupFromParent", &ROLLUP_FROM_PARENT),
     ("krishiv.optimizer.subqueryAsWindow", &SUBQUERY_AS_WINDOW),
+    ("krishiv.optimizer.topNBelowProject", &TOPN_BELOW_PROJECT),
     (
         "krishiv.python.worker.maxPerTenant",
         &PYTHON_WORKER_MAX_PER_TENANT,
@@ -563,6 +569,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_TEXT_COMPRESSION_SUFFIXES,
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
+    (
+        "krishiv.pipeline.managedStorageRoot",
+        &PIPELINE_MANAGED_STORAGE_ROOT,
+    ),
     (
         "krishiv.pipeline.onDefinitionChange",
         &PIPELINE_ON_DEFINITION_CHANGE,
@@ -670,6 +680,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    ),
+    (
+        "krishiv.stream.authorizationInterval",
+        &STREAM_AUTHORIZATION_INTERVAL,
     ),
     (
         "krishiv.stream.recovery.closeTimeout",
@@ -896,6 +910,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYTHON_WORKER_TENANT_MEMORY_LIMIT,
     ),
     (
+        "krishiv.runtimeFilter.predicateTransfer",
+        &RUNTIME_FILTER_PREDICATE_TRANSFER,
+    ),
+    (
         "krishiv.sql.legacy.statisticalAggregate",
         &LEGACY_STATISTICAL_AGGREGATE,
     ),
@@ -1080,6 +1098,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     ),
     (
+        "krishiv.stream.maxActiveQueriesPerPrincipal",
+        &STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
+    ),
+    (
         "krishiv.stream.recovery.onCorruptCheckpoint",
         &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     ),
@@ -1178,6 +1200,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.senderMaxStreamDuration",
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    ),
+    (
+        "krishiv.io.parquet.dictionaryCodeFilter.enabled",
+        &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
     ),
     (
         "krishiv.io.parquet.variant.inferShreddingSchema",
