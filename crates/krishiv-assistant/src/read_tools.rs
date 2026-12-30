@@ -537,7 +537,12 @@ impl ReadTools {
             match estimate.scan_bytes {
                 // Not worth a question: a yes could not let it finish.
                 Some(scan) if scan > scan_limit => {
-                    return Ok(over_limit(scan, scan_limit, &estimate.plan));
+                    return Ok(over_limit(
+                        scan,
+                        scan_limit,
+                        &estimate.plan,
+                        run.limits.max_bytes,
+                    ));
                 }
                 Some(scan) if gate > 0 && scan >= gate => {
                     let question = CostQuestion {
@@ -732,12 +737,16 @@ impl Deadline {
 }
 
 /// The answer for a query estimated to read more than the scan limit.
-fn over_limit(scan: u64, limit: u64, plan: &[String]) -> String {
+fn over_limit(scan: u64, limit: u64, plan: &[String], max_bytes: usize) -> String {
     let mut out = format!(
         "-- not run: estimated scan {scan} bytes is above the limit of {limit} bytes for one query, which no approval lifts; ask for less data\n"
     );
     for step in plan {
-        let _ = writeln!(out, "{}", escape_text(step));
+        let line = escape_text(step);
+        if out.len().saturating_add(line.len()) >= max_bytes {
+            break;
+        }
+        let _ = writeln!(out, "{line}");
     }
     out
 }

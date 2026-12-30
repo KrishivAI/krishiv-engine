@@ -102,6 +102,10 @@ async fn a_query_that_reaches_another_table_is_refused() {
         "WITH secret AS (SELECT 1 AS id) SELECT id FROM secret",
         "WITH c AS (WITH secret AS (SELECT 1 AS id) SELECT id FROM secret) SELECT id FROM secret",
         "WITH RECURSIVE r(n) AS (SELECT id FROM secret UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r",
+        // No table `hidden` exists, and no definition of that name is visible where it is read:
+        // refused as a table that is not allowed is, so the answer does not tell which it is.
+        "WITH c AS (WITH hidden AS (SELECT 1 AS id) SELECT id FROM hidden) SELECT id FROM hidden",
+        "WITH a AS (SELECT id FROM b), b AS (SELECT 1 AS id) SELECT id FROM a",
         "SELECT leak()",
         "SELECT default.leak()",
         "SELECT spark_catalog.default.leak()",

@@ -381,6 +381,7 @@ async fn at_the_gate_a_query_does_not_run_and_shows_its_cost() {
     let args = json!({"sql": "SELECT * FROM nums"});
     let text = call(&t, "explain", args).await.unwrap();
     assert!(!text.contains("not run"), "{text}");
+    has(&text, &["== Physical Plan ==", "nums"]);
     // The sample of a view can scan all of its tables; the columns are still told.
     let text = call(&t, "describe_table", json!({"table": "evens"}))
         .await
@@ -434,9 +435,9 @@ async fn a_yes_runs_the_query_it_was_shown_once() {
         assert!(asked[0].scan_bytes > 0 && !asked[0].plan.is_empty());
     }
     // The same query again, and a changed one, each ask for themselves.
-    let changed = "SELECT max(id) AS n FROM nums";
+    let changed = "SELECT min(id) AS n FROM nums";
     query(&t, sql).await.unwrap();
-    query(&t, changed).await.unwrap();
+    has(&query(&t, changed).await.unwrap(), &["| 1 |"]);
     assert_eq!(person.asked(), [sql, sql, changed]);
     // No question where there is no cost, for a refused statement, or for a sample.
     query(&t, "SELECT 1 AS one").await.unwrap();

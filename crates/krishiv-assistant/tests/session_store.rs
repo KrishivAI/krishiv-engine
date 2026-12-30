@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use krishiv_assistant::SessionStore;
-use sarathi::session_log::{Body, Log, LogError, LogStore as _, SessionId};
+use sarathi::session_log::{Body, Log, LogStore as _, SessionId};
 use serde_json::{Map, Value, json};
 
 fn mode(path: &Path) -> u32 {
@@ -199,7 +199,10 @@ async fn a_session_is_listed_and_removed_unless_it_is_in_use() {
     }
     let note = facts(&json!({"engine": "0.5.0"}));
     let refused = other.add_note(id, note).await.unwrap_err();
-    assert!(matches!(refused, LogError::Locked(_)), "{refused}");
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_ASSISTANT_SESSION_STORE"
+    );
 
     assert!(store.release(id));
     assert!(other.remove(id).unwrap());
@@ -253,7 +256,10 @@ async fn a_store_in_memory_keeps_notes_and_has_nothing_on_disk() {
     let store = SessionStore::default();
     let id = session(&store).await;
     let same = store.clone();
-    assert_eq!(notes(&same.load(id).await.unwrap().log).len(), 1);
+    assert_eq!(
+        notes(&same.load(id).await.unwrap().log),
+        [json!({"engine": "0.5.0", "krishiv": 1})]
+    );
     assert!(store.list().unwrap().is_empty());
     assert!(!store.release(id));
     assert!(!store.remove(id).unwrap());

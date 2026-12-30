@@ -447,6 +447,34 @@ fn a_refusal_inside_explain_on_a_read_only_copy_leaves_one_audit_record() {
     }
 }
 
+/// A query with a column that does not exist leaves as many records under `EXPLAIN` as run by itself.
+#[test]
+fn explain_of_a_bad_column_on_a_read_only_copy_leaves_the_records_the_query_leaves() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let s = Session::builder()
+        .principal(Principal::new("odile", PrincipalKind::User))
+        .access_policy(Arc::new(BrowseOnly))
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    s.register_batches("t", schema, vec![]).unwrap();
+    let copy = s.clone_read_only().unwrap();
+    let count = |sql: &str| {
+        let _ = block_on(async { copy.sql(sql).await?.collect().await });
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest): (Vec<String>, Vec<String>) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r| r.contains("principal=odile "));
+        *all = rest;
+        own.len()
+    };
+    let query = "SELECT nosuch FROM t";
+    let alone = count(query);
+    for explain in ["EXPLAIN", "EXPLAIN EXTENDED", "EXPLAIN FORMATTED"] {
+        assert_eq!(count(&format!("{explain} {query}")), alone, "{explain}");
+    }
+}
+
 /// `EXPLAIN` of a definer view whose definer lost its grant leaves the record the `SELECT` leaves, with
 /// the definer and the table; the reader is shown neither.
 #[test]
