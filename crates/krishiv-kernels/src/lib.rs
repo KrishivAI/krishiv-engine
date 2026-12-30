@@ -57,6 +57,7 @@ pub mod interval_calendar;
 pub mod interval_cast;
 pub mod interval_make;
 pub mod json;
+pub mod kmeans;
 pub mod list;
 pub mod map;
 pub mod math;
@@ -77,6 +78,7 @@ pub mod unsafe_utf8;
 pub mod variant;
 pub mod vector;
 pub mod version;
+pub mod words;
 
 pub use dispatch::{Baseline, Dispatch, KernelCtx, TARGET_CAP_ENV, Target, TargetCapError};
 pub use error::KernelError;

@@ -10,6 +10,9 @@
 /// The usual `k`.
 pub const DEFAULT_RANK_CONSTANT: f64 = 60.0;
 
+/// The largest `k`: beyond it, neighbouring places get the same share in f64.
+pub const MAX_RANK_CONSTANT: f64 = 4_294_967_296.0;
+
 /// One ranking to fuse: its items, best first, and how much it counts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ranking<'a, T> {
@@ -23,7 +26,8 @@ pub struct Ranking<'a, T> {
 /// equal scores are ordered by item, so the answer does not depend on the
 /// order of the rankings beyond the rounding of the sums.
 ///
-/// `None` when `k` or a weight is negative or not finite.
+/// `None` when `k` or a weight is negative or not finite, or `k` is above
+/// [`MAX_RANK_CONSTANT`].
 #[must_use]
 pub fn reciprocal_rank_fusion<T: Copy + Ord>(
     rankings: &[Ranking<'_, T>],
@@ -31,7 +35,7 @@ pub fn reciprocal_rank_fusion<T: Copy + Ord>(
     limit: usize,
 ) -> Option<Vec<(T, f64)>> {
     let valid = |v: f64| v.is_finite() && v >= 0.0;
-    if !valid(k) || !rankings.iter().all(|r| valid(r.weight)) {
+    if !valid(k) || k > MAX_RANK_CONSTANT || !rankings.iter().all(|r| valid(r.weight)) {
         return None;
     }
     // (item, ranking, share), so that equal items meet in the order of the
@@ -41,7 +45,8 @@ pub fn reciprocal_rank_fusion<T: Copy + Ord>(
         let mut place = k;
         for &item in ranking.items {
             place += 1.0;
-            shares.push((item, number, ranking.weight / place));
+            // Adding 0 turns the -0 of a weight of -0 into 0, so it ties with 0.
+            shares.push((item, number, ranking.weight / place + 0.0));
         }
     }
     shares.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(b.2.total_cmp(&a.2)));
@@ -107,6 +112,22 @@ mod tests {
             reciprocal_rank_fusion(&[ranking(&[])], 60.0, 5),
             Some(vec![])
         );
+        assert_eq!(
+            reciprocal_rank_fusion(&[ranking(&[1])], 2.0 * MAX_RANK_CONSTANT, 5),
+            None
+        );
+        let lists = [
+            Ranking {
+                items: &[2_u64],
+                weight: 0.0,
+            },
+            Ranking {
+                items: &[1_u64],
+                weight: -0.0,
+            },
+        ];
+        let got = reciprocal_rank_fusion(&lists, 60.0, 5).unwrap();
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [1, 2]);
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(reciprocal_rank_fusion(&[ranking(&[1])], bad, 5), None);
             let list = Ranking {

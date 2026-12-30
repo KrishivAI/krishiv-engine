@@ -522,6 +522,8 @@ fn node_op(node: &PlanNode) -> Option<NonIncrementalOp> {
             SetOperation::Except => NonIncrementalOp::AntiJoin,
         }),
         PlanNode::Sample { .. } => other("sample"),
+        PlanNode::VectorSearch { .. } => other("vector_search"),
+        PlanNode::KeywordSearch { .. } => other("ai_search"),
         PlanNode::TableFunction { .. } => other("table_function"),
         PlanNode::CollectMetrics { .. } => other("collect_metrics"),
         PlanNode::MetricViewRead { .. } => other("metric_view"),

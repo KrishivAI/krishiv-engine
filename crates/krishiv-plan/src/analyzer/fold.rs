@@ -40,7 +40,7 @@ use arrow_array::types::{
 };
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
-    Int8Array, Int16Array, Int32Array, Int64Array, StringArray, Time64NanosecondArray,
+    Int8Array, Int16Array, Int32Array, Int64Array, ListArray, StringArray, Time64NanosecondArray,
     new_null_array,
 };
 use arrow_schema::DataType as ArrowType;
@@ -78,6 +78,8 @@ pub(super) struct Conf {
     /// The kernels' context: the session's Spark line, whose error classes
     /// and messages the kernels raise.
     pub kernel: KernelCtx,
+    /// Whether `array(...)` and a cast to an array of numbers fold too ([`Conf::with_arrays`]).
+    pub arrays: bool,
 }
 
 impl Conf {
@@ -99,7 +101,15 @@ impl Conf {
             legacy_java_charsets: legacy_charsets.0,
             legacy_coding_error_action: legacy_charsets.1,
             kernel: KernelCtx::new().with_spark_version(version),
+            arrays: false,
         }
+    }
+
+    /// These settings, with constant arrays folded as well. Only a caller that reads the array itself
+    /// asks for it: the others (a `PIVOT` value, a percentage list) go through the elements.
+    pub(super) const fn with_arrays(mut self) -> Self {
+        self.arrays = true;
+        self
     }
 }
 
@@ -118,6 +128,7 @@ type Key = (
     bool,
     SparkVersion,
     Option<i32>,
+    bool,
 );
 
 /// The values of the expressions folded so far in one resolver pass, by
@@ -431,6 +442,7 @@ fn fold_on_stack(
         conf.legacy_coding_error_action,
         conf.kernel.spark_version(),
         conf.zone,
+        conf.arrays,
     );
     if let Some((_, hit)) = memo.map.get(&key) {
         return hit.clone();
@@ -553,6 +565,74 @@ fn fold_cast_any(
             Ok(_) => None,
         };
     }
+    if let DataType::Array(array) = to
+        && conf.arrays
+    {
+        return fold_array_cast(&inner, to, array.element_type(), m, conf);
+    }
+    kernel_cast(&inner, to, m, conf)
+}
+
+/// A cast of the constant array `inner` to `to`, an array of numbers or of strings that are strings
+/// already, element by element. An array of anything else stays unfolded.
+fn fold_array_cast(
+    inner: &ArrayRef,
+    to: &DataType,
+    element: &DataType,
+    m: CastMode,
+    conf: Conf,
+) -> Folded {
+    let number = matches!(
+        element,
+        DataType::Byte
+            | DataType::Short
+            | DataType::Integer
+            | DataType::Long
+            | DataType::Float
+            | DataType::Double
+            | DataType::Decimal(_)
+    );
+    let ArrowType::List(field) = fold_type(to) else {
+        return None;
+    };
+    let list = inner.as_list_opt::<i32>()?;
+    let items = normalized(Arc::clone(list.values()));
+    let text = matches!(element, DataType::String)
+        && matches!(items.data_type(), ArrowType::Utf8 | ArrowType::Null);
+    if !number && !text {
+        return None;
+    }
+    let values = if items.data_type() == &ArrowType::Null {
+        let carrier = if text {
+            &ArrowType::Utf8
+        } else {
+            field.data_type()
+        };
+        new_null_array(carrier, items.len())
+    } else if text {
+        items
+    } else {
+        match kernel_cast(&items, element, m, conf)? {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        }
+    };
+    // Strings keep the carrier folded strings have, which is not the view the type maps to.
+    let field = if text {
+        Arc::new(arrow_schema::Field::new(
+            field.name(),
+            ArrowType::Utf8,
+            field.is_nullable(),
+        ))
+    } else {
+        field
+    };
+    let cast = ListArray::try_new(field, list.offsets().clone(), values, list.nulls().cloned());
+    Some(Ok(Arc::new(cast.ok()?)))
+}
+
+/// A cast of `inner` to `to` through the kernels, when `to` is one of their targets.
+fn kernel_cast(inner: &ArrayRef, to: &DataType, m: CastMode, conf: Conf) -> Folded {
     // The kernels' targets: booleans, numbers, strings and dates (no
     // timestamp: it reads the session time zone, so a cast to one stays
     // unfolded).
@@ -883,13 +963,18 @@ fn registry(
         }
         _ => {}
     }
-    if !is_argument_pure(name) && !is_foldable_datetime(name) {
+    let constructor = conf.arrays && name.eq_ignore_ascii_case("array");
+    if !constructor && !is_argument_pure(name) && !is_foldable_datetime(name) {
         return None;
     }
-    let args = match values(kids) {
+    let mut args = match values(kids) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };
+    // `array` binds arguments of one carrier; a folded cast to STRING may still be a view.
+    if constructor {
+        args = args.into_iter().map(normalized).collect();
+    }
     super::fold_size::within_limit(name, &args)?;
     // The folder has no session time zone, so a datetime function over a
     // timestamp does not fold here (dates never read the zone). It stays

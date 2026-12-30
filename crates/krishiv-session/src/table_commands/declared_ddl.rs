@@ -279,7 +279,16 @@ impl Session {
             super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
             return Err(refused(&id.catalog, "DROP TABLE"));
         };
+        // Without PURGE the files stay, and the index with them.
+        let index = if d.purge {
+            Box::pin(self.ai_index_of_dropped_declared(&parts)).await
+        } else {
+            None
+        };
         let dropped = write.drop_table(&id, d.purge).await?;
+        if let (true, Some(index)) = (dropped, index) {
+            index.remove().await;
+        }
         if !dropped {
             super::declared_views::refuse_drop_table_of_view(&*catalog, &id, &parts).await?;
         }

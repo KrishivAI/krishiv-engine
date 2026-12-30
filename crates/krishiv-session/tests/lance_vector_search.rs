@@ -279,3 +279,57 @@ fn a_bad_argument_is_refused() {
         assert!(e.to_string().contains("UNRESOLVED_COLUMN"), "{args}: {e}");
     }
 }
+
+/// Krishiv's own `vector_search` has the same name; its `TABLE` argument tells the two apart, also inside a subquery and by
+/// parameter name.
+#[test]
+fn a_call_with_a_table_argument_is_krishivs_own_function() {
+    let s = session();
+    let scores = |sql: &str| -> Vec<(i32, f64)> {
+        run(&s, sql)
+            .unwrap()
+            .iter()
+            .flat_map(|b| {
+                let ids = b.column(0).as_primitive::<Int32Type>().values().to_vec();
+                let scores = b
+                    .column(1)
+                    .as_primitive::<arrow_array::types::Float64Type>()
+                    .values()
+                    .to_vec();
+                ids.into_iter().zip(scores)
+            })
+            .collect()
+    };
+    let want = [(1, 1.0), (3, 1.0)];
+    let mut got =
+        scores("SELECT id, score FROM VECTOR_SEARCH(TABLE(w), 'vector', array(2.0F, 2.0F))");
+    got.sort_by_key(|r| r.0);
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        assert_eq!(g.0, w.0);
+        assert!((g.1 - w.1).abs() < 1e-6, "{g:?}");
+    }
+    let named = scores(
+        "SELECT * FROM (SELECT id, score FROM vector_search(input => TABLE(w), column => 'vector', \
+         query => array(2.0F, 2.0F), top_k => 1))",
+    );
+    // A view of a search, read again inside a query that uses the ids of the searched table.
+    run(
+        &s,
+        "CREATE TEMP VIEW nearest AS SELECT id FROM vector_search(TABLE(w), 'vector', array(2.0F, 2.0F))",
+    )
+    .unwrap();
+    let inner = "SELECT count(*) FROM nearest WHERE nearest.id <= w.id";
+    let counted = run(&s, &format!("SELECT ({inner}) FROM w WHERE id = 3")).unwrap();
+    assert_eq!(
+        counted[0]
+            .column(0)
+            .as_primitive::<arrow_array::types::Int64Type>()
+            .value(0),
+        2
+    );
+    // The two best rows tie, so either may be the one returned.
+    assert_eq!(named.len(), 1);
+    assert!([1, 3].contains(&named[0].0), "{named:?}");
+    assert!((named[0].1 - 1.0).abs() < 1e-6, "{named:?}");
+}

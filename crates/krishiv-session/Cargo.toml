@@ -91,6 +91,7 @@ rustix.workspace = true
 iana-time-zone.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 # Keys and signatures generated per run (`oidc_tests.rs`, `mtls_tests.rs`).
 aws-lc-rs.workspace = true
 bytes.workspace = true
@@ -255,6 +256,18 @@ required-features = ["delta"]
 
 [[test]]
 name = "delta_cdf_read"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_ai_index"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_ai_search"
+required-features = ["delta"]
+
+[[test]]
+name = "delta_vector_search"
 required-features = ["delta"]
 
 [[test]]

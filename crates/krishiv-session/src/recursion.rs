@@ -16,7 +16,7 @@ use krishiv_plan::{LogicalPlan, Plan, PlanNode};
 /// The plans of the subqueries inside `e`. Each shared expression node is
 /// visited once (expressions are DAGs; revisiting is exponential in the
 /// nesting depth).
-fn subquery_plans(e: &Arc<krishiv_plan::Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
+pub(crate) fn subquery_plans(e: &Arc<krishiv_plan::Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
     fn walk(
         e: &Arc<krishiv_plan::Expr>,
         out: &mut Vec<Arc<LogicalPlan>>,

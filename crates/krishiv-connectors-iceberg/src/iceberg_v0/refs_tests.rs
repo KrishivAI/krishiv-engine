@@ -53,7 +53,7 @@ pub(super) struct Memory {
     requests: Mutex<u32>,
     /// The manifest lists of the snapshots requests added.
     lists: Mutex<Vec<String>>,
-    io: FileIO,
+    pub(super) io: FileIO,
 }
 
 impl Memory {
@@ -605,7 +605,7 @@ fn set(name: &str, reference: Value) -> TableUpdate {
     }
 }
 
-fn two() -> TableMetadata {
+pub(super) fn two() -> TableMetadata {
     table(&[(1, None), (2, Some(1))], json!({"main": branch(2)}))
 }
 

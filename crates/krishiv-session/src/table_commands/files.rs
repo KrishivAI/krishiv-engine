@@ -417,7 +417,7 @@ pub(super) fn clear_dir(dir: &Path) -> Result<(), KrishivError> {
 /// `scheme:` and `//authority` starts with `/`). Anything else is a table name
 /// (`INSERT-PATH.json` `refused`: `no_slash`, `relative_path` are `TABLE_OR_VIEW_NOT_FOUND`).
 #[cfg(any(feature = "delta", feature = "lance"))]
-pub(super) fn is_absolute_path(part: &str) -> bool {
+pub(crate) fn is_absolute_path(part: &str) -> bool {
     is_absolute_path_on(part, cfg!(windows))
 }
 

@@ -60,6 +60,8 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Zip { .. } => "PlanNode::Zip",
         PlanNode::ReplicateRows { .. } => "PlanNode::ReplicateRows",
         PlanNode::Sample { .. } => "PlanNode::Sample",
+        PlanNode::VectorSearch { .. } => "PlanNode::VectorSearch",
+        PlanNode::KeywordSearch { .. } => "PlanNode::KeywordSearch",
         PlanNode::Expand { .. } => "PlanNode::Expand",
         PlanNode::Generate { .. } => "PlanNode::Generate",
         PlanNode::Pivot { .. } => "PlanNode::Pivot",

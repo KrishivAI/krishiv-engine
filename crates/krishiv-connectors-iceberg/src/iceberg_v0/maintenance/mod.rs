@@ -12,7 +12,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::{
     KrishivError, KrishivIcebergProcedureArgument, KrishivUnsupportedFeature,
@@ -27,6 +27,7 @@ use super::table::IcebergTable;
 use super::validate::DEFAULT_MAX_INTERVENING;
 use super::write::DEFAULT_MAX_OPEN_FILES;
 
+pub(crate) mod ai_index;
 pub(crate) mod convert_deletes;
 pub(crate) mod curve;
 pub(crate) mod expire;
@@ -149,6 +150,13 @@ const ALTER_REFS_PARAMETERS: &[ProcedureParameter] = &[
     opt("min_snapshots", T::Long),
     opt("max_snapshot_age_ms", T::Long),
 ];
+
+/// `op` is `get`, `set` or `remove`; `value` is the value to set, or the one to remove.
+const ALTER_AI_INDEX_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("op", T::String),
+    opt("value", T::String),
+];
 const FAST_FORWARD: &[ProcedureParameter] = &[
     req("table", T::String),
     req("branch", T::String),
@@ -201,7 +209,7 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 14] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -215,12 +223,18 @@ const NAMES: [&str; 13] = [
     "rollback_to_timestamp",
     "ancestors_of",
     ALTER_REFS,
+    ALTER_AI_INDEX,
 ];
 
 /// The internal procedure behind `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: the session fills
 /// its arguments from the statement. It changes what `CALL` of its name does no more than the
 /// statement does (the same privilege, the same commit).
 pub(crate) const ALTER_REFS: &str = "__alter_refs";
+
+/// The internal procedure behind `CREATE|DROP|SHOW AI INDEX`: it reads, sets or removes the one
+/// property `krishiv.ai-index` (`ai_index.rs`), and answers with the table's UUID, its location
+/// and the property as it is afterwards.
+pub(crate) const ALTER_AI_INDEX: &str = "__alter_ai_index";
 
 /// The procedure `name` (lower-case) over `tables`; `None` for a name Iceberg's `system`
 /// namespace does not have in this build (Spark's other procedures are not offered).
@@ -289,6 +303,7 @@ impl Procedure for Maintenance {
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
+            ALTER_AI_INDEX => ALTER_AI_INDEX_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -347,6 +362,7 @@ impl Procedure for Maintenance {
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
+                ALTER_AI_INDEX => self.alter_ai_index(table, &args).await,
                 "fast_forward"
                 | "set_current_snapshot"
                 | "rollback_to_snapshot"
@@ -455,6 +471,51 @@ impl Maintenance {
         columns.push(Arc::new(Int64Array::from(vec![moved.before])));
         columns.push(Arc::new(Int64Array::from(vec![moved.after])));
         batch(self.name, fields, columns)
+    }
+
+    /// Reads, sets or removes the property `krishiv.ai-index`: one row, the table as it is then.
+    async fn alter_ai_index(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let text = |i: usize| match args.get(i) {
+            Some(ProcedureValue::String(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        // `CALL` reaches this procedure too, so every word is checked, not defaulted.
+        let change = match (text(1), text(2)) {
+            (Some("get"), None) => ai_index::Change::Get,
+            (Some("set"), Some(value)) => ai_index::Change::Set(value.to_owned()),
+            (Some("remove"), Some(value)) => ai_index::Change::Remove(value.to_owned()),
+            _ => {
+                return Err(KrishivIcebergProcedureArgument {
+                    message: "op must be get without a value, or set or remove with one".to_owned(),
+                }
+                .into());
+            }
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        let state = ai_index::change(committer.as_ref(), cx, &change).await?;
+        batch(
+            self.name,
+            vec![
+                Field::new("table_uuid", DataType::Utf8, false),
+                Field::new("location", DataType::Utf8, false),
+                Field::new("value", DataType::Utf8, true),
+            ],
+            vec![
+                Arc::new(StringArray::from(vec![state.uuid])),
+                Arc::new(StringArray::from(vec![state.location])),
+                Arc::new(StringArray::from(vec![state.value])),
+            ],
+        )
     }
 
     /// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: one commit of ref updates, no rows.

@@ -12,6 +12,7 @@
 //! expressions without subqueries or lambdas: any other correlated operator
 //! stays refused.
 
+use crate::{KeywordSearchSpec, VectorSearchSpec};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -159,6 +160,23 @@ pub(super) fn renumbered(
             PlanNode::Offset { input, offset } => PlanNode::Offset {
                 input: renumbered(input, s, memo)?,
                 offset: Arc::clone(offset),
+            },
+            PlanNode::KeywordSearch { input, search } => PlanNode::KeywordSearch {
+                input: renumbered(input, s, memo)?,
+                search: Box::new(KeywordSearchSpec {
+                    column: ex(&search.column)?,
+                    stats: ex(&search.stats)?,
+                    output: s.column(&search.output),
+                    ..(**search).clone()
+                }),
+            },
+            PlanNode::VectorSearch { input, search } => PlanNode::VectorSearch {
+                input: renumbered(input, s, memo)?,
+                search: Box::new(VectorSearchSpec {
+                    column: ex(&search.column)?,
+                    output: s.column(&search.output),
+                    ..(**search).clone()
+                }),
             },
             PlanNode::Sample {
                 input,

@@ -25,7 +25,8 @@ Paths are relative to this crate.
   `plan_data_schemas`: the exchange and probe columns the planner wrote into the plan (`ExchangePlan::schema`,
   `NestedLoopPlan::probe_schema`); the runner and the simulated coordinator instantiate the plan unrun only when some
   are missing (a plan written without them). `tests/tpch_stages.rs` checks they equal the instantiated ones.
-- `src/deal.rs` `ScanDealer`: a `StageSplits` dealing each scan by `ScanId` (`ScanDeal`: files or batches, in contiguous ranges); `TableDealer`: the listed files of named tables (P2-T178), used by the tests
+- `src/deal.rs` `ScanDealer`: a `StageSplits` dealing each scan by `ScanId` (`ScanDeal`: files or batches, in contiguous ranges); `TableDealer`: the listed files of named tables (P2-T178), used by the tests A search through an AI index (`VectorSearchLoop`) anywhere in the
+  plan is `KRISHIV_AI_INDEX.NOT_IN_CLUSTER`, before anything is cut.
   and the simulation's coordinator.
 - `src/stages.rs` `StageRunner`: a `krishiv_exec::Scheduler` running the stages bottom-up over a `LocalShuffle`
   (on disk in the worker's spill scope), each task its own instantiation from a `TaskSpec`; the root stage is one

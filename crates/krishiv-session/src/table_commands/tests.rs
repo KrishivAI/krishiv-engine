@@ -194,8 +194,14 @@ fn a_vanished_session_qualified_view_never_stands_for_the_permanent_table() {
         assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
     };
     futures::executor::block_on(async {
-        missing(s.drop_named_table(&target, &env, false).await.unwrap_err());
-        s.drop_named_table(&target, &env, true).await.unwrap();
+        missing(
+            s.drop_named_table(&target, &env, false, false)
+                .await
+                .unwrap_err(),
+        );
+        s.drop_named_table(&target, &env, true, false)
+            .await
+            .unwrap();
         missing(
             s.columns_of_relation(&target, Privilege::Browse, true)
                 .await

@@ -458,6 +458,14 @@ pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
                 if matches!(&p.node, PlanNode::CollectMetrics { .. }) {
                     found.observed = true;
                 }
+                // A refresh of the table's AI index changes the answer and
+                // not the table.
+                if matches!(
+                    &p.node,
+                    PlanNode::VectorSearch { .. } | PlanNode::KeywordSearch { .. }
+                ) {
+                    found.nondeterministic = true;
+                }
                 // Python UDFs that are relations, not calls.
                 if matches!(
                     &p.node,

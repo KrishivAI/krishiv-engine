@@ -243,6 +243,9 @@ impl Session {
         let held = env.io.clear_held_unless_bound();
         // A planning that fails or is dropped leaves no footers with the tables.
         let _release = ReleaseFooters(&env.catalog);
+        // The AI indexes its vector searches use, the plan's to keep: the catalog outlives it.
+        let mut indexes = Vec::new();
+        let mut keyword_indexes = Vec::new();
         let tables = if withheld {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
@@ -271,6 +274,8 @@ impl Session {
                     krishiv_common::experimental::is_enabled(&env.config, "connectorSdk"),
                 )
                 .await?;
+            indexes = self.open_vector_indexes(analyzed.plan.root(), env).await?;
+            keyword_indexes = self.open_keyword_indexes(analyzed.plan.root(), env).await?;
             // The tables are open: which version each read of the query gets, for its `finished` event.
             if !inspected {
                 env.used
@@ -366,6 +371,8 @@ impl Session {
         let planned = Planned {
             plan: physical,
             _footers: env.catalog.take_footers(),
+            _indexes: indexes,
+            _keyword_indexes: keyword_indexes,
         };
         Ok((optimized, planned, steps))
     }
@@ -374,10 +381,13 @@ impl Session {
 /// A physical plan and the footers its file tables were opened with. The plan is data: its scans
 /// are built when it runs, and find the footers as long as this is held. Keep it until the run
 /// started (then the scans hold them), or with its rows when the plan builds scans as it runs
-/// ([`Self::hold`]); dropped without a run, nothing keeps them.
+/// ([`Self::hold`]); dropped without a run, nothing keeps them. The AI indexes its vector searches
+/// opened are held the same way.
 pub(crate) struct Planned {
     plan: PhysicalPlan,
     _footers: Vec<Arc<krishiv_io::MetadataPins>>,
+    _indexes: Vec<Arc<dyn krishiv_exec::VectorIndex>>,
+    _keyword_indexes: Vec<Arc<dyn krishiv_exec::KeywordIndex>>,
 }
 
 impl Planned {
@@ -389,15 +399,15 @@ impl Planned {
         }
     }
 
-    /// `stream` keeping the footers until it is dropped: for a plan that builds scans while it
+    /// `stream` keeping the footers and indexes until it is dropped: for a plan that builds scans while it
     /// runs (a recursive CTE, once a round), not only when the run starts.
     pub(crate) fn hold(self, stream: RecordBatchStream) -> RecordBatchStream {
-        let footers = self._footers;
-        if footers.is_empty() {
+        let (footers, indexes, words) = (self._footers, self._indexes, self._keyword_indexes);
+        if footers.is_empty() && indexes.is_empty() && words.is_empty() {
             return stream;
         }
         Box::pin(stream.inspect(move |_| {
-            let _held = &footers;
+            let _held = (&footers, &indexes, &words);
         }))
     }
 

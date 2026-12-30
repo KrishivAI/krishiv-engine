@@ -1663,6 +1663,7 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::csv::specs());
     out.extend(super::xml::specs());
     out.extend(super::vector::specs());
+    out.extend(super::text_search::specs());
     out.extend(super::element::specs());
     out.extend(super::time_window::specs());
     out.extend(super::array_edit::specs());

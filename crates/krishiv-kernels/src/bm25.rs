@@ -144,6 +144,40 @@ pub fn bm25(
     Bm25Term::new(params, doc_freq, doc_count, avg_doc_len).score(term_freq, doc_len)
 }
 
+/// The average length of `documents` texts of `all` words together, 0 for no texts.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "word counts above 2^53 do not occur, and the score is an estimate"
+)]
+pub fn average_len(all: u64, documents: u64) -> f64 {
+    if documents == 0 {
+        0.0
+    } else {
+        all as f64 / documents as f64
+    }
+}
+
+/// The score of a text from `counts`, its length and then how often it has the word of each of
+/// `terms`; `Some(None)` when it has none of the words. `None` when `counts` does not
+/// fit `terms`.
+#[must_use]
+pub fn score_counts(counts: &[i64], terms: &[Bm25Term]) -> Option<Option<f64>> {
+    let (len, found) = counts.split_first()?;
+    if found.len() != terms.len() {
+        return None;
+    }
+    let small = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+    let len = small(*len);
+    let mut total = None;
+    for (&n, term) in found.iter().zip(terms) {
+        if n > 0 {
+            *total.get_or_insert(0.0) += term.score(small(n), len);
+        }
+    }
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

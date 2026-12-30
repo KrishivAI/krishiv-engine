@@ -91,6 +91,7 @@ mod input_coalesce;
 // (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
 pub mod ivm;
 mod join;
+mod keyword_search;
 mod loops;
 mod map_keys;
 mod metrics;
@@ -117,6 +118,7 @@ pub(crate) mod shared;
 mod sync;
 pub mod testing;
 pub mod values;
+mod vector_search;
 mod views;
 pub mod window;
 
@@ -138,6 +140,7 @@ pub use join::{
     NestedLoopJoin, NestedLoopJoinNode, NestedLoopSpec, SharedBuildJoinNode, SkewSplit,
     SortMergeJoin, SortMergeJoinNode, merge_join_supported, skew_split_sides,
 };
+pub use keyword_search::{KeywordIndex, Posting, PostingCursor, Postings, WordPostings};
 pub use metrics::prometheus;
 pub use metrics::registry::{
     AUTH_METHOD_LABEL, BUCKETS, CACHE_LABEL, CATALOGUE, CLASS_LABEL, CounterSample,
@@ -168,6 +171,7 @@ pub use operators::{
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};
+pub use vector_search::{CandidateCursor, RowAt, VectorIndex};
 
 #[cfg(all(test, not(loom)))]
 mod tests;

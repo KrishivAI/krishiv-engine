@@ -63,7 +63,8 @@ df = spark.sql(
 )
 ```
 
-This is an exact search. The built-in table formats have no vector index, so every row is compared. For a table of a few
+This is an exact search: every row is compared. To read a part of an Iceberg or Delta table instead, build an
+[AI index](ai-indexes.md) and search with `vector_search`; this query form does not use one. For a table of a few
 million vectors an exact scan is often fast enough, and it returns the true nearest rows. Narrow the scan with a
 `WHERE` on another column (a language, a tenant, a date) when you can; the filter runs before the distance.
 
@@ -80,6 +81,7 @@ ORDER BY _distance;
 ```
 
 It returns the columns of the table and `_distance`, a `FLOAT`. The search is exact here too, on a table of any format.
+A call whose first argument is `TABLE docs` is Krishiv's own [`vector_search`](ai-indexes.md) instead.
 
 | Argument | Meaning |
 |---|---|
@@ -226,5 +228,6 @@ The functions exist from Spark 4.2. Each reference page says which Spark profile
 
 ## Related
 
+- [Vector search and AI indexes](ai-indexes.md): the `vector_search` function and `CREATE AI INDEX`.
 - [`ORDER BY ... LIMIT`](../reference/sql/statements.md) and the other statements.
 - [Migrate a PySpark job](pyspark-migration.md) for the rest of what carries over from Spark.

@@ -548,6 +548,27 @@ impl Display for NodeLine<'_> {
             PlanNode::ReplicateRows { count, .. } => {
                 write!(f, "Generate replicaterows({})", Text(count))
             }
+            // The words are counted: there can be a thousand.
+            PlanNode::KeywordSearch { search, .. } => write!(
+                f,
+                "KeywordSearch {}, words={}, top_k={}, exact={}, {}#{}",
+                Text(&search.column),
+                search.words.len(),
+                search.top_k,
+                search.exact,
+                search.output.name,
+                search.output.id.0
+            ),
+            // The query vector is left out: it can have thousands of elements.
+            PlanNode::VectorSearch { search, .. } => write!(
+                f,
+                "VectorSearch {}, top_k={}, exact={}, {}#{}",
+                Text(&search.column),
+                search.top_k,
+                search.exact,
+                search.output.name,
+                search.output.id.0
+            ),
             // Spark's `Sample 0.0, 0.1, false, 7` (no seed when unseeded).
             PlanNode::Sample { bounds, seed, .. } => {
                 write!(f, "Sample {:?}, {:?}, false", bounds.lower, bounds.upper)?;

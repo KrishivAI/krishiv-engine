@@ -811,6 +811,71 @@ fn catalog_managed_without_in_commit_timestamps_is_an_invalid_protocol() {
     );
 }
 
+/// An index tells a changed file by its deletes: a file with a deletion vector names it, one
+/// without has no text, and every scan unit is named once.
+#[test]
+fn the_data_files_carry_their_deletion_vectors() {
+    use krishiv_exec::planner::TableProvider;
+
+    let env = Env::fixture("deletion-vectors");
+    let table = env.open().unwrap();
+    let found = table.data_files().unwrap().unwrap();
+    assert_eq!(found.version, table.version().to_string());
+    assert_eq!(found.files.len(), table.units().len());
+    for (file, unit) in found.files.iter().zip(table.units()) {
+        let rows = unit.dv.cardinality().unwrap().unwrap();
+        assert!(rows > 0);
+        assert!(
+            file.deletes.starts_with(&format!("{rows}:")),
+            "{}",
+            file.deletes
+        );
+        assert!(file.file.size > 0);
+    }
+    assert!(!table.table_id().is_empty());
+
+    let env = Env::fixture("session-appends");
+    let found = env.open().unwrap().data_files().unwrap().unwrap();
+    assert!(!found.files.is_empty());
+    assert!(found.files.iter().all(|f| f.deletes.is_empty()));
+    // Without column mapping a column has no id of its own: its name stands for it.
+    assert!(!found.columns.is_empty());
+    assert!(found.columns.iter().all(|(name, id)| name == id));
+}
+
+/// The name of a data file is the one a scan gives its rows (an index finds its files by it).
+#[test]
+fn the_data_files_are_named_as_a_scan_names_them() {
+    use std::collections::BTreeSet;
+
+    use krishiv_exec::planner::TableProvider;
+
+    for fixture in ["deletion-vectors", "session-appends"] {
+        let env = Env::fixture(fixture);
+        let table = env.open().unwrap();
+        let found = table.data_files().unwrap().unwrap();
+        let listed: BTreeSet<Vec<u8>> = found.files.into_iter().map(|f| f.row_file).collect();
+        let pushdowns = ScanPushdowns {
+            row_id: true,
+            ..ScanPushdowns::default()
+        };
+        let mut scanned = BTreeSet::new();
+        for batch in env.run(table.delta_scan().build(pushdowns).unwrap()) {
+            let files = batch.column_by_name(krishiv_exec::ROW_FILE_COLUMN).unwrap();
+            let files = arrow_cast::cast(files, &ArrowType::Binary).unwrap();
+            scanned.extend(
+                files
+                    .as_binary::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(<[u8]>::to_vec),
+            );
+        }
+        assert!(!scanned.is_empty(), "{fixture}");
+        assert_eq!(scanned, listed, "{fixture}");
+    }
+}
+
 /// The deletion-vector table spans row groups: five of up to 8,332 rows (more than one
 /// 8,192-row batch), with deleted rows at both edges of each row group and of each batch.
 #[test]

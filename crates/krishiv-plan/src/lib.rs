@@ -93,6 +93,8 @@
 //! | `PlanNode::Zip` | U | - | `zip` |
 //! | `PlanNode::ReplicateRows` | R | - | - |
 //! | `PlanNode::Sample` | U, R | - | - |
+//! | `PlanNode::VectorSearch` | R | - | - |
+//! | `PlanNode::KeywordSearch` | R | - | - |
 //! | `PlanNode::Pivot` | U | - | - |
 //! | `PlanNode::Unpivot` | U | - | - |
 //! | `PlanNode::Expand` | R | - | - |
@@ -174,6 +176,11 @@ pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 /// SQL does not spell it, and the session refuses a read that already holds it: a temporary table
 /// resolves for an unqualified name only.
 pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "\u{1}krishiv_shadowing";
+
+/// The name prefix of a session's hidden tables: the rows the engine stages for a command of its
+/// own. A statement's text cannot create one and a scan of one reads only the session's own
+/// temporary tables, so it is not a securable.
+pub const HIDDEN_TABLE_PREFIX: &str = "__krishiv_snapshot_";
 
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
@@ -262,10 +269,11 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 
 pub use plan::{
     ALIAS_PART_SEP, ApproxNearest, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef,
-    GeneratorKind, Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan,
-    MetricColumn, PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation,
-    SqlArgs, TABLE_FUNCTION_NAME_SEP, TableArg, TableVersion, TableVersionSpec, TimeTravel,
-    TimeTravelOption, UnpivotColumnSet, generator_arg, without_generated_marker,
+    GeneratorKind, Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, KeywordSearchSpec,
+    LogicalPlan, MetricColumn, PivotValue, Plan, PlanNode, QueryVector, ReadSource, SampleBounds,
+    Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP, TableArg, TableVersion, TableVersionSpec,
+    TimeTravel, TimeTravelOption, UnpivotColumnSet, VectorSearchSpec, generator_arg,
+    without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,

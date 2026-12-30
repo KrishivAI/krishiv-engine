@@ -1935,11 +1935,13 @@ mod lance_index;
 mod lance_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
+#[cfg(feature = "delta")]
+pub(crate) use files::is_absolute_path;
 
 pub(crate) mod ingest;
 mod merge;
 mod merge_checks;
 mod merge_source;
 mod pipeline;
-mod row_level;
+pub(crate) mod row_level;
 pub(crate) use row_level::rewrite_files::RewriteArgs;

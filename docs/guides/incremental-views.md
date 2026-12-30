@@ -67,6 +67,7 @@ Operator Annotations.
 | `python_udtf` | a Python table function, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
 | `unroutable_key_type` | a group, join or DISTINCT key that is or contains a calendar interval, variant, geometry or geography, or of an unresolved type | key on a column of another type, or on a value taken out of it |
 | `sample` | TABLESAMPLE | accept a full refresh |
+| `vector_search` | a search for the nearest vectors | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |
 | `collect_metrics` | a metrics collector (observe) | accept a full refresh |
 | `metric_view` | a read of a metric view | accept a full refresh |

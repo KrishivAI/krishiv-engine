@@ -71,6 +71,7 @@
 
 mod access;
 mod aggregate_text;
+mod ai_search;
 mod analytics;
 mod bind;
 mod builtins;
@@ -136,7 +137,9 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod resolve_scopes;
 mod row_policy;
+mod search_args;
 mod setops;
 mod sqlfn;
 mod subquery;
@@ -145,6 +148,7 @@ mod subquery_legacy;
 mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
+mod vector_search;
 pub use suggest::proposal as suggest_columns;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]

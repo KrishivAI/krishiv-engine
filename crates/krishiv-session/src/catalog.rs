@@ -25,6 +25,7 @@ use krishiv_common::error::{
     InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
     KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
+use krishiv_exec::VectorIndex;
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, ScanDeal, ScanNode, SplitFileRef, TaskSpec, plan_file_partitions,
@@ -72,6 +73,7 @@ mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
 pub(crate) use temp_reads::{TempRead, reads_temporary};
+mod vector_indexes;
 mod view_checks;
 pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
@@ -230,7 +232,7 @@ impl std::fmt::Debug for ViewKeeps {
 /// missing table, and creating a temporary table or view with such a
 /// name fails with `KRISHIV_RESERVED_TEMP_VIEW_NAME`, which names this
 /// prefix. [`SessionCatalog::names`] hides them.
-pub(crate) const HIDDEN_PREFIX: &str = "__krishiv_snapshot_";
+pub(crate) const HIDDEN_PREFIX: &str = krishiv_plan::HIDDEN_TABLE_PREFIX;
 
 /// Whether `name` is a hidden snapshot pin: it starts with
 /// [`HIDDEN_PREFIX`], in any letter case.
@@ -400,6 +402,10 @@ pub(crate) struct QueryCatalog {
     listed: Mutex<Vec<(FilesKey, Arc<krishiv_exec::files::FileListing>)>>,
     /// The connector tables of the query's scans, opened before planning (IE-11d).
     connector_tables: Mutex<Vec<(ReadSource, Arc<krishiv_exec::connector::ConnectorTable>)>>,
+    /// The AI indexes of the query's `vector_search` calls, opened before planning.
+    vector_indexes: vector_indexes::VectorIndexes,
+    /// The words of the AI indexes the `ai_search`es of the query may use.
+    keyword_indexes: vector_indexes::KeywordIndexes,
     epoch: u64,
     /// The current namespace (`USE`) as this query sees it.
     namespace: Vec<String>,
@@ -477,6 +483,8 @@ impl QueryCatalog {
             opened: Mutex::new(Vec::new()),
             listed: Mutex::new(Vec::new()),
             connector_tables: Mutex::new(Vec::new()),
+            vector_indexes: vector_indexes::VectorIndexes::default(),
+            keyword_indexes: vector_indexes::KeywordIndexes::default(),
             epoch,
             namespace,
             catalog,
@@ -1018,6 +1026,8 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => {}
+            PhysNode::VectorSearchLoop(p) => go(&p.input, out),
+            PhysNode::KeywordSearchLoop(p) => go(&p.input, out),
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {
@@ -1447,6 +1457,18 @@ impl CatalogResolver for QueryCatalogs {
 }
 
 impl TableProviderResolver for QueryCatalog {
+    fn vector_index(&self, scan: &Scan, column: &str) -> Option<Arc<dyn VectorIndex>> {
+        self.vector_indexes.get(scan, column)
+    }
+
+    fn keyword_index(
+        &self,
+        scan: &Scan,
+        column: &str,
+    ) -> Option<Arc<dyn krishiv_exec::KeywordIndex>> {
+        self.keyword_indexes.get(scan, column)
+    }
+
     fn bind_scan(
         &self,
         bound: Arc<dyn krishiv_exec::BoundScan>,

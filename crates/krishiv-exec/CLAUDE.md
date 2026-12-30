@@ -70,6 +70,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/stream.rs` the incremental-view stream nodes as plan data
 - `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
+- `src/planner/build/sort.rs` planning of sorts, limits and top-N
 - `src/planner/build.rs` `Planner::demand`: a projection or an aggregate passes the columns it reads down through filters, aliases
 - `src/planner/build_project.rs` an exact, narrowing expression above an inner hash join computed on the build input before its table is built
 - `src/planner/subquery.rs` uncorrelated scalar and `EXISTS` subqueries: one sink per deterministic plan, one per occurrence otherwise
@@ -87,12 +88,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/window/mod.rs` window operator and plan types
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `operators/vector_topk.rs` `VectorTopK`: a scan's nearest-neighbour request, answered per source by `vector_top_k`; planned by `planner/vector_topk.rs`
+- `src/vector_search.rs` the loop of a search through an AI index; planned by `src/planner/vector_search.rs`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink
 - `src/planner/ndv_sample.rs` `FileTable::sample_distinct`
+- `src/planner/data_files.rs` `DataFiles` / `DataFileIdentity`: a table version's data files with a text per file for its deletes
 - `src/planner/key_count.rs` `FileTable::discover_unique`
 
 ## Extension points

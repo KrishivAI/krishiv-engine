@@ -46,6 +46,7 @@ mod action;
 mod admin_groups;
 mod admin_view;
 mod admission;
+mod ai_index;
 mod analyze;
 mod arrow_values;
 pub mod auth;

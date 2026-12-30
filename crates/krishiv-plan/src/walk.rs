@@ -263,6 +263,8 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::Expand { .. }
                 | PlanNode::Window { .. }
                 | PlanNode::Sample { .. }
+                | PlanNode::VectorSearch { .. }
+                | PlanNode::KeywordSearch { .. }
                 | PlanNode::MapPartitions { .. }
                 | PlanNode::GroupMap { .. }
                 | PlanNode::CoGroupMap { .. }
@@ -510,6 +512,15 @@ impl Teardown {
                 self.exprs.extend(partition_by);
                 self.exprs
                     .extend(order_by.into_iter().map(|SortOrder { expr, .. }| expr));
+            }
+            PlanNode::VectorSearch { input, search } => {
+                self.plans.push(input);
+                self.exprs.push(search.column);
+            }
+            PlanNode::KeywordSearch { input, search } => {
+                self.plans.push(input);
+                self.exprs.push(search.column);
+                self.exprs.push(search.stats);
             }
             PlanNode::SubqueryAlias { input, .. }
             | PlanNode::Shift { input, .. }

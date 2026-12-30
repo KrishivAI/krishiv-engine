@@ -19,15 +19,17 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
+- `src/plan/values.rs` `SampleBounds`, `QueryVector`: floats compared bit for bit
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
-- `src/encode.rs` canonical encoding and `StructuralHash`
+- `src/encode.rs` canonical encoding and `StructuralHash` (`encode/literal.rs`: literal values)
 - `src/walk.rs` child mapping and tree rewrites
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage
 - `src/analyzer/hints.rs` hint resolution; `src/analyzer/hints/approx_nearest.rs` `APPROX_NEAREST(<table>[, recall])`
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations
 - `src/analyzer/repartition.rs` `DISTRIBUTE BY`
+- `src/analyzer/vector_search.rs` `vector_search(TABLE(t), 'c', query)` into `PlanNode::VectorSearch`
 - `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap` built over unresolved inputs
 - `src/analyzer/char_varchar.rs` `CHAR(n)` / `VARCHAR(n)`
 - `src/analyzer/prefix.rs` the prefix cache: a plan that is the last analysed root plus steps above it starts Resolve from the kept `Rel`
@@ -48,6 +50,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
 - `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
+- `src/analyzer/resolve_scopes.rs` signatures of the collation scopes under each relation, for the resolve stage
 - `src/tests/inventory.rs` node inventory checked by the tests
 
 ## Extension points
@@ -99,7 +102,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   kernel instead of nine, which keeps the binary small) and raises what folding raises, at the
   argument. A function is folded only if it is deterministic and in the argument-pure families
   (`krishiv_functions::scalar::is_argument_pure`: string, math, arithmetic; datetime/session/hash read session
-  state). `first`/`last` match a boolean `Literal` and do not fold (`CallTypes::is_literal`).
+  state). `array(...)` stays a call unless the caller asks (`Conf::with_arrays`, for `vector_search`'s query vector):
+  PIVOT and others read its elements. `first`/`last` match a boolean `Literal` and do not fold
+  (`CallTypes::is_literal`).
 - Over an aggregate, `ORDER BY`/`HAVING` expressions are matched to grouping and output expressions by
   `semantic_key` (Spark's `semanticEquals`: commutative operands sorted, `a > b` as `b < a`); a memo keyed by
   address must never see an expression that is dropped (`group_substitute` keys probes with a fresh memo).

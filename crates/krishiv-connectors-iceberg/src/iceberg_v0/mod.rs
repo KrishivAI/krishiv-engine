@@ -56,6 +56,8 @@ pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 
 #[cfg(test)]
+mod ai_index_tests;
+#[cfg(test)]
 mod append_tests;
 #[cfg(test)]
 #[cfg(feature = "cloud")]

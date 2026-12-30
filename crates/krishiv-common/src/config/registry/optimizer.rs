@@ -338,3 +338,17 @@ pub static EXPERIMENTAL_GROUP_KEY_CODE_FORCE: ConfigEntry = ConfigEntry {
     version_added: "0.2.0",
     spark_alias: None,
 };
+
+/// The lists of a vector index that a `vector_search` reads first (design `ai-index-0.4-impl.md` §6).
+pub static AI_INDEX_NPROBE: ConfigEntry = ConfigEntry {
+    key: "krishiv.aiIndex.nprobe",
+    value_type: ValueType::PositiveInt,
+    default: None,
+    doc: "Internal. How many lists of a vector index `vector_search` reads in its first round; more \
+          lists find more of the true nearest rows and take longer. A value above the index's list \
+          count reads every list. Unset uses the square root of the list count, rounded up.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

@@ -46,6 +46,7 @@ mod predicate;
 mod protobuf;
 mod r#struct;
 mod text;
+mod text_search;
 mod theta;
 mod time;
 mod time_window;
@@ -412,9 +413,12 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__json_table_rows" => "__json_table_rows",
         "__json_table_value" => "__json_table_value",
         "__json_table_exists" => "__json_table_exists",
+        // `ai_search`'s lowering: how often a text has each query word, and its BM25 score.
+        "__ai_search_counts" => "__ai_search_counts",
+        "__ai_search_score" => "__ai_search_score",
         _ => return None,
     };
-    let arity = if name == "__time_windows" {
+    let arity = if matches!(name, "__time_windows" | "__ai_search_score") {
         Arity::new([false, false, false, false, true, false, false], "4")
     } else if matches!(name, "__window_time" | "__session_time" | "__product") {
         Arity::new([false, true, false, false, false, false, false], "1")
@@ -435,6 +439,7 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
             | "__endswith_lcase"
             | "__find_in_set_lcase"
             | "__like_fold"
+            | "__ai_search_counts"
     ) {
         Arity::new([false, false, true, false, false, false, false], "2")
     } else {

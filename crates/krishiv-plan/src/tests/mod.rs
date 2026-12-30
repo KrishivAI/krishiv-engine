@@ -3,6 +3,7 @@
 //! wildcard arms, so a new node fails to compile here until it is covered
 //! by the inventory, the generator and the mutation sites.
 
+mod ai_search;
 mod analyzer;
 mod asof;
 mod barrier_widen;
@@ -44,3 +45,4 @@ mod sqlfn;
 mod time_travel;
 mod time_window;
 mod tpch;
+mod vector_search;

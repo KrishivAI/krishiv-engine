@@ -1242,3 +1242,47 @@ fn decimals_become_the_nearest_double() {
     // A negative scale is read as scale 0 (no Spark decimal has one).
     assert_eq!(decimal_to_double(7, -2).unwrap(), 7.0);
 }
+
+/// `array(...)` of constants, and its cast to an array of numbers, fold only for a caller that reads the array.
+#[test]
+fn a_constant_array_folds_when_asked_for() {
+    let of = |t: DataType| DataType::Array(Arc::new(krishiv_types::ArrayType::new(t, true)));
+    let conf = Conf::new(true, true, false, (false, false), SparkProfile::V4_2, None);
+    let mut memo = Memo::default();
+    let mut fold = |e: &Expr, conf: Conf| {
+        array(
+            &Arc::new(e.clone()),
+            conf,
+            &mut memo,
+            &BuiltinFunctions::new(),
+        )
+    };
+    let doubles = named(
+        "array",
+        vec![
+            lit(Literal::Double(0.5)),
+            lit(Literal::Null(Some(DataType::Double))),
+        ],
+        of(DataType::Double),
+    );
+    let floats = cast_of(doubles.clone(), of(DataType::Float));
+    for e in [&doubles, &floats] {
+        assert!(fold(e, conf).is_none());
+    }
+    let a = fold(&floats, conf.with_arrays()).unwrap().unwrap();
+    let row = a.as_list::<i32>().value(0);
+    let got: Vec<Option<f32>> = row
+        .as_primitive::<arrow_array::types::Float32Type>()
+        .iter()
+        .collect();
+    assert_eq!(got, [Some(0.5), None]);
+    // An element that does not fit fails the cast, as it does outside an array.
+    let wide = named("array", vec![int(300)], of(DataType::Integer));
+    let e = fold(&cast_of(wide, of(DataType::Byte)), conf.with_arrays())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::CastOverflow);
+    // Strings are not numbers: the cast stays a call.
+    let texts = cast_of(doubles, of(DataType::String));
+    assert!(fold(&texts, conf.with_arrays()).is_none());
+}

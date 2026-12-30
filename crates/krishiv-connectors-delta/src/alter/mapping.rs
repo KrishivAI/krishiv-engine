@@ -301,6 +301,7 @@ pub(super) fn set_properties(
         protocol,
         partition_columns: None,
         skip: false,
+        property: None,
     })
 }
 

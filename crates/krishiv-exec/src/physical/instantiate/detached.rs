@@ -51,6 +51,20 @@ impl Instantiation<'_> {
         }
         body
     }
+
+    /// What a loop needs to instantiate its plans once per run.
+    pub(super) fn detached(&self) -> Arc<Detached> {
+        Arc::new(Detached {
+            worker: self.worker.clone(),
+            task: self.task.clone(),
+            spill: self.spill.clone(),
+            env: self.env.clone(),
+            shared_plans: Arc::clone(&self.shared_plans),
+            loops: self.loops.clone(),
+            salts: self.salts.clone(),
+            guarded: Arc::clone(&self.guarded),
+        })
+    }
 }
 
 /// What a recursive CTE needs to instantiate its anchor and its recursive
@@ -86,8 +100,22 @@ impl Detached {
     pub(crate) fn instantiate(
         &self,
         node: &PhysNode,
+        loops: HashMap<u32, Arc<Output>>,
+        run: (u32, LoopRun, u32),
+    ) -> Result<(Arc<dyn ExecNode>, SchemaRef)> {
+        self.instantiate_selecting(node, loops, run, HashMap::new())
+    }
+
+    /// [`Detached::instantiate`] with the rows of some scans narrowed to `selections`.
+    ///
+    /// # Errors
+    /// As [`instantiate_task`].
+    pub(crate) fn instantiate_selecting(
+        &self,
+        node: &PhysNode,
         mut loops: HashMap<u32, Arc<Output>>,
         (id, run, partition_shift): (u32, LoopRun, u32),
+        selections: HashMap<super::super::ScanId, Arc<dyn crate::operators::FileSelections>>,
     ) -> Result<(Arc<dyn ExecNode>, SchemaRef)> {
         for (id, table) in &self.loops {
             loops.entry(*id).or_insert_with(|| Arc::clone(table));
@@ -117,6 +145,7 @@ impl Detached {
                 stages: HashMap::new(),
                 partition_ordered: std::collections::HashSet::new(),
                 sorted_scans: std::collections::HashMap::new(),
+                selections,
                 guarded: Arc::clone(&self.guarded),
                 range_ordered: super::range_ordered_evals([node], None),
             };

@@ -267,6 +267,8 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
             | PlanNode::Window { .. }
             | PlanNode::CollectMetrics { .. }
             | PlanNode::Sample { .. }
+            | PlanNode::VectorSearch { .. }
+            | PlanNode::KeywordSearch { .. }
             | PlanNode::Hint { .. }
             | PlanNode::JoinHint { .. }
             | PlanNode::WithCte { .. } => false,

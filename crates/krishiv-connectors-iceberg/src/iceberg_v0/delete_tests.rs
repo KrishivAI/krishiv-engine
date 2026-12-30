@@ -522,6 +522,64 @@ fn a_dv_replaces_position_delete_files() {
     assert_eq!(t.ids("SELECT id FROM t").unwrap(), [0, 1, 2]);
 }
 
+/// The text an index compares: empty without deletes, and different after every new delete.
+#[test]
+fn a_data_file_is_named_with_the_deletes_that_apply_to_it() {
+    use krishiv_exec::planner::TableProvider;
+
+    let files = |list: &[File]| {
+        let t = build(list, false);
+        let provider = t
+            .env
+            .provider(&t.table, &VersionSpec::Current)
+            .expect("the table opens");
+        let found = provider.data_files().unwrap().expect("Iceberg has files");
+        assert!(!found.version.is_empty());
+        let columns: Vec<_> = found
+            .columns
+            .iter()
+            .map(|(n, id)| (n.as_str(), id.as_str()))
+            .collect();
+        assert_eq!(columns, [("id", "1"), ("p", "2")]);
+        found
+            .files
+            .into_iter()
+            .map(|f| {
+                // The name a file scan gives the file's rows.
+                assert_eq!(f.row_file, krishiv_io::RowFile::encode(&f.file));
+                let path = f.file.path.to_string();
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                (name, f.deletes)
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let a = || data("a.parquet", 0, 1, 0, 4);
+    let b = || data("b.parquet", 0, 1, 10, 4);
+    let first = || positions("d.parquet", 0, 2, &[("a.parquet", 0)], Some("a.parquet"));
+
+    let plain = files(&[a(), b()]);
+    assert_eq!(plain["a.parquet"], "");
+    assert_eq!(plain["b.parquet"], "");
+
+    let deleted = files(&[a(), b(), first()]);
+    assert!(
+        deleted["a.parquet"].contains("d.parquet\"@2+"),
+        "{}",
+        deleted["a.parquet"]
+    );
+    assert_eq!(deleted["b.parquet"], "");
+
+    // The vector replaces the position delete file, so only the vector is named.
+    let vector = files(&[a(), b(), first(), dv("a.puffin", 0, 3, "a.parquet", &[3])]);
+    assert!(
+        vector["a.parquet"].contains("a.puffin\"@3+4"),
+        "{}",
+        vector["a.parquet"]
+    );
+    assert!(!vector["a.parquet"].contains("d.parquet"));
+    assert_eq!(vector["b.parquet"], "");
+}
+
 /// M1: a partition-scoped position delete applies only within its partition.
 #[test]
 fn partition_scoped_deletes_stay_in_their_partition() {

@@ -114,6 +114,9 @@ impl Parser<'_> {
             } else {
                 self.set_command()?
             }
+        } else if explains.is_empty() && self.at_ai_index() {
+            // The AI index statements (ADR 0083, a Krishiv extension): never explained.
+            self.ai_index_command()?
         } else if explains.is_empty() && self.at_undrop() {
             // Databricks' soft-delete statements (a Krishiv extension): never explained.
             self.undrop_command()?

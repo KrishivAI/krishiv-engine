@@ -80,6 +80,18 @@ name = "vector"
 harness = false
 
 [[bench]]
+name = "kmeans"
+harness = false
+
+[[bench]]
+name = "pq"
+harness = false
+
+[[bench]]
+name = "rank_fusion"
+harness = false
+
+[[bench]]
 name = "datetime_zone"
 harness = false
 
