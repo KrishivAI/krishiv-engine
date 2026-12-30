@@ -7,7 +7,36 @@
 
 use std::fmt::Write as _;
 
+use krishiv_common::config::{Config, ConfigValue, PIPELINE_MANAGED_STORAGE_ROOT};
 use krishiv_common::error::{KrishivError, KrishivPipelineStorageInvalid};
+
+/// The canonical form of `krishiv.pipeline.managedStorageRoot`, `None` when it is not set.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for a value that is no storage location. The error never repeats it.
+pub(crate) fn managed_root(config: &Config) -> Result<Option<String>, KrishivError> {
+    let entry = &PIPELINE_MANAGED_STORAGE_ROOT;
+    let Some(root) = config.get(entry).and_then(ConfigValue::as_str) else {
+        return Ok(None);
+    };
+    canonical_storage(root).map(Some).map_err(|_| {
+        crate::egress::invalid(
+            entry.key,
+            "(redacted)",
+            "it must be a storage URI, such as s3://bucket/pipelines",
+        )
+    })
+}
+
+/// Whether `storage`, in its canonical form, is a direct child folder of the managed storage root.
+pub(super) fn is_managed(config: &Config, storage: &str) -> bool {
+    managed_root(config).ok().flatten().is_some_and(|root| {
+        storage
+            .strip_prefix(&root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|child| !child.is_empty() && !child.contains('/'))
+    })
+}
 
 /// The canonical form of a storage URI.
 ///
@@ -92,12 +121,11 @@ fn azure(authority: &str) -> Result<String, KrishivError> {
     })
 }
 
-/// The path with one spelling per character, empty for the root.
-/// The path that canonical storage URI names: a local file system takes a `file:` URI's path as
-/// written, so its escapes are read back here. `%2F` is no separator and stays; so does a path
-/// whose bytes are no UTF-8. Other URIs are returned as they are.
+/// The path that canonical storage URI names: a local file system and an object store both take
+/// a path or key as written, so the URI's escapes are read back here. `%2F` is no separator and
+/// stays; so does a path whose bytes are no UTF-8.
 pub(super) fn located(uri: &str) -> std::borrow::Cow<'_, str> {
-    if !uri.starts_with("file:") || !uri.contains('%') {
+    if !uri.contains('%') {
         return uri.into();
     }
     let mut pieces = uri.split('%');
@@ -121,6 +149,7 @@ pub(super) fn located(uri: &str) -> std::borrow::Cow<'_, str> {
     String::from_utf8(out).map_or_else(|_| uri.into(), Into::into)
 }
 
+/// The path with one spelling per character, empty for the root.
 fn canonical_path(path: &str) -> Result<String, KrishivError> {
     let mut out = String::with_capacity(path.len());
     let mut bytes = path.bytes();
@@ -141,7 +170,8 @@ fn canonical_path(path: &str) -> Result<String, KrishivError> {
         match value {
             b'/' | b'\\' => return Err(invalid("it has an escaped slash or backslash")),
             0..=0x1f | 0x7f => return Err(invalid("it has an escaped control character")),
-            value if is_unreserved(value) => out.push(char::from(value)),
+            // What a path holds unescaped is written so: `located` reads both as one key.
+            value if is_path_byte(value) => out.push(char::from(value)),
             value => push_escape(&mut out, value),
         }
     }
@@ -159,7 +189,7 @@ fn canonical_path(path: &str) -> Result<String, KrishivError> {
     Ok(out)
 }
 
-/// RFC 3986 `unreserved`: an escape of one of these means the character itself.
+/// RFC 3986 `unreserved`.
 fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }

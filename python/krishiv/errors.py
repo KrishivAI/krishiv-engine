@@ -162,6 +162,12 @@ _TEMPLATES = {
         "Numeric aggregation function can only be applied on numeric columns, got <invalid_columns>."
     ),
     "NOT_LIST_OF_COLUMN": "Argument `<arg_name>` should be a list[Column], got <arg_type>.",
+    "ONLY_ALLOW_SINGLE_TRIGGER": "Only a single trigger is allowed.",
+    "ATTRIBUTE_NOT_CALLABLE": "Attribute `<attr_name>` in provided object `<obj_name>` is not callable.",
+    "INVALID_STREAMING_SOURCE_NAME": (
+        "Invalid streaming source name '<source_name>'. "
+        "Source names must contain only ASCII letters, digits, and underscores."
+    ),
     "REUSE_OBSERVATION": "An Observation can be used with a DataFrame only once.",
     "NO_OBSERVE_BEFORE_GET": "Should observe by calling `DataFrame.observe` before `get`.",
     "VALUE_ALLOWED": "Value for `<arg_name>` does not allow <disallowed_value>.",
@@ -599,6 +605,10 @@ class QueryExecutionException(PySparkException):
     pass
 
 
+class StreamingQueryException(PySparkException):
+    """A streaming query that ended with an error, as ``pyspark.errors.StreamingQueryException``."""
+
+
 class UnknownException(PySparkException):
     pass
 
@@ -682,6 +692,12 @@ _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
     # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
     ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
     ("INVALID_TIMEZONE", DateTimeException),
+    # Streaming (Spark 4.3.0 runs): a failed query, a bad output mode, a month interval, an action on a stream.
+    ("STREAM_FAILED", StreamingQueryException),
+    ("KRISHIV_STREAM_QUERY_NAME_ACTIVE", IllegalArgumentException),
+    ("STREAMING_OUTPUT_MODE.INVALID", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3262", IllegalArgumentException),
+    ("_LEGACY_ERROR_TEMP_3102", AnalysisException),
     ("STAR_GROUP_BY_POS", AnalysisException),
     ("UNSUPPORTED_TIME_TYPE", AnalysisException),
     ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),

@@ -310,7 +310,7 @@ impl<'a> ContinuousLoop<'a> {
         self.core.bad_records = RowTally::restored_total(resume.bad_records);
         self.core.source_loss = LossTally::restored(resume.source_loss);
         self.core.data_time = DataTime::new(
-            self.core.config.sources.iter().copied(),
+            self.core.config.sources.iter().map(|s| s.id),
             resume.data_time_us,
         );
         self.core.ended_splits = resume.ended_splits;
@@ -417,7 +417,7 @@ impl<'a> ContinuousLoop<'a> {
         // stored record's starts are known (no start asked again).
         let mut listed = Vec::new();
         for source in self.core.config.sources.clone() {
-            listed.extend(raced!(self.core, io.splits(source), Ok(None)));
+            listed.extend(raced!(self.core, io.splits(source.id), Ok(None)));
         }
         let first = self.next;
         let mut stored_starts: BTreeMap<SourceSplit, (EpochId, SourceOffset)> = BTreeMap::new();
@@ -660,6 +660,7 @@ impl<'a> ContinuousLoop<'a> {
                 batch_timestamp_us: self.start_timestamp_us.saturating_add(since_start),
                 watermark: self.watermarks.next_record_view(),
             },
+            sources: self.core.config.sources.clone(),
             end_offsets: None,
             start_offsets,
             static_versions: BTreeMap::new(),
@@ -749,7 +750,7 @@ impl<'a> ContinuousLoop<'a> {
         // runs): a listed split it never saw joins the found ones. Found splits live in memory
         // only; after a failure `begin` lists them again, as no record holds their start.
         for source in self.core.config.sources.clone() {
-            for split in raced!(self.core, io.splits(source), Ok(None)) {
+            for split in raced!(self.core, io.splits(source.id), Ok(None)) {
                 let known = self.positions.contains_key(&split)
                     || self.core.ended_splits.contains(&split)
                     || self.moved.contains_key(&split)
