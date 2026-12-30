@@ -2253,6 +2253,7 @@ class PythonEvalType()
 class UDFRegistration()
 class UserDefinedFunction()
 ## sql/variant.py
+VariantVal.@classmethod def parseJson(cls, json_str: str) -> VariantVal
 VariantVal.def __eq__(self, other: object) -> bool
 VariantVal.def __hash__(self) -> int
 VariantVal.def __init__(self, value: bytes, metadata: bytes) -> None
