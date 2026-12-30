@@ -1120,7 +1120,13 @@ jobs:
         # one: its default target is x86_64-unknown-linux-musl, where the
         # sanitizer cannot link ("sanitizer is incompatible with statically
         # linked libc"). Name the runner's target.
-        run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
+        # A pull request only needs to know that every target still compiles and links, and its build is cold (the
+        # repository's 10 GB cache limit evicts main's fuzz cache), so it uses the dev profile: the optimised
+        # build passed the 60 minute limit. The nightly run builds the optimised targets.
+        env:
+          PROFILE_FLAG: ${{ github.event_name == 'pull_request' && '--dev' || '--release' }}
+          CARGO_PROFILE_DEV_DEBUG: 'false'
+        run: cargo "+$NIGHTLY" fuzz build "$PROFILE_FLAG" --target x86_64-unknown-linux-gnu
 
   # The generated files that need a nightly toolchain must match the code: the Rust API pages (`docs-rust --check`) and
   # `public-api.txt` of the crates the change touches (`regen --check --only public-api`). A pull request and the merge
