@@ -652,10 +652,10 @@ Stops tagging with `tag` (no error when this thread has not added it).
 
 ```python
 @property
-def sparkContext(self) -> Any
+def sparkContext(self) -> SparkContext
 ```
 
-Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API.
+A view of the session for setup code (`appName`, `getConf`, `setLogLevel`, ...); no RDDs.
 
 ### `sql`
 
@@ -689,7 +689,7 @@ writes it.
 def stop(self) -> None
 ```
 
-Ends this session; the next `getOrCreate` makes a new one.
+Ends this session and its `SparkContext`; the next `getOrCreate` makes a new one.
 
 ### `streams`
 

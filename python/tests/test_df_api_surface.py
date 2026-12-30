@@ -414,12 +414,6 @@ def test_session_properties_the_engine_lacks_are_not_implemented(spark: SparkSes
     assert getattr(spark, name, "fallback") == "fallback"
 
 
-def test_spark_context_is_an_unsupported_attribute(spark: SparkSession) -> None:
-    with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        _ = spark.sparkContext
-    assert hasattr(spark, "sparkContext") is False
-
-
 def test_session_udtf_is_an_unsupported_attribute(spark: SparkSession) -> None:
     with pytest.raises(errors.UnsupportedFeatureAttributeError, match="KRISHIV_UNSUPPORTED_FEATURE"):
         _ = spark.udtf

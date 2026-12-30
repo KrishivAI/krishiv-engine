@@ -27,6 +27,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and has usable chunk and message indexes (conditions under [MCAP filters and splits](mcap.md#filters-and-splits)) | none (read only) | [MCAP](mcap.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
 | Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
+| Vortex (only in a build with the `vortex` feature) | yes | yes | yes (row blocks) | none | [Vortex](vortex.md) |
 | LibSVM | yes | yes | yes, when uncompressed | none | [LibSVM](libsvm.md) |
 
 **Not available.** An ORC write is refused with
