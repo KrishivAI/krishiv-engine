@@ -97,6 +97,11 @@ pub trait RunState: StartChecks {
         Ok(StateAssignment::stateless())
     }
 
+    /// The WARN of a start whose plan defines a restored operator otherwise than the checkpoint.
+    fn definition_warning(&self, _started: &Started) -> Option<String> {
+        None
+    }
+
     /// Takes back the claim of a run that ended, for the next start.
     fn give_back(&self, _claim: Option<StateClaim>) {}
 }
@@ -106,6 +111,10 @@ impl RunState for Stateless {}
 impl RunState for StateStart {
     fn assign(&self, started: &Started) -> Result<StateAssignment, KrishivError> {
         StateStart::assign(self, started)
+    }
+
+    fn definition_warning(&self, started: &Started) -> Option<String> {
+        StateStart::definition_warning(self, started)
     }
 
     fn give_back(&self, claim: Option<StateClaim>) {
@@ -204,6 +213,9 @@ pub async fn run_query<C: RunState + Sync>(
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
             let claim = assignment.claim.take();
+            if let Some(warning) = checks.definition_warning(&started) {
+                env.warn(&warning);
+            }
             let generation = Generation {
                 metadata,
                 started: &started,

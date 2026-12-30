@@ -60,6 +60,7 @@ mod smj_order;
 mod sorted_runs;
 mod split_order;
 mod splits;
+mod stream_aggregate;
 mod string_encoding;
 mod subquery_sinks;
 mod sum_rewrite;

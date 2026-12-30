@@ -126,9 +126,9 @@ impl QueryState {
     #[cfg(not(feature = "slatedb"))]
     fn durable(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
-            feature: "a stateful streaming query with a checkpoint location in a build without \
-                      the `slatedb` feature, which keeps its state durable; use a build that has \
-                      it, or run the query without a checkpoint location"
+            feature: "durable state in a streaming query with a checkpoint location, in a build \
+                      without the `slatedb` feature; use a build that has it, or run the query \
+                      without a checkpoint location"
                 .to_owned(),
         }
         .into())

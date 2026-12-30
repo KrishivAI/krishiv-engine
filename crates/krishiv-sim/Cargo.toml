@@ -35,6 +35,7 @@ krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
+krishiv-session = { path = "../krishiv-session", features = ["streaming-state"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-state = { path = "../krishiv-state", default-features = false, features = ["test-store"] }
 krishiv-stream = { path = "../krishiv-stream", features = ["test-store"] }

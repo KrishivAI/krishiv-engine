@@ -86,8 +86,8 @@ pub(crate) use instantiate::{
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
-    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
-    stream_operators,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
+    stream_join_predicates, stream_operators, stream_operators_from,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -876,7 +876,8 @@ pub enum PhysNode {
     StreamDeltaJoin(StreamDeltaJoinPlan),
     /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
     StreamMatchJoin(StreamMatchJoinPlan),
-    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    /// An incremental aggregate of invertible accumulators: of an incremental view (`ivm_v1`), or
+    /// of a streaming query, whose plan is never encoded.
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).
     StreamDistinct(StreamDistinctPlan),
