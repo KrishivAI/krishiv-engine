@@ -17,10 +17,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
+- `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
@@ -108,6 +109,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`
 - `src/system_groups.rs` the `system.resource_groups` table
+- `src/system_pipelines.rs` the `system.pipelines` and `system.pipeline_runs` tables
 - `src/python_udfs.rs` the session's Python UDF registrations and the encoded name of an unregistered UDF's call
 - `src/python_sources.rs` the table of a Python data source's load
 - `src/telemetry.rs` the `krishiv.query` span each action of a `Session::sql` frame runs
