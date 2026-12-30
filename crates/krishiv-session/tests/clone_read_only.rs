@@ -506,8 +506,9 @@ fn failure(s: &Session, sql: &str) -> (String, String) {
 
 /// The ways to ask for the query history: by name in any letter case, by a column, with no column at
 /// all, in a subquery, and through the views of [`history_views`], with read options too.
-const HISTORY: [&str; 10] = [
+const HISTORY: [&str; 11] = [
     "SELECT * FROM system.queries",
+    "SELECT statement_text FROM system.query_history",
     "SELECT CAST(query_text AS STRING) FROM SYSTEM.Queries",
     "SELECT count(*) FROM system.queries",
     "SELECT 1 FROM system.queries",
