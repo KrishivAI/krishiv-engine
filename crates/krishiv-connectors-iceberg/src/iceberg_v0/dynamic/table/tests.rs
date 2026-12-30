@@ -698,6 +698,11 @@ fn a_replay_after_a_restart_adds_nothing() {
     assert_eq!(world.catalog.history(), [mark(1), mark(1)]);
 }
 
+fn fence(query_id: &str, token: Option<u64>, generation: u64) -> SinkFence {
+    let mark = SinkMark::new(query_id, "s").unwrap();
+    SinkFence::new(mark, Some("pipe"), token, generation).unwrap()
+}
+
 /// Commits `epoch` through the commit loop, as the start with this token and generation.
 fn commit_fenced(
     world: &World,
@@ -706,8 +711,7 @@ fn commit_fenced(
     (token, generation): (Option<u64>, u64),
     epoch: u64,
 ) -> Result<Vec<u64>, Failure<KrishivError>> {
-    let mark = SinkMark::new(query_id, "s").unwrap();
-    let fence = SinkFence::new(mark, Some("pipe"), token, generation).unwrap();
+    let fence = fence(query_id, token, generation);
     let sink = SinkContext {
         fence: Some(&fence),
         ..world.sink(query_id)
