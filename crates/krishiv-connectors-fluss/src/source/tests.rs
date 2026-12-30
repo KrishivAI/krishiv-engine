@@ -30,7 +30,8 @@ async fn begin(source: &FlussSource, at_query_start: bool) -> Result<Offsets> {
 }
 
 async fn end(source: &FlussSource, start: &Offsets) -> Offsets {
-    source.latest_offset(start, &ReadLimit::All).await.unwrap()
+    let limit = ReadLimit::SourceDefault;
+    source.latest_offset(start, &limit).await.unwrap()
 }
 
 fn at(offsets: &Offsets, split: &str) -> i64 {
@@ -160,6 +161,19 @@ async fn a_row_limit_is_shared_by_the_buckets() {
         .await
         .unwrap();
     assert_eq!((at(&one, "0"), at(&one, "1")), (1, 1));
+    // `Trigger.Once` reads everything, whatever the option says.
+    let all = source.latest_offset(&start, &ReadLimit::All).await.unwrap();
+    assert_eq!((at(&all, "0"), at(&all, "1")), (5, 5));
+}
+
+#[test]
+fn everything_available_overrides_the_option() {
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, None), None);
+    assert_eq!(row_limit(&ReadLimit::MaxRows(7), Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::All, Some(5)), None);
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxRows(4), ReadLimit::All]);
+    assert_eq!(row_limit(&composite, Some(5)), None);
 }
 
 #[tokio::test]
