@@ -67,6 +67,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.ui.embed.linkTtl", &UI_EMBED_LINK_TTL),
     ("spark.sql.exchange.reuse", &EXCHANGE_REUSE),
     ("krishiv.events.http.kinds", &EVENTS_HTTP_KINDS),
+    ("krishiv.experimental.jdbc", &EXPERIMENTAL_JDBC),
     ("krishiv.flightSql.enabled", &FLIGHT_SQL_ENABLED),
     ("krishiv.io.requestTimeout", &IO_REQUEST_TIMEOUT),
     ("krishiv.io.text.inferTime", &IO_TEXT_INFER_TIME),

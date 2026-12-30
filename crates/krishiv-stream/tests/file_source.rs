@@ -242,7 +242,9 @@ impl Run {
     /// One epoch: cut, read, commit. `None` when the cut holds no new batch.
     fn epoch(&mut self) -> TestResult<Option<Vec<i64>>> {
         let split = SplitId::new("0");
-        let end = now(self.source.latest_offset(&self.offsets, &ReadLimit::All))?;
+        let end = now(self
+            .source
+            .latest_offset(&self.offsets, &ReadLimit::SourceDefault))?;
         let (from, to) = (self.offsets[&split].clone(), end[&split].clone());
         if from == to {
             return Ok(None);
@@ -524,9 +526,9 @@ fn a_cut_adopts_a_batch_above_its_start_and_the_offset_renders_as_spark() -> Tes
     let src = source(&store, &[("maxFilesPerTrigger", "2")])?;
     let split = SplitId::new("0");
     let start = Offsets::from([(split.clone(), now(src.initial_offset(split.clone(), true))?)]);
-    let first = now(src.latest_offset(&start, &ReadLimit::All))?;
+    let first = now(src.latest_offset(&start, &ReadLimit::SourceDefault))?;
     // A second cut from the same start (a crash before the epoch record) returns the same end.
-    let again = now(src.latest_offset(&start, &ReadLimit::All))?;
+    let again = now(src.latest_offset(&start, &ReadLimit::SourceDefault))?;
     assert_eq!(first, again);
     assert_eq!(src.log().len(), 1);
     assert_eq!(
@@ -537,6 +539,31 @@ fn a_cut_adopts_a_batch_above_its_start_and_the_offset_renders_as_spark() -> Tes
         FileSource::offset_json(&start[&split])?,
         "{\"logOffset\":-1}"
     );
+    Ok(())
+}
+
+/// `Trigger.Once` asks for everything available: the options' limits do not hold
+/// (`FileStreamSource.fetchMaxOffset`), also when another limit stands beside it.
+#[test]
+fn a_cut_of_everything_available_ignores_the_limits() -> TestResult {
+    let beside = ReadLimit::Composite(vec![ReadLimit::MaxFiles(1), ReadLimit::All]);
+    for (option, limit, files) in [
+        ("maxFilesPerTrigger", ReadLimit::SourceDefault, 1),
+        ("maxFilesPerTrigger", ReadLimit::All, 4),
+        ("maxBytesPerTrigger", ReadLimit::SourceDefault, 1),
+        ("maxBytesPerTrigger", ReadLimit::All, 4),
+        ("maxFilesPerTrigger", beside, 4),
+    ] {
+        let store = Arc::new(MemStore::default());
+        four_files(&store);
+        let src = source(&store, &[(option, "1")])?;
+        let split = SplitId::new("0");
+        let from = now(src.initial_offset(split.clone(), true))?;
+        let start = Offsets::from([(split.clone(), from.clone())]);
+        let end = now(src.latest_offset(&start, &limit))?;
+        let units = now(src.read_units(split.clone(), from, end.get(&split).cloned()))?;
+        assert_eq!(units.len(), files, "{option} {limit:?}");
+    }
     Ok(())
 }
 
@@ -628,7 +655,7 @@ fn the_file_source_names_itself_and_refuses_what_is_not_its_own() -> TestResult 
         ReadLimit::MaxFiles(2),
         ReadLimit::MaxBytes(1_000),
         ReadLimit::MaxRows(1),
-        ReadLimit::All,
+        ReadLimit::SourceDefault,
         ReadLimit::Composite(vec![ReadLimit::MaxFiles(1)]),
     ]);
     let ends = now(source.latest_offset(&Offsets::from([(split.clone(), first.clone())]), &limit))?;
@@ -891,9 +918,9 @@ fn the_head_is_known_only_when_a_cut_took_every_listed_file() -> TestResult {
         let offset = now(src.initial_offset(split.clone(), true))?;
         at.insert(split, offset);
     }
-    let first = now(src.latest_offset(&at, &ReadLimit::All))?;
+    let first = now(src.latest_offset(&at, &ReadLimit::SourceDefault))?;
     assert_eq!(src.head(&first), None);
-    let second = now(src.latest_offset(&first, &ReadLimit::All))?;
+    let second = now(src.latest_offset(&first, &ReadLimit::SourceDefault))?;
     assert_eq!(src.head(&second), Some(second.clone()));
     for (split, end) in &second {
         assert!(src.reached(split, end, end) && !src.reached(split, &first[split], end));
