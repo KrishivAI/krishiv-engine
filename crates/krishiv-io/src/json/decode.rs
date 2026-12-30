@@ -1673,6 +1673,7 @@ impl JsonDecoder {
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
             moved: std::cell::Cell::new(false),
+            rescuing: self.rescue.is_some(),
         };
         let mut bad: Option<Option<Cause<'r>>> = None;
         // The output column a member name gives, and its shape.

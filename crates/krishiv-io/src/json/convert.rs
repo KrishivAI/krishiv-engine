@@ -63,6 +63,9 @@ pub(crate) struct JsonConverter<'a> {
     /// from inside a struct or list value: Spark's parser stays there, so
     /// the decoder reads the record again with `super::moved`.
     pub moved: std::cell::Cell<bool>,
+    /// Values that do not convert are rescued, so a repeated struct member
+    /// that fails does not leave its earlier value in the column.
+    pub rescuing: bool,
 }
 
 /// The texts a datetime parse of the string `s` reads (`pat`: its text for a

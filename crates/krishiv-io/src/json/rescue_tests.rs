@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use arrow_array::{Array as _, StructArray};
 use arrow_schema::{DataType, Field, Fields, Schema};
 use serde_json::json;
 
@@ -204,6 +205,13 @@ fn a_repeated_field_gives_its_last_value() {
     let o = options(&json!({})).with_rescued_data(Some(RescuedData::new(COL)));
     let data = br#"{"s":{"f":"x","f":1}}"#;
     assert_eq!(rows_of(&read(data, &o, &req).expect("read")), [[None]]);
+    // Inside a struct too: a member that converted, then one that fails.
+    let mut req = ScanRequest::all(ddl(&format!("s struct<f: bigint>, {COL} string")));
+    req.projection = vec![ColumnPath::new("s")];
+    let data = br#"{"s":{"f":1,"f":"bad"}}"#;
+    let got = read(data, &o, &req).expect("read");
+    let s = got[0].column(0).as_any().downcast_ref::<StructArray>();
+    assert!(s.expect("struct").column(0).is_null(0));
 }
 
 #[test]
