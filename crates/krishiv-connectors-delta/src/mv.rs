@@ -39,6 +39,7 @@ use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
+mod changes;
 mod delta_apply;
 #[cfg(test)]
 pub(crate) mod test_hooks {
@@ -74,6 +75,7 @@ pub(crate) mod test_hooks {
     }
 }
 mod sink;
+pub use self::changes::DeltaChanges;
 pub use self::sink::MvWriter;
 
 /// Protocol features a commit may add to an MV table without a full refresh: they put no
