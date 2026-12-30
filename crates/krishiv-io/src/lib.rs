@@ -75,7 +75,7 @@ mod write;
 pub mod xml;
 pub mod xml_format;
 
-pub use avro::AvroFormat;
+pub use avro::{AvroFormat, IcebergAvroCodec, iceberg_avro_encoder};
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};

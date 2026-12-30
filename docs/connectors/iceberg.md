@@ -18,6 +18,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 |---|---|
 | Read, including partitioned tables | yes |
 | Position deletes, deletion vectors, equality deletes | read |
+| Parquet, Avro and ORC data and delete files, also mixed in one table | read; Parquet and Avro are written, as `write.format.default` and `write.delete.format.default` say, with Iceberg's `write.avro.compression-codec` and `write.avro.compression-level`; a write to a table whose format is ORC is refused with `KRISHIV_UNSUPPORTED_FEATURE`. `rewrite_position_delete_files` always writes Parquet |
 | Schema evolution by field id, name mapping for files without ids | yes |
 | `INSERT INTO`, `INSERT OVERWRITE` (whole table), `insertInto`, `writeTo(...).append()`, append-mode `saveAsTable` | yes, on a catalog declared with `option.write = true`; without it every table is read-only and a write is refused with `UNSUPPORTED_FEATURE.TABLE_OPERATION` (the log names the option) |
 | `INSERT ... PARTITION`, dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |

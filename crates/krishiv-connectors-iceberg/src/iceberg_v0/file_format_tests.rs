@@ -3,11 +3,23 @@
 //! (`tests/scripts/gen_iceberg_file_format_goldens.py`, fixtures in
 //! `tests/fixtures/iceberg-1.12.0/file-formats/`), read through SQL against the rows Spark read back.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int64Type;
+use arrow_array::{Array as _, Int64Array};
+use arrow_schema::DataType as A;
+use iceberg::spec::{DataContentType, DataFileBuilder, DataFileFormat, Struct};
+use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use serde_json::Value;
 
+use super::cow_tests::{add_deletes, append, create};
+use super::metadata_tables::MetadataTableKind;
 use super::oracle_tests::{Oracle, open_table_in, root as fixtures};
+use super::provider_tests::{batch, env, id_field};
+use super::sink_tests::{Catalog, expected as sink_expected, local_path, range, read_back};
 use crate::plan::VersionSpec;
 
 fn root() -> PathBuf {
@@ -148,4 +160,75 @@ fn deletes_of_a_file_of_many_blocks() {
         let sql = format!("SELECT id FROM t WHERE id IN ({})", deleted.join(","));
         assert_eq!(s.rows(&sql), Vec::<String>::new(), "{name}");
     }
+}
+
+/// `position_deletes` reads the delete files of every format: as many rows as Java's manifests count.
+#[test]
+fn the_position_deletes_table_reads_every_format() {
+    let exp = expected();
+    let pool = TreePool::new(&MemoryConfig::default()).child("metadata", None);
+    let mut suffixes = BTreeSet::new();
+    for name in ["avro_pos_deletes", "orc_pos_deletes", "mixed_deletes"] {
+        let o = open(name, &exp);
+        let table = |kind| {
+            o.rt.block_on(o.table.metadata_table(kind, None, &pool))
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        let files = table(MetadataTableKind::DeleteFiles);
+        let counts = files.column_by_name("record_count").unwrap();
+        let counted: i64 = counts.as_primitive::<Int64Type>().values().iter().sum();
+        let rows = table(MetadataTableKind::PositionDeletes);
+        assert!(counted > 0, "{name}");
+        assert_eq!(rows.num_rows() as i64, counted, "{name}");
+        for column in ["file_path", "pos"] {
+            assert_eq!(rows.column_by_name(column).unwrap().null_count(), 0);
+        }
+        let paths = files.column_by_name("file_path").unwrap();
+        for i in 0..files.num_rows() {
+            let path = arrow_cast::display::array_value_to_string(paths, i).unwrap();
+            suffixes.insert(path.rsplit('.').next().unwrap().to_owned());
+        }
+    }
+    let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
+    assert_eq!(suffixes, ["avro", "orc", "parquet"]);
+}
+
+/// An Avro equality delete file (Spark writes none; Flink does) over Avro data files, one of them newer.
+#[test]
+fn an_avro_equality_delete_file_applies_to_older_files() {
+    let env = env();
+    let t = create(&env, 2, false, &[("write.format.default", "avro")]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 6));
+    add_deletes(&env, &catalog, |_| {
+        let path = env.at("eq.avro");
+        let b = batch(
+            vec![id_field("id", A::Int64, 1)],
+            vec![Arc::new(Int64Array::from(vec![Some(2), Some(5), None]))],
+        );
+        let properties = [("delete-type", "equality"), ("equality-ids", "1")];
+        let codec = krishiv_io::IcebergAvroCodec::Snappy;
+        let mut encoder =
+            krishiv_io::iceberg_avro_encoder(&b.schema(), codec, &properties, &path).unwrap();
+        encoder.write(&b).unwrap();
+        let mut bytes = Vec::new();
+        while let Some(part) = encoder.take_bytes() {
+            bytes.extend_from_slice(&part);
+        }
+        bytes.extend_from_slice(&encoder.finish().unwrap().tail);
+        std::fs::write(local_path(&path), &bytes).unwrap();
+        let mut d = DataFileBuilder::default();
+        d.content(DataContentType::EqualityDeletes)
+            .file_path(path)
+            .file_format(DataFileFormat::Avro)
+            .file_size_in_bytes(bytes.len() as u64)
+            .record_count(3)
+            .equality_ids(Some(vec![1]))
+            .partition(Struct::empty())
+            .partition_spec_id(0);
+        vec![d.build().unwrap()]
+    });
+    assert_eq!(read_back(&env, &catalog), sink_expected([0, 1, 3, 4]));
+    append(&env, &catalog, range(5, 7));
+    assert_eq!(read_back(&env, &catalog), sink_expected([0, 1, 3, 4, 5, 6]));
 }

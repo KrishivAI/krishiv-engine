@@ -58,6 +58,7 @@ pub(crate) mod types;
 pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
+mod write_format;
 pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 

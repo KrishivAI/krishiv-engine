@@ -14,6 +14,7 @@ pub mod datum;
 mod decode;
 mod encode;
 mod iceberg;
+mod iceberg_write;
 mod intervals;
 mod options;
 mod row_width;
@@ -32,6 +33,7 @@ use krishiv_common::error::CodecNotAvailableWithAvailableCodecsSuggestion;
 
 pub(crate) use self::decode::AvroDecoder;
 use self::decode::{Parsed, parse_header, parse_long};
+pub use self::iceberg_write::{IcebergAvroCodec, iceberg_avro_encoder};
 use self::intervals::typed_fields;
 pub(crate) use self::options::AvroOptions;
 use self::options::{OPTIONS, Rebase};

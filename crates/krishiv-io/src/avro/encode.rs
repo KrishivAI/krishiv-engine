@@ -15,6 +15,7 @@
 //! stay readable because readers use the marker stored in each file's
 //! header.
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use apache_avro::Schema as AvroSchema;
@@ -349,6 +350,41 @@ fn put_scalar(
                 put_cell(out, &f.schema, child, row)?;
             }
         }
+        (
+            AvroSchema::Uuid(apache_avro::schema::UuidSchema::Fixed(f)) | AvroSchema::Fixed(f),
+            DataType::FixedSizeBinary(_),
+        ) => {
+            let v = array.as_fixed_size_binary().value(row);
+            if v.len() != f.size {
+                return Err(fail("fixed"));
+            }
+            out.extend_from_slice(v);
+        }
+        // Iceberg's map with a key that is not a string.
+        (AvroSchema::Array(a), DataType::Map(_, _))
+            if a.attributes.get("logicalType").and_then(|l| l.as_str()) == Some("map") =>
+        {
+            let map = array.as_map();
+            let (start, end) = window(map.value_offsets(), row, map.entries().len())?;
+            let entries: ArrayRef = Arc::new(map.entries().clone());
+            put_items(out, &a.items, &entries, start, end)?;
+        }
+        // Iceberg's map with a string key, its entries as they are stored.
+        (AvroSchema::Map(m), DataType::Map(_, _)) if m.attributes.contains_key("key-id") => {
+            let map = array.as_map();
+            let (start, end) = window(map.value_offsets(), row, map.entries().len())?;
+            let (keys, values) = (map.keys(), map.values());
+            if end > start {
+                put_long(out, i64::try_from(end - start).unwrap_or(i64::MAX));
+            }
+            for i in start..end {
+                let key = str_at(keys, i)
+                    .ok_or_else(|| write_failed("a map key that is not a UTF-8 string"))?;
+                put_bytes(out, key.as_bytes());
+                put_cell(out, &m.types, values, i)?;
+            }
+            put_long(out, 0);
+        }
         (AvroSchema::Array(a), DataType::List(_)) => {
             let l = array.as_list::<i32>();
             let (start, end) = window(l.value_offsets(), row, l.values().len())?;
@@ -420,11 +456,55 @@ fn put_scalar(
     Ok(())
 }
 
+/// What compresses a file's blocks.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum BlockCodec {
+    /// A codec of `apache_avro`.
+    Avro(apache_avro::Codec),
+    /// Deflate at a level from 0 to 9.
+    Deflate(u8),
+    /// Zstandard at a level. `apache_avro` has it behind a feature; only Iceberg files are written
+    /// with it.
+    Zstandard(i32),
+}
+
+impl BlockCodec {
+    /// The name in the file's header.
+    fn header_name(self) -> &'static str {
+        match self {
+            Self::Avro(codec) => codec.into(),
+            Self::Deflate(_) => super::Codec::Deflate.header_name(),
+            Self::Zstandard(_) => super::Codec::Zstandard.header_name(),
+        }
+    }
+
+    fn compress(self, data: &mut Vec<u8>) -> FormatResult<()> {
+        let fail =
+            |e: &dyn std::fmt::Display| write_failed(format!("an incompressible block: {e}"));
+        match self {
+            Self::Avro(codec) => codec.compress(data).map_err(|e| fail(&e)),
+            Self::Deflate(level) => {
+                let level = flate2::Compression::new(u32::from(level.min(9)));
+                let mut out = flate2::write::DeflateEncoder::new(Vec::new(), level);
+                *data = out
+                    .write_all(data)
+                    .and_then(|()| out.finish())
+                    .map_err(|e| fail(&e))?;
+                Ok(())
+            }
+            Self::Zstandard(level) => {
+                *data = zstd::bulk::compress(data, level).map_err(|e| fail(&e))?;
+                Ok(())
+            }
+        }
+    }
+}
+
 /// The sans-IO Avro encoder: batches into framed, compressed blocks.
 #[derive(Debug)]
 pub(crate) struct AvroEncoder {
     schema: Arc<AvroSchema>,
-    codec: apache_avro::Codec,
+    codec: BlockCodec,
     sync: [u8; 16],
     block_rows: usize,
     /// Framed bytes ready to upload.
@@ -469,28 +549,52 @@ impl AvroEncoder {
                 "the schema is not a record",
             )));
         };
-        let sync = sync_of(opts.sync_seed.as_deref(), &json);
+        let mut encoder = Self::with_schema(
+            parsed,
+            &json,
+            BlockCodec::Avro(codec),
+            &[],
+            opts.sync_seed.as_deref(),
+        );
+        encoder.block_rows = opts.block_rows.map_or(BLOCK_ROWS, |n| n.min(BLOCK_ROWS));
+        Ok(encoder)
+    }
+
+    /// An encoder of rows of `schema`, a record, whose header spells it `json`
+    /// and holds `properties` after the codec. `seed` is the write job's.
+    pub(super) fn with_schema(
+        schema: AvroSchema,
+        json: &str,
+        codec: BlockCodec,
+        properties: &[(&str, &str)],
+        seed: Option<&str>,
+    ) -> Self {
+        let sync = sync_of(seed, json);
         let mut out = Vec::with_capacity(1024);
         out.extend_from_slice(MAGIC);
-        // The metadata map: exactly the schema and the codec, as Spark writes.
-        put_long(&mut out, 2);
-        put_bytes(&mut out, b"avro.schema");
-        put_bytes(&mut out, json.as_bytes());
-        put_bytes(&mut out, b"avro.codec");
-        put_bytes(&mut out, opts.codec.header_name().as_bytes());
+        // The metadata map; Spark writes exactly the schema and the codec.
+        put_long(
+            &mut out,
+            i64::try_from(properties.len()).map_or(i64::MAX, |n| n.saturating_add(2)),
+        );
+        let head = [("avro.schema", json), ("avro.codec", codec.header_name())];
+        for (key, value) in head.iter().chain(properties) {
+            put_bytes(&mut out, key.as_bytes());
+            put_bytes(&mut out, value.as_bytes());
+        }
         put_long(&mut out, 0);
         out.extend_from_slice(&sync);
-        Ok(Self {
-            schema: Arc::new(parsed),
+        Self {
+            schema: Arc::new(schema),
             codec,
             sync,
-            block_rows: opts.block_rows.map_or(BLOCK_ROWS, |n| n.min(BLOCK_ROWS)),
+            block_rows: BLOCK_ROWS,
             out,
             pending: Vec::new(),
             pending_rows: 0,
             rows: 0,
             taken: 0,
-        })
+        }
     }
 
     /// Frames the open block, if it holds rows.
@@ -499,9 +603,7 @@ impl AvroEncoder {
             return Ok(());
         }
         let mut data = std::mem::take(&mut self.pending);
-        self.codec
-            .compress(&mut data)
-            .map_err(|e| write_failed(format!("an incompressible block: {e}")))?;
+        self.codec.compress(&mut data)?;
         put_long(
             &mut self.out,
             i64::try_from(self.pending_rows).unwrap_or(i64::MAX),
