@@ -8,7 +8,7 @@
 //! arm, so a new statement does not compile until someone decides whether an app may run it.
 
 use crate::ast::{
-    CacheKind, ExplainMode, Expr, ExprKind, Literal, SetKind, Statement, TableOption,
+    CacheKind, DeltaCommand, ExplainMode, Expr, ExprKind, Literal, SetKind, Statement, TableOption,
 };
 
 /// The setting that lets a write add columns to its table; an app session may not turn it on.
@@ -121,6 +121,11 @@ pub fn app_refusal(statement: &Statement) -> Option<&'static str> {
         Statement::Update(u) => changes_schema(&u.options).then_some(EVOLUTION),
         Statement::Merge(m) => changes_schema(&m.options).then_some(EVOLUTION),
         Statement::Truncate(_) => Some("TRUNCATE TABLE"),
+        // `VACUUM` deletes files; `DESCRIBE HISTORY` and `DETAIL` only read the log.
+        Statement::DeltaCommand(c) => match c {
+            DeltaCommand::Vacuum(_) => Some("VACUUM"),
+            DeltaCommand::DescribeHistory { .. } | DeltaCommand::DescribeDetail { .. } => None,
+        },
         Statement::LoadData(_) => Some("LOAD DATA"),
         Statement::InsertDirectory(_) => Some("INSERT OVERWRITE DIRECTORY"),
         Statement::Analyze(_) | Statement::AnalyzeTables(_) => Some("ANALYZE TABLE"),
@@ -223,6 +228,24 @@ mod tests {
             "BEGIN SELECT 1; IF 1 = 1 THEN DROP TABLE t; END IF; END",
         ] {
             assert!(refused(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn an_app_reads_a_delta_log_and_does_not_vacuum() {
+        let delta = crate::ParserOptions {
+            delta_grammar: true,
+            ..crate::ParserOptions::default()
+        };
+        for (sql, expected) in [
+            ("VACUUM t", true),
+            ("VACUUM t DRY RUN", true),
+            ("DESCRIBE HISTORY t", false),
+            ("DESCRIBE DETAIL t", false),
+        ] {
+            let s = crate::parse_statement(sql, &delta)
+                .unwrap_or_else(|e| panic!("{sql}: {:?}", e.error));
+            assert_eq!(app_refusal(&s).is_some(), expected, "{sql}");
         }
     }
 

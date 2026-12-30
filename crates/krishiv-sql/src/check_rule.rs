@@ -179,6 +179,7 @@ pub fn check_rule(statement: &Statement) -> CheckRule<'_> {
         | Statement::AlterPipeline(_)
         | Statement::Optimize(_)
         | Statement::Reorg(_)
+        | Statement::DeltaCommand(_)
         | Statement::Call(_) => Incomplete(R::Other),
     }
 }

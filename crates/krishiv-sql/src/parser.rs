@@ -20,6 +20,7 @@ mod alter_column;
 mod alter_fields;
 mod case;
 mod ddl;
+pub(crate) mod delta;
 mod expr;
 mod function;
 mod interval;
@@ -327,6 +328,12 @@ impl TopRule for UncheckedQueryRule {
 
 /// Parses one statement: a query, or `EXPLAIN` of a statement.
 pub(crate) fn parse_statement(src: &str, opts: ParserOptions) -> Result<Statement, ParseError> {
+    // delta-spark's grammar first, over the whole statement; no match is Spark's statement.
+    if opts.delta_grammar
+        && let Some(delta) = delta::parse(src)
+    {
+        return delta.map(Statement::DeltaCommand);
+    }
     parse_with::<StatementRule>(src, opts)
 }
 
