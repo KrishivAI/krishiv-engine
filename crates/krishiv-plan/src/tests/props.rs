@@ -288,6 +288,7 @@ impl Gen<'_> {
                     data_type: self.data_type(),
                     nullable: self.flag(),
                     deterministic: self.flag(),
+                    ansi: None,
                 }))
             }
             9 => ExprNode::Resolved(ResolvedExpr::Alias {
@@ -375,6 +376,7 @@ impl Gen<'_> {
                     data_type: self.data_type(),
                     nullable: self.flag(),
                     deterministic: true,
+                    ansi: None,
                 }),
                 columns: self.exprs(),
                 raw_type: self.data_type(),
@@ -1137,6 +1139,7 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                 data_type,
                 nullable,
                 deterministic: _,
+                ansi,
             }) => {
                 let other = match id {
                     FunctionId::Builtin(Builtin::Eq) => FunctionId::Builtin(Builtin::Lt),
@@ -1171,6 +1174,7 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
                 }
                 site!(w, flip(kind, FunctionKind::Scalar, FunctionKind::Window));
                 site!(w, *distinct = !*distinct);
+                site!(w, *ansi = Some(!ansi.unwrap_or(false)));
                 site!(w, *nullable = !*nullable);
                 m_type(data_type, w) || m_exprs(args, w) || m_filter(filter, w)
             }

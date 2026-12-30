@@ -241,6 +241,17 @@ pub(super) async fn refuse_drop_table_of_view(
     .into())
 }
 
+/// Whether `catalog` keeps a metric view named `id`.
+pub(super) async fn is_metric_view(
+    catalog: &dyn Catalog,
+    id: &TableIdent,
+) -> Result<bool, KrishivError> {
+    Ok(match catalog.as_views() {
+        Some(views) => views.load_metric_view(id).await?.is_some(),
+        None => false,
+    })
+}
+
 /// The metric views of `catalog`.
 fn views_of<'a>(
     catalog: &'a dyn Catalog,

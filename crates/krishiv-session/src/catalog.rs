@@ -178,6 +178,9 @@ pub(crate) enum TempTable {
         /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the literals of its
         /// text take it, as for a permanent view ([`crate::store::ViewDef::collation`]).
         collation: krishiv_types::Collation,
+        /// The ANSI mode of the session that created the view, which its text runs in ([`crate::store::ViewDef::ansi`]);
+        /// `None` for a view over files, which has nothing to run.
+        ansi: Option<bool>,
     },
 }
 
@@ -198,7 +201,16 @@ impl TempTable {
             keeps: ViewKeeps::default(),
             binding: None,
             collation,
+            ansi: None,
         }
+    }
+
+    /// This view made in ANSI mode `ansi`.
+    pub(crate) fn in_mode(mut self, ansi: bool) -> Self {
+        if let Self::View { ansi: slot, .. } = &mut self {
+            *slot = Some(ansi);
+        }
+        self
     }
 
     /// This view with the `binding` of its creation.
@@ -1622,6 +1634,9 @@ pub(crate) fn expand_temp_views(
 /// What expanding a permanent view needs: its SQL is parsed again with the session's parser options.
 pub(crate) struct StoredViews<'a> {
     pub(crate) parser: krishiv_sql::ParserOptions,
+    /// How the Iceberg paths that temporary views read are qualified; `None` when no table is
+    /// opened by its path.
+    pub(crate) iceberg_paths: Option<&'a crate::iceberg_paths::QualifyPath<'a>>,
     /// Whether `session.v` and `system.session.v` in the query's own text, or in a temporary
     /// function's body, name the temporary view `v` (Spark 4.2 on). Never inside a stored view's
     /// text or a stored function's body, which must not read the reader's temporary views.
@@ -1654,6 +1669,8 @@ pub(crate) struct StoredViews<'a> {
     /// function's frozen path or namespace as [`Self::qualify`] qualifies them for a body, never
     /// through the reader's session (review r7 R7-1; Spark v4.2.0 `Analyzer.scala` lines 260-270).
     pub(crate) stored_body: bool,
+    /// The views of declared catalogs loaded so far (`None`: they are not read here).
+    pub(crate) catalog_views: Option<&'a CatalogViewSource<'a>>,
     /// The metric views of declared catalogs the query found (`None` in a SQL function's body).
     pub(crate) declared: Option<DeclaredViews>,
     /// Whether a name is that of a file format, so that ``format.`path` `` can be a direct read of
@@ -1737,8 +1754,8 @@ pub(crate) struct DefinerRead {
 pub(crate) struct ReadCandidate {
     /// The name parts as the plan spells them.
     pub(crate) written: Vec<String>,
-    /// The namespace and name the catalog stores, when the name is a permanent view.
-    pub(crate) view: Option<(String, String)>,
+    /// The view's full name, catalog first, when the name is a permanent view.
+    pub(crate) view: Option<Vec<String>>,
     /// The metric view of a declared catalog the name is.
     pub(crate) declared: Option<TableIdent>,
     /// Whether the catalog says [`Self::declared`] exists but does not show it to the caller.
@@ -1771,9 +1788,14 @@ pub(crate) struct Expansion {
     /// The inlined source of each metric view of a declared catalog read: nothing of the reading
     /// session resolves in it, as in a stored view's text (`AnalysisContext::stored_view_texts`).
     pub(crate) source_texts: Vec<Arc<LogicalPlan>>,
-    /// The inlined query of each temporary view read that has a default collation of its own,
-    /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
-    pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
+    /// The inlined query of each temporary view read, with its default collation and its ANSI mode
+    /// (beside the stored views', [`crate::view_schema::StoredRead`]).
+    pub(crate) temp_scopes: Vec<(krishiv_types::Collation, Option<bool>, Arc<LogicalPlan>)>,
+    /// The names that may be views of a declared catalog and were not loaded yet: the caller loads them and
+    /// expands the original plan again.
+    pub(crate) missing_views: Vec<krishiv_plan::analyzer::TableIdent>,
+    /// The catalog views inlined, inner views before the views that read them.
+    pub(crate) catalog_reads: Vec<CatalogViewRead>,
 }
 
 /// Whether `source` reads a relational table over JDBC, not files.
@@ -1838,4 +1860,4 @@ mod tests;
 
 mod expand;
 use expand::*;
-pub(crate) use expand::{DeclaredViews, ReachedView};
+pub(crate) use expand::{CatalogViewRead, CatalogViewSource, DeclaredViews, ReachedView};

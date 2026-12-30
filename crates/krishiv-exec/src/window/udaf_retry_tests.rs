@@ -134,6 +134,7 @@ fn grow() -> WindowFunction {
         arg_type: DataType::Int64,
         name: "a".to_owned(),
         element: None,
+        ansi: None,
     })
 }
 

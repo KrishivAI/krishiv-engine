@@ -612,6 +612,7 @@ impl Session {
     ) -> Self {
         let state = &self.state;
         let data_only = data_only || state.data_only;
+        let policy = crate::access::ResolvedPaths::wrap(policy);
         let policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy> = if data_only {
             Arc::new(crate::ReadOnlyPolicy::for_data_only_session(policy))
         } else {

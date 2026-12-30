@@ -900,6 +900,7 @@ fn moment_aggs() -> Vec<AggregateExpr> {
             mask: None,
             name: format!("{f:?}"),
             element: None,
+            ansi: None,
         })
         .collect()
 }

@@ -122,6 +122,7 @@ impl Planner<'_> {
                 }
                 Some((_, raw_type)) if mask.is_none() => {
                     merging_expr(function, args, raw_type, &input.schema, c.key.clone())?
+                        .with_ansi(c.f.ansi)
                 }
                 Some(_) => return Err(internal("a filter on a call merging states")),
                 // A UDF call carries its whole Spark result type.
@@ -130,6 +131,7 @@ impl Planner<'_> {
                     self.env.udfs.as_ref(),
                 )?,
                 None => aggregate_expr(function, args, mask, &input.schema, c.key.clone())?
+                    .with_ansi(c.f.ansi)
                     .with_array_result(&want),
             };
             if agg.result_type()? != want {
@@ -419,18 +421,19 @@ impl Planner<'_> {
             let args = merge.map_or(l.args, |(columns, _)| columns.to_vec());
             arg_at.push(wanted.len()..wanted.len() + args.len());
             wanted.extend(args);
-            functions.push((l.function, merge.map(|(_, raw)| raw.clone())));
+            functions.push((l.function, merge.map(|(_, raw)| raw.clone()), f.ansi));
             names.push(e.to_string());
         }
         let (input, columns) = self.with_columns(input, &wanted)?;
         let k = keys.len();
         let mut aggregates = Vec::with_capacity(calls.len());
-        for (((function, raw), at), name) in functions.into_iter().zip(arg_at).zip(&names) {
+        for (((function, raw, ansi), at), name) in functions.into_iter().zip(arg_at).zip(&names) {
             let args = columns[at].to_vec();
-            aggregates.push(match raw {
+            let agg = match raw {
                 Some(raw) => merging_expr(function, args, &raw, &input.schema, name.clone())?,
                 None => aggregate_expr(function, args, None, &input.schema, name.clone())?,
-            });
+            };
+            aggregates.push(agg.with_ansi(ansi));
         }
         let key_attrs: Vec<AttrId> = columns[..k]
             .iter()
@@ -1293,6 +1296,7 @@ fn value_where_other_present(other: &Arc<Expr>, value: &Arc<Expr>) -> Arc<Expr> 
                 nullable: !matches!(data_type, krishiv_types::DataType::Boolean),
                 data_type,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };
@@ -1335,6 +1339,7 @@ fn null_if_false(c: &Arc<Expr>) -> Option<Arc<Expr>> {
             data_type: krishiv_types::DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         }),
     ))))
 }
@@ -1386,6 +1391,7 @@ fn merging_expr(
         name,
         mask: None,
         element: None,
+        ansi: None,
     };
     let fields = expr.state_fields()?;
     let read = expr.args.iter().map(|a| schema.field(*a).data_type());
@@ -1436,7 +1442,8 @@ pub(crate) fn finalize_expr(
         raw_type,
         schema,
         name,
-    )?;
+    )?
+    .with_ansi(f.ansi);
     let want = f.data_type.to_arrow();
     if agg.result_type()? != want {
         return Err(internal(&format!(
@@ -1482,6 +1489,7 @@ pub(super) fn aggregate_expr(
             name,
             mask,
             element: None,
+            ansi: None,
         });
     }
     if matches!(
@@ -1526,6 +1534,7 @@ pub(super) fn aggregate_expr(
         name,
         mask,
         element: None,
+        ansi: None,
     })
 }
 
@@ -1608,6 +1617,7 @@ mod built_tests {
     fn typed(name: &str, args: Vec<Expr>, data_type: krishiv_types::DataType) -> Expr {
         Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
             ResolvedFunction {
+                ansi: None,
                 id: FunctionId::Registry {
                     name: name.to_owned(),
                     id: 0,

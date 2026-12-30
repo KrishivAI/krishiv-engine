@@ -59,6 +59,7 @@ pub(super) fn typed_literal(
     kind: TypedLiteralKind,
     value: &str,
     conf: &super::super::ResolutionConf,
+    timestamp_ntz: bool,
     origin: Origin,
 ) -> Result<Literal, AnalysisError> {
     use krishiv_common::error::{ErrorClass, InvalidTypedLiteral, KrishivUnsupportedFeature};
@@ -111,7 +112,7 @@ pub(super) fn typed_literal(
     if shape == TimestampText::TimeOnly {
         let without_zone = kind == TypedLiteralKind::Date
             || kind == TypedLiteralKind::TimestampNtz
-            || (kind == TypedLiteralKind::Timestamp && conf.timestamp_ntz);
+            || (kind == TypedLiteralKind::Timestamp && timestamp_ntz);
         if without_zone {
             return Err(invalid(type_name));
         }
@@ -190,7 +191,7 @@ pub(super) fn typed_literal(
                 }
             }
         }
-        TypedLiteralKind::Timestamp if conf.timestamp_ntz => {
+        TypedLiteralKind::Timestamp if timestamp_ntz => {
             // Under `TIMESTAMP_NTZ`, a value naming a zone is still an
             // instant; without one it is wall-clock time.
             if timestamp_has_zone(value) {

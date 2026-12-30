@@ -22,6 +22,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `defaults.rs` v3 column defaults: `initial-default` for files without the column, `write-default` for new rows
 - `uuid.rs` a `uuid` or `fixed` column's stored bytes from Spark's string or binary, with Java's error texts
 - `table.rs` `IcebergTable`
+- `view.rs` `IcebergViewMetadata`
+- `view_write.rs` `ViewDocument`, a view's next metadata document
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `replace.rs` `Replacement`, the requirements and updates of a REPLACE TABLE, as Iceberg's Java client sends them
 - `staged_commit.rs` `StagedTable`, a CTAS or REPLACE of a pointer catalog (SQL, Hive, Glue), committed once

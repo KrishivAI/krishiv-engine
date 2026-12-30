@@ -776,6 +776,7 @@ impl Planner<'_> {
                         data_type: krishiv_types::DataType::Long,
                         nullable: false,
                         deterministic: true,
+                        ansi: None,
                     },
                 ))));
                 // Row indexes as Spark sends them: `INT` (a partition past

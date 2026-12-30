@@ -454,7 +454,12 @@ impl BodyReads {
 pub(crate) struct ViewSource {
     pub(crate) parser: krishiv_sql::ParserOptions,
     pub(crate) next_source: Arc<dyn Fn() -> SourceId + Send + Sync>,
+    /// See [`StoredViews::iceberg_paths`].
+    pub(crate) iceberg_paths: Option<Arc<QualifyPathFn>>,
 }
+
+/// [`crate::iceberg_paths::QualifyPath`] that a function snapshot can keep.
+pub(crate) type QualifyPathFn = dyn Fn(&str) -> Result<String, KrishivError> + Send + Sync;
 
 impl QueryFunctions {
     pub(crate) fn new(
@@ -953,6 +958,7 @@ impl QueryFunctions {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
             CallRule::Body | CallRule::Source(_) => false,
+            CallRule::Catalog => return None,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1042,6 +1048,8 @@ pub(crate) enum CallRule<'a> {
     /// still looked up by name; every other call resolves as [`Self::View`] does, so a temporary
     /// function created later never takes it over.
     TempView(&'a BTreeSet<String>),
+    /// A catalog view's text: no stored or temporary function answers a bare call.
+    Catalog,
     /// The source of a declared catalog's metric view: through the path captured with the view,
     /// else in the catalog and namespace it was created in (ADR 0008, Update 2026-12-23). No
     /// temporary function or session UDF of the reader answers a bare call.

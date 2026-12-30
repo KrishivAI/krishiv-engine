@@ -11,6 +11,9 @@ use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::exprs::{Bound, Cx};
 use super::ops::{LimitKind, col_expr};
+#[cfg(test)]
+use super::resolve_signatures::relation_kids;
+use super::resolve_signatures::scope_signatures;
 use super::{AnalysisContext, AnalysisError, SecurableUse};
 use crate::{
     AttrId, BoundColumn, Cte, Expr, ExprNode, LogicalPlan, Origin, Plan, PlanId, PlanNode,
@@ -284,16 +287,27 @@ pub(super) struct Resolver<'a> {
     /// ([`AnalysisContext::stored_view_texts`]); gathered only when the query has variables.
     pub(super) view_nodes: HashSet<usize>,
     /// The relations (by address, each with its representative) of the texts of views that have a
-    /// default collation ([`AnalysisContext::view_collations`]), each with its collation, the
+    /// default collation ([`AnalysisContext::view_scopes`]), each with its collation, the
     /// innermost view's where texts nest.
-    pub(super) view_collation_nodes: HashMap<usize, krishiv_types::Collation>,
-    /// The collation scope of every relation under a view text with a default collation (by
+    pub(super) view_scope_nodes: HashMap<usize, super::views::ViewScope>,
+    /// The queries (by address, each with its representative) of the views whose text runs in an ANSI mode of its own,
+    /// each with that mode: a resolved one is pinned to it ([`super::view_modes`]). Empty when they all run in the
+    /// query's mode, so that the plan of an ordinary view carries no marks.
+    pub(super) view_mode_roots: HashMap<usize, bool>,
+    /// The resolved texts pinned so far, by address: an enclosing text leaves them as they are.
+    pinned_views: HashMap<usize, Arc<LogicalPlan>>,
+    /// The session's ANSI mode, which `ctx` may not have while a view's text is resolved.
+    session_ansi: bool,
+    /// The scope of every relation under a view text with a default collation (by
     /// address, the innermost text's), computed once before representatives are chosen: equal
     /// relations under different defaults are never one representative, so never one resolution.
-    pub(super) collation_scopes: Option<HashMap<usize, krishiv_types::Collation>>,
+    pub(super) view_scopes: Option<HashMap<usize, super::views::ViewScope>>,
     /// The collation string literals and plain string casts take at `Default` strength in the
     /// relation being resolved: its view's, else [`ResolutionConf::default_collation`].
     pub(super) default_collation: krishiv_types::Collation,
+    /// Whether a bare `TIMESTAMP` in the relation being resolved is `TIMESTAMP_NTZ`: as its view's
+    /// text says, else [`ResolutionConf::timestamp_ntz`].
+    pub(super) timestamp_ntz: bool,
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
@@ -396,9 +410,13 @@ pub(super) fn resolve(
         frame: None,
         fn_path: Vec::new(),
         view_nodes: HashSet::new(),
-        view_collation_nodes: HashMap::new(),
-        collation_scopes: None,
+        view_scope_nodes: HashMap::new(),
+        view_mode_roots: HashMap::new(),
+        pinned_views: HashMap::new(),
+        session_ansi: ctx.conf.ansi,
+        view_scopes: None,
         default_collation: ctx.conf.default_collation,
+        timestamp_ntz: ctx.conf.timestamp_ntz,
         in_stored_view: false,
         in_policy: false,
         sql_calls: 0,
@@ -422,7 +440,7 @@ pub(super) fn resolve(
     r.root_env = Some(Arc::clone(&env));
     r.canonicalize(plan.root());
     r.gather_view_nodes();
-    r.gather_view_collations();
+    r.gather_view_scopes();
     if let Some(entry) = warm {
         r.seed_prefix(entry, plan.root(), &env);
     }
@@ -619,10 +637,10 @@ impl Resolver<'_> {
         }
         let keys = crate::encode::identity_keys(root);
         let first_call = self.keys.is_empty();
-        if self.collation_scopes.is_none() {
-            self.collation_scopes = Some(self.view_text_scopes());
+        if self.view_scopes.is_none() {
+            self.view_scopes = Some(self.view_text_scopes());
         }
-        let scopes = self.collation_scopes.take().unwrap_or_default();
+        let scopes = self.view_scopes.take().unwrap_or_default();
         let signatures = scope_signatures(root, &scopes);
         let mut first: HashMap<(u128, u64), Arc<LogicalPlan>> = HashMap::new();
         let mut stack = vec![Arc::clone(root)];
@@ -667,7 +685,7 @@ impl Resolver<'_> {
                 e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
             }
         }
-        self.collation_scopes = Some(scopes);
+        self.view_scopes = Some(scopes);
         if first_call {
             self.keys = keys.into_iter().map(|(p, k)| (p as usize, k)).collect();
         }
@@ -676,9 +694,9 @@ impl Resolver<'_> {
     /// Every relation (by address) under the text of a view with a default collation, with the
     /// innermost such text's collation: the texts are walked largest first, so a text inside
     /// another overwrites its entries.
-    fn view_text_scopes(&self) -> HashMap<usize, krishiv_types::Collation> {
-        let mut roots: Vec<(usize, krishiv_types::Collation, Arc<LogicalPlan>)> = Vec::new();
-        for (collation, texts) in &self.ctx.view_collations {
+    fn view_text_scopes(&self) -> HashMap<usize, super::views::ViewScope> {
+        let mut roots: Vec<(usize, super::views::ViewScope, Arc<LogicalPlan>)> = Vec::new();
+        for (scope, texts) in &self.ctx.view_scopes {
             for root in texts.roots() {
                 let mut size = 0;
                 let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(root), |node| {
@@ -687,15 +705,16 @@ impl Resolver<'_> {
                     }
                     std::ops::ControlFlow::<()>::Continue(())
                 });
-                roots.push((size, *collation, Arc::clone(root)));
+                roots.push((size, *scope, Arc::clone(root)));
             }
         }
         roots.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
-        let mut scopes = HashMap::new();
-        for (_, collation, root) in roots {
+        let mut scopes: HashMap<usize, super::views::ViewScope> = HashMap::new();
+        for (_, scope, root) in roots {
             let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&root), |node| {
                 if let crate::walk::Node::Plan(p) = node {
-                    scopes.insert(addr(p), collation);
+                    let outer = scopes.get(&addr(p)).copied().unwrap_or_default();
+                    scopes.insert(addr(p), scope.within(outer));
                 }
                 std::ops::ControlFlow::<()>::Continue(())
             });
@@ -742,20 +761,36 @@ impl Resolver<'_> {
         self.view_nodes.extend(nodes);
     }
 
-    /// Fills [`Self::view_collation_nodes`]: every relation under the text of a view with a default
+    /// Fills [`Self::view_scope_nodes`]: every relation under the text of a view with a default
     /// collation, with its representative. Texts nest (a view reads a view), and a relation takes
     /// the collation of the innermost text holding it: the texts are walked largest first, so a
     /// text inside another overwrites its entries.
-    fn gather_view_collations(&mut self) {
+    fn gather_view_scopes(&mut self) {
         let scopes = self
-            .collation_scopes
+            .view_scopes
             .clone()
             .unwrap_or_else(|| self.view_text_scopes());
-        for (node, collation) in scopes {
-            self.view_collation_nodes.insert(node, collation);
-            // A representative is chosen within its scope, so it carries the same collation.
+        for (node, scope) in scopes {
+            self.view_scope_nodes.insert(node, scope);
+            // A representative is chosen within its scope, so it carries the same one.
             if let Some(rep) = self.canon.get(&node) {
-                self.view_collation_nodes.insert(addr(&**rep), collation);
+                self.view_scope_nodes.insert(addr(&**rep), scope);
+            }
+        }
+        let query = self.ctx.conf.ansi;
+        let scopes = &self.ctx.view_scopes;
+        if !scopes
+            .iter()
+            .any(|(s, _)| s.ansi.is_some_and(|a| a != query))
+        {
+            return;
+        }
+        // One text of another mode is enough to pin them all: a text of the query's mode may be inside it.
+        for (scope, texts) in scopes {
+            let Some(ansi) = scope.ansi else { continue };
+            for root in texts.roots() {
+                self.view_mode_roots.insert(addr(&**root), ansi);
+                self.view_mode_roots.insert(addr(&*self.rep(root)), ansi);
             }
         }
     }
@@ -840,11 +875,26 @@ impl Resolver<'_> {
             let outside_view = !self.in_stored_view;
             self.in_stored_view |= self.view_nodes.contains(&key.0);
             let outer_collation = self.default_collation;
-            if let Some(c) = self.view_collation_nodes.get(&key.0) {
-                self.default_collation = *c;
+            let scope = self.view_scope_nodes.get(&key.0).copied();
+            let scope = scope.unwrap_or_default();
+            if let Some(c) = scope.collation {
+                self.default_collation = c;
+            }
+            let outer_ntz = self.timestamp_ntz;
+            if let Some(ntz) = scope.timestamp_ntz {
+                self.timestamp_ntz = ntz;
+            }
+            // A text with a mode of its own resolves in it; what is resolved for it takes the same.
+            let flip = scope.ansi.is_some_and(|a| a != self.ctx.conf.ansi);
+            if flip {
+                std::mem::swap(&mut self.ctx, &mut self.flipped);
             }
             let resolved = self.node(&p, env);
+            if flip {
+                std::mem::swap(&mut self.ctx, &mut self.flipped);
+            }
             self.default_collation = outer_collation;
+            self.timestamp_ntz = outer_ntz;
             if outside_view {
                 self.in_stored_view = false;
             }
@@ -866,6 +916,17 @@ impl Resolver<'_> {
                 }
                 Err(e) => return Err(e),
             };
+            if let Some(&ansi) = self.view_mode_roots.get(&key.0) {
+                // `other` is against the session's mode, which the query runs in.
+                r.plan = super::view_modes::pin(
+                    &r.plan,
+                    ansi,
+                    ansi != self.session_ansi,
+                    &self.pinned_views,
+                )?;
+                self.pinned_views
+                    .insert(addr(&*r.plan), Arc::clone(&r.plan));
+            }
             if self.next_id > lo {
                 r.ids = hull(r.ids, Some((lo, self.next_id - 1)));
             }
@@ -1861,118 +1922,6 @@ impl<'a> Resolver<'a> {
             &ctx.variables
         }
     }
-}
-
-/// Per relation under `root` (by address), a signature of the collation scopes in its subtree:
-/// its own scope and every descendant's, subquery plans included; 0 where the subtree holds none.
-/// Two relations of equal structure are one representative only with equal signatures, so a
-/// relation above two view texts (a view's read projection) is not shared across their defaults.
-fn scope_signatures(
-    root: &Arc<LogicalPlan>,
-    scopes: &HashMap<usize, krishiv_types::Collation>,
-) -> HashMap<usize, u64> {
-    use std::hash::{Hash, Hasher};
-    let mut sigs: HashMap<usize, u64> = HashMap::new();
-    if scopes.is_empty() {
-        return sigs;
-    }
-    // Explicit post-order: a node is signed once all its children (and subquery plans) are.
-    // Which expressions hold a subquery is found once per pass (`holds_subquery`), so a shared
-    // expression DAG without one is walked once, not once per relation holding it (issue 302(d)).
-    let mut subs: HashMap<usize, bool> = HashMap::new();
-    let mut kids_memo: HashMap<usize, Vec<Arc<LogicalPlan>>> = HashMap::new();
-    let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
-    while let Some((p, expanded)) = stack.pop() {
-        let a = addr(&*p);
-        if sigs.contains_key(&a) {
-            continue;
-        }
-        if !expanded {
-            let kids = relation_kids(&p, &mut subs);
-            stack.push((Arc::clone(&p), true));
-            stack.extend(
-                kids.iter()
-                    .filter(|k| !sigs.contains_key(&addr(&***k)))
-                    .map(|k| (Arc::clone(k), false)),
-            );
-            kids_memo.insert(a, kids);
-            continue;
-        }
-        // Recorded when the node was expanded, which comes first.
-        let kids = kids_memo.remove(&a).unwrap_or_default();
-        let own = scopes.get(&a).copied();
-        let child_sigs: Vec<u64> = kids
-            .iter()
-            .map(|k| sigs.get(&addr(&**k)).copied().unwrap_or(0))
-            .collect();
-        let sig = if own.is_none() && child_sigs.iter().all(|&c| c == 0) {
-            0
-        } else {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            own.hash(&mut h);
-            child_sigs.hash(&mut h);
-            h.finish().max(1)
-        };
-        sigs.insert(a, sig);
-    }
-    sigs
-}
-
-/// A subquery expression (by address) and its plan.
-/// The relations `scope_signatures` signs below `p`: its children, then the plans of the distinct
-/// subquery expressions in its expressions, in preorder. `subs` says which expressions hold one, so
-/// only those branches are walked, and it keeps one flag per expression whatever lies below it.
-fn relation_kids(p: &Arc<LogicalPlan>, subs: &mut HashMap<usize, bool>) -> Vec<Arc<LogicalPlan>> {
-    let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
-    p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
-    let mut seen = std::collections::HashSet::new();
-    p.for_each_expr(&mut |e| {
-        if !holds_subquery(e, subs) {
-            return;
-        }
-        let mut stack: Vec<Arc<crate::Expr>> = vec![Arc::clone(e)];
-        while let Some(x) = stack.pop() {
-            if !seen.insert(addr(&*x)) {
-                continue;
-            }
-            if let crate::ExprNode::Subquery { plan, .. } = &x.node {
-                kids.push(Arc::clone(plan));
-            }
-            let first = stack.len();
-            x.for_each_child(&mut |c| {
-                if subs.get(&addr(&**c)) == Some(&true) {
-                    stack.push(Arc::clone(c));
-                }
-            });
-            stack[first..].reverse();
-        }
-    });
-    kids
-}
-
-/// Whether `e` is or holds a subquery expression, memoized by expression address for the pass: an
-/// explicit post-order, so a deep expression never recurses.
-fn holds_subquery(e: &Arc<crate::Expr>, subs: &mut HashMap<usize, bool>) -> bool {
-    let mut stack: Vec<(Arc<crate::Expr>, bool)> = vec![(Arc::clone(e), false)];
-    while let Some((x, expanded)) = stack.pop() {
-        let a = addr(&*x);
-        if subs.contains_key(&a) {
-            continue;
-        }
-        if !expanded {
-            stack.push((Arc::clone(&x), true));
-            x.for_each_child(&mut |c| {
-                if !subs.contains_key(&addr(&**c)) {
-                    stack.push((Arc::clone(c), false));
-                }
-            });
-            continue;
-        }
-        let mut holds = matches!(x.node, crate::ExprNode::Subquery { .. });
-        x.for_each_child(&mut |c| holds |= subs.get(&addr(&**c)) == Some(&true));
-        subs.insert(a, holds);
-    }
-    subs.get(&addr(&**e)) == Some(&true)
 }
 
 #[cfg(test)]

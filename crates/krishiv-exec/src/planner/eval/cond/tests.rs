@@ -57,6 +57,7 @@ fn resolved(name: &str, data_type: DataType) -> ResolvedFunction {
         data_type,
         nullable: true,
         deterministic: true,
+        ansi: None,
     }
 }
 

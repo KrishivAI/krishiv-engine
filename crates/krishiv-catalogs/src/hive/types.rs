@@ -248,6 +248,34 @@ impl Table {
     }
 }
 
+/// `Partition`: 1 values, 6 sd, 7 parameters (the same ids in Hive 2.3, 3.1 and 4.0; the names, times, privileges
+/// and the later fields 9 to 13 are not needed to read a table).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Partition {
+    /// The partition's value for each of the table's partition keys, in their order, as text.
+    pub values: Vec<String>,
+    /// Where and how this partition's data is stored: its location, format and serde can differ from the table's.
+    pub sd: Option<StorageDescriptor>,
+    /// The partition's properties.
+    pub parameters: BTreeMap<String, String>,
+}
+
+impl Partition {
+    pub(crate) fn read(p: &mut dyn TInputProtocol, b: &Budget) -> Result<Self> {
+        let mut out = Self::default();
+        read_fields(p, |p, id, t| {
+            match (id, t) {
+                (1, TType::List) => out.values = read_strings(p, b)?,
+                (6, TType::Struct) => out.sd = Some(StorageDescriptor::read(p, b)?),
+                (7, TType::Map) => out.parameters = read_string_map(p, b)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(out)
+    }
+}
+
 /// `Database`: 1 name, 2 description, 3 locationUri, 4 parameters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Database {

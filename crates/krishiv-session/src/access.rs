@@ -37,6 +37,8 @@ mod own_refusals;
 mod path_prefix;
 mod quiet_policy;
 mod read_only;
+mod resolved_paths;
+pub(crate) use resolved_paths::ResolvedPaths;
 mod statement_context;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
@@ -703,22 +705,24 @@ impl Session {
         for read in reads {
             let ident =
                 table_ident(catalogs, &read.written).ok_or_else(|| unplaceable("an empty name"))?;
-            let mut securables = vec![Securable::Table(ident.clone())];
-            if fold {
+            // A table read by path is asked about by its path, as Bind asks: never by
+            // the name of the catalog that reads it.
+            let by_path = catalogs
+                .catalog(&ident.catalog)
+                .and_then(|c| c.path_of(&ident));
+            let mut securables = match by_path {
+                Some(path) => vec![Securable::Path(OptionValue::from_user("path", path))],
+                None => vec![Securable::Table(ident.clone())],
+            };
+            if fold && matches!(securables.first(), Some(Securable::Table(_))) {
                 let lower = folded(&ident);
                 if lower != ident {
                     securables.push(Securable::Table(lower));
                 }
             }
-            if let Some((namespace, name)) = &read.view {
-                // A stored view belongs to the session catalog, whatever catalog is current.
-                let parts = [
-                    crate::catalog::CATALOG.to_owned(),
-                    namespace.clone(),
-                    name.clone(),
-                ];
+            if let Some(parts) = &read.view {
                 let view =
-                    table_ident(catalogs, &parts).ok_or_else(|| unplaceable("an empty name"))?;
+                    table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
             }

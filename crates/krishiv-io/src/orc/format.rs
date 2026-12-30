@@ -48,6 +48,7 @@ use crate::format::{
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionSchema, OptionSpec};
 use crate::request::{ColumnPath, Projector, ROW_INDEX_COLUMN, ScanRequest};
+use crate::schema_map::BY_POSITION_KEY;
 use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// Rows per emitted batch.
@@ -517,7 +518,20 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             .ok_or_else(|| corrupt_footer("the stripes' row counts overflow"))?;
     }
     let native = native_schema(meta.root_data_type());
-    let arrow = Arc::new(Schema::new(spark_fields(native.fields())?));
+    let mut arrow = Schema::new(spark_fields(native.fields())?);
+    // Hive before 2.0 wrote no column names: Spark reads such a file by position.
+    if !arrow.fields().is_empty()
+        && arrow.fields().iter().all(|f| {
+            f.name()
+                .strip_prefix("_col")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    {
+        arrow
+            .metadata
+            .insert(BY_POSITION_KEY.to_owned(), "true".to_owned());
+    }
+    let arrow = Arc::new(arrow);
     Ok(OrcMetadata {
         file: meta,
         size: file.size,

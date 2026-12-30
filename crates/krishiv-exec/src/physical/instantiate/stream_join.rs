@@ -83,6 +83,7 @@ mod tests {
             data_type: DataType::Boolean,
             nullable: true,
             deterministic: true,
+            ansi: None,
         };
         Residual {
             layout: layout.iter().map(|id| AttrId(*id)).collect(),

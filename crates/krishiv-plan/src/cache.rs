@@ -693,7 +693,12 @@ impl Encoder {
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
             _ => self.num(0),
         }
+        // Only a call with a mode of its own says it: the keys of the others stay as they were.
         self.num(u64::from(f.kind.code()));
+        if let Some(ansi) = f.ansi {
+            self.tag("ansi");
+            self.flag(ansi);
+        }
         self.exprs(&f.args, bias);
         self.flag(f.distinct);
         self.flag(f.filter.is_some());

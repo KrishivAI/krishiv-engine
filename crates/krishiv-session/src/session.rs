@@ -445,7 +445,9 @@ impl SessionBuilder {
         let parts = SessionParts {
             profile: self.profile,
             principal: Arc::new(self.principal.unwrap_or_else(Principal::local_user)),
-            policy: self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            policy: crate::access::ResolvedPaths::wrap(
+                self.policy.unwrap_or_else(|| Arc::new(AllowAll)),
+            ),
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
@@ -1268,15 +1270,7 @@ impl Session {
                 Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
-                Some(crate::sql_functions::ViewSource {
-                    parser,
-                    next_source: {
-                        let state = Arc::clone(&self.state);
-                        Arc::new(move || {
-                            SourceId(state.sql_sources.fetch_add(1, Ordering::Relaxed))
-                        })
-                    },
-                }),
+                Some(self.view_source(parser)),
             )
             .with_path(catalog.sql_path_snapshot())
             .outside_session(!catalog.in_session_catalog()),
@@ -1312,7 +1306,7 @@ impl Session {
             stored_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
             // Set per analysis to the temporary views it inlined.
             temp_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
-            view_collations: Vec::new(),
+            view_scopes: Vec::new(),
         };
         // The epoch the query's catalog reads at: entries it loads are at least as new.
         let catalog_epoch = krishiv_plan::analyzer::Catalog::epoch(&*catalog);
@@ -1427,51 +1421,8 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
-        // Temporary views over queries inline as subqueries, so the
-        // analyzer sees one plan however the view was made.
-        let next_source = || self.next_source_id();
-        let file_format = |name: &str| {
-            env.analysis
-                .files
-                .as_ref()
-                .is_some_and(|f| f.source_kind(name) == krishiv_plan::analyzer::SourceKind::File)
-        };
-        let mut expansion = crate::catalog::expand_views(
-            &self.state.catalog,
-            plan,
-            env.analysis.conf.case_sensitive,
-            Some(&crate::catalog::StoredViews {
-                parser: env.parser,
-                session_qualifier: self.session_qualifier(),
-                next_source: &next_source,
-                namespace: env
-                    .catalog
-                    .namespace()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| self.state.catalog.current_namespace()),
-                path: env.catalog.sql_path_snapshot(),
-                binding_enabled: crate::view_schema::binding_enabled(&env.config),
-                outside_session: !env.catalog.in_session_catalog(),
-                cte_precedence: env.analysis.conf.cte_precedence,
-                qualify: Some(&|e, namespace, path, rule| {
-                    env.sql_functions
-                        .qualify_calls(e, namespace, path, self.state.profile, rule)
-                }),
-                qualify_table: Some(&|name, namespace, path, rule| {
-                    env.sql_functions.qualify_table_call(
-                        name,
-                        namespace,
-                        path,
-                        self.state.profile,
-                        rule,
-                    )
-                }),
-                stored_body: false,
-                declared: Some(env.catalog.declared_views()),
-                file_format: Some(&file_format),
-            }),
-        )?;
+        // Views inline as subqueries, so the analyzer sees one plan however the view was made.
+        let mut expansion = self.expand_plan(plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
@@ -1533,6 +1484,7 @@ impl Session {
                 .stored_reads
                 .iter()
                 .map(|r| &r.query)
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
                 .chain(&expansion.source_texts)
                 .cloned()
                 .collect(),
@@ -1540,54 +1492,54 @@ impl Session {
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
         let temp_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
-        // The texts of views with a default collation, one set per collation.
-        let mut collations =
-            definer::collation_texts(&expansion.stored_reads, &expansion.temp_collations);
-        let trusting_views = definer::trusting_context(
-            &env.analysis,
-            &texts,
-            &stored_texts,
-            &temp_texts,
-            &collations,
+        // The texts of views with a default collation or an ANSI mode of their own, one set per scope.
+        let mut scopes = definer::scope_texts(
+            &expansion.stored_reads,
+            &expansion.catalog_reads,
+            &expansion.temp_scopes,
+            env.analysis.conf.ansi,
+            env.analysis.conf.timestamp_ntz,
         );
+        let trusting_views =
+            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts, &scopes);
         let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
-        let (synced, renames) =
-            match Box::pin(self.check_stored_views(&expansion.stored_reads, env, views_analysis))
-                .await
-            {
-                _ if found() => return Ok(None),
-                Ok(checked) => checked,
-                // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
-                Err((e, true)) => return Err(self.definer_failure(env, e)),
-                Err((e, false)) => {
-                    let e = self.view_text_failure(&views, env, e).await;
-                    return crate::access::audit_read(self, env, Err(e));
-                }
-            };
+        let (synced, renames) = match Box::pin(self.check_stored_views(
+            &expansion.stored_reads,
+            &expansion.catalog_reads,
+            env,
+            views_analysis,
+        ))
+        .await
+        {
+            _ if found() => return Ok(None),
+            Ok(checked) => checked,
+            // A definer view's binding, or one inside a definer's text, is the definer's (review r2 R1).
+            Err((e, true)) => return Err(self.definer_failure(env, e)),
+            Err((e, false)) => {
+                let e = self.view_text_failure(&views, env, e).await;
+                return crate::access::audit_read(self, env, Err(e));
+            }
+        };
+
         // A rename rebuilds the nodes above it: the trusted queries follow their rebuilt nodes.
         let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
             &expansion.plan,
             &renames,
             &[&texts, &stored_texts, &temp_texts]
                 .into_iter()
-                .chain(collations.iter().map(|(_, t)| t))
+                .chain(scopes.iter().map(|(_, t)| t))
                 .collect::<Vec<_>>(),
         );
-        for (_, set) in collations.iter_mut().rev() {
+        for (_, set) in scopes.iter_mut().rev() {
             *set = kept.pop().unwrap_or_default();
         }
         let temp_texts = kept.pop().unwrap_or_default();
         let stored_texts = kept.pop().unwrap_or_default();
         let texts = kept.pop().unwrap_or_default();
-        let trusting = definer::trusting_context(
-            &env.analysis,
-            &texts,
-            &stored_texts,
-            &temp_texts,
-            &collations,
-        );
+        let trusting =
+            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts, &scopes);
         let analysis = trusting.as_ref().unwrap_or(&env.analysis);
         let plan = Plan::try_new(renamed)?;
         // The bodies of the functions the plan calls read views the same way:
@@ -1931,6 +1883,7 @@ mod store_requests_tests;
 mod tests;
 
 mod env;
+mod expansion;
 pub(crate) use env::*;
 
 mod spill;

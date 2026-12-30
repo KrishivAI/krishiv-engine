@@ -212,6 +212,8 @@ mod decimal_rounding_goldens;
 mod declared_catalogs;
 #[path = "declared_metric_views.rs"]
 mod declared_metric_views;
+#[path = "declared_views.rs"]
+mod declared_views;
 #[path = "decode_case.rs"]
 mod decode_case;
 #[path = "delta_disabled.rs"]
@@ -836,6 +838,8 @@ mod vector_goldens;
 mod vector_profile;
 #[path = "vector_topk.rs"]
 mod vector_topk;
+#[path = "view_ansi_mode.rs"]
+mod view_ansi_mode;
 #[path = "views_alter.rs"]
 mod views_alter;
 #[path = "views_schema_binding.rs"]

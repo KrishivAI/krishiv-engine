@@ -684,7 +684,7 @@ impl Resolver<'_> {
         kids: &[Bound],
         constants: &[Option<Constant>],
     ) -> Option<(usize, String)> {
-        if !self.ctx.conf.timestamp_ntz || !is_builtin_entry(entry) {
+        if !self.timestamp_ntz || !is_builtin_entry(entry) {
             return None;
         }
         let i = match entry.id.name() {
@@ -782,6 +782,7 @@ impl Resolver<'_> {
             data_type,
             nullable: ty.nullable,
             deterministic: entry.deterministic,
+            ansi: None,
         };
         // Shown as written: no argument, the `FILTER` after the call.
         let shown = Arc::new(
@@ -1013,7 +1014,7 @@ impl Resolver<'_> {
             .unwrap_or(0);
         let session = krishiv_kernels::json::InferSession {
             time_type: self.infers_time(),
-            default_ntz: conf.timestamp_ntz,
+            default_ntz: self.timestamp_ntz,
             zone,
             today: krishiv_kernels::text::today_in(now, zone),
         };
@@ -1365,6 +1366,7 @@ impl Resolver<'_> {
                         data_type,
                         nullable: ty.nullable,
                         deterministic: entry.deterministic,
+                        ansi: None,
                     },
                 )))
                 .with_origin(e.origin),

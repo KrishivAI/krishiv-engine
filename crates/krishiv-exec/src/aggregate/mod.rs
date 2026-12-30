@@ -559,6 +559,10 @@ pub struct AggregateExpr {
     /// it: an Arrow type holds no interval fields, so the field's metadata
     /// carries them ([`with_array_result`](Self::with_array_result)).
     pub element: Option<FieldRef>,
+    /// The ANSI mode the call was written under, when it is not the query's: an
+    /// aggregate of a stored view made under the other `spark.sql.ansi.enabled`.
+    /// `None` takes the node's mode. Every phase carries the same value.
+    pub ansi: Option<bool>,
 }
 
 impl AggregateExpr {
@@ -577,6 +581,7 @@ impl AggregateExpr {
             name: name.into(),
             mask: None,
             element: None,
+            ansi: None,
         }
     }
 
@@ -600,6 +605,7 @@ impl AggregateExpr {
             name: name.into(),
             mask: None,
             element: None,
+            ansi: None,
         }
     }
 
@@ -632,7 +638,13 @@ impl AggregateExpr {
             name: name.into(),
             mask: None,
             element: None,
+            ansi: None,
         }
+    }
+
+    /// The ANSI mode this call runs in, inside a node of mode `node`.
+    pub(crate) fn ansi_in(&self, node: bool) -> bool {
+        self.ansi.unwrap_or(node)
     }
 
     /// The value and ordering-key types of a `listagg`: the struct's
@@ -660,7 +672,15 @@ impl AggregateExpr {
             name: name.into(),
             mask: None,
             element: None,
+            ansi: None,
         }
+    }
+
+    /// The same aggregate with the ANSI mode `ansi` of its own (see [`Self::ansi`]).
+    #[must_use]
+    pub(crate) fn with_ansi(mut self, ansi: Option<bool>) -> Self {
+        self.ansi = ansi;
+        self
     }
 
     /// The same aggregate reading its state columns at `first..`. A mask

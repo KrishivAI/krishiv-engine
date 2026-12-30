@@ -235,6 +235,7 @@ struct WriterTask {
     failed: Arc<Mutex<Option<KrishivError>>>,
     stop: Arc<AtomicBool>,
     file_io: FileIO,
+    committer: Arc<dyn CommitTable>,
 }
 
 impl WriterTask {
@@ -248,13 +249,25 @@ impl WriterTask {
             failed,
             stop,
             file_io,
+            committer,
         } = self;
+        let mut prepared = false;
         while let Some(b) = batches.recv().await {
             if stop.load(Ordering::Acquire) {
                 writer.abort().await;
                 return;
             }
-            if let Err(e) = writer.write(&b).await {
+            let checked = if prepared {
+                Ok(())
+            } else {
+                committer.prepare().await
+            };
+            prepared = true;
+            let written = match checked {
+                Ok(()) => writer.write(&b).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = written {
                 *lock(&failed) = Some(e.clone());
                 drop(batches);
                 writer.abort().await;
@@ -792,6 +805,7 @@ impl Sink for IcebergWriteSink {
             failed: Arc::clone(&failed),
             stop: Arc::clone(&stop),
             file_io: self.target.file_io.clone(),
+            committer: Arc::clone(&self.target.committer),
         };
         // Detached: it ends on its own once its channels close.
         let in_flight = ctx.query().blocking_started();

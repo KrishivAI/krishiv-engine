@@ -68,7 +68,7 @@ pub(super) fn build(
     IcebergSqlFactory.build(&d, deps)
 }
 
-fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
+pub(super) fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
     let u = uri(dir);
     build(
         &[
@@ -369,6 +369,24 @@ fn declarations_the_factory_refuses() {
     .unwrap();
     assert_eq!(d.kind, CatalogType::Sqlite);
     IcebergSqlFactory.validate(&d, &deps_e).unwrap();
+}
+
+#[test]
+fn a_write_option_that_is_no_boolean_is_refused_at_startup() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let check = |write: &str| {
+        let pairs = [
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+            ("krishiv.catalog.lake.option.write", write),
+        ];
+        IcebergSqlFactory.validate(&decl(&pairs, DeclMode::Embedded)?, &deps)
+    };
+    check("true").unwrap();
+    check("false").unwrap();
+    let e = check("yes").unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    assert!(e.to_string().contains("option.write"), "{e}");
 }
 
 #[test]

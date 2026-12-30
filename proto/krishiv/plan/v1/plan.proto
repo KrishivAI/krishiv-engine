@@ -1443,6 +1443,8 @@ message AggregateExpr {
   // feature: mode_built_values (`mode_built` only: how its value is made, never READ itself).
   // In preorder: each entry is followed by its parts.
   repeated ModeValue mode_value = 25;
+  // feature: aggregate_eval_mode (the aggregate's own ANSI mode; absent: its node's)
+  optional bool ansi = 26;
 }
 
 // feature: mode_built_values
@@ -2053,6 +2055,8 @@ message Function {
   DataType data_type = 7;
   bool nullable = 8;
   bool deterministic = 9;
+  // feature: aggregate_eval_mode (an aggregate call's own ANSI mode; absent: the query's)
+  optional bool ansi = 12;
 }
 
 // A function of the registry, by name and registry id. A worker must run

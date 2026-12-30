@@ -411,11 +411,13 @@ impl ScanStream {
         if o.unknown_fields_error() && format.capabilities(o).self_describing {
             crate::unknown_columns::check(req, &file_schema)?;
         }
-        let mapper = SchemaMapper::with_dates_as_numbers(
+        let long_as_int = format.name() == "orc";
+        let mapper = SchemaMapper::with_file_rules(
             req,
             file_schema,
             &path,
             capabilities.dates_as_numbers,
+            long_as_int,
         )?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {

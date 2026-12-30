@@ -163,6 +163,9 @@ impl MetastoreCommit {
         if let Err(e) = checked {
             return self.failed(updates, format!("the metadata file was not written ({e})"));
         }
+        if let Err(e) = self.store.prepare().await {
+            return self.failed(updates, format!("the metadata file was not written ({e})"));
+        }
         if let Err(e) = self.write_new(&built.metadata, &location).await {
             return self.failed(updates, format!("the metadata file was not written ({e})"));
         }
@@ -288,7 +291,7 @@ pub(super) fn encode(
 }
 
 /// The version in a metadata file name (`<version>-<uuid>[.gz].metadata.json`).
-fn version_of(location: &str) -> Option<i32> {
+pub(super) fn version_of(location: &str) -> Option<i32> {
     let name = location.rsplit('/').next()?;
     name.split_once('-')?.0.parse().ok()
 }
@@ -314,6 +317,10 @@ fn next_location(base: &str, metadata: &TableMetadata) -> Result<MetadataLocatio
 impl CommitTable for MetastoreCommit {
     fn name(&self) -> String {
         self.store.name()
+    }
+
+    async fn prepare(&self) -> Result<(), KrishivError> {
+        self.store.prepare().await
     }
 
     async fn commit(

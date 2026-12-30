@@ -1084,6 +1084,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             distinct,
             filter,
             within_group,
+            ansi,
             ..
         })) => {
             // `mode` keeps Spark's `Mode.sql` form: the ordering is the
@@ -1120,6 +1121,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));
             }
+            if let Some(ansi) = ansi {
+                out.push(Piece::Owned(format!("eval_mode(ansi={ansi}, ")));
+            }
             call(
                 id.name(),
                 op,
@@ -1130,6 +1134,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 within_group,
                 out,
             );
+            if ansi.is_some() {
+                out.push(Piece::Str(")"));
+            }
         }
         ExprNode::Cast { expr, to, mode } => {
             // The shown text is Spark's; an identity tells the modes apart

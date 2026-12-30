@@ -256,8 +256,22 @@ impl QueryFunctions {
             |name: &str, namespace: &str, path: &[Vec<String>], rule: CallRule<'_>| {
                 self.qualify_table_call(name, namespace, path, profile, rule)
             };
+        // Whether the body names an Iceberg path that is refused: said as it is, not as a missing table.
+        let mut path_refused = false;
         let expansion = match &self.views {
             Some(views) => {
+                let qualify_path = views
+                    .iceberg_paths
+                    .as_ref()
+                    .map(|qualify| |path: &str| qualify(path));
+                let iceberg_paths = qualify_path
+                    .as_ref()
+                    .map(|q| q as &crate::iceberg_paths::QualifyPath<'_>);
+                let wrapper = match iceberg_paths {
+                    Some(qualify) => crate::iceberg_paths::rewrite(&wrapper, qualify),
+                    None => Ok(Arc::clone(&wrapper)),
+                };
+                path_refused = wrapper.is_err();
                 let stored = StoredViews {
                     // A temporary function reads the session's temporary views, a stored one never.
                     session_qualifier: stored_in.is_none() && profile >= SparkProfile::V4_2,
@@ -274,21 +288,26 @@ impl QueryFunctions {
                     next_source: &|| next_source(views),
                     qualify: Some(&qualify),
                     qualify_table: Some(&qualify_table),
+                    // A body does not read a declared catalog's views.
+                    catalog_views: None,
                     stored_body: stored_in.is_some(),
                     declared: None,
                     file_format: None,
+                    iceberg_paths,
                     namespace: stored_in
                         .clone()
                         .unwrap_or_else(|| self.catalog.current_namespace()),
                 };
-                expand_views_in(
-                    &self.catalog,
-                    &wrapper,
-                    self.case_sensitive,
-                    Some(&stored),
-                    stored_in.clone(),
-                    (!def.path.is_empty()).then(|| def.path.clone()),
-                )
+                wrapper.and_then(|wrapper| {
+                    expand_views_in(
+                        &self.catalog,
+                        &wrapper,
+                        self.case_sensitive,
+                        Some(&stored),
+                        stored_in.clone(),
+                        (!def.path.is_empty()).then(|| def.path.clone()),
+                    )
+                })
             }
             None => expand_views_in(
                 &self.catalog,
@@ -328,9 +347,10 @@ impl QueryFunctions {
             }
             // Time travel on a temporary relation is refused where the query's reads are checked: the body
             // as written would bind to a database table `session`.`v` instead.
-            Err(e) if stored_in.is_none() && is_time_travel_refusal(&e) => {
+            Err(e) if path_refused || (stored_in.is_none() && is_time_travel_refusal(&e)) => {
                 let record = BodyReads {
                     key,
+                    function: stored_in.as_ref().map(|ns| (ns.clone(), def.name.clone())),
                     deferred: Some((e, false)),
                     ..BodyReads::default()
                 };

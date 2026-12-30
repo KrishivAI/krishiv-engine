@@ -132,7 +132,7 @@ impl Fold {
                 a: Box::new(a.clone()),
                 sum: i256::ZERO,
                 count: 0,
-                ansi,
+                ansi: a.ansi_in(ansi),
             });
         }
         if picks_bytes(a) {

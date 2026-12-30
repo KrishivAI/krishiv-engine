@@ -150,6 +150,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
+    ("krishiv.catalog.maxPartitions", &CATALOG_MAX_PARTITIONS),
     ("krishiv.events.http.tokenFile", &EVENTS_HTTP_TOKEN_FILE),
     ("krishiv.exec.agg.outputFilter", &EXEC_AGG_OUTPUT_FILTER),
     ("krishiv.exec.join.directIndex", &EXEC_JOIN_DIRECT_INDEX),
@@ -368,6 +369,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.flightSql.metadataTimeout",
         &FLIGHT_SQL_METADATA_TIMEOUT,
+    ),
+    (
+        "krishiv.iceberg.pathTables.writes",
+        &ICEBERG_PATH_TABLES_WRITES,
     ),
     (
         "krishiv.materializedViews.catalog",
@@ -785,6 +790,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
     ),
     (
+        "krishiv.iceberg.view.schemaBindingMode",
+        &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
+    ),
+    (
         "krishiv.io.objectStore.allowedPrefixes",
         &IO_OBJECT_STORE_ALLOWED_PREFIXES,
     ),
@@ -1063,6 +1072,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.execution.arrow.useLargeVarTypes",
         &ARROW_USE_LARGE_VAR_TYPES,
+    ),
+    (
+        "spark.sql.iceberg.view.schema-binding-mode",
+        &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
     ),
     (
         "spark.sql.variant.shredding.maxSchemaDepth",

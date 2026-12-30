@@ -3,6 +3,7 @@
 //! catalog parse limits (P3-T021 design note section 3.2, P3 lakehouse design section 5.6) and
 //! the Iceberg manifest cache (P3-T026 design note section 2.3).
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use super::MIB;
@@ -129,6 +130,22 @@ pub static CATALOG_MAX_COLUMNS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Most partitions a metastore catalog lists for one table.
+pub static CATALOG_MAX_PARTITIONS: ConfigEntry = ConfigEntry {
+    key: "krishiv.catalog.maxPartitions",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(100_000)),
+    doc: "Most partitions a Hive Metastore or AWS Glue catalog lists for one partitioned table. \
+          Every partition is listed when the table is opened, whatever the query's filter, so a \
+          table with more fails with `KRISHIV_CATALOG_LIMIT_EXCEEDED`; the list is never cut \
+          short.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Bytes of decoded Iceberg manifests kept for planning.
 pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.iceberg.manifestCache.bytes",
@@ -143,6 +160,22 @@ pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     group: ConfigGroup::General,
     version_added: "0.2.0",
+    spark_alias: None,
+};
+
+/// Whether `format("iceberg").save(path)` may write a table that no catalog manages.
+pub static ICEBERG_PATH_TABLES_WRITES: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.pathTables.writes",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether an Iceberg table opened by its path, `format(\"iceberg\").save(path)`, may be \
+          written. No catalog arbitrates such a commit: only turn it on when every writer of the \
+          tables creates the next metadata version without replacing an existing one. Spark's \
+          file-system catalog commits by a rename, which can replace a version on a local disk.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.3.0",
     spark_alias: None,
 };
 
@@ -298,10 +331,43 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `spark.sql.iceberg.view.schema-binding-mode`.
+pub static ICEBERG_VIEW_SCHEMA_BINDING_MODE: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.view.schemaBindingMode",
+    value_type: ValueType::Enum(&["BINDING", "COMPENSATION"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("BINDING"))),
+    doc: "How a read of an Iceberg view turns the columns of the view's query into the types stored in \
+          the view: `BINDING` allows only up-casts, and any other change of type is an error; \
+          `COMPENSATION` casts with an ANSI cast, which fails on the values that do not fit.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.iceberg.view.schema-binding-mode"),
+};
+
 #[cfg(test)]
 mod tests {
-    use super::ICEBERG_WRITE_STATISTICS_ENABLED;
+    use super::{ICEBERG_VIEW_SCHEMA_BINDING_MODE, ICEBERG_WRITE_STATISTICS_ENABLED};
     use crate::config::{Config, ConfigValue, Scope};
+
+    #[test]
+    fn iceberg_view_schema_binding_mode_ignores_case_and_refuses_other_values() {
+        let mut c = Config::new();
+        let get = |c: &Config| {
+            c.get(&ICEBERG_VIEW_SCHEMA_BINDING_MODE)
+                .and_then(ConfigValue::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(get(&c).as_deref(), Some("BINDING"));
+        c.set("spark.sql.iceberg.view.schema-binding-mode", "compensation")
+            .unwrap();
+        assert_eq!(get(&c).as_deref(), Some("COMPENSATION"));
+        assert!(
+            c.set("spark.sql.iceberg.view.schema-binding-mode", "EVOLUTION")
+                .is_err()
+        );
+    }
 
     /// PR-54b: statistics on Iceberg writes, off by default until U3 measures the write cost.
     #[test]

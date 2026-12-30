@@ -89,6 +89,7 @@ fn key(e: &Arc<Expr>) -> Res<Arc<Expr>> {
             data_type: t.collation_key_type(),
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
         e.origin,
     ))
@@ -121,6 +122,7 @@ fn first(e: &Arc<Expr>, t: DataType) -> Res<Arc<Expr>> {
             data_type: t,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
         e.origin,
     ))

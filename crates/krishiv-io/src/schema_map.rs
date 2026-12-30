@@ -36,6 +36,11 @@
 //! (`_LEGACY_ERROR_TEMP_2093`), as Spark 4.2 reports it. A stored struct none
 //! of whose requested fields exists reads as a struct of nulls (null where
 //! the stored struct is null), as in Spark 4.2.
+//!
+//! An ORC file whose columns are all named `_col0`, `_col1`, … (Hive before
+//! 2.0 wrote no names) is read by position, not by name: its schema carries
+//! [`BY_POSITION_KEY`] and the k-th column of the table is its k-th column
+//! (Spark's `OrcUtils.requestedColumnIds`).
 
 use std::sync::Arc;
 
@@ -66,6 +71,11 @@ use crate::request::{
 
 /// Arrow field-metadata key of a field id (Parquet's, as arrow-rs reads it).
 pub const FIELD_ID_KEY: &str = "PARQUET:field_id";
+
+/// Schema-metadata key of a file schema whose top-level columns have no names
+/// of their own: a table read by name takes them by position (see the module
+/// docs). The mapper drops the key.
+pub(crate) const BY_POSITION_KEY: &str = "krishiv.by_position";
 pub(crate) const DELTA_PHYSICAL_NAME: &str = "delta.columnMapping.physicalName";
 pub(crate) const DELTA_ID: &str = "delta.columnMapping.id";
 
@@ -76,6 +86,8 @@ enum Conv {
     Same,
     /// A representation change, widening or narrowing of a leaf.
     Cast,
+    /// A `bigint` read as `int`, NULL out of range ([`Resolver::long_as_int`]).
+    LongAsInt,
     /// A nanosecond timestamp read at a lower precision (a `timestamp_ltz(7)`
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
@@ -108,6 +120,12 @@ struct Resolver {
     /// The file has no field id and the mapping reads such files by
     /// position ([`WithoutFieldIds::Position`]).
     positional: bool,
+    /// The file's top-level columns are nameless: the k-th is the table's
+    /// k-th ([`BY_POSITION_KEY`]).
+    nameless: bool,
+    /// A `bigint` of the file reads into an `int` column, NULL where the value
+    /// does not fit, as Spark's ORC reader does (its Parquet reader refuses).
+    long_as_int: bool,
     /// [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) of the file's format.
     dates_as_numbers: bool,
 }
@@ -137,7 +155,7 @@ impl SchemaMapper {
     /// type change of a projected column; `FAILED_READ_FILE.NO_HINT` caused
     /// by `_LEGACY_ERROR_TEMP_2093` for an ambiguous case-insensitive match.
     pub fn new(req: &ScanRequest, file_schema: SchemaRef, path: &str) -> Result<Self> {
-        Self::with_dates_as_numbers(req, file_schema, path, false)
+        Self::with_file_rules(req, file_schema, path, false, false)
     }
 
     /// [`Self::new`] for a file of a format with this
@@ -150,6 +168,18 @@ impl SchemaMapper {
         file_schema: SchemaRef,
         path: &str,
         dates_as_numbers: bool,
+    ) -> Result<Self> {
+        Self::with_file_rules(req, file_schema, path, dates_as_numbers, false)
+    }
+
+    /// [`Self::with_dates_as_numbers`]; with `long_as_int`, a `bigint` of the file reads into an
+    /// `int` column as NULL where it does not fit, as Spark's ORC reader does.
+    pub(crate) fn with_file_rules(
+        req: &ScanRequest,
+        file_schema: SchemaRef,
+        path: &str,
+        dates_as_numbers: bool,
+        long_as_int: bool,
     ) -> Result<Self> {
         let without_ids = match &req.mapping {
             FieldMapping::FieldIdOr(w) if !has_field_ids(file_schema.fields()) => Some(w),
@@ -170,12 +200,15 @@ impl SchemaMapper {
             Some(WithoutFieldIds::Names(m)) => m.apply(&file_schema),
             _ => file_schema,
         };
+        let (file_schema, nameless) = nameless_columns(req, file_schema, path)?;
         let resolver = Arc::new(Resolver {
             table: Arc::clone(&req.table_schema),
             file: file_schema,
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
+            nameless,
+            long_as_int,
             dates_as_numbers,
         });
         let projected = project_schema(&req.table_schema, &req.projection)?;
@@ -536,6 +569,35 @@ fn leaf_castable(file: &DataType, table: &DataType) -> bool {
     }
 }
 
+/// `file` without [`BY_POSITION_KEY`], and whether its columns are read by
+/// position: it had the key and the request reads by name.
+///
+/// # Errors
+/// `FAILED_READ_FILE.NO_HINT` when a file read by position has more columns
+/// than the table, so that nothing says which ones the table lacks (Spark
+/// fails the read too).
+fn nameless_columns(req: &ScanRequest, file: SchemaRef, path: &str) -> Result<(SchemaRef, bool)> {
+    if !file.metadata().contains_key(BY_POSITION_KEY) {
+        return Ok((file, false));
+    }
+    let mut schema = file.as_ref().clone();
+    schema.metadata.remove(BY_POSITION_KEY);
+    let nameless = matches!(req.mapping, FieldMapping::ByName { .. });
+    let (has, wants) = (schema.fields().len(), req.table_schema.fields().len());
+    if nameless && has > wants {
+        let cause = KrishivUnsupportedFeature {
+            feature: format!(
+                "reading an ORC file whose {has} columns have no names as a table of {wants} columns"
+            ),
+        };
+        return Err(KrishivError::from(FailedReadFileNoHint {
+            path: path.to_owned(),
+        })
+        .with_cause(cause.into()));
+    }
+    Ok((Arc::new(schema), nameless))
+}
+
 /// The reads [`Capabilities::dates_as_numbers`](crate::Capabilities::dates_as_numbers) adds.
 fn date_as_number(file: &DataType, table: &DataType) -> bool {
     use DataType as D;
@@ -557,6 +619,13 @@ impl Resolver {
                 .iter()
                 .position(|f| f.metadata().get(FIELD_ID_KEY) == Some(id))
         };
+        if top && self.nameless {
+            return Ok(self
+                .table
+                .index_of(table_field.name())
+                .ok()
+                .filter(|k| *k < children.len()));
+        }
         Ok(match &self.mapping {
             FieldMapping::ByName {
                 case_sensitive: true,
@@ -726,6 +795,9 @@ impl Resolver {
                     .resolve(tv, fv, at, false)?
                     .map_or(Conv::Same, |(c, _)| c);
                 Ok(Some((Conv::Map(Box::new(k), Box::new(v)), whole)))
+            }
+            (DataType::Int32, DataType::Int64) if self.long_as_int => {
+                Ok(Some((Conv::LongAsInt, whole)))
             }
             // Iceberg's `uuid`, a string column of its table: 16 bytes in the file. Only a table that
             // matches columns by field id has one.
@@ -1173,6 +1245,11 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             Ok(Arc::new(floored.with_timezone_opt(tz.clone())))
         }
         Conv::Same if array.data_type() == target => Ok(Arc::clone(array)),
+        Conv::LongAsInt => Ok(Arc::new(
+            array
+                .as_primitive::<Int64Type>()
+                .unary_opt::<_, Int32Type>(|v| i32::try_from(v).ok()),
+        )),
         Conv::Same | Conv::Cast if !is_nested(target) => cast_leaf(array, target),
         Conv::Same | Conv::Cast => convert(array, &same_conv(target), target),
         Conv::Struct(children) => {
@@ -1733,6 +1810,60 @@ mod floor_tests {
             panic!("a struct stays a struct");
         };
         assert!(relaxed[0].is_nullable());
+    }
+}
+
+#[cfg(test)]
+mod by_position_tests {
+    use super::*;
+    use arrow_array::Int32Array;
+
+    /// The values of the table's columns `a` and `b` (NULL: `None`) read from one row of a file whose
+    /// k-th column holds `k`, marked as nameless.
+    fn read(file: &[&str], project: &[&str]) -> Result<Vec<Option<i32>>> {
+        let ints = |names: &[&str]| -> Vec<Field> {
+            let int = |n: &&str| Field::new(*n, DataType::Int32, true);
+            names.iter().map(int).collect()
+        };
+        let table = Arc::new(Schema::new(ints(&["a", "b"])));
+        let mut req =
+            ScanRequest::new(table, project.iter().map(|n| ColumnPath::new(*n)).collect());
+        req.mapping = FieldMapping::ByName {
+            case_sensitive: false,
+        };
+        let marked = Schema::new(ints(file)).with_metadata(std::collections::HashMap::from([(
+            BY_POSITION_KEY.to_owned(),
+            "true".to_owned(),
+        )]));
+        let mapper = SchemaMapper::new(&req, Arc::new(marked), "memory://x/f")?;
+        let wanted = mapper.file_output_schema();
+        let column = |f: &Arc<Field>| -> ArrayRef {
+            let k = file.iter().position(|n| n == f.name()).unwrap();
+            Arc::new(Int32Array::from(vec![i32::try_from(k).unwrap()]))
+        };
+        let columns = wanted.fields().iter().map(column).collect();
+        let options = arrow_array::RecordBatchOptions::new().with_row_count(Some(1));
+        let batch = RecordBatch::try_new_with_options(Arc::clone(wanted), columns, &options)
+            .map_err(arrow_internal)?;
+        let out = mapper.map_batch(&batch)?;
+        let value = |c: &ArrayRef| c.as_primitive::<Int32Type>().iter().next().unwrap();
+        Ok(out.columns().iter().map(value).collect())
+    }
+
+    #[test]
+    fn a_nameless_file_is_read_by_position() {
+        let two = ["_col0", "_col1"];
+        assert_eq!(read(&two, &["a", "b"]).unwrap(), [Some(0), Some(1)]);
+        // The position is the one in the table, not in the projection.
+        assert_eq!(read(&two, &["b"]).unwrap(), [Some(1)]);
+        assert_eq!(read(&["_col0"], &["a", "b"]).unwrap(), [Some(0), None]);
+    }
+
+    /// Spark 4.2.0 `OrcUtils.requestedColumnIds` asserts the same.
+    #[test]
+    fn a_nameless_file_wider_than_the_table_fails() {
+        let e = read(&["_col0", "_col1", "_col2"], &["a"]).unwrap_err();
+        assert!(e.to_string().contains("FAILED_READ_FILE"), "{e}");
     }
 }
 

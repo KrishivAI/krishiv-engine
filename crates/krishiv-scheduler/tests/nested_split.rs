@@ -104,6 +104,7 @@ fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType) -> Arc<Expr> {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

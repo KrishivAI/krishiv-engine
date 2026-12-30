@@ -40,6 +40,7 @@ fn call(id: FunctionId, args: Vec<Expr>, data_type: DataType) -> Arc<Expr> {
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }

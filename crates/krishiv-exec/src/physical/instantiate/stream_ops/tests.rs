@@ -27,6 +27,7 @@ fn call(id: FunctionId, args: Vec<Expr>, data_type: DataType, deterministic: boo
             data_type,
             nullable: true,
             deterministic,
+            ansi: None,
         },
     )))
 }

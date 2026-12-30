@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`ServerIdentity`]: a catalog that knows no caller, served to every caller as the server.
+//! [`ServerIdentity`]: a `Catalog` as a [`CallerCatalog`] that answers every caller as the server.
 
-use std::fmt;
-use std::sync::Arc;
-
-use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, DroppedKind, DroppedObject, NameForm, TableIdent, TableMeta,
-};
-
-use super::{CallerCatalog, CallerSoftDelete, CallerViews, CatalogCaller};
+use super::*;
 
 /// A catalog that answers every caller as the server: any analyzer `Catalog` as a
 /// [`CallerCatalog`] (a factory of a mode without delegation, a test).
@@ -64,6 +55,16 @@ impl CallerSoftDelete for ServerIdentity {
 }
 
 impl CallerCatalog for ServerIdentity {
+    fn as_view_catalog(&self) -> Option<&dyn CallerViewCatalog> {
+        self.0
+            .as_view_catalog()
+            .map(|_| self as &dyn CallerViewCatalog)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.0.as_write().is_some()
+    }
+
     fn epoch(&self) -> u64 {
         self.0.epoch()
     }

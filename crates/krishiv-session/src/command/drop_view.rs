@@ -37,11 +37,18 @@ impl Session {
         if declared.is_none() {
             self.stored_namespace_in(env)?;
         }
+
         self.authorize_statement(&stored, StatementClass::Ddl, env)
             .await?;
         let drop = async {
             match &declared {
-                Some(name) => self.drop_declared_view(name, v.if_exists, env).await,
+                Some(name) => {
+                    let bare = bare_name(v);
+                    match self.declared_drop_view(&bare, v.if_exists, env).await? {
+                        Some(_) => Ok(()),
+                        None => self.drop_declared_view(name, v.if_exists, env).await,
+                    }
+                }
                 None => self.drop_bare_stored_view(&v.name.value, v.if_exists, env),
             }
         };
@@ -92,11 +99,16 @@ impl Session {
         }
         Some(Statement::DropPermanentView(DropPermanentView {
             if_exists: v.if_exists,
-            name: DdlName::Parts(ObjectName {
-                parts: vec![v.name.clone()],
-                span: v.name.span,
-            }),
+            name: bare_name(v),
             span: v.span,
         }))
     }
+}
+
+/// The name of `DROP VIEW name` as the qualified drop takes it.
+fn bare_name(v: &DropView) -> DdlName {
+    DdlName::Parts(ObjectName {
+        parts: vec![v.name.clone()],
+        span: v.name.span,
+    })
 }

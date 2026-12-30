@@ -38,6 +38,7 @@ pub mod csv;
 mod error;
 pub mod excel;
 mod format;
+pub mod hive_text;
 pub mod io;
 pub mod json;
 mod libsvm;
@@ -124,9 +125,10 @@ pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{
     ARROW_EXTENSION_KEY, FileConstants, INITIAL_DEFAULT_KEY, UUID_EXTENSION, default_text,
-    initial_default, scalar_column,
+    initial_default, scalar_at, scalar_column,
 };
 pub use held_reads::HeldReads;
+pub use hive_text::{HiveTextFormat, HiveTextPartition, HiveTextPartitions};
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
     DEFAULT_PARTITION, check_partition_column,

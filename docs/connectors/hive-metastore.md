@@ -30,8 +30,40 @@ What a query reads, by what the metastore says of the table:
 |---|---|
 | `table_type=ICEBERG` | through the Iceberg connector from its `metadata_location`, at the current snapshot; the columns are the metadata file's current schema (names as written, Iceberg types), as Spark reads them, not the metastore's lower-cased copy |
 | Spark `delta` table | through the Delta connector at the table's `path`; the columns come from the transaction log (Spark registers a Delta table without them) |
-| Parquet (Spark `parquet`, or the Hive Parquet input format) | unpartitioned only |
-| CSV, partitioned Parquet, ORC, views, anything else | refused, naming the table |
+| Parquet (Spark `parquet`, or the Hive Parquet input format) and ORC (Spark `orc`, or the Hive ORC input format), partitioned or not | through the file scan, columns matched by name ignoring case; an ORC file whose columns are all named `_col0`, `_col1`, ... is matched by position, as Spark does |
+| Hive text tables: `STORED AS TEXTFILE` (`LazySimpleSerDe`) and `OpenCSVSerde`, partitioned or not | as Spark reads them through Hive: columns by position, a value that does not parse is NULL, every `OpenCSVSerde` column is a string. `skip.header.line.count` is ignored, as in Spark: a header line is a row |
+| Spark `csv` tables, other text serdes, a text table with a `CHAR` or `VARCHAR` inside an array, map or struct, a partition in another format than its table, ACID tables (`transactional=true`), materialized views, anything else | refused, naming the table |
+
+## Views
+
+A view of the metastore, made by Spark or by Hive, is read by running its stored text (the expanded one) with the reader's rights: the reader needs
+access to the view and to the tables under it. A name without a database is looked up in the database the view was made in, or, for a view that stores
+none, where the reader is; `db.t` is always a table of the same metastore. Columns are found by name, and follow the view's own schema mode
+(`BINDING`, `COMPENSATION`, `TYPE EVOLUTION`, `EVOLUTION`).
+
+Spark stores with a view the settings it was made under and applies them to the view's text. Krishiv applies those that say how the text is parsed:
+`spark.sql.timestampType`, `spark.sql.legacy.ctePrecedencePolicy`, `spark.sql.ansi.doubleQuotedIdentifiers` and
+`spark.sql.ansi.enforceReservedKeywords`; one the view does not store has Spark's default, whatever the session's is. The text also runs in the view's
+ANSI mode, whatever the session's is. For a view that stores none, as those of Spark 3 made with the default, ANSI mode is off, unless Spark 4 made the
+view and the session's Spark version is 4.0 or later. A view of another mode than the session's is refused when its text holds `sum`, `avg` or another
+aggregate whose result depends on the mode, a `RANGE` window frame with a value, or an `AS OF` join: set `spark.sql.ansi.enabled` to the view's mode to read it.
+
+The time zone, `spark.sql.mapKeyDedupPolicy` and `spark.sql.legacy.timeParserPolicy` are the session's, so a view made under another value of
+`spark.sql.session.timeZone` or of these two is refused, naming the setting: set it to the view's value to read the view. Other stored settings are ignored.
+
+Views are read only: creating, changing and dropping one is refused, and so is `SHOW VIEWS`. An evolved schema is not written back to the
+metastore. Views made by Presto, Trino or Athena are refused, naming the view.
+
+## Partitions and text tables
+
+The partitions of a table and their values come from the metastore only: a directory that is not registered as a partition is not read, and
+subdirectories and files whose names start with `_` or `.` are left out. A partition may lie outside the table's directory; the catalog's location rules
+apply to each one. A read lists every partition of the table, then skips those the filter drops. A table with more than
+`krishiv.catalog.maxPartitions` partitions (100,000 by default) is refused, naming the table and the setting; it is never read in part.
+
+The delimiters, NULL text and other serde properties of a text table can be set in four places. As in Spark, the partition's own parameters win over
+its serde's properties, those over the table's `TBLPROPERTIES`, and those over the properties of the table's serde. The columns are always the
+table's, whatever a partition records.
 
 An Iceberg table's metadata file and a Delta table's log are read when a query loads the table; a catalog lookup outside a query shows the
 metastore's columns. One metastore answer per table is kept for 30 seconds; `REFRESH TABLE` drops it. Time travel is refused. Without `option.write = true` every write and DDL statement is refused with

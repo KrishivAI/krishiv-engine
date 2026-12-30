@@ -220,6 +220,14 @@ pub(crate) trait CommitTable: Send + Sync {
         false
     }
 
+    /// Refuses a table that cannot be committed to, before a write makes its first data file.
+    ///
+    /// # Errors
+    /// The store of the table cannot take a commit, or did not answer.
+    async fn prepare(&self) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
     /// Sends one request: `requirements` checked and `updates` applied
     /// atomically ([`CommitOutcome`] has the status mapping).
     async fn commit(

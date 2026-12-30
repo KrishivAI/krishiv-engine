@@ -3270,11 +3270,10 @@ fn pruning_keeps_the_null_partition_whenever_the_filter_can_match_it() {
         )
         .is_empty()
     );
-    // The partitions a filter rules out are not read; the NULL partition (two files) has no statistics, so it
-    // is always read.
+    // The partitions a filter rules out are not read, the NULL partition among them: its value is a known NULL.
     assert_eq!(
         decoded(&s, "EXPLAIN ANALYZE SELECT a FROM n WHERE k = 2"),
-        "3"
+        "1"
     );
 }
 
@@ -3320,14 +3319,14 @@ fn pruning_string_partitions_matches_the_unpruned_scan() {
             "p <> 'x'",
         ],
     );
-    // One file of the value, and the NULL partition's.
+    // One file of the value.
     for p in ["'x'", "'\u{65e5}\u{672c}'", "'a/b=c%d'"] {
         assert_eq!(
             decoded(
                 &s,
                 &format!("EXPLAIN ANALYZE SELECT a FROM sp WHERE p = {p}")
             ),
-            "2",
+            "1",
             "{p}"
         );
     }
@@ -3421,20 +3420,20 @@ fn pruning_date_partitions_with_a_boolean_column_matches_the_unpruned_scan() {
             "CAST(d AS STRING) = '2024-01-02'",
         ],
     );
-    // The files of the date, and the NULL partition's.
+    // The files of the date.
     assert_eq!(
         decoded(
             &s,
             "EXPLAIN ANALYZE SELECT a FROM dp WHERE d = DATE '2024-02-29'"
         ),
-        "2"
+        "1"
     );
     assert_eq!(
         decoded(
             &s,
             "EXPLAIN ANALYZE SELECT a FROM dp WHERE d = DATE '2024-01-02' AND b"
         ),
-        "4"
+        "3"
     );
 }
 

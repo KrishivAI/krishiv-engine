@@ -48,6 +48,10 @@ columns only, and its vectorized reader refuses the shredded files it writes. Re
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
 
+`view-spark-<version>.json` (P4 ice-views): what Spark 3.5.9, 4.0.0 and 4.1.0 answer for the statements that create,
+read, show, change, rename and drop Iceberg views, and the view metadata after each change (JDBC catalog on SQLite,
+schema version 1). Regenerate with `tests/scripts/gen_iceberg_view_goldens.py` (command in its docstring).
+
 `alter-spark-<version>.json` (ALTER TABLE): 137 cases of `ALTER TABLE` and `COMMENT ON TABLE` as Spark 3.5.9, 4.0.0 and
 4.1.0 with Iceberg 1.12.0 run them. Per statement: the result or the error (Java class, message, condition, SQLSTATE),
 whether it committed, and the table's metadata after it (schemas, partition specs, sort orders, properties). Table state

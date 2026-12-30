@@ -239,12 +239,13 @@ impl Resolver<'_> {
                     && let Some(special) = special_value(value) =>
             {
                 if special == "epoch" {
-                    let text = match special_kind(*kind, self.ctx.conf.timestamp_ntz) {
+                    let text = match special_kind(*kind, self.timestamp_ntz) {
                         SpecialKind::Date => "1970-01-01",
                         SpecialKind::Instant => "1970-01-01 00:00:00+00:00",
                         SpecialKind::Local => "1970-01-01 00:00:00",
                     };
-                    let literal = typed_literal(*kind, text, &self.ctx.conf, e.origin)?;
+                    let literal =
+                        typed_literal(*kind, text, &self.ctx.conf, self.timestamp_ntz, e.origin)?;
                     let ty = ArgType {
                         nullable: false,
                         data_type: literal_type(&literal),
@@ -254,19 +255,20 @@ impl Resolver<'_> {
                         ..keep(ty)
                     });
                 }
-                let call = special_clock(special, special_kind(*kind, self.ctx.conf.timestamp_ntz))
+                let call = special_clock(special, special_kind(*kind, self.timestamp_ntz))
                     .with_origin(e.origin);
                 return self.expr(&Arc::new(call), cx);
             }
             // `TIMESTAMP '11:00'`: that time today, in the session zone (Spark reads a time of day alone
             // against the current date), bound as the clock calls it stands for.
             ExprNode::TypedLiteral { kind, value }
-                if let Some(clock) = time_only_today(*kind, value, self.ctx.conf.timestamp_ntz) =>
+                if let Some(clock) = time_only_today(*kind, value, self.timestamp_ntz) =>
             {
                 return self.expr(&Arc::new(clock.with_origin(e.origin)), cx);
             }
             ExprNode::TypedLiteral { kind, value } => {
-                let literal = typed_literal(*kind, value, &self.ctx.conf, e.origin)?;
+                let literal =
+                    typed_literal(*kind, value, &self.ctx.conf, self.timestamp_ntz, e.origin)?;
                 let ty = ArgType {
                     nullable: false,
                     data_type: literal_type(&literal),
@@ -532,7 +534,7 @@ impl Resolver<'_> {
                 // `TIMESTAMP_NTZ` (a zone argument is ignored) and Spark
                 // still names them as written.
                 if !session_qualified
-                    && self.ctx.conf.timestamp_ntz
+                    && self.timestamp_ntz
                     && let Some((ntz, take)) = ntz_variant(lookup_name, &kids[..n])
                 {
                     let call = Expr::function(
@@ -1480,6 +1482,7 @@ impl Resolver<'_> {
                     data_type,
                     nullable: ty.nullable,
                     deterministic: entry.deterministic,
+                    ansi: None,
                 };
                 // The names `arrays_zip` carries are not part of the call as
                 // written.

@@ -25,6 +25,8 @@ pub mod iceberg_rest;
 pub mod location;
 #[cfg(feature = "session")]
 mod opened;
+#[cfg(any(feature = "hive", feature = "glue"))]
+pub mod partition;
 #[cfg(any(test, feature = "testing"))]
 #[cfg(feature = "session")]
 #[expect(
@@ -45,7 +47,7 @@ mod sigv4;
 /// Test helpers for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use crate::s3_test_server::{S3Seen, S3Server, serve_s3, write_s3_table};
+    pub use crate::s3_test_server::{S3Create, S3Seen, S3Server, serve_s3, write_s3_table};
 }
 #[cfg(feature = "sqlite")]
 pub mod iceberg_sql;
@@ -53,3 +55,5 @@ pub mod iceberg_sql;
 pub mod sqlite;
 #[cfg(feature = "unity")]
 pub mod unity;
+#[cfg(any(feature = "hive", feature = "glue"))]
+pub mod view;

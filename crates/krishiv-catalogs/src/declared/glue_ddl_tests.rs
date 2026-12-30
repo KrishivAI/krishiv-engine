@@ -30,6 +30,8 @@ struct Held {
     lose_answer: Option<String>,
     /// Commits to this table right after the next `CreateTable`, before its caller looks again.
     commit_after_create: Option<(String, String)>,
+    /// `commit_after_create` commits twice.
+    commit_twice: bool,
     /// Applies the next `CreateTable`, answers that the table exists, and sets `blind`.
     create_exists_then_blind: bool,
     /// Every `GetTable` fails.
@@ -115,6 +117,14 @@ fn answer(held: &mut Held, call: &str, body: &Value) -> Reply {
                     t["Parameters"]["metadata_location"].clone();
                 t["Parameters"]["metadata_location"] = json!("file:///other/writer.metadata.json");
                 *version += 1;
+                if held.commit_twice {
+                    let (t, version) = held.tables.get_mut(&other).unwrap();
+                    t["Parameters"]["previous_metadata_location"] =
+                        t["Parameters"]["metadata_location"].clone();
+                    t["Parameters"]["metadata_location"] =
+                        json!("file:///other/writer-2.metadata.json");
+                    *version += 1;
+                }
             }
             done()
         }
@@ -291,6 +301,27 @@ fn a_create_that_was_built_on_before_its_answer_was_lost_is_found_done() {
         .parameter("db", "t", "previous_metadata_location")
         .unwrap();
     assert!(Path::new(first.trim_start_matches("file://")).exists());
+}
+
+#[test]
+fn a_create_built_on_twice_before_its_answer_was_lost_is_found_done() {
+    let fake = Fake::start();
+    let s = fake.session();
+    {
+        let mut held = fake.held();
+        held.lose_answer = Some("CreateTable".to_owned());
+        held.commit_after_create = Some(("db".to_owned(), "t".to_owned()));
+        held.commit_twice = true;
+    }
+    ok(&s, CREATE);
+    // Neither location names the first file now, but it is committed and must stay.
+    let location =
+        fake.held().tables[&("db".to_owned(), "t".to_owned())].0["StorageDescriptor"]["Location"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let metadata = Path::new(location.trim_start_matches("file://")).join("metadata");
+    assert_eq!(std::fs::read_dir(metadata).unwrap().count(), 1);
 }
 
 /// "Already exists" may be the answer to a repeat of this very create: when the entry cannot be read, the outcome is

@@ -58,19 +58,62 @@ pub(crate) fn row_level(e: &Expr, scan: &[BoundColumn], ansi: bool) -> RowLevel 
 /// The typed form of the top-level conjuncts of `e` that cannot raise under `spark.sql.ansi.enabled = ansi`
 /// ([`krishiv_plan::may_raise`]), each translated alone; untranslatable ones are left out (fewer rows dropped).
 pub(crate) fn never_raising(e: &Expr, scan: &[BoundColumn], ansi: bool) -> Option<PushdownExpr> {
-    let conjuncts = krishiv_plan::conjuncts(e);
-    if !conjuncts.iter().any(|c| krishiv_plan::may_raise(c, ansi)) {
-        return translate(e, scan);
-    }
-    let mut parts: Vec<PushdownExpr> = conjuncts
+    let mut parts: Vec<PushdownExpr> = krishiv_plan::conjuncts(e)
         .iter()
-        .filter(|c| !krishiv_plan::may_raise(c, ansi))
-        .filter_map(|c| translate(c, scan))
+        .filter_map(|c| {
+            padded_not_null(c, scan).or_else(|| {
+                (!krishiv_plan::may_raise(c, ansi))
+                    .then(|| translate(c, scan))
+                    .flatten()
+            })
+        })
         .collect();
     match parts.len() {
         0 | 1 => parts.pop(),
         _ => Some(PushdownExpr::And(parts)),
     }
+}
+
+/// `column IS NOT NULL` for a comparison of a padded `CHAR(n)` column with
+/// literals. The padding counts as raising, but it is NULL exactly when the
+/// column is, so a NULL partition value (Hive's default partition) is pruned.
+fn padded_not_null(c: &Expr, scan: &[BoundColumn]) -> Option<PushdownExpr> {
+    let (b, args) = builtin(c)?;
+    let (b, args) = match (b, args.as_slice()) {
+        // NOT keeps a comparison's NULL but turns `IS NOT NULL` into `IS NULL`.
+        (Builtin::Not, [x]) => builtin(x).filter(|(b, _)| *b != Builtin::IsNotNull)?,
+        _ => (b, args),
+    };
+    if !matches!(
+        b,
+        Builtin::Eq
+            | Builtin::Lt
+            | Builtin::LtEq
+            | Builtin::Gt
+            | Builtin::GtEq
+            | Builtin::In
+            | Builtin::Between
+            | Builtin::IsNotNull
+    ) {
+        return None;
+    }
+    let mut padded = None;
+    for arg in args {
+        if matches!(arg.node, ExprNode::Literal(_)) {
+            continue;
+        }
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &arg.node else {
+            return None;
+        };
+        let read_padding = matches!(f.id, FunctionId::Registry { .. })
+            && f.id.name() == "rpad"
+            && f.args.len() == 3;
+        if !read_padding || padded.is_some() {
+            return None;
+        }
+        padded = Some(column(f.args.first()?, scan)?);
+    }
+    Some(PushdownExpr::IsNotNull(padded?))
 }
 
 /// A typed predicate TRUE on every row `c` is not FALSE on, and never NULL.
@@ -130,11 +173,11 @@ fn tr(e: &Expr, scan: &[BoundColumn], exact: bool) -> Option<PushdownExpr> {
         (Builtin::IsNotNull, [x]) => Some(PushdownExpr::IsNotNull(column(x, scan)?)),
         (Builtin::Eq | Builtin::Lt | Builtin::LtEq | Builtin::Gt | Builtin::GtEq, [l, r]) => {
             let op = cmp_op(b)?;
-            if let (Some(c), Some(v)) = (column(l, scan), value(r)) {
-                Some(PushdownExpr::cmp(c, op, narrowed(l, v, scan)))
+            if let Some((c, v)) = value(r).and_then(|v| compared(l, v, scan)) {
+                Some(PushdownExpr::cmp(c, op, v))
             } else {
-                let (c, v) = (column(r, scan)?, value(l)?);
-                Some(PushdownExpr::cmp(c, flip(op), narrowed(r, v, scan)))
+                let (c, v) = compared(r, value(l)?, scan)?;
+                Some(PushdownExpr::cmp(c, flip(op), v))
             }
         }
         // `x <=> v` is `x IS NOT NULL AND x = v` for a non-null `v` (FALSE,
@@ -278,6 +321,36 @@ fn narrowed(e: &Expr, v: ScalarValue, scan: &[BoundColumn]) -> ScalarValue {
     }
 }
 
+/// The column and literal of a comparison of `e` with `v`, in the column's own type.
+fn compared(e: &Expr, v: ScalarValue, scan: &[BoundColumn]) -> Option<(ColumnPath, ScalarValue)> {
+    use krishiv_types::DataType as T;
+    if let Some(c) = column(e, scan) {
+        return Some((c, narrowed(e, v, scan)));
+    }
+    // A `float` column compared as `double` (`k = 1.5`): every float is exact as a double, so a
+    // literal that a float holds exactly compares the same against the column itself.
+    let (
+        ExprNode::Cast {
+            expr,
+            to: T::Double,
+            ..
+        },
+        ScalarValue::Float64(x),
+    ) = (&e.node, &v)
+    else {
+        return None;
+    };
+    let ExprNode::Resolved(ResolvedExpr::Column(c)) = &expr.node else {
+        return None;
+    };
+    scan.iter()
+        .find(|s| s.id == c.id && s.data_type == T::Float)?;
+    #[expect(clippy::cast_possible_truncation, reason = "the round trip is checked")]
+    let narrow = *x as f32;
+    (f64::from(narrow).to_bits() == x.to_bits())
+        .then(|| column(expr, scan).map(|c| (c, ScalarValue::Float32(narrow))))?
+}
+
 fn column(e: &Expr, scan: &[BoundColumn]) -> Option<ColumnPath> {
     // A widening cast of an integral column (`id = 9L` on an int `id`) compares the same
     // values as the column does: every value of the narrower type is exact in the wider one.
@@ -379,6 +452,7 @@ mod tests {
                 data_type: DataType::Boolean,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     }
@@ -548,5 +622,12 @@ mod tests {
             translate(&a_is_1, &scan)
         );
         assert_eq!(never_raising(&a_is_1, &scan, true), Some(a1));
+    }
+
+    #[test]
+    fn a_negated_null_test_of_a_padded_column_prunes_nothing_by_that_form() {
+        let (a, scan) = col();
+        let pad = call(Builtin::Not, vec![call(Builtin::IsNotNull, vec![a])]);
+        assert_eq!(padded_not_null(&pad, &scan), None);
     }
 }

@@ -95,6 +95,7 @@ pub(crate) fn call(op: Builtin, args: Vec<Arc<Expr>>, data_type: DataType) -> Ar
             data_type,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))))
 }
@@ -278,6 +279,7 @@ pub(crate) fn bitmap_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(AggregateFunction::BitmapConstructAgg, ArrowType::Int64),
@@ -296,6 +298,7 @@ pub(crate) fn hll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(
@@ -321,6 +324,7 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(
@@ -346,6 +350,7 @@ pub(crate) fn approx_top_k_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let state = ArrowType::Struct(Fields::from(vec![
         Field::new("sketch", ArrowType::Binary, false),
@@ -381,6 +386,7 @@ pub(crate) fn kll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(
@@ -439,6 +445,7 @@ pub(crate) fn tuple_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(
@@ -502,6 +509,7 @@ pub(crate) fn percentile_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(
@@ -555,6 +563,7 @@ pub(crate) fn aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         AggregateExpr::count_star("n"),
@@ -581,6 +590,7 @@ pub(crate) fn aggregate_exprs() -> Vec<AggregateExpr> {
             name: "merged".to_owned(),
             mask: None,
             element: None,
+            ansi: None,
         },
     ]
 }
@@ -596,6 +606,7 @@ pub(crate) fn collect_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(AggregateFunction::CollectList, ArrowType::Int32),
@@ -614,6 +625,7 @@ pub(crate) fn vector_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let floats = || ArrowType::List(Arc::new(Field::new("element", ArrowType::Float32, false)));
     vec![
@@ -633,6 +645,7 @@ pub(crate) fn mode_regr_bit_listagg_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     let pair = |function| AggregateExpr {
         function,
@@ -642,6 +655,7 @@ pub(crate) fn mode_regr_bit_listagg_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     };
     vec![
         a(AggregateFunction::BitAnd, ArrowType::Int32),
@@ -1967,6 +1981,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             name: "masked".to_owned(),
                             mask: Some(1),
                             element: None,
+                            ansi: None,
                         },
                         AggregateExpr {
                             function: AggregateFunction::Sum,
@@ -1976,6 +1991,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                             name: "plain".to_owned(),
                             mask: None,
                             element: None,
+                            ansi: None,
                         },
                     ],
                     output: AggregateOutput::Final,
@@ -2154,6 +2170,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         name: "x".to_owned(),
                         mask: None,
                         element: None,
+                        ansi: None,
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
@@ -2270,6 +2287,7 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                         name: "x".to_owned(),
                         mask: None,
                         element: None,
+                        ansi: None,
                     }],
                     distinct: vec![false],
                     unsorted_map_keys_from: None,
@@ -2976,6 +2994,7 @@ pub(crate) fn expressions() -> PhysNode {
                 data_type: DataType::Long,
                 nullable: false,
                 deterministic: false,
+                ansi: None,
             },
         )))
         .with_origin(origin),
@@ -3003,6 +3022,7 @@ pub(crate) fn expressions() -> PhysNode {
                 data_type: DataType::TimestampNtz,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))),
     ];
@@ -3049,6 +3069,7 @@ pub(crate) fn udf_call() -> PhysNode {
                     data_type: DataType::String,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             )))),
         }],
@@ -3126,6 +3147,7 @@ fn python_call(args: Vec<Arc<Expr>>, arg_names: Vec<Option<String>>) -> PhysNode
             data_type: DataType::Long,
             nullable: true,
             deterministic: false,
+            ansi: None,
         },
     ))));
     PhysNode::Project {
@@ -3207,6 +3229,7 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
                 data_type: DataType::Double,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     };
@@ -3311,6 +3334,7 @@ pub(crate) fn python_relations() -> Vec<(&'static str, PhysNode)> {
                         data_type: DataType::Long,
                         nullable: true,
                         deterministic: true,
+                        ansi: None,
                     },
                 )))),
                 subqueries: Vec::new(),
@@ -3337,6 +3361,7 @@ pub(crate) fn python_eval_types() -> PhysNode {
                     data_type: DataType::Long,
                     nullable: true,
                     deterministic: true,
+                    ansi: None,
                 },
             )))),
             output: AttrId(100 + i as u64),
@@ -3376,6 +3401,7 @@ pub(crate) fn udaf_call_typed(arg_types: Vec<DataType>) -> PhysNode {
         name: "my_udaf(a)".to_owned(),
         mask: Some(2),
         element: None,
+        ansi: None,
     };
     let merged = raw.merging(1);
     PhysNode::Aggregate {
@@ -3396,6 +3422,27 @@ pub(crate) fn udaf_call_typed(arg_types: Vec<DataType>) -> PhysNode {
             group_by: vec![0],
             distinct: vec![false],
             aggregates: vec![merged],
+            output: AggregateOutput::Final,
+            unique_keys: false,
+            sorted_key: None,
+        },
+    }
+}
+
+/// Two sums of one column, each in its own ANSI mode: those of a view and of
+/// the query that reads it (`AggregateExpr::ansi`).
+pub(crate) fn aggregate_eval_mode() -> PhysNode {
+    let sum = |name: &str, ansi: bool| AggregateExpr {
+        ansi: Some(ansi),
+        ..AggregateExpr::new(AggregateFunction::Sum, 1, ArrowType::Int64, name)
+    };
+    PhysNode::Aggregate {
+        input: boxed(scan()),
+        aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
+            group_by: vec![0],
+            distinct: vec![false, false],
+            aggregates: vec![sum("legacy", false), sum("ansi", true)],
             output: AggregateOutput::Final,
             unique_keys: false,
             sorted_key: None,
@@ -3462,6 +3509,7 @@ pub(crate) fn finalize_state() -> PhysNode {
         data_type: DataType::Long,
         nullable: true,
         deterministic: true,
+        ansi: None,
     };
     let finalized = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::FinalizeState {
         function: Box::new(sum),
@@ -3527,6 +3575,7 @@ pub(crate) fn lambda_functions() -> PhysNode {
             data_type: array,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))));
     PhysNode::Project {
@@ -3642,6 +3691,10 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         ),
     ));
     out.push(("nested_types".to_owned(), plan_of(nested_types())));
+    out.push((
+        "aggregate_eval_mode".to_owned(),
+        plan_of(aggregate_eval_mode()),
+    ));
     out.push((
         "captured_eval_mode".to_owned(),
         plan_of(captured_eval_mode()),
@@ -3804,6 +3857,7 @@ pub(crate) fn second_offsets() -> PhysNode {
             data_type: DataType::String,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))));
     PhysNode::Project {
@@ -3835,6 +3889,7 @@ pub(crate) fn exception_time_parser() -> PhysNode {
             data_type: DataType::Date,
             nullable: true,
             deterministic: true,
+            ansi: None,
         },
     ))));
     PhysNode::Project {
@@ -4318,6 +4373,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                         name: "cal".to_owned(),
                         mask: None,
                         element: None,
+                        ansi: None,
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
@@ -4347,6 +4403,7 @@ pub(crate) fn typed() -> Vec<(&'static str, PhysNode)> {
                         name: "vec".to_owned(),
                         mask: None,
                         element: None,
+                        ansi: None,
                     }],
                     distinct: vec![false],
                     output: AggregateOutput::Final,
@@ -4408,6 +4465,7 @@ fn interval_percentiles() -> AggregateExpr {
         name: "x".to_owned(),
         mask: None,
         element: Some(Arc::new(element)),
+        ansi: None,
     }
 }
 
@@ -4427,6 +4485,7 @@ pub(crate) fn mode_built_exprs() -> Vec<AggregateExpr> {
         BuiltValue::Literal,
     ];
     let of = |value, arg_type| AggregateExpr {
+        ansi: None,
         function: AggregateFunction::ModeBuilt { value },
         args: vec![0],
         input: AggInput::Raw,
@@ -4459,5 +4518,6 @@ pub(crate) fn listagg_aggregate_exprs() -> Vec<AggregateExpr> {
         name: "x".to_owned(),
         mask: None,
         element: None,
+        ansi: None,
     }]
 }

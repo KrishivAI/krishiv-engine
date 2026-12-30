@@ -564,6 +564,7 @@ impl Resolver<'_> {
                 data_type,
                 nullable,
                 deterministic: true,
+                ansi: None,
             }),
         ))))
     }
@@ -630,6 +631,7 @@ impl Resolver<'_> {
                 data_type,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         ))))
     }

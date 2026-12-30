@@ -1754,6 +1754,7 @@ mod tests {
                 data_type: DataType::Integer,
                 nullable: true,
                 deterministic: true,
+                ansi: None,
             },
         )))
     }

@@ -1145,6 +1145,7 @@ impl Encoder {
             data_type: Some(spark_type(&f.data_type, &self.nested)?),
             nullable: f.nullable,
             deterministic: f.deterministic,
+            ansi: f.ansi,
         })
     }
 }
