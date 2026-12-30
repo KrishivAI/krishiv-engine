@@ -5,6 +5,25 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &MCP_HTTP_ENABLED,
+    &MCP_AUDIENCE,
+    &MCP_ISSUER_ENABLED,
+    &MCP_ISSUER_URL,
+    &MCP_ISSUER_KEY_FILE,
+    &MCP_ISSUER_PREVIOUS_KEY_FILE,
+    &MCP_REVOCATION_FILE,
+    &MCP_LIMITS_MAX_ROWS,
+    &MCP_LIMITS_MAX_BYTES,
+    &MCP_LIMITS_MAX_COST,
+    &MCP_LIMITS_TIMEOUT,
+    &MCP_LIMITS_CONCURRENT,
+    &MCP_LIMITS_PER_MINUTE,
+    &MCP_LIMITS_PER_TOKEN,
+    &MCP_HTTP_WRITE_TOOLS,
+];
+
 /// Serve the read-only MCP tools over streamable HTTP at `/mcp` on the admin listener of `krishiv server`.
 pub static MCP_HTTP_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.mcp.http.enabled",
