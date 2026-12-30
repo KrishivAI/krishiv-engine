@@ -275,10 +275,64 @@ const ROWS: &[Row] = &[
     },
     Row {
         key: "kafka",
-        name: "Kafka sources and sinks",
+        name: "Kafka source for `readStream` (preview)",
         source: Source::Crate("krishiv-connectors-kafka"),
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "wheel-cp314t",
+                "the Python package cannot start a streaming query yet",
+            ),
+            (
+                "cli-release",
+                "the server cannot start a streaming query yet",
+            ),
+            ("docker", "the server cannot start a streaming query yet"),
+            (
+                "cargo-install",
+                "the CLI cannot start a streaming query yet",
+            ),
+            ("crate", "opt-in feature `kafka`"),
+            ("npm", "the addon cannot start a streaming query yet"),
+        ],
+    },
+    Row {
+        key: "kinesis",
+        name: "Amazon Kinesis sources and sinks",
+        source: Source::Crate("krishiv-connectors-kinesis"),
         everywhere: Some(
-            "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)",
+            "no artifact links `krishiv-connectors-kinesis` yet; the facade and the CLI have no `kinesis` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "pulsar",
+        name: "Apache Pulsar sources and sinks",
+        source: Source::Crate("krishiv-connectors-pulsar"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "nats",
+        name: "NATS JetStream sources and sinks",
+        source: Source::Crate("krishiv-connectors-nats"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-nats` yet; the facade and the CLI have no `nats` feature until the connector reads and writes a stream (ADR 0066)",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "redis",
+        name: "Redis Streams sources and sinks",
+        source: Source::Crate("krishiv-connectors-redis"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-redis` yet; the facade and the CLI have no `redis` feature until the connector reads and writes a stream (ADR 0066)",
         ),
         reasons: &[],
     },
