@@ -225,6 +225,14 @@ SQLSTATE `22003`.
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
 ~~~
 
+## KRISHIV_DELTA_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
+~~~
+
 ## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
 
 SQLSTATE `22000`.
@@ -946,6 +954,14 @@ SQLSTATE `42501`.
 
 ~~~text
 The object store denied access to a request. Check the credentials and permissions in the store settings; the server log names the path.
+~~~
+
+## KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Krishiv cannot commit safely to <location>: a second "create if absent" of one object was <answer> there, so two writers could both win the same commit and data would be lost. Nothing was committed. Use a store that honours `If-None-Match: *` on writes (Amazon S3, MinIO, Google Cloud Storage, Azure Storage), or a version or setting of this store that does.
 ~~~
 
 ## KRISHIV_OBJECT_STORE_REQUEST_FAILED
@@ -1721,7 +1737,7 @@ Batch <batch> of streaming source <sourceId> has columns that cannot be added to
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again).
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
 ~~~
 
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
@@ -1730,6 +1746,30 @@ SQLSTATE `0A000`.
 
 ~~~text
 The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID
+
+SQLSTATE `22023`.
+
+~~~text
+The streaming query cannot read the payload of a row for table <table>: <reason>. Fix the row's payload or its schema at the source, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT
+
+SQLSTATE `42K09`.
+
+~~~text
+The streaming query cannot write its rows to table <table>: for column <column> the table has <tableType> and the rows have <inputType>. Change the query or the table, or set the option dynamicDeadLetterTable to send such rows to another table.
+~~~
+
+## KRISHIV_STREAM_DYNAMIC_TABLE_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The dynamic streaming sink stopped at table <tableName>: <reason>
 ~~~
 
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
@@ -1836,6 +1876,14 @@ SQLSTATE `55000`.
 The streaming query refused to start: the options that decide which files belong to source <source> (such as its path) have changed, but its log entry <file> was selected under the old ones and no checkpoint covers it yet. Start the query with the old options until a checkpoint completes, or give the changed source a new id.
 ~~~
 
+## KRISHIV_STREAM_STAGED_FILE_MISSING
+
+SQLSTATE `58030`.
+
+~~~text
+The streaming query cannot commit epoch <epoch> to <table>: <count> files that the query wrote before it stopped are gone, for example <path>. Another program may have deleted them as orphan files. Restore the files, or start the query with a new checkpoint, which reads the source again from its start position. A query must not stay stopped for longer than the age at which such a cleanup deletes files.
+~~~
+
 ## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
 
 SQLSTATE `54000`.
@@ -1906,6 +1954,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
+~~~
+
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE

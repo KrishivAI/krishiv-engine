@@ -1,0 +1,32 @@
+{
+  "about": "Inputs for the Delta time-travel golden run (design 0.4-delta-D1 sections 5 and 6). This is not a golden: `from_source` is read off delta-spark 4.4.1's source and no value here was recorded from Spark. The run replaces it with recorded rows and errors; a case with `run` has no answer until then.",
+  "setup": "table t at <root> with versions 0: (1), 1: (1),(2), 2: (1),(2),(3); commit file times 2024-01-01 00:00:00, 01:00:00, 02:00:00 UTC; session zone UTC; retention check off unless a case sets it",
+  "cases": [
+    {"id": "version-first", "sql": "SELECT id FROM t VERSION AS OF 0", "from_source": {"rows": [[1]]}},
+    {"id": "version-middle", "sql": "SELECT id FROM t VERSION AS OF 1 ORDER BY id", "from_source": {"rows": [[1], [2]]}},
+    {"id": "version-latest", "sql": "SELECT id FROM t VERSION AS OF 2 ORDER BY id", "from_source": {"rows": [[1], [2], [3]]}},
+    {"id": "version-past-latest", "sql": "SELECT id FROM t VERSION AS OF 3", "from_source": {"error": "DELTA_VERSION_NOT_FOUND"}},
+    {"id": "version-negative-option", "read": {"path": "<root>", "options": {"versionAsOf": "-1"}}, "from_source": {"error": "DELTA_VERSION_NOT_FOUND"}},
+    {"id": "version-plus-sign-option", "read": {"path": "<root>", "options": {"versionAsOf": "+1"}}, "from_source": {"rows": [[1], [2]]}},
+    {"id": "version-not-a-long", "read": {"path": "<root>", "options": {"versionAsOf": "one"}}, "from_source": {"error": "DELTA_TIME_TRAVEL_INVALID_BEGIN_VALUE"}},
+    {"id": "both-options", "read": {"path": "<root>", "options": {"versionAsOf": "1", "timestampAsOf": "2024-01-01 01:00:00"}}, "from_source": {"error": "DELTA_ONEOF_IN_TIMETRAVEL"}},
+    {"id": "option-on-catalog-table", "read": {"table": "t", "options": {"versionAsOf": "1", "timestampAsOf": "2024-01-01 01:00:00"}}, "run": "whether Spark's TimeTravelSpec refuses before delta-spark does"},
+    {"id": "timestamp-exact-first", "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 00:00:00'", "from_source": {"rows": [[1]]}},
+    {"id": "timestamp-between", "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 01:30:00' ORDER BY id", "from_source": {"rows": [[1], [2]]}},
+    {"id": "timestamp-exact-last", "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 02:00:00' ORDER BY id", "from_source": {"rows": [[1], [2], [3]]}},
+    {"id": "timestamp-before-first", "sql": "SELECT id FROM t TIMESTAMP AS OF '2023-12-31 23:59:59'", "from_source": {"error": "DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION"}},
+    {"id": "timestamp-after-last", "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 02:00:00.001'", "from_source": {"error": "DELTA_TIMESTAMP_GREATER_THAN_COMMIT"}},
+    {"id": "timestamp-sub-millisecond", "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 02:00:00.000999' ORDER BY id", "run": "whether microseconds are cut to milliseconds before the last-commit check"},
+    {"id": "timestamp-bad-text-option", "read": {"path": "<root>", "options": {"timestampAsOf": "not a time"}}, "from_source": {"error": "DELTA_TIMESTAMP_INVALID"}},
+    {"id": "timestamp-jvm-zone", "conf": {"spark.sql.session.timeZone": "Asia/Kolkata"}, "sql": "SELECT id FROM t TIMESTAMP AS OF '2024-01-01 06:30:00' ORDER BY id", "run": "the shift when the JVM zone (UTC) and the session zone differ"},
+    {"id": "path-version-suffix", "sql": "SELECT id FROM delta.`<root>@v1` ORDER BY id", "from_source": {"rows": [[1], [2]]}},
+    {"id": "path-version-suffix-upper", "sql": "SELECT id FROM delta.`<root>@V1` ORDER BY id", "from_source": {"rows": [[1], [2]]}},
+    {"id": "path-timestamp-suffix", "sql": "SELECT id FROM delta.`<root>@20240101013000000` ORDER BY id", "from_source": {"rows": [[1], [2]]}},
+    {"id": "suffix-and-clause", "sql": "SELECT id FROM delta.`<root>@v1` VERSION AS OF 2", "from_source": {"error": "DELTA_UNSUPPORTED_TIME_TRAVEL_MULTIPLE_FORMATS"}},
+    {"id": "directory-named-like-suffix", "sql": "SELECT id FROM delta.`<root2 whose directory name ends in @v1>`", "run": "whether the real directory wins over the suffix"},
+    {"id": "retention-old-version", "conf": {"spark.databricks.delta.vacuum.enforceTimeTravelWithinDeletedFileRetentionDuration": "true"}, "sql": "SELECT id FROM t VERSION AS OF 1", "from_source": {"error": "DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION"}},
+    {"id": "retention-latest-version", "conf": {"spark.databricks.delta.vacuum.enforceTimeTravelWithinDeletedFileRetentionDuration": "true"}, "sql": "SELECT id FROM t VERSION AS OF 2 ORDER BY id", "from_source": {"rows": [[1], [2], [3]]}},
+    {"id": "self-join-two-versions", "sql": "SELECT a.id FROM t VERSION AS OF 2 a LEFT ANTI JOIN t VERSION AS OF 1 b ON a.id = b.id", "from_source": {"rows": [[3]]}},
+    {"id": "change-feed-with-time-travel", "read": {"path": "<root>", "options": {"readChangeFeed": "true", "startingVersion": "0", "versionAsOf": "1"}}, "from_source": {"error": "DELTA_UNSUPPORTED_TIME_TRAVEL_VIEWS"}}
+  ]
+}
