@@ -52,7 +52,10 @@ async fn starts(source: &KinesisSource) -> Result<Offsets> {
 }
 
 async fn cut(source: &KinesisSource, start: &Offsets) -> Offsets {
-    source.latest_offset(start, &ReadLimit::All).await.unwrap()
+    source
+        .latest_offset(start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap()
 }
 
 fn at(offsets: &Offsets, shard: &str) -> Offset {
@@ -733,4 +736,14 @@ async fn a_continuous_query_refuses_a_child_of_a_listed_shard() {
         panic!("the child of a listed shard was read")
     };
     assert!(error.to_string().contains("continuous query"), "{error}");
+}
+
+#[test]
+fn everything_available_overrides_the_option() {
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, None), None);
+    assert_eq!(row_limit(&ReadLimit::MaxRows(7), Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::All, Some(5)), None);
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxRows(4), ReadLimit::All]);
+    assert_eq!(row_limit(&composite, Some(5)), None);
 }
