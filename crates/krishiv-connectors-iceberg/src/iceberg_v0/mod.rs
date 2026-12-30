@@ -13,8 +13,17 @@ pub(crate) mod append;
 pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
+mod defaults;
 pub(crate) mod delete_write;
 pub(crate) mod deletes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ice-dynamic-sink-1: the sink's commit and writers use it next"
+    )
+)]
+pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
 pub(crate) mod lazy;
@@ -24,6 +33,9 @@ mod manifest_avro;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod metadata_answer;
+pub(crate) mod metadata_files;
+mod metadata_position_deletes;
+pub(crate) mod metadata_tables;
 pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
@@ -50,11 +62,14 @@ pub(crate) mod table;
 #[cfg(feature = "testing")]
 pub(crate) mod testing;
 pub(crate) mod types;
+pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
 pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 
+#[cfg(test)]
+mod alter_tests;
 #[cfg(test)]
 mod append_tests;
 #[cfg(test)]
@@ -65,7 +80,11 @@ mod baseline_tests;
 #[cfg(test)]
 mod cherrypick_golden_tests;
 #[cfg(test)]
+mod commit_history_tests;
+#[cfg(test)]
 mod commit_tests;
+#[cfg(all(test, unix))]
+mod conformance_tests;
 #[cfg(test)]
 mod convert_race_tests;
 #[cfg(test)]
@@ -94,6 +113,8 @@ mod maintenance_tests;
 mod merge_tests;
 #[cfg(test)]
 mod metadata_answer_tests;
+#[cfg(test)]
+mod metadata_tables_tests;
 #[cfg(test)]
 mod metastore_commit_tests;
 #[cfg(test)]
@@ -135,6 +156,8 @@ mod puffin_stats_tests;
 #[cfg(test)]
 mod refs_tests;
 #[cfg(test)]
+mod register_golden_tests;
+#[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_deletes_tests;
@@ -162,6 +185,8 @@ mod table_tests;
 mod tests;
 #[cfg(test)]
 mod type_golden_tests;
+#[cfg(test)]
+mod type_write_tests;
 #[cfg(test)]
 mod validate_prop_tests;
 #[cfg(test)]

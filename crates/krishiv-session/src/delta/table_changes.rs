@@ -563,7 +563,7 @@ impl FeedReads {
     }
 }
 
-fn twice(name: &str) -> KrishivError {
+pub(super) fn twice(name: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: format!(
             "reading the table {name} as a change feed and again (as a table or another range) \

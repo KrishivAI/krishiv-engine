@@ -135,28 +135,29 @@ pub(crate) fn push_limit(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             }
             None => node,
         },
-        PlanNode::Project { exprs, .. } if exprs.iter().all(|e| is_deterministic(e)) => {
-            // Below the whole run of deterministic projections at once.
-            let mut chain = vec![input];
-            while let PlanNode::Project { input: next, .. } = &chain[chain.len() - 1].node {
-                match &next.node {
-                    PlanNode::Project { exprs, .. }
-                        if exprs.iter().all(|e| is_deterministic(e)) =>
-                    {
-                        chain.push(next);
-                    }
-                    _ => break,
-                }
+        PlanNode::Project { .. } => match projection_run(input) {
+            Some((chain, below)) => above(chain, limited(&node, below, Arc::clone(limit))),
+            None => node,
+        },
+        // `LIMIT n OFFSET m`: both pass the projections, so a sort below them
+        // is bounded by `n + m` (an `ORDER BY` column the query does not
+        // select leaves a projection between them).
+        PlanNode::Offset {
+            input: under,
+            offset,
+        } => match projection_run(under) {
+            Some((chain, below)) => {
+                let skip = Arc::new(LogicalPlan {
+                    node: PlanNode::Offset {
+                        input: Arc::clone(below),
+                        offset: Arc::clone(offset),
+                    },
+                    origin: input.origin,
+                });
+                above(chain, limited(&node, &skip, Arc::clone(limit)))
             }
-            let PlanNode::Project { input: below, .. } = &chain[chain.len() - 1].node else {
-                return node;
-            };
-            let limited = limited(&node, below, Arc::clone(limit));
-            chain
-                .into_iter()
-                .rev()
-                .fold(limited, |acc, p| with_input(p, acc))
-        }
+            None => node,
+        },
         PlanNode::Join {
             left,
             right,
@@ -190,6 +191,29 @@ pub(crate) fn push_limit(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         }
         _ => node,
     }
+}
+
+/// The run of deterministic projections from `top` down, outermost first,
+/// and what they read; `None` when `top` is not one.
+fn projection_run(top: &Arc<LogicalPlan>) -> Option<(Vec<&Arc<LogicalPlan>>, &Arc<LogicalPlan>)> {
+    let mut chain = Vec::new();
+    let mut below = top;
+    while let PlanNode::Project { input, exprs } = &below.node {
+        if !exprs.iter().all(|e| is_deterministic(e)) {
+            break;
+        }
+        chain.push(below);
+        below = input;
+    }
+    (!chain.is_empty()).then_some((chain, below))
+}
+
+/// `input` under the projections of `chain`, outermost first.
+fn above(chain: Vec<&Arc<LogicalPlan>>, input: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+    chain
+        .into_iter()
+        .rev()
+        .fold(input, |acc, p| with_input(p, acc))
 }
 
 /// `LIMIT limit` over `input`, with `like`'s origin.
