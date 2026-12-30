@@ -108,6 +108,52 @@
       "cells": [
         {
           "artifact": "wheel",
+          "available": false,
+          "reason": "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "`vortex` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "`vortex` is not in the image's `KRISHIV_FEATURES` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `vortex`; `cargo install krishiv-cli --features vortex` (on Linux with a C++17 compiler and libclang)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `vortex`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "`full` does not include `vortex`, which on Linux needs a C++17 compiler and libclang; enable it by name"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `vortex` yet"
+        }
+      ],
+      "key": "vortex",
+      "name": "Vortex files (read and write)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
           "available": true,
           "reason": null
         },
