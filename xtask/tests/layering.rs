@@ -148,7 +148,7 @@ fn forbidden_rule_for_a_non_member_fails() {
 #[test]
 fn forbidden_rules_do_not_look_inside_an_opaque_package() {
     let map = |opaque: &str| {
-        let mut map = parse_map(MAP).unwrap();
+        let mut map = partial_map();
         map.opaque = [opaque.to_owned()].into();
         map
     };

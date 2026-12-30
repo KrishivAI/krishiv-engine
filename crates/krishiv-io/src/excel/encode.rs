@@ -9,7 +9,8 @@
 //! infinities, dates before 1900-03-01 (Excel counts a 29 February 1900) and
 //! date-times with a part below a millisecond. A null has no cell, and neither
 //! does the empty string, which therefore reads back as null. A write whose rows
-//! or edge columns would be lost that way is refused.
+//! or edge columns would be lost that way is refused, and so is a timestamp whose
+//! local time in `timeZone` is past the range of a timestamp.
 //!
 //! Rows past a sheet's limit go to further sheets, each with the header again.
 
@@ -255,7 +256,15 @@ fn cell<'a>(column: &'a ArrayRef, row: usize, zone: &ZoneRef) -> FormatResult<Ce
             let micros = column.as_primitive::<TimestampMicrosecondType>().value(row);
             if instant.is_some() {
                 let offset = zone.offset_at_utc(micros.div_euclid(1_000_000));
-                date_time(micros.saturating_add(i64::from(offset) * 1_000_000))?
+                let local = micros
+                    .checked_add(i64::from(offset) * 1_000_000)
+                    .ok_or_else(|| {
+                        FormatError::WriteFailed(format!(
+                            "the timestamp {micros} (microseconds since 1970-01-01T00:00Z) has no local time in the \
+                             time zone of the option timeZone"
+                        ))
+                    })?;
+                date_time(local)?
             } else {
                 date_time(micros)?
             }
@@ -467,6 +476,8 @@ impl Encoder for ExcelEncoder {
 
 #[cfg(test)]
 mod encode_tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn text(s: &str) -> Cell<'_> {
@@ -513,6 +524,42 @@ mod encode_tests {
             date_time(i64::MIN).expect("cell"),
             text("-290308-12-21 19:59:05.224192")
         );
+    }
+
+    #[test]
+    fn a_timestamp_with_no_local_time_in_the_zone_is_refused() {
+        const HOUR: i64 = 3_600_000_000;
+        let in_zone = |micros: i64, zone: &str| {
+            let column: ArrayRef =
+                Arc::new(TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"));
+            let zone = resolve_zone(zone).expect("zone");
+            // The cell borrows the column, so only its text leaves the closure.
+            match cell(&column, 0, &zone) {
+                Ok(Cell::Text(t)) => Ok(t.into_owned()),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e),
+            }
+        };
+        let last = "+294247-01-10 04:00:54.775807";
+        let first = "-290308-12-21 19:59:05.224192";
+        // The last value the shift keeps in range, and the next one.
+        assert_eq!(in_zone(i64::MAX - HOUR, "+01:00").expect("cell"), last);
+        assert_eq!(in_zone(i64::MIN + HOUR, "-01:00").expect("cell"), first);
+        for (micros, zone) in [
+            (i64::MAX - HOUR + 1, "+01:00"),
+            (i64::MAX, "+01:00"),
+            (i64::MIN + HOUR - 1, "-01:00"),
+            (i64::MIN, "-01:00"),
+        ] {
+            let refused = in_zone(micros, zone);
+            assert!(
+                matches!(&refused, Err(FormatError::WriteFailed(m)) if m.contains(&micros.to_string())),
+                "{micros} in {zone}: {refused:?}"
+            );
+        }
+        // A shift away from the limit is fine.
+        assert!(in_zone(i64::MAX, "-01:00").is_ok());
+        assert!(in_zone(i64::MIN, "+01:00").is_ok());
     }
 
     #[test]
