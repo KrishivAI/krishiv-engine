@@ -85,8 +85,13 @@ fn lz4(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     if total > cap {
         return Err(too_large("lz4", cap));
     }
-    // One input byte makes at most 255 output bytes.
+    // One input byte makes at most 255 output bytes, and every block is
+    // behind 4 bytes of size.
     if total / 255 > src.len() || (block == 0 && total != 0) {
+        return Err(bad());
+    }
+    let sizes = total.div_ceil(block.max(1)).checked_mul(4);
+    if sizes.is_none_or(|n| n > rest.len()) {
         return Err(bad());
     }
     let mut out = vec![0; total];

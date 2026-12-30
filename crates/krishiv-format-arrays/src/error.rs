@@ -6,6 +6,9 @@ use krishiv_io::FormatError;
 
 /// Longest name from a file repeated in an error.
 const MAX_NAME: usize = 64;
+/// Longest message of another library repeated in an error.
+#[cfg(feature = "hdf5")]
+const MAX_MESSAGE: usize = 512;
 
 /// The metadata of a store or file cannot be decoded.
 pub(crate) fn bad_metadata(reason: impl Into<String>) -> FormatError {
@@ -38,8 +41,18 @@ pub(crate) fn unsupported(feature: impl Into<String>) -> FormatError {
 /// `name`, which comes from a file, made safe to print: cut to 64 characters,
 /// without control characters.
 pub(crate) fn printable(name: &str) -> String {
-    name.chars()
-        .take(MAX_NAME)
+    cut(name, MAX_NAME)
+}
+
+/// A message that may repeat bytes of a file, made safe to print.
+#[cfg(feature = "hdf5")]
+pub(crate) fn clean(message: &str) -> String {
+    cut(message, MAX_MESSAGE)
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars()
+        .take(max)
         .map(|c| if c.is_control() { '?' } else { c })
         .collect()
 }

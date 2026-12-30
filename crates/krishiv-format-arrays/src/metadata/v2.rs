@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
-use super::{ArrayMeta, GroupMeta, Stored, check_version};
-use crate::codec::{CodecChain, Serializer, Stage};
+use super::{ArrayMeta, GroupMeta, Stored, check_member, check_version};
+use crate::codec::{CodecChain, MAX_CODECS, Serializer, Stage};
 use crate::dtype::ElementType;
 use crate::error::{bad_metadata, unsupported};
 use crate::fill::fill_bytes;
@@ -52,6 +52,10 @@ pub fn consolidated(bytes: &[u8]) -> FormatResult<GroupMeta> {
         let is_array = name == ".zarray";
         if !is_array && name != ".zgroup" {
             continue;
+        }
+        // Without a `/` the key is the root's own.
+        if key.contains('/') {
+            check_member(path)?;
         }
         let prefix = key.strip_suffix(name).unwrap_or_default();
         let stored = Stored::V2 {
@@ -123,6 +127,9 @@ pub(super) fn array_node(meta: &Value, attrs: Option<&Value>) -> FormatResult<Ar
         }
     };
     let compressor = map.get("compressor").filter(|c| !c.is_null());
+    if filters.len() >= MAX_CODECS {
+        return Err(unsupported(format!("more than {MAX_CODECS} Zarr codecs")));
+    }
     let stages = filters
         .iter()
         .chain(compressor)
@@ -239,5 +246,27 @@ mod tests {
         assert_eq!(a.attributes()["units"], "K");
         meta["metadata"].as_object_mut().unwrap().remove(".zgroup");
         assert!(consolidated(meta.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn member_paths_stay_below_the_group() {
+        for key in [
+            "../a/.zarray",
+            "/.zarray",
+            "/etc/.zarray",
+            "a//.zgroup",
+            "a/./.zgroup",
+            "a\\b/.zgroup",
+            "a\u{0}/.zgroup",
+        ] {
+            let mut meta = json!({"zarr_consolidated_format": 1, "metadata": {
+                ".zgroup": {"zarr_format": 2},
+            }});
+            meta["metadata"][key] = zarray();
+            assert!(
+                consolidated(meta.to_string().as_bytes()).is_err(),
+                "{key:?}"
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@ use hdf5_reader::Datatype;
 use krishiv_io::{FormatError, FormatResult};
 
 use super::storage::lower;
-use super::types::{Hdf5Type, Stored, column, complex, fixed, pack, slice, stored_size};
+use super::types::{Hdf5Type, Stored, check_fields, column, complex, fixed, slice, stored_size};
 use super::{Limits, layout};
 use crate::Elements;
 use crate::error::{bad_chunk, bad_metadata, too_large, unsupported};
@@ -95,6 +95,10 @@ impl Hdf5Dataset {
             }
             _ => add(name, dt, 0)?,
         }
+        check_fields(places.iter().map(|p| (p.start, p.size)), element_size)?;
+        if places.is_empty() {
+            return Err(bad_metadata("an HDF5 compound has no fields"));
+        }
         Ok(Self {
             raw,
             limits,
@@ -145,7 +149,11 @@ impl Hdf5Dataset {
         if bytes.is_none_or(|n| n > self.limits.read_bytes) {
             return Err(too_large("HDF5 dataset", self.limits.read_bytes));
         }
-        self.decode(&self.raw.read_raw_bytes().map_err(lower)?)
+        let raw = self.raw.read_raw_bytes().map_err(lower)?;
+        if Some(raw.len()) != bytes {
+            return Err(bad_chunk("an HDF5 dataset is not as long as its shape"));
+        }
+        self.decode(&raw)
     }
 
     /// The chunks that were written, decoded one at a time. A chunk that is
@@ -170,6 +178,12 @@ impl Hdf5Dataset {
         });
         let chunks = chunks.into_iter().flatten().map(|chunk| {
             let chunk = chunk.map_err(lower)?;
+            let bytes = (chunk.shape().iter()).try_fold(self.element_size, |n, len| {
+                n.checked_mul(usize::try_from(*len).ok()?)
+            });
+            if Some(chunk.bytes().len()) != bytes {
+                return Err(bad_chunk("an HDF5 chunk is not as long as its shape"));
+            }
             Ok(Hdf5Chunk {
                 offset: chunk.offsets().to_vec(),
                 shape: chunk.shape().to_vec(),
@@ -219,39 +233,47 @@ impl Hdf5Dataset {
     ) -> FormatResult<Elements> {
         let count = raw.len() / self.element_size;
         let mut bytes = Vec::new();
-        if let Stored::Fixed(dt) = &place.stored {
-            bytes.reserve_exact(count * place.size.min(self.element_size));
-            if place.start == 0 && place.size == self.element_size {
-                pack(dt, raw, &mut bytes)?;
+        if let Stored::Fixed(packer) = &place.stored {
+            // No column is larger than what stores it, so no budget is needed.
+            bytes.reserve_exact(count * place.size);
+            if place.size == self.element_size {
+                packer.pack(raw, &mut bytes)?;
             } else {
                 for row in raw.chunks_exact(self.element_size) {
-                    pack(dt, slice(row, place.start, place.size, name)?, &mut bytes)?;
+                    packer.pack(slice(row, place.start, place.size, name)?, &mut bytes)?;
                 }
             }
             return Ok(Elements::Fixed(bytes));
         }
+        // The offsets count against the budget too: a value can be empty.
+        let table = (count.checked_add(1)).and_then(|n| n.checked_mul(size_of::<usize>()));
+        take(room, table, self.limits.read_bytes)?;
         let mut offsets = Vec::with_capacity(count + 1);
         offsets.push(0);
         for row in raw.chunks_exact(self.element_size) {
             let value = slice(row, place.start, place.size, name)?;
             let before = bytes.len();
+            // What the value took while it was decoded, trimmed or not.
+            let mut held = 0;
             match &place.stored {
-                Stored::Fixed(dt) => pack(dt, value, &mut bytes)?,
+                Stored::Fixed(packer) => packer.pack(value, &mut bytes)?,
                 Stored::Text(padding) => bytes.extend_from_slice(padding.trim(value)),
                 Stored::HeapText(padding) => {
-                    bytes.extend_from_slice(padding.trim(&self.heap(value, 1, *room)?));
+                    let value = self.heap(value, 1, *room)?;
+                    held = value.len();
+                    bytes.extend_from_slice(padding.trim(&value));
                 }
-                Stored::Heap(dt) => {
-                    let size = stored_size(dt, 0)?;
-                    let value = self.heap(value, size, *room)?;
-                    if size == 0 || !value.len().is_multiple_of(size) {
-                        return Err(bad_chunk("an HDF5 sequence ends inside an element"));
-                    }
-                    pack(dt, &value, &mut bytes)?;
+                Stored::Heap(packer) => {
+                    let value = self.heap(value, packer.stored(), *room)?;
+                    held = value.len();
+                    packer.pack(&value, &mut bytes)?;
                 }
             }
-            *room = (room.checked_sub(bytes.len() - before))
-                .ok_or_else(|| too_large("HDF5 text and sequences", self.limits.read_bytes))?;
+            take(
+                room,
+                Some(held.max(bytes.len() - before)),
+                self.limits.read_bytes,
+            )?;
             offsets.push(bytes.len());
         }
         Ok(Elements::Variable { offsets, bytes })
@@ -259,9 +281,10 @@ impl Hdf5Dataset {
 
     /// The value that `reference` points to. Its length comes first there.
     fn heap(&self, reference: &[u8], size: usize, room: usize) -> FormatResult<Vec<u8>> {
-        let len = (reference.first_chunk::<4>())
-            .and_then(|n| usize::try_from(u32::from_le_bytes(*n)).ok())
-            .and_then(|n| n.checked_mul(size));
+        let count = (reference.first_chunk::<4>())
+            .ok_or_else(|| bad_chunk("an HDF5 reference ends early"))?;
+        let len =
+            (usize::try_from(u32::from_le_bytes(*count)).ok()).and_then(|n| n.checked_mul(size));
         if len.is_none_or(|n| n > room) {
             return Err(too_large("HDF5 text and sequences", self.limits.read_bytes));
         }
@@ -269,6 +292,13 @@ impl Hdf5Dataset {
             .resolve_vlen_reference_bytes(reference, size)
             .map_err(lower)
     }
+}
+
+/// Takes `n` bytes from what is left of the budget of `limit`.
+fn take(room: &mut usize, n: Option<usize>, limit: usize) -> FormatResult<()> {
+    *room = (n.and_then(|n| room.checked_sub(n)))
+        .ok_or_else(|| too_large("HDF5 text and sequences", limit))?;
+    Ok(())
 }
 
 fn is_complex(dt: &Datatype) -> bool {

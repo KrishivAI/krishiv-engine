@@ -41,11 +41,11 @@ pub(crate) fn fill_bytes(ty: &ElementType, value: &Value) -> FormatResult<Vec<u8
             Some("NaT") => Some(i64::MIN.to_le_bytes().to_vec()),
             _ => int(value, i64::to_le_bytes),
         },
-        ElementType::Raw(n) | ElementType::FixedBytes(n) => {
-            raw(value).and_then(|bytes| padded(bytes, *n))
-        }
-        ElementType::FixedUtf32(_) => value
+        ElementType::Raw(n) => raw(value).filter(|bytes| bytes.len() == *n),
+        ElementType::FixedBytes(n) => raw(value).and_then(|bytes| padded(bytes, *n)),
+        ElementType::FixedUtf32(chars) => value
             .as_str()
+            .filter(|s| s.chars().nth(*chars).is_none())
             .map(|s| s.chars().flat_map(|c| u32::from(c).to_le_bytes()).collect())
             .and_then(|bytes| padded(bytes, ty.size().unwrap_or(0))),
         // zarr-python 2 writes 0, its default, for object arrays too.
@@ -166,7 +166,8 @@ fn base64(text: &str) -> Option<Vec<u8>> {
             out.push(low);
         }
     }
-    Some(out)
+    // The bits after the last byte are zero in the one spelling of a value.
+    (bits & ((1 << count) - 1) == 0).then_some(out)
 }
 
 #[cfg(test)]
@@ -224,6 +225,8 @@ mod tests {
             (T::Float32, json!("0x7f")),
             (T::Float32, json!("0x+fc00000")),
             (T::FixedBytes(1), json!("YWI=")),
+            (T::Raw(3), json!([1, 2])),
+            (T::FixedUtf32(1), json!("ab")),
             (T::String, json!(3)),
             (T::Complex64, json!([1])),
         ] {
@@ -238,5 +241,6 @@ mod tests {
         assert_eq!(base64("AA==").unwrap(), [0]);
         assert!(base64("AAA").is_none());
         assert!(base64("A===").is_none());
+        assert!(base64("AB==").is_none());
     }
 }

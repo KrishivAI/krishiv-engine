@@ -27,8 +27,11 @@ use krishiv_io::{FormatResult, ReadAt};
 pub use dataset::{Hdf5Chunk, Hdf5Column, Hdf5Dataset};
 pub use types::{Hdf5Type, Padding};
 
-use crate::error::unsupported;
+use crate::error::{bad_metadata, too_large, unsupported};
 use storage::{LinkedFiles, NoExternalFiles, lower};
+
+/// Groups inside each other that [`Hdf5File::dataset_paths`] follows, at most.
+const MAX_GROUP_DEPTH: usize = 1024;
 
 /// What a file may take in memory. A file that needs more is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,9 +89,13 @@ impl Hdf5File {
             .with_filter_registry(filters::registry(limits.chunk_bytes))
             .with_external_file_resolver(Arc::new(NoExternalFiles))
             .with_external_link_resolver(Arc::clone(&linked) as _);
+        // The largest single read a file within the limits can ask for.
+        let largest = (limits.read_bytes)
+            .max(limits.chunk_bytes)
+            .max(limits.header_bytes);
+        let storage = storage::storage(source, largest);
         let raw =
-            hdf5_reader::Hdf5File::from_storage_with_options(storage::storage(source), options)
-                .map_err(lower)?;
+            hdf5_reader::Hdf5File::from_storage_with_options(storage, options).map_err(lower)?;
         Ok(Self {
             raw,
             linked,
@@ -100,14 +107,18 @@ impl Hdf5File {
     /// is listed under one of them, so links that form a loop end.
     ///
     /// # Errors
-    /// When a group is damaged, or there are more than [`Limits::objects`].
+    /// When a group is damaged, there are more than [`Limits::objects`], the
+    /// paths take more than [`Limits::read_bytes`], groups are nested more
+    /// than 1024 deep or a link name holds a `/`.
     pub fn dataset_paths(&self) -> FormatResult<Vec<String>> {
         let root = self.raw.root_group().map_err(lower)?;
         let mut seen = HashSet::from([root.address()]);
-        let mut open = vec![(String::new(), root)];
+        let mut open = vec![(String::new(), 0, root)];
         let mut paths = Vec::new();
         let mut objects = 0_usize;
-        while let Some((path, group)) = open.pop() {
+        // Bytes of every path made: long names add up in deep groups.
+        let mut room = self.limits.read_bytes;
+        while let Some((path, depth, group)) = open.pop() {
             let (groups, datasets) = group.member_names().map_err(lower)?;
             objects = objects.saturating_add(groups.len() + datasets.len());
             if objects > self.limits.objects {
@@ -116,11 +127,19 @@ impl Hdf5File {
                     self.limits.objects
                 )));
             }
-            paths.extend(datasets.iter().map(|name| format!("{path}/{name}")));
+            for name in &datasets {
+                paths.push(child_path(&path, name, &mut room, self.limits)?);
+            }
             for name in groups {
+                let child_path = child_path(&path, &name, &mut room, self.limits)?;
                 let child = group.group(&name).map_err(lower)?;
                 if seen.insert(child.address()) {
-                    open.push((format!("{path}/{name}"), child));
+                    if depth >= MAX_GROUP_DEPTH {
+                        return Err(unsupported(format!(
+                            "HDF5 groups nested more than {MAX_GROUP_DEPTH} deep"
+                        )));
+                    }
+                    open.push((child_path, depth + 1, child));
                 }
             }
         }
@@ -143,5 +162,31 @@ impl Hdf5File {
         let raw = self.raw.dataset(path).map_err(lower)?;
         let name = path.rsplit('/').next().unwrap_or(path);
         Hdf5Dataset::new(raw, name, self.limits)
+    }
+}
+
+/// The path of the member `name` of the group at `parent`, taken from `room`.
+fn child_path(parent: &str, name: &str, room: &mut usize, limits: Limits) -> FormatResult<String> {
+    if name.contains('/') {
+        return Err(bad_metadata("an HDF5 link name holds a '/'"));
+    }
+    *room = room
+        .checked_sub(parent.len() + 1 + name.len())
+        .ok_or_else(|| too_large("HDF5 paths", limits.read_bytes))?;
+    Ok(format!("{parent}/{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Limits, child_path};
+
+    #[test]
+    fn paths_are_bounded() {
+        let limits = Limits::default();
+        let mut room = 10;
+        assert_eq!(child_path("/a", "bc", &mut room, limits).unwrap(), "/a/bc");
+        assert_eq!(room, 5);
+        assert!(child_path("/a/bc", "d", &mut room, limits).is_err());
+        assert!(child_path("", "a/b", &mut 100, limits).is_err());
     }
 }

@@ -4,7 +4,7 @@
 use krishiv_io::FormatResult;
 use serde_json::{Map, Value};
 
-use super::{ArrayMeta, GroupMeta, NodeMeta, Stored, check_version};
+use super::{ArrayMeta, GroupMeta, NodeMeta, Stored, check_member, check_version};
 use crate::codec::CodecChain;
 use crate::dtype::ElementType;
 use crate::error::{bad_metadata, printable, unsupported};
@@ -75,20 +75,19 @@ fn attributes(map: &Map<String, Value>) -> FormatResult<Map<String, Value>> {
 
 fn group(map: &Map<String, Value>) -> FormatResult<GroupMeta> {
     check_fields(map, &GROUP_FIELDS)?;
-    let consolidated = map
-        .get("consolidated_metadata")
-        .filter(|c| c.get("kind").and_then(Value::as_str) == Some("inline"));
-    let members = match consolidated {
-        None => None,
-        Some(c) => {
+    let members = match map.get("consolidated_metadata") {
+        None | Some(Value::Null) => None,
+        Some(c) if c.get("kind").and_then(Value::as_str) == Some("inline") => {
             let nodes = c.get("metadata").unwrap_or(&Value::Null);
             let nodes = json::object("the consolidated metadata", nodes)?.iter();
-            Some(
-                nodes
-                    .map(|(path, v)| (path.clone(), Stored::V3(v.clone())))
-                    .collect(),
-            )
+            let members = nodes.map(|(path, v)| {
+                check_member(path)?;
+                Ok((path.clone(), Stored::V3(v.clone())))
+            });
+            Some(members.collect::<FormatResult<_>>()?)
         }
+        Some(c) if c.get("must_understand") == Some(&Value::Bool(false)) => None,
+        Some(_) => return Err(unsupported("Zarr consolidated metadata of this kind")),
     };
     Ok(GroupMeta {
         attributes: attributes(map)?,
@@ -249,5 +248,20 @@ mod tests {
         assert!(matches!(g.node("a"), Ok(Some(NodeMeta::Array(_)))));
         assert!(g.node("odd").is_err());
         assert!(g.node("b").unwrap().is_none());
+    }
+
+    #[test]
+    fn consolidated_metadata_that_is_refused() {
+        let group = |consolidated: Value| {
+            node(&json!({"zarr_format": 3, "node_type": "group",
+                "consolidated_metadata": consolidated}))
+        };
+        for path in ["..", "/a", "a/", "a/../b", "a\\b", ""] {
+            let c = json!({"kind": "inline", "metadata": {path: array()}});
+            assert!(group(c).is_err(), "{path:?}");
+        }
+        assert!(group(json!({"kind": "external"})).is_err());
+        assert!(group(json!({"kind": "external", "must_understand": false})).is_ok());
+        assert!(group(json!(null)).is_ok());
     }
 }

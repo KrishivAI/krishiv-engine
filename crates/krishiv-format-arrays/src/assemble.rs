@@ -22,12 +22,16 @@ enum Out {
         size: usize,
         bytes: Vec<u8>,
     },
-    /// Per element the part it comes from and its place there.
+    /// Per element its start and length in `data`, or [`FILL`]. Only the
+    /// values are kept of a pasted part.
     Variable {
-        source: Vec<Option<(usize, usize)>>,
-        parts: Vec<Elements>,
+        slots: Vec<(usize, usize)>,
+        data: Vec<u8>,
     },
 }
+
+/// The slot of an element that no part covers.
+const FILL: (usize, usize) = (usize::MAX, 0);
 
 impl ArrayBuilder {
     /// An array of `shape` full of `fill`, whose elements take `size` bytes
@@ -45,17 +49,25 @@ impl ArrayBuilder {
                     return Err(bad_chunk("the fill value is not one element"));
                 }
                 let total = count.checked_mul(size).ok_or_else(too_large)?;
-                let bytes = if fill.iter().all(|b| *b == 0) {
-                    vec![0; total]
-                } else {
-                    fill.repeat(count)
-                };
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(total).map_err(|_| too_large())?;
+                bytes.resize(total, 0);
+                if fill.iter().any(|b| *b != 0) {
+                    bytes
+                        .chunks_exact_mut(size)
+                        .for_each(|element| element.copy_from_slice(&fill));
+                }
                 Out::Fixed { size, bytes }
             }
-            None => Out::Variable {
-                source: vec![None; count],
-                parts: Vec::new(),
-            },
+            None => {
+                let mut slots = Vec::new();
+                slots.try_reserve_exact(count).map_err(|_| too_large())?;
+                slots.resize(count, FILL);
+                Out::Variable {
+                    slots,
+                    data: Vec::new(),
+                }
+            }
         };
         Ok(Self { shape, fill, out })
     }
@@ -70,7 +82,7 @@ impl ArrayBuilder {
         &mut self,
         origin: &[usize],
         part_shape: &[usize],
-        part: Elements,
+        part: &Elements,
     ) -> FormatResult<()> {
         let mismatch = || bad_chunk("a decoded Zarr chunk does not have the chunk's shape");
         let count = element_count(part_shape).ok_or_else(mismatch)?;
@@ -81,7 +93,7 @@ impl ArrayBuilder {
         let kept: Vec<usize> = (self.shape.iter().zip(origin).zip(part_shape))
             .map(|((n, start), len)| n.saturating_sub(*start).min(*len))
             .collect();
-        let holds = match (&self.out, &part) {
+        let holds = match (&self.out, part) {
             (Out::Fixed { size, .. }, Elements::Fixed(b)) => {
                 count.checked_mul(*size) == Some(b.len())
             }
@@ -111,7 +123,7 @@ impl ArrayBuilder {
                     start + at.get(d).copied().unwrap_or(0)
                 }),
             );
-            match (&mut self.out, &part) {
+            match (&mut self.out, part) {
                 (Out::Fixed { size, bytes }, Elements::Fixed(src)) => {
                     let len = run * *size;
                     let src = src.get(from * *size..from * *size + len);
@@ -121,10 +133,12 @@ impl ArrayBuilder {
                     };
                     dst.copy_from_slice(src);
                 }
-                (Out::Variable { source, parts }, _) => {
-                    let dst = source.get_mut(to..to + run).ok_or_else(mismatch)?;
+                (Out::Variable { slots, data }, _) => {
+                    let dst = slots.get_mut(to..to + run).ok_or_else(mismatch)?;
                     for (i, slot) in dst.iter_mut().enumerate() {
-                        *slot = Some((parts.len(), from + i));
+                        let value = part.value(from + i).ok_or_else(mismatch)?;
+                        *slot = (data.len(), value.len());
+                        data.extend_from_slice(value);
                     }
                 }
                 _ => return Err(mismatch()),
@@ -133,29 +147,27 @@ impl ArrayBuilder {
                 break;
             }
         }
-        if let Out::Variable { parts, .. } = &mut self.out {
-            parts.push(part);
-        }
         Ok(())
     }
 
     /// The array.
     ///
     /// # Errors
-    /// The offsets of a pasted part are out of range.
+    /// A value is out of range.
     pub fn finish(self) -> FormatResult<Elements> {
-        let (source, parts) = match self.out {
+        let (slots, data) = match self.out {
             Out::Fixed { bytes, .. } => return Ok(Elements::Fixed(bytes)),
-            Out::Variable { source, parts } => (source, parts),
+            Out::Variable { slots, data } => (slots, data),
         };
-        let mut offsets = Vec::with_capacity(source.len() + 1);
+        let mut offsets = Vec::with_capacity(slots.len() + 1);
         let mut bytes = Vec::new();
         offsets.push(0);
-        for slot in source {
-            let value = match slot {
-                None => self.fill.as_slice(),
-                Some((part, i)) => (parts.get(part).and_then(|p| p.value(i)))
-                    .ok_or_else(|| bad_chunk("a variable-length value is out of range"))?,
+        for slot in slots {
+            let value = if slot == FILL {
+                self.fill.as_slice()
+            } else {
+                data.get(slot.0..slot.0 + slot.1)
+                    .ok_or_else(|| bad_chunk("a variable-length value is out of range"))?
             };
             bytes.extend_from_slice(value);
             offsets.push(bytes.len());
@@ -187,9 +199,9 @@ mod tests {
     #[test]
     fn edge_chunks_are_cut_and_gaps_are_filled() {
         let mut b = ArrayBuilder::new(vec![3, 3], Some(1), vec![9]).unwrap();
-        b.paste(&[0, 0], &[2, 2], Elements::Fixed(vec![1, 2, 3, 4]))
+        b.paste(&[0, 0], &[2, 2], &Elements::Fixed(vec![1, 2, 3, 4]))
             .unwrap();
-        b.paste(&[2, 2], &[2, 2], Elements::Fixed(vec![5, 6, 7, 8]))
+        b.paste(&[2, 2], &[2, 2], &Elements::Fixed(vec![5, 6, 7, 8]))
             .unwrap();
         let want = vec![1, 2, 9, 3, 4, 9, 9, 9, 5];
         assert_eq!(b.finish().unwrap(), Elements::Fixed(want));
@@ -202,7 +214,7 @@ mod tests {
             offsets: vec![0, 2, 2],
             bytes: b"ab".to_vec(),
         };
-        b.paste(&[0], &[2], part).unwrap();
+        b.paste(&[0], &[2], &part).unwrap();
         let want = Elements::Variable {
             offsets: vec![0, 2, 2, 3],
             bytes: b"ab-".to_vec(),
@@ -210,15 +222,18 @@ mod tests {
         assert_eq!(b.finish().unwrap(), want);
 
         let mut b = ArrayBuilder::new(vec![], Some(2), vec![0, 0]).unwrap();
-        b.paste(&[], &[], Elements::Fixed(vec![7, 8])).unwrap();
+        b.paste(&[], &[], &Elements::Fixed(vec![7, 8])).unwrap();
         assert_eq!(b.finish().unwrap(), Elements::Fixed(vec![7, 8]));
     }
 
     #[test]
     fn wrong_parts_are_errors() {
         let mut b = ArrayBuilder::new(vec![2], Some(1), vec![0]).unwrap();
-        assert!(b.paste(&[0], &[2], Elements::Fixed(vec![1])).is_err());
-        assert!(b.paste(&[0, 0], &[1, 1], Elements::Fixed(vec![1])).is_err());
+        assert!(b.paste(&[0], &[2], &Elements::Fixed(vec![1])).is_err());
+        assert!(
+            b.paste(&[0, 0], &[1, 1], &Elements::Fixed(vec![1]))
+                .is_err()
+        );
         assert!(ArrayBuilder::new(vec![usize::MAX, 2], Some(1), vec![0]).is_err());
         assert!(ArrayBuilder::new(vec![2], Some(2), vec![0]).is_err());
     }

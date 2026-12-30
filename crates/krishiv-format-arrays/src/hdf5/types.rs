@@ -117,13 +117,13 @@ impl From<StringPadding> for Padding {
 #[derive(Debug, Clone)]
 pub(super) enum Stored {
     /// Values of one size.
-    Fixed(Datatype),
+    Fixed(Packer),
     /// Text of a fixed size, to trim.
     Text(Padding),
     /// References to text of any length.
     HeapText(Padding),
     /// References to sequences of a type.
-    Heap(Datatype),
+    Heap(Packer),
 }
 
 /// The type of a column, or of the fields of a compound.
@@ -153,9 +153,9 @@ pub(super) fn column(dt: &Datatype) -> FormatResult<(Hdf5Type, Stored)> {
             ..
         } => (
             Hdf5Type::Sequence(Box::new(fixed(base, 0)?)),
-            Stored::Heap((**base).clone()),
+            Stored::Heap(Packer::new(base)?),
         ),
-        _ => (fixed(dt, 0)?, Stored::Fixed(dt.clone())),
+        _ => (fixed(dt, 0)?, Stored::Fixed(Packer::new(dt)?)),
     })
 }
 
@@ -193,8 +193,11 @@ pub(super) fn fixed(dt: &Datatype, depth: usize) -> FormatResult<Hdf5Type> {
             };
             let members = (members.iter())
                 .map(|m| {
+                    if m.value.len() != size {
+                        return Err(bad_metadata("an HDF5 enum value is not of its size"));
+                    }
                     let mut value = Vec::with_capacity(size);
-                    pack(base, &m.value, &mut value)?;
+                    Packer::new(base)?.pack(&m.value, &mut value)?;
                     Ok((m.name.clone(), value))
                 })
                 .collect::<FormatResult<Vec<_>>>()?;
@@ -211,7 +214,11 @@ pub(super) fn fixed(dt: &Datatype, depth: usize) -> FormatResult<Hdf5Type> {
         Datatype::Array { base, dims } => Hdf5Type::Array {
             element: Box::new(fixed(base, depth + 1)?),
             dims: (dims.iter())
-                .map(|d| usize::try_from(*d).map_err(|_| too_wide()))
+                .map(|d| match usize::try_from(*d) {
+                    Ok(0) => Err(bad_metadata("an HDF5 array has a dimension of zero")),
+                    Ok(d) => Ok(d),
+                    Err(_) => Err(too_wide()),
+                })
                 .collect::<FormatResult<_>>()?,
         },
         Datatype::Compound { fields, .. } => {
@@ -290,41 +297,116 @@ pub(super) fn stored_size(dt: &Datatype, heap: usize) -> FormatResult<usize> {
     })
 }
 
-/// Appends the values of `dt` in `raw`, back to back and little-endian.
-/// `raw` holds whole values.
-pub(super) fn pack(dt: &Datatype, raw: &[u8], out: &mut Vec<u8>) -> FormatResult<()> {
-    match dt {
-        Datatype::FixedPoint {
-            size, byte_order, ..
+/// How the stored bytes of a type become its values: little-endian and
+/// without padding. Worked out once, then used for every element. A value is
+/// never larger than what is stored: fields that overlap are refused.
+#[derive(Debug, Clone)]
+pub(super) struct Packer {
+    /// Bytes of one stored element.
+    stored: usize,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone)]
+enum Kind {
+    /// The bytes are the value.
+    Copy,
+    /// Each number of so many bytes is big-endian.
+    Swap(usize),
+    /// Elements back to back: an enum or an array.
+    Each(Box<Packer>),
+    /// The fields of a compound and where they start.
+    Fields(Vec<(usize, Packer)>),
+}
+
+impl Packer {
+    /// For `dt`, which [`fixed`] accepts.
+    pub(super) fn new(dt: &Datatype) -> FormatResult<Self> {
+        let stored = stored_size(dt, 0)?;
+        if stored == 0 {
+            return Err(bad_metadata("an HDF5 datatype has no size"));
         }
-        | Datatype::FloatingPoint { size, byte_order }
-        | Datatype::Bitfield { size, byte_order } => match byte_order {
-            ByteOrder::LittleEndian => out.extend_from_slice(raw),
-            ByteOrder::BigEndian => {
-                for value in raw.chunks_exact(usize::from(*size).max(1)) {
+        let kind = match dt {
+            Datatype::FixedPoint {
+                size,
+                byte_order: ByteOrder::BigEndian,
+                ..
+            }
+            | Datatype::FloatingPoint {
+                size,
+                byte_order: ByteOrder::BigEndian,
+            }
+            | Datatype::Bitfield {
+                size,
+                byte_order: ByteOrder::BigEndian,
+            } => Kind::Swap(usize::from(*size).max(1)),
+            Datatype::Enum { base, .. } | Datatype::Array { base, .. } => {
+                Kind::Each(Box::new(Self::new(base)?))
+            }
+            Datatype::Compound { fields, .. } => {
+                let fields = (fields.iter())
+                    .map(|f| {
+                        let start = usize::try_from(f.byte_offset).map_err(|_| too_wide())?;
+                        Ok((start, Self::new(&f.datatype)?))
+                    })
+                    .collect::<FormatResult<Vec<_>>>()?;
+                if fields.is_empty() {
+                    return Err(bad_metadata("an HDF5 compound has no fields"));
+                }
+                check_fields(fields.iter().map(|(start, f)| (*start, f.stored)), stored)?;
+                Kind::Fields(fields)
+            }
+            _ => Kind::Copy,
+        };
+        Ok(Self { stored, kind })
+    }
+
+    /// Bytes of one stored element.
+    pub(super) fn stored(&self) -> usize {
+        self.stored
+    }
+
+    /// Appends the values in `raw`, which holds whole stored elements.
+    pub(super) fn pack(&self, raw: &[u8], out: &mut Vec<u8>) -> FormatResult<()> {
+        if !raw.len().is_multiple_of(self.stored) {
+            return Err(bad_chunk("an HDF5 value ends inside an element"));
+        }
+        match &self.kind {
+            Kind::Copy => out.extend_from_slice(raw),
+            Kind::Swap(width) => {
+                for value in raw.chunks_exact(*width) {
                     out.extend(value.iter().rev());
                 }
             }
-        },
-        Datatype::Enum { base, .. } | Datatype::Array { base, .. } => pack(base, raw, out)?,
-        Datatype::Compound { fields, .. } => {
-            let fields = (fields.iter())
-                .map(|f| {
-                    let start = usize::try_from(f.byte_offset).map_err(|_| too_wide())?;
-                    Ok((f, start, stored_size(&f.datatype, 0)?))
-                })
-                .collect::<FormatResult<Vec<_>>>()?;
-            for row in raw.chunks_exact(stored_size(dt, 0)?) {
-                for (field, start, size) in &fields {
-                    pack(
-                        &field.datatype,
-                        slice(row, *start, *size, &field.name)?,
-                        out,
-                    )?;
+            Kind::Each(element) => element.pack(raw, out)?,
+            Kind::Fields(fields) => {
+                for row in raw.chunks_exact(self.stored) {
+                    for (start, field) in fields {
+                        field.pack(slice(row, *start, field.stored, "?")?, out)?;
+                    }
                 }
             }
         }
-        _ => out.extend_from_slice(raw),
+        Ok(())
+    }
+}
+
+/// Refuses fields, each a start and a size, that leave a compound of `size`
+/// bytes or share a byte. The HDF5 library writes neither.
+pub(super) fn check_fields(
+    fields: impl Iterator<Item = (usize, usize)>,
+    size: usize,
+) -> FormatResult<()> {
+    let mut fields: Vec<_> = fields.collect();
+    fields.sort_unstable();
+    let mut end = 0;
+    for (start, len) in fields {
+        if start < end {
+            return Err(bad_metadata("fields of an HDF5 compound overlap"));
+        }
+        end = (start.checked_add(len))
+            .filter(|end| *end <= size)
+            .ok_or_else(|| bad_metadata("an HDF5 field is outside its compound"))?;
     }
     Ok(())
 }
@@ -351,7 +433,7 @@ mod tests {
     use hdf5_reader::error::ByteOrder::{BigEndian, LittleEndian};
     use hdf5_reader::{CompoundField, Datatype, EnumMember};
 
-    use super::{Hdf5Type, Padding, fixed, pack, stored_size};
+    use super::{Hdf5Type, Packer, Padding, fixed, stored_size};
 
     fn int(size: u8, byte_order: hdf5_reader::error::ByteOrder) -> Datatype {
         Datatype::FixedPoint {
@@ -386,12 +468,10 @@ mod tests {
             ],
         };
         let mut out = Vec::new();
-        pack(
-            &dt,
-            &[1, 9, 0, 2, 0, 3, 9, 9, 4, 9, 0, 5, 0, 6, 9, 9],
-            &mut out,
-        )
-        .unwrap();
+        Packer::new(&dt)
+            .unwrap()
+            .pack(&[1, 9, 0, 2, 0, 3, 9, 9, 4, 9, 0, 5, 0, 6, 9, 9], &mut out)
+            .unwrap();
         assert_eq!(out, [1, 2, 0, 3, 0, 4, 5, 0, 6, 0]);
         assert_eq!(stored_size(&dt, 0).unwrap(), 8);
     }
@@ -402,7 +482,33 @@ mod tests {
             size: 2,
             fields: vec![field("a", 1, int(2, LittleEndian))],
         };
-        assert!(pack(&dt, &[0; 4], &mut Vec::new()).is_err());
+        assert!(Packer::new(&dt).is_err());
+    }
+
+    #[test]
+    fn overlapping_empty_and_zero_sized_compounds_are_refused() {
+        let compound = |fields| Datatype::Compound { size: 4, fields };
+        let byte = || int(1, LittleEndian);
+        let four = || int(4, LittleEndian);
+        let twice = compound(vec![field("a", 0, four()), field("b", 0, four())]);
+        assert!(Packer::new(&twice).is_err());
+        let inner = compound(vec![field("a", 1, byte()), field("b", 1, byte())]);
+        assert!(Packer::new(&compound(vec![field("x", 0, inner)])).is_err());
+        assert!(Packer::new(&compound(Vec::new())).is_err());
+        let none = Datatype::Array {
+            base: Box::new(byte()),
+            dims: vec![0],
+        };
+        assert!(fixed(&none, 0).is_err());
+        assert!(Packer::new(&none).is_err());
+        let long = Datatype::Enum {
+            base: Box::new(byte()),
+            members: vec![EnumMember {
+                name: "a".into(),
+                value: vec![0, 0],
+            }],
+        };
+        assert!(fixed(&long, 0).is_err());
     }
 
     #[test]

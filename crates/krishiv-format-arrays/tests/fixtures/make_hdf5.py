@@ -166,7 +166,12 @@ def column(dtype: np.dtype, values: np.ndarray) -> dict:
         return {"variable": [(v.encode() if isinstance(v, str) else bytes(v)).hex() for v in values.reshape(-1)]}
     base = h5py.check_vlen_dtype(dtype)
     if base is not None:
-        return {"variable": [packed(base, np.asarray(v, base)).hex() for v in values.reshape(-1)]}
+        # h5py 3.15.1 returns big-endian sequences without swapping them, so
+        # their bytes are already the file's.
+        def sequence(v: np.ndarray) -> np.ndarray:
+            return np.asarray(v).view(base) if base.byteorder == ">" else np.asarray(v, base)
+
+        return {"variable": [packed(base, sequence(v)).hex() for v in values.reshape(-1)]}
     return {"fixed": packed(dtype, values).hex()}
 
 

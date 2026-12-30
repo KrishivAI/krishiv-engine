@@ -14,7 +14,7 @@ const MAX_DEPTH: usize = 32;
 
 /// Checks every number in `message`, the stored datatype of a dataset.
 pub(super) fn check(message: &[u8]) -> FormatResult<()> {
-    Walk { rest: message }.datatype(0)
+    Walk { rest: message }.datatype(0).map(drop)
 }
 
 /// What is left of the message.
@@ -55,14 +55,15 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn datatype(&mut self, depth: usize) -> FormatResult<()> {
+    /// Walks one datatype; returns the size it declares.
+    fn datatype(&mut self, depth: usize) -> FormatResult<u32> {
         if depth > MAX_DEPTH {
             return Err(unsupported("HDF5 datatypes nested this deep"));
         }
         let word = self.u32()?;
         let (class, version, flags) = (word & 0xF, (word >> 4) & 0xF, word >> 8);
         let size = self.u32()?;
-        match class {
+        let walked = match class {
             // Integers and bit fields.
             0 | 4 => whole(self.array()?, size),
             1 => self.float(flags, size),
@@ -78,7 +79,9 @@ impl<'a> Walk<'a> {
             6 => self.compound(version, flags & 0xFFFF, size, depth),
             // Enum: the integer, the names, a value for each.
             8 => {
-                self.datatype(depth + 1)?;
+                if self.datatype(depth + 1)? != size {
+                    return Err(bad_metadata("an HDF5 enum is not as large as its integer"));
+                }
                 for _ in 0..flags & 0xFFFF {
                     self.name(version)?;
                 }
@@ -88,17 +91,18 @@ impl<'a> Walk<'a> {
                 self.take(values).map(drop)
             }
             // Sequences and text of any length.
-            9 => self.datatype(depth + 1),
+            9 => self.datatype(depth + 1).map(drop),
             // Arrays: the rank, the dimensions, and before version 3 their
             // permutation.
             10 => {
                 let [rank] = self.array()?;
                 let rank = usize::from(rank);
                 self.take(if version < 3 { 3 + rank * 8 } else { rank * 4 })?;
-                self.datatype(depth + 1)
+                self.datatype(depth + 1).map(drop)
             }
             _ => Err(unsupported(format!("the HDF5 datatype class {class}"))),
-        }
+        };
+        walked.map(|()| size)
     }
 
     fn compound(

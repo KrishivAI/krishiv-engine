@@ -154,12 +154,20 @@ impl ElementType {
         let kind = chars.next().ok_or_else(bad)?;
         let rest = chars.as_str();
         if kind == 'O' {
-            return Ok(None);
+            return if rest.is_empty() {
+                Ok(None)
+            } else {
+                Err(bad())
+            };
         }
         let (digits, unit) = match rest.split_once('[') {
             Some((digits, unit)) => (digits, Some(unit.strip_suffix(']').ok_or_else(bad)?)),
             None => (rest, None),
         };
+        let timed = matches!(kind, 'M' | 'm');
+        if !digits.bytes().all(|b| b.is_ascii_digit()) || (unit.is_some() && !timed) {
+            return Err(bad());
+        }
         let n: usize = digits.parse().map_err(|_e| bad())?;
         let ty = match (kind, n) {
             ('b', 1) => Self::Bool,
@@ -206,9 +214,12 @@ impl ElementType {
                 map.get("name")
                     .and_then(Value::as_str)
                     .ok_or_else(|| bad_metadata("a Zarr `data_type` has no name"))?,
-                map.get("configuration")
-                    .and_then(Value::as_object)
-                    .unwrap_or(&empty),
+                match map.get("configuration") {
+                    None => &empty,
+                    Some(config) => config.as_object().ok_or_else(|| {
+                        bad_metadata("a Zarr `data_type` configuration is not an object")
+                    })?,
+                },
             ),
             _ => return Err(bad_metadata("the Zarr `data_type` is not a name")),
         };
@@ -262,7 +273,11 @@ impl ElementType {
                     Self::TimeDelta { unit, scale }
                 }
             }
-            _ => match name.strip_prefix('r').map(str::parse::<usize>) {
+            _ => match name
+                .strip_prefix('r')
+                .filter(|bits| bits.bytes().all(|b| b.is_ascii_digit()))
+                .map(str::parse::<usize>)
+            {
                 Some(Ok(bits)) if bits > 0 && bits % 8 == 0 => Self::Raw(bits / 8),
                 _ => {
                     let name = printable(name);
@@ -319,6 +334,9 @@ mod tests {
             "<M8[0s]",
             "|S0",
             "|V9999999",
+            "|Otrailing",
+            "<i4[s]",
+            "<i+4",
         ] {
             assert!(T::from_numpy(bad).is_err(), "{bad}");
         }
@@ -334,6 +352,8 @@ mod tests {
             json!("int4"),
             json!(3),
             json!({"name": "raw_bytes"}),
+            json!("r+8"),
+            json!({"name": "int8", "configuration": 1}),
         ] {
             assert!(T::from_v3(&bad).is_err(), "{bad}");
         }

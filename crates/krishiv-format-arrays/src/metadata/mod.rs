@@ -12,8 +12,19 @@ use serde_json::{Map, Value};
 use crate::codec::CodecChain;
 use crate::dtype::ElementType;
 use crate::elements::Elements;
-use crate::error::bad_metadata;
+use crate::error::{bad_metadata, printable};
 use crate::grid::{ChunkGrid, ChunkKeys};
+
+/// Refuses a path below a group that could name something outside it: it is
+/// relative, with no empty, `.` or `..` part.
+fn check_member(path: &str) -> FormatResult<()> {
+    let part = |s: &str| matches!(s, "" | "." | "..");
+    if path.contains('\\') || path.chars().any(char::is_control) || path.split('/').any(part) {
+        let path = printable(path);
+        return Err(bad_metadata(format!("invalid Zarr member path `{path}`")));
+    }
+    Ok(())
+}
 
 /// One array: its shape, how it is cut into chunks and how a chunk is stored.
 #[derive(Debug, Clone)]

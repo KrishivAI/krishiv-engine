@@ -66,7 +66,12 @@ fn quote_bare_floats(bytes: &[u8]) -> Option<Vec<u8>> {
     let (mut in_string, mut escaped, mut found) = (false, false, false);
     let mut rest = bytes;
     while let Some((&b, tail)) = rest.split_first() {
-        if !in_string && let Some(token) = BARE.iter().find(|t| rest.starts_with(t)) {
+        // A key is never a float: there the token stays and fails to parse.
+        let value = |t: &&&[u8]| {
+            rest.strip_prefix(**t)
+                .is_some_and(|after| !after.trim_ascii_start().starts_with(b":"))
+        };
+        if !in_string && let Some(token) = BARE.iter().find(value) {
             out.push(b'"');
             out.extend_from_slice(token);
             out.push(b'"');
@@ -109,5 +114,6 @@ mod tests {
     fn broken_json_is_an_error() {
         assert!(parse("t", b"{\"a\": Na}").is_err());
         assert!(parse("t", b"").is_err());
+        assert!(parse("t", b"{NaN : 1}").is_err());
     }
 }

@@ -13,12 +13,14 @@ pub(crate) use self::stage::Stage;
 use crate::assemble::{ArrayBuilder, element_count};
 use crate::dtype::ElementType;
 use crate::elements::Elements;
-use crate::error::{bad_chunk, bad_metadata, printable, too_large};
+use crate::error::{bad_chunk, bad_metadata, printable, too_large, unsupported};
 use crate::json;
 
 /// Room an encoded stage may take beyond twice the decoded size (checksums,
 /// frame headers, incompressible data).
 const STAGE_SLACK: usize = 64 * 1024;
+/// Most codecs one array may chain.
+pub(crate) const MAX_CODECS: usize = 32;
 
 /// How bytes become elements.
 #[derive(Debug, Clone)]
@@ -71,9 +73,23 @@ impl CodecChain {
         fill: &[u8],
         shape: &[u64],
     ) -> FormatResult<Self> {
+        Self::from_v3_at(codecs, element, fill, shape, 0)
+    }
+
+    /// [`Self::from_v3`] inside `depth` shards.
+    fn from_v3_at(
+        codecs: &Value,
+        element: &ElementType,
+        fill: &[u8],
+        shape: &[u64],
+        depth: usize,
+    ) -> FormatResult<Self> {
         let list = codecs
             .as_array()
             .ok_or_else(|| bad_metadata("the Zarr `codecs` are not a list"))?;
+        if list.len() > MAX_CODECS {
+            return Err(unsupported(format!("more than {MAX_CODECS} Zarr codecs")));
+        }
         let mut shape = shape.to_vec();
         let mut transposes = Vec::new();
         let mut serializer = None;
@@ -100,7 +116,7 @@ impl CodecChain {
                 "vlen-utf8" if *element == ElementType::String => Serializer::Variable,
                 "vlen-bytes" if *element == ElementType::Bytes => Serializer::Variable,
                 "sharding_indexed" => {
-                    let sharding = Sharding::from_v3(&config, element, fill, &shape)?;
+                    let sharding = Sharding::from_v3(&config, element, fill, &shape, depth)?;
                     Serializer::Sharded(Box::new(sharding))
                 }
                 _ => {
@@ -169,15 +185,35 @@ impl CodecChain {
     /// # Errors
     /// The chunk is damaged, or decodes to more than `limit` bytes.
     pub fn decode(&self, bytes: &[u8], shape: &[u64], limit: usize) -> FormatResult<Elements> {
+        self.decode_with(bytes, shape, limit, limit)
+    }
+
+    /// [`Self::decode`], where variable-length values may add up to `payload`
+    /// bytes: what a shard has left of its own limit.
+    fn decode_with(
+        &self,
+        bytes: &[u8],
+        shape: &[u64],
+        limit: usize,
+        payload: usize,
+    ) -> FormatResult<Elements> {
         let (shape, size) = self.checked_shape(shape, limit)?;
+        if self.transposes.iter().any(|o| o.len() != shape.len()) {
+            return Err(bad_chunk("a Zarr chunk does not have the array's rank"));
+        }
         let cap = match (&self.serializer, size) {
             (Serializer::Fixed { .. }, Some(size)) => size.saturating_mul(2),
             _ => limit.saturating_mul(2),
         };
         let cap = cap.saturating_add(STAGE_SLACK);
         let mut decoded = None;
-        for stage in self.stages.iter().rev() {
+        for (i, stage) in self.stages.iter().enumerate().rev() {
             let input = decoded.as_deref().unwrap_or(bytes);
+            // The last stage to decode gives the values themselves.
+            let cap = match (&self.serializer, size) {
+                (Serializer::Fixed { .. }, Some(size)) if i == 0 => size,
+                _ => cap,
+            };
             decoded = Some(stage.decode(input, cap)?);
         }
         let mut stored_shape = shape;
@@ -203,10 +239,15 @@ impl CodecChain {
             }
             Serializer::Variable => {
                 let count = element_count(&stored_shape);
-                variable(decoded.as_deref().unwrap_or(bytes), count, limit)?
+                let values = variable(decoded.as_deref().unwrap_or(bytes), count, payload)?;
+                if self.element == ElementType::String {
+                    check_utf8(&values)?;
+                }
+                values
             }
             Serializer::Sharded(sharding) => {
-                sharding.decode(decoded.as_deref().unwrap_or(bytes), &stored_shape, limit)?
+                let input = decoded.as_deref().unwrap_or(bytes);
+                sharding.decode(input, &stored_shape, limit, payload)?
             }
         };
         for order in self.transposes.iter().rev() {
@@ -250,16 +291,16 @@ fn permute<T: Copy>(shape: &[T], order: &[usize]) -> Vec<T> {
 /// The `order` of a `transpose`: every dimension once.
 fn transpose_order(config: &Map<String, Value>, rank: usize) -> FormatResult<Vec<usize>> {
     let order = json::lengths("order", json::member(config, "order")?)?;
+    let bad = || bad_metadata("the `order` of a Zarr `transpose` is not a permutation");
     let order: Vec<usize> = order
         .iter()
-        .filter_map(|d| usize::try_from(*d).ok())
-        .collect();
+        .map(|d| usize::try_from(*d).ok())
+        .collect::<Option<_>>()
+        .ok_or_else(bad)?;
     let mut sorted = order.clone();
     sorted.sort_unstable();
     if !sorted.into_iter().eq(0..rank) {
-        return Err(bad_metadata(
-            "the `order` of a Zarr `transpose` is not a permutation",
-        ));
+        return Err(bad());
     }
     Ok(order)
 }
@@ -269,7 +310,7 @@ fn big_endian(config: &Map<String, Value>, needed: bool) -> FormatResult<bool> {
     match config.get("endian").map(Value::as_str) {
         Some(Some("little")) => Ok(false),
         Some(Some("big")) => Ok(true),
-        None | Some(None) if !needed => Ok(false),
+        None if !needed => Ok(false),
         _ => Err(bad_metadata("the Zarr `bytes` codec has no valid `endian`")),
     }
 }
@@ -303,7 +344,28 @@ fn variable(src: &[u8], count: Option<usize>, limit: usize) -> FormatResult<Elem
         offsets.push(bytes.len());
         rest = tail;
     }
+    if !rest.is_empty() {
+        return Err(bad());
+    }
     Ok(Elements::Variable { offsets, bytes })
+}
+
+/// Refuses `values` of which one is not UTF-8.
+fn check_utf8(values: &Elements) -> FormatResult<()> {
+    let Elements::Variable { offsets, bytes } = values else {
+        return Ok(());
+    };
+    let text = |w: &[usize]| match w {
+        [from, to] => bytes
+            .get(*from..*to)
+            .is_some_and(|v| std::str::from_utf8(v).is_ok()),
+        _ => false,
+    };
+    if offsets.windows(2).all(text) {
+        Ok(())
+    } else {
+        Err(bad_chunk("a Zarr string is not UTF-8"))
+    }
 }
 
 /// Undoes a `transpose`: `stored`, of `shape`, has dimension `order[i]` of the
@@ -344,21 +406,25 @@ fn untranspose(
         Elements::Fixed(bytes) => {
             let size = bytes.len() / count;
             let mut out = Vec::with_capacity(bytes.len());
-            places.try_for_each(|p| {
-                out.extend_from_slice(bytes.get(p * size..(p + 1) * size)?);
-                Some(())
-            });
+            places
+                .try_for_each(|p| {
+                    out.extend_from_slice(bytes.get(p * size..(p + 1) * size)?);
+                    Some(())
+                })
+                .ok_or_else(bad)?;
             Elements::Fixed(out)
         }
         Elements::Variable { offsets, bytes } => {
             let mut out = Vec::with_capacity(bytes.len());
             let mut out_offsets = Vec::with_capacity(offsets.len());
             out_offsets.push(0);
-            places.try_for_each(|p| {
-                out.extend_from_slice(bytes.get(*offsets.get(p)?..*offsets.get(p + 1)?)?);
-                out_offsets.push(out.len());
-                Some(())
-            });
+            places
+                .try_for_each(|p| {
+                    out.extend_from_slice(bytes.get(*offsets.get(p)?..*offsets.get(p + 1)?)?);
+                    out_offsets.push(out.len());
+                    Some(())
+                })
+                .ok_or_else(bad)?;
             Elements::Variable {
                 offsets: out_offsets,
                 bytes: out,
@@ -444,6 +510,21 @@ mod tests {
         assert!(variable(&src, Some(3), 9).is_err());
         assert!(variable(&src[..12], Some(2), 9).is_err());
         assert!(variable(&[255; 8], Some(0xffff_ffff), 9).is_err());
+        assert!(variable(&[&src[..], &[0]].concat(), Some(2), 9).is_err());
+    }
+
+    #[test]
+    fn strings_are_utf8_and_shapes_have_the_rank() {
+        let codecs = json!(["vlen-utf8"]);
+        let c = CodecChain::from_v3(&codecs, &ElementType::String, &[], &[1]).unwrap();
+        assert!(c.decode(&[1, 0, 0, 0, 1, 0, 0, 0, b'a'], &[1], 9).is_ok());
+        assert!(c.decode(&[1, 0, 0, 0, 1, 0, 0, 0, 0xff], &[1], 9).is_err());
+        let codecs = json!([{"name": "transpose", "configuration": {"order": [1, 0]}},
+            {"name": "bytes", "configuration": {"endian": "little"}}]);
+        let c = chain(&codecs, &[2, 2]).unwrap();
+        assert!(c.decode(&[0; 8], &[2, 2, 1], 8).is_err());
+        let long = vec!["crc32c"; 40];
+        assert!(chain(&json!(long), &[2]).is_err());
     }
 
     #[test]

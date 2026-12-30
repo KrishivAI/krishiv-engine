@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use krishiv_io::FormatResult;
+use krishiv_io::{FormatError, FormatResult};
 use serde_json::{Map, Value};
 
 use super::{CodecChain, big_endian, stage};
@@ -19,6 +19,8 @@ use crate::json;
 const MISSING: u64 = u64::MAX;
 /// Bytes per index entry: the offset and the length.
 const ENTRY: u64 = 16;
+/// Most shards inside one another.
+const MAX_DEPTH: usize = 4;
 
 /// How a shard is cut into inner chunks.
 #[derive(Debug, Clone)]
@@ -69,7 +71,13 @@ impl Sharding {
         element: &ElementType,
         fill: &[u8],
         shape: &[u64],
+        depth: usize,
     ) -> FormatResult<Self> {
+        if depth >= MAX_DEPTH {
+            return Err(unsupported(format!(
+                "Zarr shards nested deeper than {MAX_DEPTH}"
+            )));
+        }
         let inner_shape = json::lengths("chunk_shape", json::member(config, "chunk_shape")?)?;
         let grid = ChunkGrid::new(shape.to_vec(), inner_shape)?;
         let mut pairs = shape.iter().zip(grid.chunk_shape());
@@ -77,7 +85,7 @@ impl Sharding {
             return Err(bad_metadata("a Zarr shard is not a whole number of chunks"));
         }
         let codecs = json::member(config, "codecs")?;
-        let inner = CodecChain::from_v3(codecs, element, fill, grid.chunk_shape())?;
+        let inner = CodecChain::from_v3_at(codecs, element, fill, grid.chunk_shape(), depth + 1)?;
         let index_at_start = match config.get("index_location").map(Value::as_str) {
             None | Some(Some("end")) => false,
             Some(Some("start")) => true,
@@ -141,7 +149,8 @@ impl Sharding {
     /// `shard_len` bytes.
     ///
     /// # Errors
-    /// The index is damaged, or puts a chunk outside the shard.
+    /// The index is damaged, or puts a chunk outside the shard or into the
+    /// index.
     pub fn index(&self, bytes: &[u8], shard_len: u64) -> FormatResult<ShardIndex> {
         let bad = || bad_chunk("the index of a Zarr shard is damaged");
         let range = self.index_range(shard_len)?;
@@ -167,8 +176,13 @@ impl Sharding {
             if offset == MISSING && len == MISSING {
                 return Ok(None);
             }
+            // One half of the missing mark alone ends past any shard.
             let end = offset.checked_add(len).filter(|end| *end <= shard_len);
-            Ok(Some(offset..end.ok_or_else(bad)?))
+            let end = end.ok_or_else(bad)?;
+            if len > 0 && offset < range.end && end > range.start {
+                return Err(bad());
+            }
+            Ok(Some(offset..end))
         });
         Ok(ShardIndex {
             chunks: chunks.collect::<FormatResult<_>>()?,
@@ -182,8 +196,15 @@ impl Sharding {
         bytes: &[u8],
         shape: &[usize],
         limit: usize,
+        payload: usize,
     ) -> FormatResult<Elements> {
         let bad = || bad_chunk("a Zarr shard is damaged");
+        let lengths = shape.iter().map(|n| u64::try_from(*n).unwrap_or(u64::MAX));
+        if !lengths.eq(self.grid.shape().iter().copied()) {
+            return Err(bad_chunk(
+                "a Zarr shard does not have the shape of its grid",
+            ));
+        }
         let len = u64::try_from(bytes.len()).map_err(|_| bad())?;
         let slice = |range: Range<u64>| {
             let start = usize::try_from(range.start).ok()?;
@@ -194,8 +215,9 @@ impl Sharding {
         let inner_shape = self.chunk_shape();
         let part_shape: Vec<usize> = inner_shape
             .iter()
-            .filter_map(|n| usize::try_from(*n).ok())
-            .collect();
+            .map(|n| usize::try_from(*n).ok())
+            .collect::<Option<_>>()
+            .ok_or_else(bad)?;
         let (element, fill) = (self.inner.element(), self.inner.fill());
         let mut out = ArrayBuilder::new(shape.to_vec(), element.size(), fill.to_vec())?;
         if index.chunks.is_empty() {
@@ -204,7 +226,7 @@ impl Sharding {
         let too_large = || super::too_large("sharding_indexed", limit);
         // Values of any length may repeat one stored range: count what they add
         // up to, with the fill values of the missing chunks first.
-        let mut left = limit;
+        let mut left = payload;
         if element.size().is_none() {
             let missing = index.chunks.iter().filter(|c| c.is_none()).count();
             left = element_count(&part_shape)
@@ -217,14 +239,23 @@ impl Sharding {
             if let Some(range) = index.chunk(&at) {
                 let stored = slice(range).ok_or_else(bad)?;
                 // `left` is for the payload only: a shape needs room of its own.
-                let part = self.inner.decode(stored, inner_shape, limit)?;
+                let part = self
+                    .inner
+                    .decode_with(stored, inner_shape, limit, left)
+                    .map_err(|e| match e {
+                        FormatError::ChunkTooLarge { .. } if element.size().is_none() => {
+                            too_large()
+                        }
+                        other => other,
+                    })?;
                 if let Elements::Variable { bytes, .. } = &part {
                     left = left.checked_sub(bytes.len()).ok_or_else(too_large)?;
                 }
                 let origin: Vec<usize> = (at.iter().zip(&part_shape))
-                    .filter_map(|(i, n)| usize::try_from(*i).ok()?.checked_mul(*n))
-                    .collect();
-                out.paste(&origin, &part_shape, part)?;
+                    .map(|(i, n)| usize::try_from(*i).ok()?.checked_mul(*n))
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                out.paste(&origin, &part_shape, &part)?;
             }
             if !advance(&mut at, &index.counts) {
                 return out.finish();
@@ -319,6 +350,29 @@ mod tests {
         assert!(c.decode(&shard, &[6], 6).is_err());
         // A chunk past the end of the shard, with a good checksum.
         assert!(c.decode(&index(60), &[6], 6).is_err());
+        // Half of the missing mark, and a shape that is not the shard's.
+        let sharding = c.sharding().unwrap();
+        for half in [[u64::MAX, 0, 0, 2, 0, 2], [0, u64::MAX, 0, 2, 0, 2]] {
+            let mut entries: Vec<u8> = half.iter().flat_map(|n| n.to_le_bytes()).collect();
+            entries.extend(krishiv_common::checksum::crc32c(&entries).to_le_bytes());
+            assert!(sharding.index(&entries, 56).is_err(), "{half:?}");
+        }
+        let shard = [&[5, 6, 1, 2][..], &index(0)].concat();
+        assert!(c.decode(&shard, &[4], 6).is_err());
+    }
+
+    #[test]
+    fn deep_nesting_is_refused() {
+        let mut codecs = json!(["bytes"]);
+        for depth in 1..=5 {
+            codecs = json!([{"name": "sharding_indexed", "configuration": {
+                "chunk_shape": [2],
+                "codecs": codecs,
+                "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            }}]);
+            let chain = CodecChain::from_v3(&codecs, &ElementType::UInt8, &[0], &[2]);
+            assert_eq!(chain.is_ok(), depth <= 4, "{depth}");
+        }
     }
 
     #[test]

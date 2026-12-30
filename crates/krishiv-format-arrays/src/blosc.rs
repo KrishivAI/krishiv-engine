@@ -14,6 +14,7 @@ const HEADER: usize = 16;
 const BYTE_SHUFFLE: u8 = 0x1;
 const STORED: u8 = 0x2;
 const BIT_SHUFFLE: u8 = 0x4;
+const DELTA: u8 = 0x8;
 const NOT_SPLIT: u8 = 0x10;
 /// Elements wider than this are never split into streams.
 const MAX_SPLITS: usize = 16;
@@ -38,14 +39,29 @@ fn corrupt() -> krishiv_io::FormatError {
 
 /// The bytes of the frame `src`, of which there may be at most `cap`.
 pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
-    let (Some(&flags), Some(&type_size)) = (src.get(2), src.get(3)) else {
+    let (Some(&version), Some(&flags), Some(&type_size)) = (src.first(), src.get(2), src.get(3))
+    else {
         return Err(corrupt());
     };
+    match version {
+        1 | 2 => {}
+        4.. => return Err(unsupported("Blosc2 frames")),
+        _ => return Err(corrupt()),
+    }
     let type_size = usize::from(type_size).max(1);
     let total = length_at(src, 4)?;
     let block_size = length_at(src, 8)?;
     let stored_size = length_at(src, 12)?;
     let src = src.get(..stored_size).ok_or_else(corrupt)?;
+    if stored_size < HEADER {
+        return Err(corrupt());
+    }
+    if flags & DELTA != 0 {
+        return Err(unsupported("the Blosc delta filter"));
+    }
+    if flags & BYTE_SHUFFLE != 0 && flags & BIT_SHUFFLE != 0 {
+        return Err(corrupt());
+    }
     if total > cap {
         return Err(too_large("blosc", cap));
     }
@@ -70,28 +86,47 @@ pub(crate) fn decode(src: &[u8], cap: usize) -> FormatResult<Vec<u8>> {
     // Every block has a start in the frame: refuse before allocating `total`.
     let blocks = total.div_ceil(block_size);
     let starts_end = blocks.checked_mul(4).and_then(|n| n.checked_add(HEADER));
-    if starts_end.is_none_or(|end| end > src.len()) {
-        return Err(corrupt());
+    let starts_end = starts_end
+        .filter(|end| *end <= src.len())
+        .ok_or_else(corrupt)?;
+    // The last block, when it is shorter, is never split.
+    let split = flags & NOT_SPLIT == 0
+        && type_size <= MAX_SPLITS
+        && block_size / type_size >= MIN_SPLIT_ELEMENTS;
+    let streams = |len: usize| {
+        if split && len == block_size {
+            type_size
+        } else {
+            1
+        }
+    };
+    // Each stream of a block has a 4-byte length, after the table of starts.
+    for i in 0..blocks {
+        let start = length_at(src, HEADER + 4 * i)?;
+        let len = (total - i * block_size).min(block_size);
+        let end = start.checked_add(4 * streams(len));
+        if start < starts_end || end.is_none_or(|end| end > src.len()) {
+            return Err(corrupt());
+        }
     }
     let mut out = vec![0; total];
-    let mut scratch = vec![0; block_size];
+    let mut scratch = Vec::new();
     for (i, block) in out.chunks_mut(block_size).enumerate() {
         let start = length_at(src, HEADER + 4 * i)?;
-        let split = flags & NOT_SPLIT == 0
-            && type_size <= MAX_SPLITS
-            && block_size / type_size >= MIN_SPLIT_ELEMENTS
-            && block.len() == block_size;
-        let streams = if split { type_size } else { 1 };
-        let shuffled = scratch.get_mut(..block.len()).ok_or_else(corrupt)?;
+        let streams = streams(block.len());
         let elements = block.len() / type_size;
-        if flags & BYTE_SHUFFLE != 0 && type_size > 1 {
-            read_streams(src, start, streams, inner, shuffled)?;
-            unshuffle(shuffled, type_size, block);
-        } else if flags & BIT_SHUFFLE != 0 && elements > 0 && elements.is_multiple_of(8) {
-            read_streams(src, start, streams, inner, shuffled)?;
-            bit_unshuffle(shuffled, type_size, block);
-        } else {
+        let by_byte = flags & BYTE_SHUFFLE != 0 && type_size > 1;
+        let by_bit = flags & BIT_SHUFFLE != 0 && elements > 0 && elements.is_multiple_of(8);
+        if !by_byte && !by_bit {
             read_streams(src, start, streams, inner, block)?;
+            continue;
+        }
+        scratch.resize(block.len(), 0);
+        read_streams(src, start, streams, inner, &mut scratch)?;
+        if by_byte {
+            unshuffle(&scratch, type_size, block);
+        } else {
+            bit_unshuffle(&scratch, type_size, block);
         }
     }
     Ok(out)
@@ -164,17 +199,19 @@ pub(crate) fn unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
 }
 
 /// Puts the bits back: bit `j` of byte `b` of every element is a row of
-/// `elements / 8` bytes, the first element in the lowest bit. The number of
-/// elements is a multiple of 8.
+/// `elements / 8` bytes, the first element in the lowest bit. Bytes after the
+/// last whole group of eight elements are not shuffled.
 fn bit_unshuffle(src: &[u8], size: usize, out: &mut [u8]) {
-    let elements = out.len() / size;
-    let whole = elements * size;
+    let groups = out.len() / size / 8;
+    let whole = groups * 8 * size;
     out[..whole].fill(0);
-    for (row, bits) in src[..whole].chunks_exact(elements / 8).enumerate() {
-        let (b, j) = (row / 8, row % 8);
-        for (byte, group) in bits.iter().zip(out.chunks_exact_mut(8 * size)) {
-            for (i, element) in group.chunks_exact_mut(size).enumerate() {
-                element[b] |= ((byte >> i) & 1) << j;
+    if groups > 0 {
+        for (row, bits) in src[..whole].chunks_exact(groups).enumerate() {
+            let (b, j) = (row / 8, row % 8);
+            for (byte, group) in bits.iter().zip(out.chunks_exact_mut(8 * size)) {
+                for (i, element) in group.chunks_exact_mut(size).enumerate() {
+                    element[b] |= ((byte >> i) & 1) << j;
+                }
             }
         }
     }
@@ -202,12 +239,15 @@ fn blosclz(src: &[u8], out: &mut [u8]) -> Option<usize> {
                 loop {
                     let more = usize::from(*input.next()?);
                     len = len.checked_add(more)?;
+                    if len > out.len() {
+                        return None;
+                    }
                     if more != 255 {
                         break;
                     }
                 }
             }
-            len += 3;
+            len = len.checked_add(3)?;
             let high = (control & 31) << 8;
             let low = usize::from(*input.next()?);
             let distance = if low == 255 && high == 31 << 8 {
@@ -272,5 +312,34 @@ mod tests {
             frame.extend(n.to_le_bytes());
         }
         assert!(decode(&frame, usize::MAX).is_err());
+    }
+
+    /// One stored stream of two bytes, with the parts a damaged frame changes.
+    fn frame(version: u8, flags: u8, stored: i32, start: i32) -> Vec<u8> {
+        let mut out = vec![version, 1, flags, 1];
+        for n in [2, 2, stored, start, 2] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend([7, 8]);
+        out
+    }
+
+    #[test]
+    fn headers_and_block_starts_are_checked() {
+        assert_eq!(decode(&frame(2, 0, 26, 20), 2).unwrap(), [7, 8]);
+        for bad in [
+            frame(0, 0, 26, 20),
+            frame(3, 0, 26, 20),
+            frame(4, 0, 26, 20),
+            frame(2, 0x8, 26, 20),
+            frame(2, 0x5, 26, 20),
+            frame(2, 0, 26, 16),
+            frame(2, 0, 26, 23),
+        ] {
+            assert!(decode(&bad, 2).is_err(), "{bad:?}");
+        }
+        let mut empty = vec![2, 1, 0, 1];
+        empty.extend([0; 12]);
+        assert!(decode(&empty, 2).is_err());
     }
 }

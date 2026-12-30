@@ -130,14 +130,14 @@ pub(super) fn checked(src: &[u8]) -> FormatResult<&[u8]> {
 /// The `delta` filter: one type, stored as itself.
 fn delta(config: &Map<String, Value>) -> FormatResult<Stage> {
     let dtype = json::member(config, "dtype")?.as_str().unwrap_or_default();
-    let stored = config.get("astype").and_then(Value::as_str);
+    let stored = config.get("astype").filter(|s| !s.is_null());
     let refused = || {
         unsupported(format!(
             "the Zarr `delta` filter over `{}`",
             printable(dtype)
         ))
     };
-    if stored.is_some_and(|s| s != dtype) {
+    if stored.is_some_and(|s| s.as_str() != Some(dtype)) {
         return Err(refused());
     }
     let (element, big_endian) = ElementType::from_numpy(dtype)?.ok_or_else(refused)?;

@@ -45,7 +45,7 @@ fn whole(dir: &Path, array: &ArrayMeta) -> Elements {
         let stored = read(&dir.join(array.keys().key(&index)));
         let chunk = array.decode_chunk(stored.as_deref(), 1 << 20).unwrap();
         let origin = sizes(&grid.origin(&index).unwrap());
-        out.paste(&origin, &sizes(grid.chunk_shape()), chunk)
+        out.paste(&origin, &sizes(grid.chunk_shape()), &chunk)
             .unwrap();
     }
     out.finish().unwrap()
