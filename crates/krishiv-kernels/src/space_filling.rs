@@ -50,13 +50,19 @@ impl KeyColumn {
 
     /// The keys, first to last.
     pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
-        // A width of 0 has no bytes at all, so the `max` only avoids a chunk size of 0.
-        self.bytes.chunks_exact(self.width.max(1))
+        // A width of 0 has no bytes to chunk: its keys are one empty slice per row.
+        let empty = if self.width == 0 { self.rows } else { 0 };
+        self.bytes
+            .chunks_exact(self.width.max(1))
+            .chain(std::iter::repeat_n(<&[u8]>::default(), empty))
     }
 
     /// The keys to fill in, first to last.
     pub fn keys_mut(&mut self) -> impl Iterator<Item = &mut [u8]> {
-        self.bytes.chunks_exact_mut(self.width.max(1))
+        let empty = if self.width == 0 { self.rows } else { 0 };
+        self.bytes
+            .chunks_exact_mut(self.width.max(1))
+            .chain(std::iter::repeat_with(<&mut [u8]>::default).take(empty))
     }
 
     /// The keys as one run of bytes.
@@ -127,12 +133,12 @@ fn interleave_plan(widths: &[usize], width: usize) -> Vec<(usize, usize, u8)> {
 }
 
 /// Writes the bits `plan` names out of `row` (one key per column) to the zeroed `key`.
-fn interleave(plan: &[(usize, usize, u8)], row: &[&[u8]], key: &mut [u8]) {
+fn interleave(plan: &[(usize, usize, u8)], row: &[impl AsRef<[u8]>], key: &mut [u8]) {
     for (to, bits) in key.iter_mut().zip(plan.chunks(8)) {
         for (at, &(column, byte, shift)) in (0u8..8).rev().zip(bits) {
             let from = row
                 .get(column)
-                .and_then(|key| key.get(byte))
+                .and_then(|key| key.as_ref().get(byte))
                 .copied()
                 .unwrap_or(0);
             *to |= ((from >> shift) & 1) << at;
@@ -233,8 +239,7 @@ pub fn hilbert(columns: &[KeyColumn]) -> Result<KeyColumn, TryReserveError> {
         hilbert_transpose(&mut axes);
         bytes.clear();
         bytes.extend(axes.iter().map(|axis| axis.to_be_bytes()));
-        let row: Vec<&[u8]> = bytes.iter().map(<[u8; NUMBER_BYTES]>::as_slice).collect();
-        interleave(&plan, &row, key);
+        interleave(&plan, &bytes, key);
     }
     Ok(out)
 }
@@ -256,6 +261,14 @@ mod tests {
     fn grid_point(bits: u32, x: u64, y: u64) -> Vec<u64> {
         let shift = u64::BITS.wrapping_sub(bits);
         vec![x << shift, y << shift]
+    }
+
+    #[test]
+    fn keys_of_no_width_are_one_empty_key_a_row() {
+        let columns = [KeyColumn::zeroed(2, NUMBER_BYTES).unwrap()];
+        let mut keys = zorder(&columns, 0).unwrap();
+        assert_eq!(keys.keys().collect::<Vec<_>>(), [b"", b""]);
+        assert_eq!(keys.keys_mut().count(), 2);
     }
 
     #[test]

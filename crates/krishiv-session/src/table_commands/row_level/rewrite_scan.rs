@@ -29,6 +29,7 @@ use krishiv_exec::{
     Source, TaskContext,
 };
 use krishiv_io::{ColumnPath, FilterId};
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
 
 use crate::session::internal;
@@ -343,25 +344,38 @@ struct Keyed {
     schema: SchemaRef,
 }
 
+/// A driver's state: the read's, and the memory of the keys of the batch last returned.
+struct KeyedLocal {
+    inner: LocalState,
+    memory: Reservation,
+}
+
 impl Keyed {
-    fn add(&self, batch: Batch) -> krishiv_exec::Result<Batch> {
+    async fn add(&self, batch: Batch, memory: &mut Reservation) -> krishiv_exec::Result<Batch> {
         if !batch.is_unweighted() {
             return Err(internal("a rewrite reads rows of weight 1".to_owned()));
         }
         let split = batch.split();
         let (data, _) = batch.into_parts();
+        let sources_of = |sources: &[usize]| -> Vec<_> {
+            sources
+                .iter()
+                .map(|i| Arc::clone(data.column(*i)))
+                .collect()
+        };
+        let need = self.columns.iter().fold(0_usize, |n, c| match c {
+            Output::Read(_) => n,
+            Output::Key(sources, transform) => {
+                n.saturating_add(transform.memory_bytes(&sources_of(sources)))
+            }
+        });
+        memory.grow(need).await?;
         let columns = self
             .columns
             .iter()
             .map(|c| match c {
                 Output::Read(i) => Ok(Arc::clone(data.column(*i))),
-                Output::Key(sources, transform) => {
-                    let sources: Vec<_> = sources
-                        .iter()
-                        .map(|i| Arc::clone(data.column(*i)))
-                        .collect();
-                    transform.apply(&sources)
-                }
+                Output::Key(sources, transform) => transform.apply(&sources_of(sources)),
             })
             .collect::<krishiv_exec::Result<Vec<_>>>()?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns)
@@ -400,7 +414,12 @@ impl Source for Keyed {
         ctx: &TaskContext,
         global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
-        self.inner.local_state(ctx, global)
+        let consumer =
+            ConsumerHandle::register(Arc::clone(ctx.query().pool()), "rewrite-keys", None);
+        Ok(Box::new(KeyedLocal {
+            inner: self.inner.local_state(ctx, global)?,
+            memory: consumer.reservation(),
+        }))
     }
 
     fn get_data<'a>(
@@ -409,16 +428,22 @@ impl Source for Keyed {
         global: &'a GlobalState,
     ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
         Box::pin(async move {
-            self.inner
-                .get_data(local, global)
-                .await?
-                .map(|b| self.add(b))
-                .transpose()
+            let local = local
+                .downcast_mut::<KeyedLocal>()
+                .ok_or_else(|| internal("wrong local state for a rewrite's read".to_owned()))?;
+            // The batch returned before is downstream's now.
+            local.memory.shrink(usize::MAX);
+            match self.inner.get_data(&mut local.inner, global).await? {
+                Some(b) => Ok(Some(self.add(b, &mut local.memory).await?)),
+                None => Ok(None),
+            }
         })
     }
 
     fn morsels_claimed(&self, local: &LocalState) -> u64 {
-        self.inner.morsels_claimed(local)
+        local
+            .downcast_ref::<KeyedLocal>()
+            .map_or(0, |l| self.inner.morsels_claimed(&l.inner))
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {

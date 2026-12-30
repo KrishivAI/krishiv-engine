@@ -7,7 +7,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema};
 use krishiv_kernels::variant::VariantColumnBuilder;
 
-use super::{SAMPLE_ROWS, Shredding, Step, row_bytes};
+use super::{ICEBERG_ROWS, SAMPLE_ROWS, Shredding, Step, row_bytes};
 use crate::FileFormat as _;
 use crate::parquet::ParquetFormat;
 
@@ -161,4 +161,35 @@ fn boolean_and_decimal_values_are_sized_as_spark_sizes_them() {
     assert_eq!(list(38, false), 80);
     // a null element adds nothing to its 8-byte slot or its 16 bytes
     assert_eq!(list(38, true), 80 - 16);
+}
+
+/// Iceberg's sample is counted in rows, and ends at the byte limit too.
+#[test]
+fn an_iceberg_sample_ends_at_the_size_limit() {
+    let variants = batch(&[b'a'; 100]);
+    // 100 views of one MiB: counted per row, held once.
+    let big = "x".repeat(1 << 20);
+    let one = arrow_array::StringViewArray::from(vec![big.as_str()]);
+    let text = arrow_select::take::take(&one, &arrow_array::UInt32Array::from(vec![0; 100]), None)
+        .unwrap();
+    let fields = vec![
+        variants.schema().field(0).clone(),
+        Field::new("t", text.data_type().clone(), false),
+    ];
+    let columns = vec![Arc::clone(variants.column(0)), text];
+    let b = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    let options = ParquetFormat
+        .options()
+        .parse(
+            &std::iter::once((
+                ICEBERG_ROWS.to_owned(),
+                krishiv_common::secret::OptionValue::from_user(ICEBERG_ROWS, "1000000".to_owned()),
+            ))
+            .collect(),
+            &krishiv_common::config::Config::new(),
+        )
+        .unwrap()
+        .0;
+    let mut s = Shredding::new(&b.schema(), &options).unwrap().unwrap();
+    assert_eq!(started(&mut s, &b).1, 100);
 }

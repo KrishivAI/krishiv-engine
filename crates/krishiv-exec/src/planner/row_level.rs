@@ -373,6 +373,13 @@ pub trait RewriteTransform: Send + Sync + fmt::Debug {
     /// # Errors
     /// A value the transform cannot take.
     fn apply(&self, columns: &[arrow_array::ArrayRef]) -> Result<arrow_array::ArrayRef>;
+
+    /// The bytes [`apply`](Self::apply) allocates for the rows of `columns`, its result
+    /// included: the read reserves them before the call.
+    fn memory_bytes(&self, columns: &[arrow_array::ArrayRef]) -> usize {
+        let _ = columns;
+        0
+    }
 }
 
 /// One key of a rewrite's sort.

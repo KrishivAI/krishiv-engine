@@ -1370,14 +1370,32 @@ fn the_inference_buffer_bounds_what_the_shredded_type_is_taken_from() {
         let got = read(&files[0].location);
         let v = got.column_by_name("v").unwrap().as_struct();
         let typed = v.column_by_name("typed_value").unwrap();
-        (typed.data_type().clone(), typed.null_count())
+        let residual = arrow_cast::cast(v.column_by_name("value").unwrap(), &A::Binary).unwrap();
+        let residual: Vec<_> = residual
+            .as_binary::<i32>()
+            .iter()
+            .map(|b| b.map(<[u8]>::to_vec))
+            .collect();
+        let numbers = arrow_cast::cast(typed, &A::Int64).unwrap();
+        let numbers: Vec<_> = numbers.as_primitive::<Int64Type>().iter().collect();
+        (typed.data_type().clone(), numbers, residual)
     };
 
     // Both rows are inferred from: int64, and the int8 is widened into it.
-    assert_eq!(written(source(&int64, &int8), &[]), (A::Int64, 0));
+    assert_eq!(
+        written(source(&int64, &int8), &[]),
+        (A::Int64, vec![Some(wide), Some(1)], vec![None, None])
+    );
     // One row is: int8, and the int64 stays in `value`.
     let one = [("write.parquet.variant-inference-buffer-size", "1")];
-    assert_eq!(written(source(&int8, &int64), &one), (A::Int8, 1));
+    assert_eq!(
+        written(source(&int8, &int64), &one),
+        (
+            A::Int8,
+            vec![Some(1), None],
+            vec![None, Some(int64.clone())]
+        )
+    );
 }
 
 /// A type's names and primitive types, without field ids and nullability.

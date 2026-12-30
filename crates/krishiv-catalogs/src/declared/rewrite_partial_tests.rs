@@ -79,6 +79,8 @@ pub(super) struct Table {
     pub(super) s: Session,
     /// Snapshots made before the calls under test.
     pub(super) before: usize,
+    /// The rows before the calls under test.
+    seeded: Vec<(i32, i32)>,
 }
 
 impl Table {
@@ -117,8 +119,10 @@ impl Table {
             lake,
             s,
             before: 0,
+            seeded: Vec::new(),
         };
         t.before = t.snapshots().len();
+        t.seeded = t.rows();
         t
     }
 
@@ -150,14 +154,23 @@ impl Table {
             .len()
     }
 
-    fn ids(&self) -> i64 {
+    /// The rows in `id` order.
+    fn rows(&self) -> Vec<(i32, i32)> {
         use arrow_array::cast::AsArray;
-        let batches = sql(&self.s, "SELECT count(DISTINCT id) FROM lake.db.t").unwrap();
-        let batch = batches.iter().find(|b| b.num_rows() > 0).unwrap();
-        batch
-            .column(0)
-            .as_primitive::<arrow_array::types::Int64Type>()
-            .value(0)
+        use arrow_array::types::Int32Type;
+        sql(&self.s, "SELECT id, p FROM lake.db.t ORDER BY id")
+            .unwrap()
+            .iter()
+            .flat_map(|batch| {
+                let ids = batch.column(0).as_primitive::<Int32Type>();
+                let ps = batch.column(1).as_primitive::<Int32Type>();
+                ids.values()
+                    .iter()
+                    .copied()
+                    .zip(ps.values().iter().copied())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     fn rewrite(&self, options: &[(&str, &str)]) -> Result<BTreeMap<String, i64>, KrishivError> {
@@ -277,7 +290,7 @@ fn groups_are_committed_in_batches() {
             .unwrap();
         assert_row(&row, &golden);
         assert_commits(&table, &golden);
-        assert_eq!(table.ids(), i64::from(partitions * files), "{case}");
+        assert_eq!(table.rows(), table.seeded, "{case}");
     }
 }
 
@@ -291,7 +304,7 @@ fn concurrent_groups_commit_the_same_counts() {
         .unwrap();
     assert_row(&row, &golden);
     assert_commits(&table, &golden);
-    assert_eq!(table.ids(), 12);
+    assert_eq!(table.rows(), table.seeded);
 }
 
 #[test]
@@ -302,7 +315,7 @@ fn without_partial_progress_all_groups_are_one_commit() {
     assert_eq!(row["added_data_files_count"], 4);
     assert_eq!(table.commits().len(), 1);
     assert_eq!(table.live(), 4);
-    assert_eq!(table.ids(), 12);
+    assert_eq!(table.rows(), table.seeded);
 }
 
 /// Fewer commits than allowed count as failed ones; what was committed stays.
@@ -327,7 +340,7 @@ fn too_many_failed_commits_fail_after_committing() {
         let options = [&[ENABLED, MIN_FILES, SERIAL], options].concat();
         assert_error(table.rewrite(&options), &golden);
         assert_commits(&table, &golden);
-        assert_eq!(table.ids(), i64::from(partitions * files), "{case}");
+        assert_eq!(table.rows(), table.seeded, "{case}");
     }
 }
 
@@ -382,7 +395,8 @@ fn dangling_position_deletes_are_removed_on_request() {
         let row = table.rewrite_where(&options, Some("id < 4")).unwrap();
         assert_row(&row, &golden);
         assert_commits(&table, &golden);
-        assert_eq!(table.ids(), ids, "{case}");
+        assert_eq!(table.seeded.len(), ids, "{case}");
+        assert_eq!(table.rows(), table.seeded, "{case}");
 
         if case == "pos_false" {
             let golden = golden_of("remove_dangling_deletes", "no_groups");
@@ -390,7 +404,7 @@ fn dangling_position_deletes_are_removed_on_request() {
             let row = table.rewrite(&[(DANGLING, "true")]).unwrap();
             assert_row(&row, &golden);
             assert_commits(&table, &golden);
-            assert_eq!(table.ids(), ids, "no_groups");
+            assert_eq!(table.rows(), table.seeded, "no_groups");
         }
     }
 }

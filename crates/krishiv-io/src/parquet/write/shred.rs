@@ -5,7 +5,8 @@
 //! A file's first rows are held back until there are 4,096 of them or they
 //! hold 64 MiB (the row that takes the sum past it is the last one sampled,
 //! as in Spark; the rest of its batch is written at once), the file closes,
-//! or memory pressure flushes the encoder. The
+//! or memory pressure flushes the encoder. An Iceberg table's sample is its
+//! buffer size in rows, with the same 64 MiB limit. The
 //! shredding schema of every variant column is inferred from them, and the
 //! whole file is written with it. Only variants at the top level or inside
 //! structs are shredded, as in Spark. A flush before the sample is full
@@ -238,12 +239,9 @@ impl Shredding {
                 rows: 0,
                 bytes: 0,
             },
-            // Iceberg counts rows only.
-            sample_bytes: if iceberg.is_some() {
-                usize::MAX
-            } else {
-                SAMPLE_BYTES
-            },
+            // Iceberg counts rows only; the byte limit holds for it too, so that a large
+            // buffer of large values is not held whole.
+            sample_bytes: SAMPLE_BYTES,
             sample_rows: iceberg.unwrap_or(SAMPLE_ROWS),
         }))
     }
