@@ -27,7 +27,7 @@ use krishiv_common::error::{DeltaCannotModifyAppendOnly, KrishivError};
 use serde_json::Value;
 
 use crate::commit::actions::{self, Injected, OnIct};
-use crate::commit::committer::parse;
+use crate::commit::committer::{cube_columns, flag, parse};
 use crate::commit::run::Prepared;
 use crate::commit::{StagedRemoves, WRITE_ID_TAG, idempotency_app_id, with_record_counts};
 use crate::engine::KrishivEngineData;
@@ -35,6 +35,7 @@ use crate::engine::eval::create_many;
 use crate::engine::eval::expr::extract_column;
 use crate::engine::eval::json::to_json;
 use crate::error::from_kernel;
+use crate::optimize::plan::Cube;
 
 /// What a commit's actions need besides the snapshot and the prepared commit.
 #[derive(Debug, Clone)]
@@ -180,7 +181,7 @@ fn all_actions(
         out.push(parsed(parse(engine, &[metadata], schema))?);
     }
     for adds in &staged.adds {
-        out.push(add(adds, data_change)?);
+        out.push(add(adds, data_change, &injected.cubes)?);
     }
     out.extend(txns(p, stamp)?);
     for r in &staged.removes {
@@ -264,6 +265,36 @@ fn string_map() -> MapType {
     MapType::new(DataType::STRING, DataType::STRING, true)
 }
 
+/// `commitInfo.operationParameters` and its type: a map of strings, or a struct when a parameter
+/// is one Delta writes as a JSON boolean ([`flag`]).
+fn parameters(entries: &[(String, Option<String>)]) -> KernelResult<(DataType, Scalar)> {
+    if !entries.iter().any(|(k, v)| flag(k, v.as_deref()).is_some()) {
+        return Ok((string_map().into(), map(entries.iter().cloned())?));
+    }
+    let (fields, values): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .map(|(k, v)| match (flag(k, v.as_deref()), v) {
+            (Some(flag), _) => (
+                StructField::nullable(k, DataType::BOOLEAN),
+                Scalar::Boolean(flag),
+            ),
+            (None, Some(v)) => (
+                StructField::nullable(k, DataType::STRING),
+                Scalar::String(v.clone()),
+            ),
+            (None, None) => (
+                StructField::nullable(k, DataType::STRING),
+                Scalar::Null(DataType::STRING),
+            ),
+        })
+        .unzip();
+    let data_type = DataType::try_struct_type(fields.clone())?;
+    Ok((
+        data_type,
+        Scalar::Struct(StructData::try_new(fields, values)?),
+    ))
+}
+
 /// The `commitInfo` action. `inCommitTimestamp` is its first field when the table has in-commit
 /// timestamps, as the protocol asks. `kernelVersion` is left out: the kernel builds nothing here.
 fn commit_info(
@@ -287,8 +318,8 @@ fn commit_info(
     put("timestamp", DataType::LONG, Scalar::Long(stamp.now_ms));
     let operation = staged.operation.kernel();
     put("operation", DataType::STRING, text(operation.as_str()));
-    let parameters = map(staged.operation_parameters.iter().cloned())?;
-    put("operationParameters", string_map().into(), parameters);
+    let (parameters_type, parameters) = parameters(&staged.operation_parameters)?;
+    put("operationParameters", parameters_type, parameters);
     if !staged.operation_metrics.is_empty() {
         let metrics = map(staged.operation_metrics.iter().cloned())?;
         put("operationMetrics", string_map().into(), metrics);
@@ -327,8 +358,12 @@ fn is_blind_append(p: &Prepared, injected: &Injected) -> bool {
         && !staged.read_set.reads_table()
 }
 
-/// The `add` actions of files the write path made.
-fn add(files: &RecordBatch, data_change: bool) -> KernelResult<RecordBatch> {
+/// The `add` actions of files the write path made, those of liquid clustering with their `cubes`.
+fn add(
+    files: &RecordBatch,
+    data_change: bool,
+    cubes: &HashMap<String, Cube>,
+) -> KernelResult<RecordBatch> {
     let mut f = Fields::default();
     for name in ["path", "partitionValues", "size", "modificationTime"] {
         let c = column(files, &[name])?;
@@ -339,6 +374,12 @@ fn add(files: &RecordBatch, data_change: bool) -> KernelResult<RecordBatch> {
     }
     f.push("dataChange", all(data_change, files.num_rows()));
     f.push("stats", to_json(&column(files, &["stats"])?)?);
+    if !cubes.is_empty() {
+        let paths = utf8(&column(files, &["path"])?)?;
+        for (name, column) in cube_columns(paths.as_string::<i32>(), cubes)? {
+            f.push(name, column);
+        }
+    }
     f.action("add")
 }
 

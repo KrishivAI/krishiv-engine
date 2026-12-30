@@ -8,6 +8,7 @@
 use krishiv_common::error::{KrishivDeltaCommitStateUnknown, KrishivError};
 
 use super::Sent;
+use crate::commit::actions::OnIct;
 
 /// What the caller wants done with the staged files of a commit that did not land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,16 @@ pub(in crate::commit) enum Path {
     Own,
     /// The kernel's transaction, which cannot.
     Kernel,
+}
+
+impl Path {
+    /// What this path does with a commit that turns in-commit timestamps on.
+    pub(in crate::commit) fn on_ict(self) -> OnIct {
+        match self {
+            Self::Own => OnIct::Enable,
+            Self::Kernel => OnIct::Refuse,
+        }
+    }
 }
 
 /// How a failed call left its commit.

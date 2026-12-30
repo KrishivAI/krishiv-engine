@@ -238,3 +238,126 @@ fn a_failed_put_out_of_attempts_is_unknown() {
     assert!(m.contains("[TASK_WRITE_FAILED]"), "{m}");
     assert_eq!(env.latest(), 1);
 }
+
+const ENABLE_ICT: &str = "delta.enableInCommitTimestamps";
+const ICT_VERSION: &str = "delta.inCommitTimestampEnablementVersion";
+const ICT_TIMESTAMP: &str = "delta.inCommitTimestampEnablementTimestamp";
+
+/// A copy of the fixture whose newest commit (2) moves it to the table-features protocol.
+fn writer_seven() -> Env {
+    let env = Env::new();
+    env.write_commit(
+        2,
+        &[
+            json!({"commitInfo": {"operation": "UPGRADE PROTOCOL"}}),
+            json!({"protocol": {"minReaderVersion": 1, "minWriterVersion": 7,
+                "writerFeatures": ["appendOnly", "invariants"]}}),
+        ],
+    );
+    env
+}
+
+/// `SET TBLPROPERTIES` that turns in-commit timestamps on, with their table feature.
+fn enable_ict(s: &SnapshotRef) -> TableActions {
+    let m = writer::with_config(&writer::read_metadata(s), &[(ENABLE_ICT, "true")]);
+    TableActions {
+        protocol: writer::upgrade(&["inCommitTimestamp"]).protocol,
+        ..writer::evolve(m)
+    }
+}
+
+/// Gives the commit file of `version` a modification time an hour from now, and returns it in
+/// milliseconds: an enablement after it is dated from the file, not from the clock.
+fn from_the_future(env: &Env, version: u64) -> i64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 3_600_000;
+    let ms = u64::try_from(ms).unwrap();
+    let file = env.dir.join(format!("_delta_log/{version:020}.json"));
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+        .unwrap();
+    i64::try_from(ms).unwrap()
+}
+
+/// Asserts that commit `v` turned in-commit timestamps on, as of itself and at `ms`.
+#[track_caller]
+fn assert_ict_enabled(env: &Env, v: u64, ms: i64) {
+    assert_eq!(info(env, v)["inCommitTimestamp"], ms);
+    let log = env.log(v);
+    let metadata = log.iter().find_map(|a| a.get("metaData")).unwrap();
+    let configuration = &metadata["configuration"];
+    assert_eq!(configuration[ENABLE_ICT], "true");
+    assert_eq!(configuration[ICT_VERSION], v.to_string());
+    assert_eq!(configuration[ICT_TIMESTAMP], ms.to_string());
+}
+
+/// The commit loop turns in-commit timestamps on, later than the previous commit's file, and the
+/// next commit's timestamp is later still.
+#[test]
+fn in_commit_timestamps_are_turned_on() {
+    let env = writer_seven();
+    let file_ms = from_the_future(&env, 2);
+    let s = env.snapshot();
+    let staged = writer::metadata_only("SET TBLPROPERTIES", enable_ict(&s));
+    let c = env.commit_with(&s, staged, own()).unwrap();
+    assert_eq!((c.version, c.attempts), (3, 1));
+    assert_ict_enabled(&env, 3, file_ms + 1);
+
+    // The kernel reads the enablement, and both paths go on from it.
+    for (version, own_commit) in [(4, true), (5, false)] {
+        let file = format!("f{version}");
+        env.commit_with(&env.snapshot(), append(&file), on_path(own_commit))
+            .unwrap();
+        assert_eq!(
+            info(&env, version)["inCommitTimestamp"],
+            file_ms + i64::try_from(version).unwrap() - 2
+        );
+    }
+}
+
+/// An enablement that lost a race names the version and the time it landed with.
+#[test]
+fn a_rebased_enablement_names_the_landed_version() {
+    let env = writer_seven();
+    let s = env.snapshot();
+    env.write_commit(3, &other_append("o.parquet", "y"));
+    let file_ms = from_the_future(&env, 3);
+    let staged = writer::metadata_only("SET TBLPROPERTIES", enable_ict(&s));
+    let c = env.commit_with(&s, staged, own()).unwrap();
+    assert_eq!((c.version, c.attempts), (4, 2));
+    assert_ict_enabled(&env, 4, file_ms + 1);
+}
+
+/// The enablements neither path writes, and the kernel's path writes none.
+#[test]
+fn other_enablements_of_in_commit_timestamps_write_no_commit_file() {
+    let refused = |env: &Env, staged: StagedCommit, limits: RetryLimits| {
+        let before = env.latest();
+        let (c, m) = class(env.commit_with(&env.snapshot(), staged, limits));
+        assert_eq!(c, ErrorClass::KrishivUnsupportedFeature, "{m}");
+        assert!(m.contains(actions::ENABLE_ICT_FEATURE), "{m}");
+        assert_eq!(env.latest(), before);
+    };
+    let env = writer_seven();
+    let enable = || enable_ict(&env.snapshot());
+    refused(
+        &env,
+        writer::metadata_only("SET TBLPROPERTIES", enable()),
+        on_path(false),
+    );
+    let with_files = StagedCommit {
+        actions: enable(),
+        ..append("w")
+    };
+    refused(&env, with_files, own());
+
+    let legacy = Env::new();
+    let staged = writer::metadata_only("SET TBLPROPERTIES", enable_ict(&legacy.snapshot()));
+    refused(&legacy, staged, own());
+}

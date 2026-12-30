@@ -270,11 +270,24 @@ pub(crate) fn exists(
     version: u64,
     table: &str,
 ) -> Result<bool, KrishivError> {
+    Ok(modified_ms(engine, version, table)?.is_some())
+}
+
+/// The modification time of `version`'s commit file in milliseconds since the epoch, or `None`
+/// when it has no commit file (one HEAD). Runs on the log pool.
+///
+/// # Errors
+/// A store failure.
+pub(crate) fn modified_ms(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<Option<i64>, KrishivError> {
     use delta_kernel::StorageHandler as _;
     let url = commit_url(engine.table_root(), version)?;
     match engine.storage().head(&url) {
-        Ok(_) => Ok(true),
-        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => Ok(false),
+        Ok(file) => Ok(Some(file.last_modified)),
+        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => Ok(None),
         Err(e) => Err(from_kernel(&e, table)),
     }
 }

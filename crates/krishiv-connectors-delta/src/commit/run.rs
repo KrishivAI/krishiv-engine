@@ -20,7 +20,7 @@ use krishiv_common::error::{
     KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
 };
 
-use super::actions::{self, OnIct};
+use super::actions;
 use super::committer::{KrishivCommitter, Marked};
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::own::{
@@ -174,7 +174,8 @@ async fn run(
     check_write(&staged.table, &read_protocol)?;
     // Krishiv's own actions are checked once here, so a refusal leaves no commit, and again on
     // each attempt's snapshot (see `attempt`).
-    let injected = actions::prepare(&snapshot, &staged, OnIct::Refuse)?;
+    let path = commit_path(&snapshot, &staged, limits.own_commit)?;
+    let injected = actions::prepare(&snapshot, &staged, path.on_ict())?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
     // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
     // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
@@ -505,7 +506,7 @@ impl Prepared {
 /// Only a failure before the put; one from then on is [`Outcome::Failed`].
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
-    let injected = actions::prepare(&snapshot, &p.staged, OnIct::Refuse)?;
+    let injected = actions::prepare(&snapshot, &p.staged, Path::Kernel.on_ict())?;
     let rearranges = p.staged.operation.rearranges();
     let committer: Box<dyn Committer> = if injected.writes_nothing() && !rearranges {
         Box::new(FileSystemCommitter::new())
@@ -680,8 +681,12 @@ fn own_attempt(
     attempt: u64,
 ) -> Result<(OwnPut, Sent), KrishivError> {
     let table = p.staged.table.as_str();
-    // Turning in-commit timestamps on stays refused, as on the kernel's path.
-    actions::prepare(snapshot, &p.staged, OnIct::Refuse)?;
+    let injected = actions::prepare(snapshot, &p.staged, Path::Own.on_ict())?;
+    let previous_file_ms = if injected.enables_ict {
+        winner::modified_ms(e, snapshot.version(), table)?
+    } else {
+        None
+    };
     let now_ms = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
@@ -692,7 +697,7 @@ fn own_attempt(
         previous_ict: snapshot
             .get_in_commit_timestamp(e)
             .map_err(|err| from_kernel(&err, table))?,
-        previous_file_ms: None,
+        previous_file_ms,
         txn_id: format!("{}-{attempt}-{now_ms}", p.staged.write_id),
     };
     let bytes = commit_bytes(build(e, snapshot, p, &stamp)?, table)?;
