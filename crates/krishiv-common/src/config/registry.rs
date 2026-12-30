@@ -1996,6 +1996,5 @@ pub static SHARE_CTE_INSTANCES: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: None,
 };
-
 mod index;
 pub use index::INDEX;
