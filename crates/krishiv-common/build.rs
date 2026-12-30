@@ -476,7 +476,7 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
         writeln!(o, "        ErrorClass::{},", l.ident)?;
     }
     writeln!(o, "    ];")?;
-    let accessors: [Accessor; 7] = [
+    let accessors: [Accessor; 8] = [
         (
             "Spark error class name, e.g. `UNRESOLVED_COLUMN.WITH_SUGGESTION`.",
             "name",
@@ -534,6 +534,14 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
             ", release: SparkRelease",
             "Option<&'static [&'static str]>",
             |l| per_release(l, |(_, p)| format!("&{p:?}")),
+        ),
+        (
+            "The parameters Spark passes with this class that its message does not name, \
+             with their fixed values.",
+            "fixed_parameters",
+            "",
+            "&'static [(&'static str, &'static str)]",
+            |l| format!("&{:?}", l.extra),
         ),
     ];
     for (doc, fname, args, ty, body) in accessors {

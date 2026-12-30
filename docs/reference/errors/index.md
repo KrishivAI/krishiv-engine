@@ -1823,6 +1823,8 @@ Krishiv raises.
 | [`KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE`](krishiv.md#krishiv_decimal_remainder_impossible) | `22003` |
 | [`KRISHIV_DELTA_VACUUM_PATH_UNREADABLE`](krishiv.md#krishiv_delta_vacuum_path_unreadable) | `22000` |
 | [`KRISHIV_EXPERIMENTAL_FEATURE_DISABLED`](krishiv.md#krishiv_experimental_feature_disabled) | `0A000` |
+| [`KRISHIV_EXTENSION_INVALID`](krishiv.md#krishiv_extension_invalid) | `22023` |
+| [`KRISHIV_EXTENSION_NOT_AVAILABLE`](krishiv.md#krishiv_extension_not_available) | `42704` |
 | [`KRISHIV_FILE_CHANGED_DURING_READ`](krishiv.md#krishiv_file_changed_during_read) | `KD001` |
 | [`KRISHIV_FILE_NOT_DECODED`](krishiv.md#krishiv_file_not_decoded) | `58030` |
 | [`KRISHIV_FLIGHT_SQL_FETCH_IDLE`](krishiv.md#krishiv_flight_sql_fetch_idle) | `HY008` |
@@ -1897,6 +1899,16 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_ML_LOADER.BATCH_NOT_DIVISIBLE`](krishiv.md#krishiv_ml_loaderbatch_not_divisible) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_ARGUMENT`](krishiv.md#krishiv_ml_loaderinvalid_argument) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_PLAN_FILE`](krishiv.md#krishiv_ml_loaderinvalid_plan_file) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_STATE`](krishiv.md#krishiv_ml_loaderinvalid_state) | `22023` |
+| [`KRISHIV_ML_LOADER.MEMORY`](krishiv.md#krishiv_ml_loadermemory) | `22023` |
+| [`KRISHIV_ML_LOADER.OTHER_PLAN`](krishiv.md#krishiv_ml_loaderother_plan) | `22023` |
+| [`KRISHIV_ML_LOADER.PLAN_OUTDATED`](krishiv.md#krishiv_ml_loaderplan_outdated) | `22023` |
+| [`KRISHIV_ML_LOADER.RANKS_NOT_DIVIDING_LANES`](krishiv.md#krishiv_ml_loaderranks_not_dividing_lanes) | `22023` |
+| [`KRISHIV_ML_LOADER.TOO_FEW_UNITS`](krishiv.md#krishiv_ml_loadertoo_few_units) | `22023` |
+| [`KRISHIV_ML_LOADER.UNIT_CHANGED`](krishiv.md#krishiv_ml_loaderunit_changed) | `22023` |
 | [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR`](krishiv.md#krishiv_mv_delta_table_needs_repair) | `55000` |
 | [`KRISHIV_MV_INCREMENTAL_REFRESH_FAILED`](krishiv.md#krishiv_mv_incremental_refresh_failed) | `55000` |

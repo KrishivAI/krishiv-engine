@@ -3,6 +3,7 @@
 
 pub mod boundary;
 pub mod client;
+pub mod connector;
 pub mod copy;
 pub mod create;
 pub mod feed;

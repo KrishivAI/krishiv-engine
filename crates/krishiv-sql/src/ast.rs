@@ -220,6 +220,12 @@ pub enum Statement {
     Optimize(Box<Optimize>),
     /// `REORG TABLE table ... APPLY (PURGE)` (Delta Lake).
     Reorg(Box<Reorg>),
+    /// `[FORCE] INSTALL name [FROM source] [VERSION 'v']` (a Krishiv extension).
+    InstallExtension(InstallExtension),
+    /// `LOAD [EXTENSION] ..` (ADR 0064).
+    LoadExtension(LoadExtension),
+    /// `SHOW EXTENSIONS` (a Krishiv extension).
+    ShowExtensions(ShowExtensions),
 }
 
 impl Statement {
@@ -278,6 +284,9 @@ impl Statement {
             Self::ShowDropped(s) => s.span,
             Self::Optimize(o) => o.span,
             Self::Reorg(r) => r.span,
+            Self::InstallExtension(i) => i.span,
+            Self::LoadExtension(l) => l.span,
+            Self::ShowExtensions(s) => s.span,
         }
     }
 }

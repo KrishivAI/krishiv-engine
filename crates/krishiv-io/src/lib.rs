@@ -95,10 +95,11 @@ pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
     FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
     IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, LocationBytes,
-    MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore,
-    PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile, StoreId,
-    StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
-    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
+    MAX_LOCATIONS, MetadataPins, ObjectScheme, ObjectUpTo, OnExceeded, OpenedStore, ParsedUrl,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
+    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
+    register_with_options,
 };
 pub use json::{JsonFormat, row_as_json};
 /// Whether this build has the cloud store builders, from `krishiv-store`.

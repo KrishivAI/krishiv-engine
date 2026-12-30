@@ -25,8 +25,7 @@ use arrow_array::builder::{
     ListBuilder, StringViewBuilder,
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, TimestampMicrosecondArray};
-use arrow_schema::{FieldRef, SchemaRef};
-use krishiv_types::DataType;
+use arrow_schema::{DataType, Field, FieldRef, SchemaRef};
 
 use super::Lsn;
 use super::pgoutput::{OldRow, Relation, Value};
@@ -34,7 +33,7 @@ pub use crate::spool::rows::{
     CHANGE_TYPE, ColumnMapping, Fit, MappingError, RowError, SEQUENCE, SpoolRows, SpoolSchema,
     UNCHANGED, complete, fit,
 };
-use crate::spool::rows::{is_reserved, schemas};
+use crate::spool::rows::{TIME_ZONE, is_reserved, name_element, schemas};
 
 /// Microseconds from 1970 to 2000, where Postgres starts to count.
 const EPOCH_2000: i64 = 946_684_800_000_000;
@@ -70,12 +69,12 @@ impl Kind {
     fn data_type(self) -> DataType {
         match self {
             Self::Bool => DataType::Boolean,
-            Self::Int2 => DataType::Short,
-            Self::Int4 => DataType::Integer,
-            Self::Int8 => DataType::Long,
-            Self::Float4 => DataType::Float,
-            Self::Float8 => DataType::Double,
-            Self::Text => DataType::String,
+            Self::Int2 => DataType::Int16,
+            Self::Int4 => DataType::Int32,
+            Self::Int8 => DataType::Int64,
+            Self::Float4 => DataType::Float32,
+            Self::Float8 => DataType::Float64,
+            Self::Text => DataType::Utf8View,
         }
     }
 
@@ -144,7 +143,7 @@ impl TableSchema {
 
         let own: Vec<FieldRef> = columns
             .iter()
-            .map(|c| Arc::new(c.kind.data_type().to_arrow_field(&c.name, true)))
+            .map(|c| Arc::new(Field::new(&c.name, c.kind.data_type(), true)))
             .collect();
         let (rows, spooled) = schemas(&own);
         Ok(Self {
@@ -230,7 +229,6 @@ impl ChangeRows {
     #[must_use]
     pub fn new(schema: TableSchema) -> Self {
         let columns = schema.columns.iter().map(|c| c.kind.into()).collect();
-        let item = Arc::new(DataType::String.to_arrow_field("element", false));
         Self {
             schema,
             columns,
@@ -238,7 +236,7 @@ impl ChangeRows {
             change_lsn: Vec::new(),
             commit_ts: Vec::new(),
             unchanged: ListBuilder::new(StringViewBuilder::new().with_deduplicate_strings())
-                .with_field(item),
+                .with_field(name_element()),
             bytes: 0,
             broken: false,
         }
@@ -389,7 +387,7 @@ impl ChangeRows {
         let mut columns: Vec<ArrayRef> =
             self.columns.iter_mut().map(ColumnBuilder::finish).collect();
         let commit_ts = TimestampMicrosecondArray::from(std::mem::take(&mut self.commit_ts))
-            .with_timezone(krishiv_types::arrow::TIMESTAMP_ARROW_TIME_ZONE);
+            .with_timezone(TIME_ZONE);
         columns.extend([
             Arc::new(self.change_type.finish()) as ArrayRef,
             Arc::new(Int64Array::from(std::mem::take(&mut self.change_lsn))),

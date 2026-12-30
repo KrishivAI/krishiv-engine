@@ -4416,6 +4416,11 @@ pub fn krishiv_session::Session::with_request_tags<I, T>(&self, I) -> core::resu
 impl krishiv_session::Session
 pub const fn krishiv_session::Session::catalog(&self) -> krishiv_session::spark_catalog::Catalog<'_>
 impl krishiv_session::Session
+pub fn krishiv_session::Session::connector_manifest(&self, &str) -> core::result::Result<krishiv_connector_sdk::manifest::Manifest, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::Session::discover_connector(&self, &str, &[(&str, &str)], &[&str], usize, core::time::Duration) -> core::result::Result<alloc::vec::Vec<krishiv_connector_sdk::check::DiscoveredObject>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::Session::test_connector(&self, &str, &[(&str, &str)], core::time::Duration) -> core::result::Result<alloc::vec::Vec<krishiv_connector_sdk::check::CheckResult>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::Session::with_connector(&self, impl krishiv_connector_sdk::connector::Connector) -> core::result::Result<(), krishiv_common::error::KrishivError>
+impl krishiv_session::Session
 pub async fn krishiv_session::Session::estimate_sql(&self, &str) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::Session::estimate_sql_for(&self, &str, core::option::Option<usize>, core::option::Option<u64>) -> core::result::Result<core::option::Option<krishiv_session::Estimate>, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
@@ -4440,8 +4445,6 @@ impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::substitutes_variables(&self) -> bool
-impl krishiv_session::Session
-pub fn krishiv_session::Session::with_connector(&self, impl krishiv_connector_sdk::connector::Connector) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl core::clone::Clone for krishiv_session::Session
 pub fn krishiv_session::Session::clone(&self) -> krishiv_session::Session
 impl core::fmt::Debug for krishiv_session::Session

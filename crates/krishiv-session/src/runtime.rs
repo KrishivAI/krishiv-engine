@@ -69,6 +69,8 @@ pub struct EngineRuntime {
     /// `pairs`, validated: what the runtime's own components are built from,
     /// and the configuration a child session starts from.
     pub(crate) config: Arc<Config>,
+    /// The `krishiv.extensions.*` settings: fixed at startup, never read from a session.
+    pub(crate) extensions: krishiv_ext_package::Settings,
     pub(crate) executor: Arc<dyn Executor>,
     pub(crate) runner: QueryRunner,
     /// The memory root: `krishiv.memory.limit` bounds the whole process.
@@ -88,6 +90,7 @@ pub struct EngineRuntime {
     /// Set while the server drains (design P3-T066 §5.1): a query that reads more than
     /// `system.*` is refused with `KRISHIV_SERVER_DRAINING` before it is admitted.
     draining: AtomicBool,
+    drain_cancelled: AtomicBool,
     /// The `system.queries` rows of every session.
     pub(crate) history: Arc<QueryHistory>,
     /// The persisted profiles of finished queries (`krishiv.history.path`, P3-T051); `None` when unset.
@@ -334,6 +337,17 @@ impl EngineRuntimeBuilder {
 }
 
 impl EngineRuntime {
+    /// The process memory limit in bytes, and whether the configuration set it.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn loader_memory_limit(&self) -> (Option<u64>, bool) {
+        use krishiv_memory::MemoryPool as _;
+        let set = self
+            .pairs
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("krishiv.memory.limit"));
+        (self.memory_tree.limit().map(|b| b as u64), set)
+    }
+
     /// The runtime's I/O scheduler; with an enforcing egress policy its stores connect only
     /// through policy clients scoped to the admin-set store endpoints (design P3-T067 §5.2).
     fn io_scheduler(
@@ -513,6 +527,11 @@ impl EngineRuntime {
                 crate::catalog_decl::DeclMode::Embedded,
             ),
         });
+        let mode = match catalogs.mode() {
+            crate::catalog_decl::DeclMode::Server => krishiv_ext_package::Mode::Server,
+            crate::catalog_decl::DeclMode::Embedded => krishiv_ext_package::Mode::Embedded,
+        };
+        let extensions = krishiv_ext_package::Settings::from_config(&config, mode)?;
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
@@ -623,6 +642,7 @@ impl EngineRuntime {
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),
             draining: AtomicBool::new(false),
+            drain_cancelled: AtomicBool::new(false),
             history: Arc::clone(&history),
             _sampler: sampler,
             profile_history,
@@ -648,6 +668,7 @@ impl EngineRuntime {
             catalogs,
             #[cfg(feature = "streaming")]
             stream_sources,
+            extensions,
             private,
             delta,
             #[cfg(feature = "delta")]
@@ -663,6 +684,15 @@ impl EngineRuntime {
     /// covered by it.
     pub fn set_draining(&self, draining: bool) {
         self.draining.store(draining, Ordering::Release);
+        if !draining {
+            self.drain_cancelled.store(false, Ordering::Release);
+        }
+    }
+
+    /// Whether [`Self::cancel_all`] ran with [`CancelReason::Drain`] in the current drain.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn is_drain_cancelled(&self) -> bool {
+        self.drain_cancelled.load(Ordering::Acquire)
     }
 
     /// Whether the drain is on ([`Self::set_draining`]).
@@ -674,6 +704,9 @@ impl EngineRuntime {
     /// Cancels every running query of every session with `reason` (the drain deadline uses
     /// [`CancelReason::Drain`]); how many ended, counting statements still being planned.
     pub fn cancel_all(&self, reason: CancelReason) -> usize {
+        if matches!(reason, CancelReason::Drain) {
+            self.drain_cancelled.store(true, Ordering::Release);
+        }
         self.cancel_counted(reason, &|_, _| true).1
     }
 
@@ -746,9 +779,9 @@ impl EngineRuntime {
     }
 
     /// A worker-local index outside the registry: a streaming query, which
-    /// `system.streams` lists, and tests that run a task directly. Neither
+    /// `system.streams` lists, tests that run a task directly, and the ML loader's reads. None
     /// has a `system.queries` row.
-    #[cfg(any(test, feature = "streaming"))]
+    #[cfg(any(test, feature = "streaming", feature = "unstable-ir"))]
     pub(crate) fn next_index(&self) -> u64 {
         self.query_index.fetch_add(1, Ordering::Relaxed)
     }

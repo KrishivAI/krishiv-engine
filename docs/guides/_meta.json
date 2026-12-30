@@ -39,5 +39,7 @@
   "streaming-queries-rust": "Streaming queries from Rust (preview)",
   "streaming-queries-python": "Streaming queries from Python (preview)",
   "pipelines": "Declarative pipelines",
-  "late-rows": "Late rows in streaming queries"
+  "late-rows": "Late rows in streaming queries",
+  "extensions": "Install extensions",
+  "pytorch-data-loader": "Feed PyTorch from Parquet files"
 }

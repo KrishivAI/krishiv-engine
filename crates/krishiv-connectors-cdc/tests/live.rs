@@ -34,6 +34,7 @@ use krishiv_connectors_cdc::postgres::server::{
 };
 use krishiv_connectors_cdc::postgres::slot::{ServerId, Slot, SlotKey, TableState};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::net::TcpStream;
@@ -448,6 +449,7 @@ async fn a_copy_and_the_stream_have_every_row_once() {
     });
 
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let key = SlotKey {
         name: "s".to_owned(),
         id: "one".to_owned(),
@@ -456,9 +458,14 @@ async fn a_copy_and_the_stream_have_every_row_once() {
         system: "1".to_owned(),
         timeline: 1,
     };
-    let mut slot = Slot::create(root.clone(), key.clone(), id.clone(), from)
-        .await
-        .unwrap();
+    let mut slot = Slot::create(
+        Arc::<CheckpointState>::clone(&root),
+        key.clone(),
+        id.clone(),
+        from,
+    )
+    .await
+    .unwrap();
     let mut copies = Vec::new();
     // The first copy, then a new one of the attached table.
     for round in 0..2 {
@@ -466,7 +473,9 @@ async fn a_copy_and_the_stream_have_every_row_once() {
             slot.stop("b").await.unwrap();
         }
         for last in 1..=7 {
-            slot = Slot::open(root.clone(), &key, &id, from).await.unwrap();
+            slot = Slot::open(Arc::<CheckpointState>::clone(&root), &key, &id, from)
+                .await
+                .unwrap();
             let name = format!("copy_{round}_{last}");
             let result = copy_b(&server, &mut slot, &name, last).await;
             assert_eq!(result.is_some(), last == 7);
@@ -681,6 +690,7 @@ async fn a_start_makes_only_what_it_may() {
         system: "1".to_owned(),
         timeline: 1,
     };
+    let root = Arc::new(CheckpointState::new(root));
     let mut slot = Slot::create(root, key, id, resumed.slot.confirmed)
         .await
         .unwrap();

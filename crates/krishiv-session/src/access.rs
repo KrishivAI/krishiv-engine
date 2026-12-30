@@ -735,7 +735,10 @@ impl Session {
                 // table's rows are asked per column after analysis. A stored view is still asked
                 // `Select` as a whole (column grants on views are not supported).
                 let wanted = env.analysis.mode.read_privilege();
+                // A connector's table takes no row filter or column mask, so it is asked as a
+                // whole, and an answer that needs either is a refusal (fails closed).
                 let privilege = if wanted == Privilege::Select
+                    && !read.connector
                     && env.analysis.policy.column_level()
                     && matches!(securable, Securable::Table(_))
                 {
@@ -754,7 +757,16 @@ impl Session {
                     wanted,
                 )
                 .await
-                .map(drop);
+                .and_then(|rows| match rows {
+                    Some(p)
+                        if read.connector
+                            && (p.row_filter.is_some() || !p.column_masks.is_empty()) =>
+                    {
+                        env.analysis.policy.denied(principal, &securable, wanted);
+                        Err(insufficient_permissions(principal, &securable, wanted))
+                    }
+                    _ => Ok(()),
+                });
                 if !audited {
                     // A definer's refusal is audited once, by `Session::definer_failure`, which
                     // redacts it for the reader (one record per refusal, review M4).

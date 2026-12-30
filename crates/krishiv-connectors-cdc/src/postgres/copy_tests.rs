@@ -4,12 +4,13 @@
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
-use krishiv_common::error::KrishivError;
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::super::client::tests::{answer, data, described, done, error, refusal, signed_in};
 use super::super::rows::{CHANGE_TYPE, SEQUENCE};
 use super::*;
+use crate::testing::engine_error;
 
 const POINT: Lsn = Lsn(0x2A);
 /// The columns of the test table as the server describes the rows: `id` is its first column, `v` its third.
@@ -349,7 +350,9 @@ fn names_are_quoted() {
 
 #[test]
 fn a_failed_copy_is_a_named_error() {
-    let error = KrishivError::from(CopyError::NoTable("public.t".to_owned()));
+    let error = engine_error(&ConnectorError::from(CopyError::NoTable(
+        "public.t".to_owned(),
+    )));
     assert!(
         error
             .to_string()

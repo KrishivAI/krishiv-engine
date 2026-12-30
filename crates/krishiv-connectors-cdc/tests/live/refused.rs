@@ -14,14 +14,15 @@ fn key(id: &str) -> SlotKey {
 }
 
 /// A slot `s` with the table `b` attached where the slot starts; the slot's files.
-async fn attached(client: &mut Client<TcpStream>, id: &str) -> (CheckpointRoot, Slot) {
+async fn attached(client: &mut Client<TcpStream>, id: &str) -> (Arc<CheckpointState>, Slot) {
     let made = "SELECT lsn FROM pg_create_logical_replication_slot('s', 'pgoutput')";
     let from: Lsn = text(&client.query(made).await.unwrap()[0], 0)
         .parse()
         .unwrap();
     let root = CheckpointRoot::new(Arc::new(InMemory::new()), Path::from("slot"));
+    let root = Arc::new(CheckpointState::new(root));
     let server = identify(client).await.unwrap().server;
-    let mut slot = Slot::create(root.clone(), key(id), server, from)
+    let mut slot = Slot::create(Arc::<CheckpointState>::clone(&root), key(id), server, from)
         .await
         .unwrap();
     slot.join("b").await.unwrap();
@@ -105,7 +106,7 @@ fn as_postgres(server: &Server, command: &str) {
 
 /// A table that is durable at the end of the first server's log, and what `client`'s server says of itself.
 async fn resume(
-    root: CheckpointRoot,
+    root: Arc<CheckpointState>,
     position: Lsn,
     client: &mut Client<TcpStream>,
 ) -> (Identity, Result<(), SlotError>) {
@@ -139,7 +140,7 @@ async fn a_restored_server_and_a_promoted_standby_are_refused() {
     server.sql("insert into b values (1)");
     let first = identify(&mut client).await.unwrap();
     let position = first.flushed;
-    let (_, result) = resume(root.clone(), position, &mut client).await;
+    let (_, result) = resume(Arc::<CheckpointState>::clone(&root), position, &mut client).await;
     // The control: the same position on the server itself. Its slot is confirmed no further than the table is.
     result.unwrap();
 
@@ -150,7 +151,12 @@ async fn a_restored_server_and_a_promoted_standby_are_refused() {
         matches!(status, Err(ServerError::NoSlot(_))),
         "a backup has no slots: {status:?}"
     );
-    let (identity, result) = resume(root.clone(), position, &mut restored).await;
+    let (identity, result) = resume(
+        Arc::<CheckpointState>::clone(&root),
+        position,
+        &mut restored,
+    )
+    .await;
     assert_eq!(identity.server, first.server);
     assert!(identity.flushed < position);
     let error = result.unwrap_err();

@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use krishiv_common::error::{KrishivError, KrishivInvalidFormatOptionValue};
-use krishiv_common::secret::{REDACTED, SecretString};
+use krishiv_connector_sdk::{ConnectorError, Secret};
 
 use super::client::SignIn;
 use super::create::{PublicationChoice, TableName, object_name};
 use super::feed::FeedLimits;
+use crate::error::{REDACTED, invalid_option};
 
 /// The name of the format in errors.
 const FORMAT: &str = "postgres-cdc";
@@ -61,7 +61,7 @@ const DEFAULT_BATCH_BYTES: usize = 16 << 20;
 const DEFAULT_LINGER_MS: u64 = 1_000;
 
 /// The options that all tables of a slot share. `Debug` leaves the password out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SlotOptions {
     /// [`HOST`].
     pub host: String,
@@ -70,7 +70,7 @@ pub struct SlotOptions {
     /// [`USER`].
     pub user: String,
     /// [`PASSWORD`].
-    pub password: SecretString,
+    pub password: Secret,
     /// [`DATABASE`].
     pub database: String,
     /// [`PIPELINE_ID`].
@@ -89,13 +89,47 @@ pub struct SlotOptions {
     pub linger: Duration,
 }
 
+impl PartialEq for SlotOptions {
+    fn eq(&self, other: &Self) -> bool {
+        // Every field is named, so that a new one cannot be left out.
+        let Self {
+            host,
+            port,
+            user,
+            password,
+            database,
+            pipeline,
+            publication,
+            slot_log_warning,
+            spool_bytes,
+            segment_log_bytes,
+            batch_bytes,
+            linger,
+        } = self;
+        *host == other.host
+            && *port == other.port
+            && *user == other.user
+            && password.expose() == other.password.expose()
+            && *database == other.database
+            && *pipeline == other.pipeline
+            && *publication == other.publication
+            && *slot_log_warning == other.slot_log_warning
+            && *spool_bytes == other.spool_bytes
+            && *segment_log_bytes == other.segment_log_bytes
+            && *batch_bytes == other.batch_bytes
+            && *linger == other.linger
+    }
+}
+
+impl Eq for SlotOptions {}
+
 impl SlotOptions {
     /// Reads the options of a slot.
     ///
     /// # Errors
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` when a needed option is absent or a value does not fit. The password is
     /// never in it.
-    pub fn parse(options: &BTreeMap<String, String>) -> Result<Self, KrishivError> {
+    pub fn parse(options: &BTreeMap<String, String>) -> Result<Self, ConnectorError> {
         let pipeline = needed(options, PIPELINE_ID)?;
         object_name(pipeline).map_err(|e| invalid(PIPELINE_ID, pipeline, &e.to_string()))?;
         let publication = match get(options, PUBLICATION) {
@@ -106,7 +140,7 @@ impl SlotOptions {
             host: needed(options, HOST)?.to_owned(),
             port: number(options, PORT)?.unwrap_or(DEFAULT_PORT),
             user: needed(options, USER)?.to_owned(),
-            password: SecretString::new(needed(options, PASSWORD)?),
+            password: Secret::new(needed(options, PASSWORD)?),
             database: needed(options, DATABASE)?.to_owned(),
             pipeline: pipeline.to_owned(),
             publication,
@@ -126,7 +160,7 @@ impl SlotOptions {
     pub fn sign_in<'a>(&'a self, application_name: &'a str) -> SignIn<'a> {
         SignIn {
             user: &self.user,
-            password: self.password.expose_secret().as_bytes(),
+            password: self.password.expose().as_bytes(),
             database: &self.database,
             application_name,
         }
@@ -150,7 +184,7 @@ impl SlotOptions {
 ///
 /// # Errors
 /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` when [`TABLE`] is absent, or one of the two is empty.
-pub fn table(options: &BTreeMap<String, String>) -> Result<TableName, KrishivError> {
+pub fn table(options: &BTreeMap<String, String>) -> Result<TableName, ConnectorError> {
     let schema = match get(options, TABLE_SCHEMA) {
         Some(_) => needed(options, TABLE_SCHEMA)?,
         None => "public",
@@ -167,7 +201,7 @@ pub fn table(options: &BTreeMap<String, String>) -> Result<TableName, KrishivErr
 /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` when the value is not a JSON object of names to names or `null`.
 pub fn columns(
     options: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, Option<String>>, KrishivError> {
+) -> Result<BTreeMap<String, Option<String>>, ConnectorError> {
     let Some(value) = get(options, COLUMN_MAPPING) else {
         return Ok(BTreeMap::new());
     };
@@ -186,7 +220,10 @@ fn get<'a>(options: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str>
         .map(|(_, value)| value.as_str())
 }
 
-fn needed<'a>(options: &'a BTreeMap<String, String>, name: &str) -> Result<&'a str, KrishivError> {
+fn needed<'a>(
+    options: &'a BTreeMap<String, String>,
+    name: &str,
+) -> Result<&'a str, ConnectorError> {
     match get(options, name) {
         Some(value) if !value.is_empty() => Ok(value),
         _ => Err(invalid(name, "", "it is needed and must not be empty")),
@@ -197,7 +234,7 @@ fn needed<'a>(options: &'a BTreeMap<String, String>, name: &str) -> Result<&'a s
 fn number<T: FromStr + Default + PartialEq>(
     options: &BTreeMap<String, String>,
     name: &str,
-) -> Result<Option<T>, KrishivError> {
+) -> Result<Option<T>, ConnectorError> {
     let Some(value) = get(options, name) else {
         return Ok(None);
     };
@@ -211,16 +248,15 @@ fn number<T: FromStr + Default + PartialEq>(
     }
 }
 
-fn invalid(name: &str, value: &str, reason: &str) -> KrishivError {
+fn invalid(name: &str, value: &str, reason: &str) -> ConnectorError {
     // No caller passes the password today; this keeps it so.
     let value = if name == PASSWORD { REDACTED } else { value };
-    KrishivInvalidFormatOptionValue {
-        value: format!("'{value}'"),
-        option: format!("\"{name}\""),
-        format: format!("\"{FORMAT}\""),
-        reason: reason.to_owned(),
-    }
-    .into()
+    invalid_option(
+        &format!("'{value}'"),
+        &format!("\"{name}\""),
+        &format!("\"{FORMAT}\""),
+        reason,
+    )
 }
 
 #[cfg(test)]

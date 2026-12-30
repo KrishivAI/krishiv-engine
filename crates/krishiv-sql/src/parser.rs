@@ -22,6 +22,7 @@ mod auto_cdc;
 mod case;
 mod ddl;
 mod expr;
+mod extensions;
 mod function;
 mod interval;
 pub(crate) mod jvm_udf;

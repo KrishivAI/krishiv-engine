@@ -4,6 +4,7 @@
 use krishiv_common::error::ErrorClass;
 
 use super::*;
+use crate::testing::engine_error;
 
 const PIPELINE: &str = "01jfq4m8s0c2v9k7x3b5n6d8ea";
 /// Not a password of anything.
@@ -25,7 +26,7 @@ fn options(more: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 /// The option that the error is about.
 fn refused(options: &BTreeMap<String, String>) -> String {
-    let error = SlotOptions::parse(options).unwrap_err();
+    let error = engine_error(&SlotOptions::parse(options).unwrap_err());
     assert_eq!(
         error.error_class(),
         ErrorClass::KrishivInvalidFormatOptionValue

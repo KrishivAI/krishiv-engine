@@ -25,11 +25,11 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivInvalidFormatOptionValue, KrishivMysqlCdcFailed,
     KrishivMysqlCdcGap, KrishivMysqlCdcSchemaChanged, KrishivMysqlCdcTableStopped,
 };
+use krishiv_connector_sdk::SpoolStore;
 use krishiv_memory::Reservation;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
-use object_store::ObjectStore;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, watch};
@@ -691,7 +691,7 @@ impl MysqlSource {
             &self.schema,
             &self.mapping,
             position,
-            &ReadLimit::All,
+            &krishiv_connector_sdk::ReadLimit::All,
         );
         Ok(match latest {
             Err(Halt::NewColumns(schema)) => schema,
@@ -716,7 +716,13 @@ impl MysqlSource {
             let end = self
                 .shared
                 .log
-                .latest(self.table, &self.schema, &self.mapping, from, limit)
+                .latest(
+                    self.table,
+                    &self.schema,
+                    &self.mapping,
+                    from,
+                    &sdk_limit(limit),
+                )
                 .map_err(|halt| self.error(from, halt))?;
             ends.insert(split.clone(), encode(end));
         }
@@ -777,6 +783,19 @@ struct Unit {
     mapping: ColumnMapping,
 }
 
+/// The change log's limit, from the query's. The same limits under the connector SDK's type.
+fn sdk_limit(limit: &ReadLimit) -> krishiv_connector_sdk::ReadLimit {
+    use krishiv_connector_sdk::ReadLimit as Sdk;
+    match limit {
+        ReadLimit::SourceDefault => Sdk::SourceDefault,
+        ReadLimit::All => Sdk::All,
+        ReadLimit::MaxRows(n) => Sdk::MaxRows(*n),
+        ReadLimit::MaxFiles(n) => Sdk::MaxFiles(*n),
+        ReadLimit::MaxBytes(n) => Sdk::MaxBytes(*n),
+        ReadLimit::Composite(all) => Sdk::Composite(all.iter().map(sdk_limit).collect()),
+    }
+}
+
 fn check_split(split: &SplitId) -> Result<(), SourceError> {
     if *split == SplitId::new(SPLIT) {
         return Ok(());
@@ -803,7 +822,7 @@ fn decode(offset: &SourceOffset) -> Result<Lsn, SourceError> {
 /// # Errors
 /// The unit is not one of a MySQL source.
 pub fn open_unit(
-    store: Arc<dyn ObjectStore>,
+    store: Arc<dyn SpoolStore>,
     schema: SchemaRef,
     unit: &ReadUnit,
 ) -> Result<Box<dyn SplitReader>> {
@@ -818,7 +837,7 @@ pub fn open_unit(
     else {
         return Err(SourceError::Invalid("this is not one of its read units").into());
     };
-    let rows = PartReader::new(store, file, schema).map_err(SourceError::from)?;
+    let rows = PartReader::new(store, file, schema);
     Ok(Box::new(UnitReader {
         rows: rows.mapped(mapping).between(from, to),
         position: from,

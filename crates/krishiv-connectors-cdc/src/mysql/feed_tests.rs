@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_stream::connector::storage::ObjectSpool;
 use object_store::{memory::InMemory, path::Path};
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 
@@ -190,7 +191,10 @@ fn setup_with(limits: FeedLimits, files: BTreeMap<u32, u32>) -> Setup {
         start,
         watched,
         limits,
-        Spool::new(Arc::new(InMemory::new()), Path::from("spool")),
+        Spool::new(Arc::new(ObjectSpool::new(
+            Arc::new(InMemory::new()),
+            Path::from("spool"),
+        ))),
         reservation(64 << 20),
         seen,
     );

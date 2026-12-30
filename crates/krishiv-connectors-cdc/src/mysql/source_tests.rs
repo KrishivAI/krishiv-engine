@@ -7,6 +7,8 @@ use arrow_array::types::Int32Type;
 use futures::StreamExt;
 use krishiv_common::error::ErrorClass;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::ObjectSpool;
+use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::duplex;
@@ -101,10 +103,10 @@ impl Disk {
             BTreeMap::from([(1, table("t1")), (2, table("t2"))]),
             false,
             limits,
-            Spool::new(
+            Spool::new(Arc::new(ObjectSpool::new(
                 Arc::clone(&self.store),
                 Path::from(format!("spool/{}", self.runs)),
-            ),
+            ))),
             reservation(64 << 20),
         );
         let driver = tokio::spawn(driver);

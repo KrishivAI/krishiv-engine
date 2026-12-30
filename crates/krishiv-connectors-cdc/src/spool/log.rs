@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use arrow_schema::{FieldRef, SchemaRef};
-use krishiv_stream::source::ReadLimit;
+use krishiv_connector_sdk::ReadLimit;
 use tokio::sync::watch;
 
 use super::Lsn;
@@ -363,12 +363,13 @@ impl Taken {
             return false;
         }
         match limit {
-            // The change sources have no limit option of their own.
-            ReadLimit::SourceDefault | ReadLimit::All => false,
             ReadLimit::MaxRows(max) => self.rows > *max,
             ReadLimit::MaxFiles(max) => self.files > *max,
             ReadLimit::MaxBytes(max) => self.bytes > *max,
             ReadLimit::Composite(limits) => limits.iter().any(|l| self.exceeds(l)),
+            // The change sources have no limit option of their own. `All`, and a limit this
+            // version does not know, hold nothing back.
+            _ => false,
         }
     }
 }

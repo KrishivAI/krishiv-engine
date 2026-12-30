@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures::FutureExt;
-use krishiv_stream::source::ReadLimit;
+use krishiv_connector_sdk::ReadLimit;
 
 use super::super::Lsn;
 use super::super::feed::Delivery;

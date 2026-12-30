@@ -419,13 +419,37 @@ pub(crate) fn encode_with<F: Serialize, T: Serialize>(
         message: e.to_string(),
         written_by: None,
     })?;
+    encode_parts(kind, format_version, writer, fields, &body)
+}
+
+/// [`encode`] for a body that is JSON already; it goes into the file byte for byte.
+///
+/// # Errors
+/// When the header cannot be serialized (a bug).
+pub(crate) fn encode_json(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
+    encode_parts(kind, format_version, writer, &NoFields {}, body)
+}
+
+/// The header line, then `body` as it is.
+fn encode_parts<F: Serialize>(
+    kind: &'static str,
+    format_version: u16,
+    writer: WriterId,
+    fields: &F,
+    body: &[u8],
+) -> Result<Vec<u8>, CheckpointFileError> {
     let header = HeaderOut {
         kind,
         format_version,
         length: body.len() as u64,
         writer: writer.hex(),
         fields,
-        crc32c: format!("{:08x}", crc32c(&body)),
+        crc32c: format!("{:08x}", crc32c(body)),
     };
     let mut out =
         serde_json::to_vec(&header).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
@@ -436,7 +460,7 @@ pub(crate) fn encode_with<F: Serialize, T: Serialize>(
     out.extend_from_slice(crc.as_bytes());
     out.extend_from_slice(HEADER_END);
     out.push(b'\n');
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     Ok(out)
 }
 
@@ -453,6 +477,20 @@ pub fn decode<T: DeserializeOwned>(
     let file = RawFile::open(bytes)?;
     file.check(kind, &versions)?;
     Ok((file.format_version(), parse(kind, file.body(kind)?)?))
+}
+
+/// [`decode`] without reading the body: returns its bytes, checked against the header.
+///
+/// # Errors
+/// As [`decode`], except for a body of another shape.
+pub(crate) fn decode_json<'a>(
+    kind: &'static str,
+    versions: std::ops::RangeInclusive<u16>,
+    bytes: &'a [u8],
+) -> Result<(u16, &'a [u8]), CheckpointFileError> {
+    let file = RawFile::open(bytes)?;
+    file.check(kind, &versions)?;
+    Ok((file.format_version(), file.body(kind)?))
 }
 
 /// What the crate root re-exports from this module.

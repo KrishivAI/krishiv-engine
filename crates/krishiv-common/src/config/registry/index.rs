@@ -84,6 +84,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.exec.agg.topNBound", &EXEC_AGG_TOP_N_BOUND),
     ("krishiv.exec.coalesceInput", &EXEC_COALESCE_INPUT),
     ("krishiv.exec.join.strategy", &EXEC_JOIN_STRATEGY),
+    ("krishiv.extensions.allowed", &EXTENSIONS_ALLOWED),
+    ("krishiv.extensions.blocked", &EXTENSIONS_BLOCKED),
     ("krishiv.io.blockingThreads", &IO_BLOCKING_THREADS),
     ("krishiv.io.cache.diskBytes", &IO_CACHE_DISK_BYTES),
     ("krishiv.io.footerReadBytes", &IO_FOOTER_READ_BYTES),
@@ -133,6 +135,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.events.file.maxFiles", &EVENTS_FILE_MAX_FILES),
     ("krishiv.events.http.endpoint", &EVENTS_HTTP_ENDPOINT),
     ("krishiv.events.queueCapacity", &EVENTS_QUEUE_CAPACITY),
+    ("krishiv.extensions.directory", &EXTENSIONS_DIRECTORY),
+    ("krishiv.extensions.trustRoot", &EXTENSIONS_TRUST_ROOT),
     ("krishiv.io.cache.memoryBytes", &IO_CACHE_MEMORY_BYTES),
     ("krishiv.io.json.exactStrings", &IO_JSON_EXACT_STRINGS),
     ("krishiv.io.text.javaCharsets", &IO_TEXT_JAVA_CHARSETS),
@@ -264,6 +268,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.experimental.events.http",
         &EXPERIMENTAL_EVENTS_HTTP,
+    ),
+    (
+        "krishiv.extensions.allowUnsigned",
+        &EXTENSIONS_ALLOW_UNSIGNED,
     ),
     (
         "krishiv.flightSql.provisionalTtl",
@@ -468,6 +476,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.aheadBytes",
         &CONNECT_EXECUTE_AHEAD_BYTES,
+    ),
+    (
+        "krishiv.extensions.maxPackageBytes",
+        &EXTENSIONS_MAX_PACKAGE_BYTES,
     ),
     (
         "krishiv.flightSql.fetchIdleTimeout",

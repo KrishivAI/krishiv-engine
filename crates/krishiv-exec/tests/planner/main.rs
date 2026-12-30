@@ -35,6 +35,7 @@ mod late_fetch;
 mod late_payload;
 mod listing;
 mod memory_estimate;
+mod ml_loader;
 mod orientation;
 mod output_filter;
 mod partial_aggregate;

@@ -4,6 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(
+    feature = "mysql-cdc",
+    feature = "postgres-cdc",
+    feature = "sqlserver-cdc"
+))]
+mod error;
 #[cfg(feature = "mysql-cdc")]
 pub mod mysql;
 #[cfg(any(
@@ -24,3 +30,12 @@ pub mod progress;
 pub mod spool;
 #[cfg(feature = "sqlserver-cdc")]
 pub mod sqlserver;
+#[cfg(all(
+    test,
+    any(
+        feature = "mysql-cdc",
+        feature = "postgres-cdc",
+        feature = "sqlserver-cdc"
+    )
+))]
+mod testing;

@@ -8,7 +8,7 @@
 //! [`leave`] belongs between [`Slot::open`] and the reader. Every step can be repeated: a start that was killed
 //! anywhere in it is followed by one that reports the same and does what is left.
 
-use krishiv_common::error::KrishivError;
+use krishiv_connector_sdk::ConnectorError;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::client::{Client, ClientError, identifier};
@@ -104,7 +104,7 @@ pub enum LeaveError {
     Name(#[from] CreateError),
 }
 
-impl From<LeaveError> for KrishivError {
+impl From<LeaveError> for ConnectorError {
     fn from(error: LeaveError) -> Self {
         match error {
             LeaveError::Slot(error) => SourceError::Slot(error).into(),

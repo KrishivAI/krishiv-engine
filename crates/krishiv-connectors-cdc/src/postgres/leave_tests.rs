@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::CheckpointState;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -18,8 +19,9 @@ const PIPELINE: &str = "01hzy3k9q8w7e6r5t4y3u2i1o0";
 const NAME: &str = "krishiv_01hzy3k9q8w7e6r5t4y3u2i1o0";
 const MANAGED: PublicationChoice = PublicationChoice::Managed;
 
-fn root(store: &Arc<InMemory>) -> CheckpointRoot {
-    CheckpointRoot::new(Arc::<InMemory>::clone(store), Path::from("slot"))
+fn root(store: &Arc<InMemory>) -> Arc<CheckpointState> {
+    let root = CheckpointRoot::new(Arc::<InMemory>::clone(store), Path::from("slot"));
+    Arc::new(CheckpointState::new(root))
 }
 
 fn slot_key() -> SlotKey {

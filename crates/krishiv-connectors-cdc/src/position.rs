@@ -15,9 +15,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 
-use krishiv_common::error::{KrishivError, KrishivIngestHistoryGap, KrishivIngestTargetNotEmpty};
+use krishiv_connector_sdk::ConnectorError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::error::{history_gap, target_not_empty};
 
 /// The commit property that holds a [`Position`]: a snapshot summary key on Iceberg, a key of the
 /// commit info on Delta.
@@ -164,8 +166,10 @@ pub trait History {
     /// Reads the commit `id`, or `None` when the table no longer has it (it expired) or it cannot be
     /// understood. A failure of the storage or catalog is an error, never `None`: `None` makes the
     /// caller ask for a new copy.
-    fn commit(&self, id: &str)
-    -> impl Future<Output = Result<Option<Commit>, KrishivError>> + Send;
+    fn commit(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<Commit>, ConnectorError>> + Send;
 }
 
 /// The newest position of a stream in a history.
@@ -236,7 +240,7 @@ pub enum StartError {
     },
     /// The history could not be read.
     #[error(transparent)]
-    History(#[from] KrishivError),
+    History(#[from] ConnectorError),
 }
 
 /// What is missing between a target and a stream.
@@ -270,20 +274,13 @@ pub enum Gap {
     },
 }
 
-impl From<StartError> for KrishivError {
+impl From<StartError> for ConnectorError {
     fn from(error: StartError) -> Self {
         match error {
-            StartError::NotEmpty { table, origin } => KrishivIngestTargetNotEmpty {
-                table,
-                source: origin.to_string(),
+            StartError::NotEmpty { table, origin } => target_not_empty(&table, &origin.to_string()),
+            StartError::Gap { table, origin, gap } => {
+                history_gap(&origin.to_string(), &table, &gap.to_string())
             }
-            .into(),
-            StartError::Gap { table, origin, gap } => KrishivIngestHistoryGap {
-                source: origin.to_string(),
-                table,
-                reason: gap.to_string(),
-            }
-            .into(),
             StartError::History(error) => error,
         }
     }

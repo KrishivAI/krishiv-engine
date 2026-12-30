@@ -716,6 +716,9 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            Statement::LoadExtension(l) => Box::pin(self.exec_load(l, &env)).await,
+            Statement::InstallExtension(i) => Box::pin(self.exec_install(i, &env)).await,
+            Statement::ShowExtensions(_) => Box::pin(self.exec_show_extensions()).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1933,14 +1936,11 @@ mod tests;
 
 mod env;
 pub(crate) use env::*;
-
 mod spill;
 pub(crate) use spill::*;
-
 pub(crate) mod writes;
 pub(crate) use writes::partition_overwrite_is_dynamic;
 use writes::*;
-
 mod ops;
 
 mod planning;
@@ -1948,6 +1948,11 @@ pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
+
+#[cfg(feature = "unstable-ir")]
+mod ml_loader;
+#[cfg(feature = "unstable-ir")]
+pub use ml_loader::LoaderFrame;
 
 // Metric views of declared catalogs; `SQL SECURITY DEFINER` reads (P3-T062 §2.4).
 mod declared_views;

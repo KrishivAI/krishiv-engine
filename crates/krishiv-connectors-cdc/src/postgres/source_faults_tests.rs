@@ -77,7 +77,7 @@ impl World {
         for table in 1..=tables {
             server.relation(table, TEXT).await;
             let v = schema(&[("v", TEXT)]);
-            let source = reader.source(SourceId(table), table, v).await;
+            let source = reader.source(table, v).await;
             sources.push(source.unwrap());
         }
         Live {
@@ -342,14 +342,14 @@ async fn three_workers_read_what_one_reads() {
     let workers = (0..3).map(|worker| {
         let mine = units.iter().filter(|unit| unit.index % 3 == worker);
         let mine: Vec<_> = mine.cloned().collect();
-        let (store, schema) = (Arc::clone(&world.place.store), source.schema());
+        let (store, schema) = (world.place.spool(), source.schema());
         tokio::spawn(async move {
             let mut out = Vec::new();
             // The last one first: the order of the reads has no meaning.
             for unit in mine.into_iter().rev() {
                 let mut reader = open_unit(Arc::clone(&store), Arc::clone(&schema), &unit).unwrap();
                 while let SplitEvent::Data(batch) = reader.next().await.unwrap() {
-                    let ids = batch.data().column(0).as_primitive::<Int64Type>();
+                    let ids = batch.column(0).as_primitive::<Int64Type>();
                     out.push((unit.index, ids.values().to_vec()));
                 }
             }

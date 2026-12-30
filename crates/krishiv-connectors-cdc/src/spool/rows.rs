@@ -13,12 +13,18 @@ use arrow_array::{
     Array, ArrayRef, Int64Array, ListArray, RecordBatch, StringViewArray, StructArray,
     new_null_array,
 };
-use arrow_schema::{ArrowError, DataType as ArrowType, FieldRef, Fields, Schema, SchemaRef};
 #[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
-use krishiv_types::{ArrayType, DataType};
+use arrow_schema::Field;
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
+use arrow_schema::TimeUnit;
+use arrow_schema::{ArrowError, DataType, FieldRef, Fields, Schema, SchemaRef};
 use serde::{Deserialize, Serialize};
 
 use super::Lsn;
+
+/// The time zone in the Arrow type of a Spark TIMESTAMP.
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
+pub(crate) const TIME_ZONE: &str = "UTC";
 
 /// The column with the kind of change.
 pub const CHANGE_TYPE: &str = "_change_type";
@@ -34,6 +40,12 @@ pub(crate) const COMMIT_TS: &str = "commit_ts";
 pub(crate) const SPOOLED: [&str; 4] = [CHANGE_TYPE, "_change_lsn", "_commit_ts", UNCHANGED];
 /// How many columns the source's rows have after the table's own.
 const ADDED: usize = 3;
+
+/// An element of [`UNCHANGED`], as Spark names it.
+#[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
+pub(crate) fn name_element() -> FieldRef {
+    Arc::new(Field::new("element", DataType::Utf8View, false))
+}
 
 /// Why a table's changes cannot be rows. It stops that table only.
 ///
@@ -189,8 +201,9 @@ pub(crate) fn is_reserved(name: &str) -> bool {
 /// The schemas of a table with these columns: of the source's rows, and of the rows in a segment file.
 #[cfg(any(feature = "mysql-cdc", feature = "postgres-cdc"))]
 pub(crate) fn schemas(own: &[FieldRef]) -> (SchemaRef, SchemaRef) {
-    let field = |t: DataType, name: &str| -> FieldRef { Arc::new(t.to_arrow_field(name, false)) };
-    let names = DataType::Array(Arc::new(ArrayType::new(DataType::String, false)));
+    let field = |t: DataType, name: &str| -> FieldRef { Arc::new(Field::new(name, t, false)) };
+    let time = DataType::Timestamp(TimeUnit::Microsecond, Some(TIME_ZONE.into()));
+    let names = DataType::List(name_element());
     let [change_type, change_lsn, commit_ts, unchanged] = SPOOLED;
     let with = |added: Vec<FieldRef>| -> SchemaRef {
         Arc::new(Schema::new(
@@ -198,23 +211,19 @@ pub(crate) fn schemas(own: &[FieldRef]) -> (SchemaRef, SchemaRef) {
         ))
     };
     let spooled = with(vec![
-        field(DataType::String, change_type),
-        field(DataType::Long, change_lsn),
-        field(DataType::Timestamp, commit_ts),
+        field(DataType::Utf8View, change_type),
+        field(DataType::Int64, change_lsn),
+        field(time.clone(), commit_ts),
         field(names.clone(), unchanged),
     ]);
     let sequence = Fields::from(vec![
-        field(DataType::Long, COMMIT_LSN),
-        field(DataType::Long, CHANGE_LSN),
-        field(DataType::Timestamp, COMMIT_TS),
+        field(DataType::Int64, COMMIT_LSN),
+        field(DataType::Int64, CHANGE_LSN),
+        field(time, COMMIT_TS),
     ]);
     let rows = with(vec![
-        field(DataType::String, CHANGE_TYPE),
-        Arc::new(arrow_schema::Field::new(
-            SEQUENCE,
-            ArrowType::Struct(sequence),
-            false,
-        )),
+        field(DataType::Utf8View, CHANGE_TYPE),
+        field(DataType::Struct(sequence), SEQUENCE),
         field(names, UNCHANGED),
     ]);
     (rows, spooled)
@@ -436,7 +445,7 @@ pub fn complete(
     let [change_type, change_lsn, commit_ts, unchanged] = added else {
         return Err(mismatch("a segment file lacks a column"));
     };
-    let Some(ArrowType::Struct(sequence)) =
+    let Some(DataType::Struct(sequence)) =
         rows.fields().get(query.len() + 1).map(|f| f.data_type())
     else {
         return Err(mismatch("the sequence is not a struct"));
@@ -500,7 +509,7 @@ pub fn complete(
 fn rename(lists: &ArrayRef, renamed: &[(&str, &str)]) -> Result<ArrayRef, RowError> {
     let names = lists.as_list_opt::<i32>();
     let names = names.and_then(|l| Some((l, l.values().as_string_view_opt()?)));
-    let (Some((list, names)), ArrowType::List(item)) = (names, lists.data_type()) else {
+    let (Some((list, names)), DataType::List(item)) = (names, lists.data_type()) else {
         return Err(mismatch("`_unchanged` is not a list of names"));
     };
     let now = |name| {

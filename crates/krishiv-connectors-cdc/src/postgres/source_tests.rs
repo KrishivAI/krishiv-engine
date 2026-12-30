@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Two tables of one slot as sources, against a server that is a few bytes in a pipe. The clock is paused.
 
+use std::ops::Range;
+
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::StreamExt;
 use krishiv_common::error::ErrorClass;
+use krishiv_connector_sdk::{ConnectorError, SpoolFile, SpoolStore};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
+use krishiv_stream::connector::storage::{CheckpointState, ObjectSpool};
+use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use tokio::io::duplex;
@@ -17,6 +22,7 @@ use super::super::pgoutput::{Column, Relation, ReplicaIdentity};
 use super::super::rows::TableSchema;
 use super::super::slot::{ServerId, SlotKey};
 use super::*;
+use crate::testing::engine_error;
 
 #[path = "source_faults_tests.rs"]
 mod faults;
@@ -24,7 +30,7 @@ mod faults;
 const BIGINT: u32 = 20;
 
 /// The schema of a query on a table with a key `id` and these columns.
-fn schema(columns: &[(&str, u32)]) -> SchemaRef {
+pub(crate) fn schema(columns: &[(&str, u32)]) -> SchemaRef {
     let column = |name: &str, type_id, key| Column {
         name: name.to_owned(),
         key,
@@ -56,7 +62,7 @@ fn offsets(position: u64) -> BTreeMap<SplitId, SourceOffset> {
 }
 
 /// The files that outlive a reader: the slot's record and each run's spool.
-struct Place {
+pub(crate) struct Place {
     store: Arc<dyn ObjectStore>,
     runs: u32,
 }
@@ -70,7 +76,7 @@ struct Run {
 }
 
 impl Place {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             store: Arc::new(InMemory::new()),
             runs: 0,
@@ -85,8 +91,8 @@ impl Place {
     async fn run_after(&mut self, confirmed: u64, flushed: u64, limits: FeedLimits) -> Run {
         let (server, reader, driver) = self.reader(2, confirmed, flushed, limits).await;
         let v = schema(&[("v", TEXT)]);
-        let one = reader.source(SourceId(0), 1, Arc::clone(&v)).await;
-        let two = reader.source(SourceId(1), 2, v).await;
+        let one = reader.source(1, Arc::clone(&v)).await;
+        let two = reader.source(2, v).await;
         Run {
             server,
             one: one.unwrap(),
@@ -98,7 +104,7 @@ impl Place {
 
     /// A reader of the tables from 1 to `tables`. The first one creates the slot with all of them copied at
     /// [`START`]; later ones open its record.
-    async fn reader(
+    pub(crate) async fn reader(
         &mut self,
         tables: u32,
         confirmed: u64,
@@ -107,6 +113,7 @@ impl Place {
     ) -> (Server, PostgresReader, JoinHandle<()>) {
         let tables: BTreeMap<_, _> = (1..=tables).map(|t| (t, format!("t{t}"))).collect();
         let root = CheckpointRoot::new(Arc::clone(&self.store), Path::from("slot"));
+        let root = Arc::new(CheckpointState::new(root));
         let key = SlotKey {
             name: "krishiv".to_owned(),
             id: "one".to_owned(),
@@ -134,13 +141,16 @@ impl Place {
             Lsn(flushed),
             tables,
             limits,
-            Spool::new(
-                Arc::clone(&self.store),
-                Path::from(format!("spool/{}", self.runs)),
-            ),
+            Spool::new(self.spool()),
             reservation(64 << 20),
         );
         (Server::new(server), reader, tokio::spawn(driver))
+    }
+
+    /// The spool of the latest run, as the engine makes it for any worker.
+    fn spool(&self) -> Arc<dyn SpoolStore> {
+        let run = Path::from(format!("spool/{}", self.runs));
+        Arc::new(Sticky(ObjectSpool::new(Arc::clone(&self.store), run)))
     }
 
     /// The number of files in the spool of the latest run.
@@ -171,6 +181,38 @@ impl Run {
     }
 }
 
+/// A file of this name cannot be deleted.
+const STUCK: &str = "stuck";
+
+#[derive(Debug)]
+struct Sticky(ObjectSpool);
+
+impl SpoolStore for Sticky {
+    fn create(&self, name: &str) -> Result<Box<dyn SpoolFile>, ConnectorError> {
+        self.0.create(name)
+    }
+
+    fn read<'a>(
+        &'a self,
+        name: &'a str,
+        range: Range<u64>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ConnectorError>> {
+        self.0.read(name, range)
+    }
+
+    fn delete(&self, names: Vec<String>) -> BoxFuture<'_, Result<(), ConnectorError>> {
+        if names.iter().any(|name| name == STUCK) {
+            let refused = Err(ConnectorError::io("the file is stuck"));
+            return Box::pin(std::future::ready(refused));
+        }
+        self.0.delete(names)
+    }
+
+    fn clear(&self) -> BoxFuture<'_, Result<(), ConnectorError>> {
+        self.0.clear()
+    }
+}
+
 async fn latest(source: &PostgresSource, from: u64, limit: &ReadLimit) -> Result<u64> {
     let ends = source.latest_offset(&offsets(from), limit).await?;
     assert_eq!(ends.len(), 1);
@@ -192,7 +234,7 @@ async fn batches(source: &PostgresSource, from: u64, to: u64) -> Result<Vec<Reco
         assert_eq!(reader.position(), encode(from));
         loop {
             match reader.next().await? {
-                SplitEvent::Data(batch) => all.push(batch.data().clone()),
+                SplitEvent::Data(batch) => all.push(batch),
                 SplitEvent::End => break,
                 other => panic!("{other:?}"),
             }
@@ -211,7 +253,9 @@ async fn ids(source: &PostgresSource, from: u64, to: u64) -> Vec<i64> {
     ids.flat_map(|ids| ids.values().to_vec()).collect()
 }
 
-fn check(error: &KrishivError, class: ErrorClass, state: &str, parameters: &[(&str, &str)]) {
+/// What the user sees of a connector error.
+fn check(error: &ConnectorError, class: ErrorClass, state: &str, parameters: &[(&str, &str)]) {
+    let error = engine_error(error);
     assert_eq!(error.error_class(), class, "{error}");
     assert_eq!(error.sql_state(), Some(state));
     let found = error.message_parameters().iter();
@@ -219,7 +263,15 @@ fn check(error: &KrishivError, class: ErrorClass, state: &str, parameters: &[(&s
     assert_eq!(found, parameters.iter().copied().collect());
 }
 
-fn check_internal(error: &KrishivError) {
+/// The connector failed, and the message has `part`.
+fn check_failed(error: &ConnectorError, part: &str) {
+    let error = engine_error(error);
+    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
+    assert!(error.message().contains(part), "{error}");
+}
+
+fn check_internal(error: &ConnectorError) {
+    let error = engine_error(error);
     assert_eq!(error.error_class(), ErrorClass::InternalError, "{error}");
 }
 
@@ -362,14 +414,12 @@ async fn positions_the_slot_cannot_serve_are_named_errors() {
     check(&error, ErrorClass::KrishivPostgresCdcGap, "55000", &gap);
     // The server was restored from a backup: it has not written what the table has.
     let error = latest(&run.one, 500, &ReadLimit::All).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
-    assert!(error.message().contains("0/1F4"), "{error}");
+    check_failed(&error, "0/1F4");
     let error = run.one.committed(&offsets(500)).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
+    check_failed(&error, "0/1F4");
     // Nor has it the end of an epoch to replay, which would never come.
     let error = units(&run.two, 111, 500).await.unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivPostgresCdcFailed);
-    assert!(error.message().contains("0/1F4"), "{error}");
+    check_failed(&error, "0/1F4");
     // Neither moved the table.
     assert!(run.reader.0.log.is_new(1));
     assert_eq!(latest(&run.one, 111, &ReadLimit::All).await.unwrap(), 111);
@@ -401,23 +451,22 @@ async fn what_is_not_from_this_source_is_refused() {
     check_internal(&error.unwrap_err());
 
     let unit = units(&run.one, START, 111).await.unwrap().remove(0);
-    let version = ReadUnit {
-        version: UNIT_VERSION + 1,
-        ..unit.clone()
-    };
-    let descriptor = ReadUnit {
-        descriptor: b"{}".to_vec().into(),
-        ..unit
-    };
+    let version = ReadUnit::new(
+        unit.split.clone(),
+        unit.index,
+        UNIT_VERSION + 1,
+        &unit.descriptor,
+    );
+    let descriptor = ReadUnit::new(unit.split, unit.index, UNIT_VERSION, b"{}");
     for unit in [version, descriptor] {
         check_internal(&run.one.reader(unit).await.err().unwrap());
     }
 
     let v = schema(&[("v", TEXT)]);
-    let unknown = run.reader.source(SourceId(2), 3, Arc::clone(&v)).await;
+    let unknown = run.reader.source(3, Arc::clone(&v)).await;
     assert!(matches!(unknown, Err(SourceError::Invalid(_))));
     run.reader.stop(1).await.unwrap();
-    let stopped = run.reader.source(SourceId(2), 1, v).await;
+    let stopped = run.reader.source(1, v).await;
     assert!(matches!(stopped, Err(SourceError::Invalid(_))));
 }
 
@@ -448,7 +497,7 @@ async fn a_new_column_ends_the_query_and_the_next_one_goes_on_with_it() {
     check(&error, class, "55000", &changed);
 
     let schema = old.next_schema(&at(111)).unwrap();
-    let new = run.reader.source(SourceId(0), 1, Arc::clone(&schema)).await;
+    let new = run.reader.source(1, Arc::clone(&schema)).await;
     let new = new.unwrap();
     assert_eq!(latest(&new, 111, &ReadLimit::All).await.unwrap(), 121);
     let rows = batches(&new, 111, 121).await.unwrap();
@@ -495,7 +544,7 @@ async fn a_renamed_column_stops_its_table_until_the_user_maps_it() {
     assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
 
     let schema = old.schema();
-    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let source = run.reader.source(1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", Some("w"))])).unwrap();
     // The files from before the change have the column's old name.
     assert_eq!(latest(&new, START, &ReadLimit::All).await.unwrap(), 121);
@@ -520,7 +569,7 @@ async fn a_dropped_column_stops_its_table_until_the_user_says_so() {
     assert_eq!(latest(&run.two, START, &ReadLimit::All).await.unwrap(), 121);
 
     let schema = run.one.schema();
-    let source = run.reader.source(SourceId(0), 1, schema).await.unwrap();
+    let source = run.reader.source(1, schema).await.unwrap();
     let new = source.with_columns(mapping(&[("v", None)])).unwrap();
     let rows = batches(&new, 111, 121).await.unwrap();
     assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
@@ -535,10 +584,10 @@ async fn a_mapping_is_checked_at_the_start_and_against_the_table() {
     let run = without_v(&mut place, &both, &["2", "x", "y"]).await;
     let source = async || {
         let schema = run.one.schema();
-        run.reader.source(SourceId(0), 1, schema).await.unwrap()
+        run.reader.source(1, schema).await.unwrap()
     };
     let refused = source().await.with_columns(mapping(&[("x", None)]));
-    let error = KrishivError::from(refused.unwrap_err());
+    let error = ConnectorError::from(refused.unwrap_err());
     let option = [
         ("value", r#"'{"x":null}'"#),
         ("option", "\"columnMapping\""),
@@ -570,6 +619,7 @@ async fn a_table_that_cannot_go_on_does_not_stop_the_other() {
     let end = latest(&run.two, START, &ReadLimit::All).await.unwrap();
     assert_eq!(ids(&run.two, START, end).await, [2]);
     let error = latest(&run.two, end, &ReadLimit::All).await.unwrap_err();
+    let error = engine_error(&error);
     let class = ErrorClass::KrishivPostgresCdcTableStopped;
     assert_eq!(error.error_class(), class);
     assert_eq!(error.sql_state(), Some("55000"));
@@ -694,6 +744,7 @@ async fn what_was_read_is_given_before_the_end_of_the_stream() {
             latest(&run.one, 111, &ReadLimit::All).await.unwrap_err(),
             units(&run.one, 111, 112).await.unwrap_err(),
         ] {
+            let error = engine_error(&error);
             let class = ErrorClass::KrishivPostgresCdcFailed;
             assert_eq!(error.error_class(), class, "{error}");
             assert_eq!(error.sql_state(), Some("58000"));
@@ -708,8 +759,7 @@ async fn a_file_that_cannot_be_deleted_is_tried_again() {
     let mut run = place.run(START, LIMITS).await;
     run.relations().await;
     let broken = PartFile {
-        // Not a path of the store.
-        path: "a//b".to_owned(),
+        path: STUCK.to_owned(),
         size: 50,
         rows: 1,
         from: Lsn(0),
@@ -726,7 +776,7 @@ async fn a_file_that_cannot_be_deleted_is_tried_again() {
     assert!(status.spool_bytes >= 50);
 
     let mut owned = run.reader.0.owned.lock().await;
-    owned.doomed.retain(|file| file.path != "a//b");
+    owned.doomed.retain(|file| file.path != STUCK);
     drop(owned);
     run.transaction(120, &[(1, "2")]).await;
     run.one.committed(&offsets(121)).await.unwrap();

@@ -21,6 +21,8 @@ not reach them yet, so no artifact links the crate.
   - `src/spool/log.rs`: the segments in memory, what each table still needs of them, and where a table's rows stop.
 - `src/postgres/client.rs` (tests in `client_tests.rs`): sign-in, simple queries, the replication stream, over any
   byte stream the caller opened.
+- `src/postgres/connector.rs` (tests in `connector_tests.rs`): the SDK `Connector` over one table of an attached slot;
+  a batch read is refused.
 - `src/postgres/copy.rs` (tests in `copy_tests.rs`): the first copy of a table: adding it to the publication, the
   exported snapshot and its position, and the rows as inserts at that position.
 - `src/postgres/reader.rs`: bounds-checked reads and `ProtocolError`.

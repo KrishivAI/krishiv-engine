@@ -49,6 +49,22 @@ pub trait StreamSourceFactory: fmt::Debug + Send + Sync {
         options: &BTreeMap<String, OptionValue>,
         deps: &StreamSourceDeps,
     ) -> Result<BuiltStreamSource, KrishivError>;
+
+    /// [`Self::build`] for a read with a user schema: the source must produce the columns
+    /// [`Self::schema`] returned for it. The default ignores it, for a factory that refuses one.
+    ///
+    /// # Errors
+    /// As [`Self::build`].
+    fn build_with_schema(
+        &self,
+        id: SourceId,
+        options: &BTreeMap<String, OptionValue>,
+        user_schema: Option<&StructType>,
+        deps: &StreamSourceDeps,
+    ) -> Result<BuiltStreamSource, KrishivError> {
+        let _ = user_schema;
+        self.build(id, options, deps)
+    }
 }
 
 /// A source with what the query's progress says about it.
