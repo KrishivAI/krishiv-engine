@@ -12,7 +12,8 @@ use delta_kernel::expressions::ColumnName;
 use delta_kernel::schema::{DataType, MetadataValue, PrimitiveType, StructField, StructType};
 
 use super::super::actions::{
-    self, CdcFile, MetadataChange, ProtocolChange, SchemaOp, TableActions,
+    self, CdcFile, MetadataChange, ProtocolChange, RestoredFile, RestoredVector, SchemaOp,
+    TableActions,
 };
 use super::super::column_mapping::{self, Mode};
 use super::super::protocol::{self, Protocol};
@@ -357,6 +358,81 @@ fn enabling_cdf_writes_protocol_then_metadata_and_cdc_files_go_last() {
         env.log(c.version)[1]["cdc"]["path"],
         "_change_data/a..b.parquet"
     );
+}
+
+#[test]
+fn restored_files_are_written_whole_and_stay_inside_the_table() {
+    let env = Env::new();
+    let s = env.snapshot();
+    let file = |path: &str| RestoredFile {
+        path: path.to_owned(),
+        partition_values: [("p".to_owned(), Some("x".to_owned()))]
+            .into_iter()
+            .collect(),
+        size: 42,
+        modification_time: 7,
+        stats: Some(r#"{"numRecords":3}"#.to_owned()),
+        tags: [("k".to_owned(), "v".to_owned())].into_iter().collect(),
+        deletion_vector: None,
+    };
+    let restored = |files: Vec<RestoredFile>| TableActions {
+        restored: files,
+        ..TableActions::default()
+    };
+    let with_vector = RestoredFile {
+        stats: None,
+        tags: std::collections::BTreeMap::new(),
+        deletion_vector: Some(RestoredVector {
+            storage_type: "u".to_owned(),
+            path_or_inline_dv: "ab^-aqEH.-t@S}K{vb[*k^".to_owned(),
+            offset: Some(4),
+            size_in_bytes: 40,
+            cardinality: 1,
+        }),
+        ..file("p=x/old%20b.parquet")
+    };
+    let c = env
+        .commit(
+            &s,
+            StagedCommit {
+                actions: restored(vec![file("p=x/old-a.parquet"), with_vector]),
+                ..staged("w2", vec![add("c.parquet", Some("x"))], ReadSet::default())
+            },
+        )
+        .unwrap();
+    let log = env.log(c.version);
+    assert_eq!(names(&log), ["commitInfo", "add", "add", "add"]);
+    assert_eq!(
+        log[2],
+        json!({"add": {"path": "p=x/old-a.parquet", "partitionValues": {"p": "x"}, "size": 42,
+            "modificationTime": 7, "dataChange": true, "stats": "{\"numRecords\":3}",
+            "tags": {"k": "v"}}})
+    );
+    assert_eq!(
+        log[3],
+        json!({"add": {"path": "p=x/old%20b.parquet", "partitionValues": {"p": "x"}, "size": 42,
+            "modificationTime": 7, "dataChange": true,
+            "deletionVector": {"storageType": "u", "pathOrInlineDv": "ab^-aqEH.-t@S}K{vb[*k^",
+                "offset": 4, "sizeInBytes": 40, "cardinality": 1}}})
+    );
+
+    let s = env.snapshot();
+    let before = env.latest();
+    for bad in [
+        "",
+        "/x.parquet",
+        "../x.parquet",
+        "p=x/./x.parquet",
+        "s3://b/x.parquet",
+    ] {
+        refused(
+            &env,
+            before,
+            env.commit(&s, metadata_only("RESTORE", restored(vec![file(bad)]))),
+            ErrorClass::InternalError,
+            "is not a path inside the table",
+        );
+    }
 }
 
 #[test]

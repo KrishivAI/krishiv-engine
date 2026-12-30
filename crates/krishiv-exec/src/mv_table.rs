@@ -25,6 +25,8 @@ mod delta;
 pub use self::delta::{
     DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
 };
+mod rewind;
+pub use self::rewind::{ICEBERG_REWIND, RestoreOutcome, RestoreRequest, RewindAttempt, RewindMark};
 
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).
 pub const ICEBERG_QUERY_ID: &str = "krishiv.query-id";
@@ -365,6 +367,19 @@ pub trait MvTable: Send + Sync {
         &'a self,
         own: &'a SinkMark,
     ) -> BoxFuture<'a, Result<Option<OwnCommit>>>;
+
+    /// The commit carrying the rewind mark `mark`, if any (M4 rewind §3); its epoch is the
+    /// mark's. A sink's own commits are never returned here, nor a restore by
+    /// [`MvTable::newest_own_commit`].
+    ///
+    /// The default refuses (`KRISHIV_UNSUPPORTED_FEATURE`): a format that cannot restore yet.
+    fn newest_rewind_commit<'a>(
+        &'a self,
+        mark: &'a RewindMark,
+    ) -> BoxFuture<'a, Result<Option<OwnCommit>>> {
+        let _ = mark;
+        self::rewind::no_lookup()
+    }
 }
 
 /// One MV sink commit's identity: the mark, the epoch (group commit) `c` and the source
@@ -510,6 +525,17 @@ pub trait MvSink: MvTable {
     ) -> BoxFuture<'a, Result<DeltaAttempt>> {
         let _ = (commit, table_id, head, delta);
         self::delta::unsupported("this format's")
+    }
+
+    /// Brings the table back to `request.target`'s rows in one commit on top of
+    /// `request.head`, carrying the rewind mark (M4 rewind §3). A replay is
+    /// [`RestoreOutcome::NoOp`]; a commit after the planned head is
+    /// [`RestoreOutcome::HeadMoved`], never merged with.
+    ///
+    /// The default refuses (`KRISHIV_UNSUPPORTED_FEATURE`): a format that cannot restore yet.
+    fn restore<'a>(&'a self, request: &'a RestoreRequest) -> BoxFuture<'a, Result<RestoreOutcome>> {
+        let _ = request;
+        self::rewind::no_restore()
     }
 }
 

@@ -17,6 +17,7 @@
 //! | column defaults | injected `metaData` + `protocol` |
 //! | protocol upgrade, DROP FEATURE | injected `protocol` ([`ProtocolChange`]), with `metaData` when properties change |
 //! | `cdc` files of a change-data-feed table | injected `cdc` ([`CdcFile`]) |
+//! | files of an older version a restore puts back | injected `add` ([`RestoredFile`]) |
 //! | CHECK constraint, generated column, identity column | refused (§3.3, decision (a)) |
 //!
 //! Rules `prepare` enforces:
@@ -202,6 +203,42 @@ pub struct CdcFile {
     pub tags: BTreeMap<String, String>,
 }
 
+/// A data file of an older version that a restore makes live again. The kernel's own `add` of a
+/// new file has no deletion vector and no tags, which the file may have had, so Krishiv writes
+/// the whole action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredFile {
+    /// Its path as the log spells it (percent-encoded), relative to the table root.
+    pub path: String,
+    /// Its partition values by physical name.
+    pub partition_values: PartitionValues,
+    /// Its size in bytes.
+    pub size: i64,
+    /// Its modification time, epoch milliseconds.
+    pub modification_time: i64,
+    /// Its statistics, the JSON text of the older `add`.
+    pub stats: Option<String>,
+    /// Its tags.
+    pub tags: BTreeMap<String, String>,
+    /// The deletion vector it had at that version.
+    pub deletion_vector: Option<RestoredVector>,
+}
+
+/// The deletion vector of a [`RestoredFile`], field by field as in the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredVector {
+    /// `storageType`: `u`, `i` or `p`.
+    pub storage_type: String,
+    /// `pathOrInlineDv`.
+    pub path_or_inline_dv: String,
+    /// `offset`.
+    pub offset: Option<i32>,
+    /// `sizeInBytes`.
+    pub size_in_bytes: i32,
+    /// `cardinality`.
+    pub cardinality: i64,
+}
+
 /// The actions a statement asks Krishiv to write beside the kernel's (DF-0b's internal API, for
 /// schema evolution DF-6, CDF writes DF-5, constraints DF-7 and protocol features DF-11).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -214,6 +251,8 @@ pub struct TableActions {
     pub protocol: Option<ProtocolChange>,
     /// Injected `cdc` actions.
     pub cdc: Vec<CdcFile>,
+    /// Injected `add` actions of files a restore puts back.
+    pub restored: Vec<RestoredFile>,
 }
 
 impl TableActions {
@@ -224,6 +263,7 @@ impl TableActions {
             && self.metadata.is_none()
             && self.protocol.is_none()
             && self.cdc.is_empty()
+            && self.restored.is_empty()
     }
 }
 
@@ -236,6 +276,8 @@ pub(crate) struct Injected {
     pub(crate) metadata: Option<Value>,
     /// The `cdc` actions.
     pub(crate) cdc: Vec<Value>,
+    /// The `add` actions of restored files.
+    pub(crate) restored: Vec<Value>,
     /// The commit changes metadata (conflict checker input, §3.4).
     pub(crate) changes_metadata: bool,
     /// The commit changes the protocol (conflict checker input, §3.4).
@@ -245,7 +287,10 @@ pub(crate) struct Injected {
 impl Injected {
     /// Whether the committer has nothing to add to the kernel's actions.
     pub(crate) fn writes_nothing(&self) -> bool {
-        self.protocol.is_none() && self.metadata.is_none() && self.cdc.is_empty()
+        self.protocol.is_none()
+            && self.metadata.is_none()
+            && self.cdc.is_empty()
+            && self.restored.is_empty()
     }
 }
 
@@ -413,6 +458,7 @@ fn refused_features(
 /// Whether the staged commit carries data-file actions.
 fn has_files(staged: &StagedCommit) -> bool {
     staged.adds.iter().any(|b| b.num_rows() > 0)
+        || !staged.actions.restored.is_empty()
         || staged
             .removes
             .iter()
@@ -518,6 +564,11 @@ pub(crate) fn prepare(
         }
         cdc.push(json!({ "cdc": action }));
     }
+    let restored = actions
+        .restored
+        .iter()
+        .map(restored_add)
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(Injected {
         changes_protocol: new_protocol.is_some(),
@@ -525,7 +576,50 @@ pub(crate) fn prepare(
         changes_metadata: metadata.is_some() || !actions.schema_ops.is_empty(),
         metadata,
         cdc,
+        restored,
     })
+}
+
+/// The `add` action of a file a restore puts back.
+fn restored_add(file: &RestoredFile) -> Result<Value, KrishivError> {
+    // The file is one of the table's own: a relative path inside its root.
+    if file.path.contains(':')
+        || file
+            .path
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(internal(format!(
+            "the restored file `{}` is not a path inside the table",
+            file.path
+        )));
+    }
+    let mut add = json!({
+        "path": file.path,
+        "partitionValues": file.partition_values.iter().collect::<BTreeMap<_, _>>(),
+        "size": file.size,
+        "modificationTime": file.modification_time,
+        "dataChange": true,
+    });
+    if let Some(stats) = &file.stats {
+        add["stats"] = json!(stats);
+    }
+    if !file.tags.is_empty() {
+        add["tags"] = json!(file.tags);
+    }
+    if let Some(dv) = &file.deletion_vector {
+        let mut vector = json!({
+            "storageType": dv.storage_type,
+            "pathOrInlineDv": dv.path_or_inline_dv,
+            "sizeInBytes": dv.size_in_bytes,
+            "cardinality": dv.cardinality,
+        });
+        if let Some(offset) = dv.offset {
+            vector["offset"] = json!(offset);
+        }
+        add["deletionVector"] = vector;
+    }
+    Ok(json!({ "add": add }))
 }
 
 /// Checks an injected metaData (see the module) and returns its log line.

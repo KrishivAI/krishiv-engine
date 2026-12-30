@@ -54,7 +54,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{DeltaMetadataChanged, ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
     ConstraintChange, DELTA_MV_SOURCE_VERSIONS, DeltaAttempt, MetadataChange, MvCommit, MvDelta,
-    MvSink, SinkCommit, TableCheck, TableVersion,
+    MvSink, RestoreOutcome, RestoreRequest, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 use serde_json::Value;
@@ -117,7 +117,7 @@ impl DeltaMvTable {
         })
     }
 
-    async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -140,7 +140,7 @@ impl DeltaMvTable {
     }
 
     /// The head snapshot, as a new read of the log.
-    async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -495,7 +495,7 @@ impl DeltaMvTable {
     }
 
     /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
-    async fn holds_mark(
+    pub(super) async fn holds_mark(
         &self,
         snapshot: &SnapshotRef,
         txn: &SinkTxn,
@@ -621,7 +621,7 @@ pub(super) fn is_conflict(e: &KrishivError) -> bool {
 
 /// §2.5's refused heads, in its order: another table, a `CHECK` constraint, a non-nullable
 /// field at any depth. `None`: the overwrite may go ahead.
-fn refused_head(state: &LogState, table_id: &str) -> Option<MetadataChange> {
+pub(super) fn refused_head(state: &LogState, table_id: &str) -> Option<MetadataChange> {
     if state.id != table_id {
         return Some(MetadataChange::TableReplaced);
     }
@@ -719,6 +719,13 @@ impl MvSink for DeltaMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         self.apply_boxed(commit, table_id, head, delta)
+    }
+
+    fn restore<'a>(
+        &'a self,
+        request: &'a RestoreRequest,
+    ) -> BoxFuture<'a, krishiv_exec::Result<RestoreOutcome>> {
+        self.run_restore(request).boxed()
     }
 }
 

@@ -31,7 +31,8 @@ use futures::future::BoxFuture;
 use iceberg::spec::{NestedFieldRef, Operation, Snapshot, StructType, TableMetadata, Type};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{
-    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableVersion,
+    ConstraintChange, ICEBERG_REWIND, MetadataChange, MvTable, OwnCommit, RewindMark, SinkMark,
+    TableCheck, TableVersion,
 };
 
 use super::commit::CommitTable;
@@ -142,6 +143,17 @@ impl MvTable for IcebergMvTable {
         own: &'a SinkMark,
     ) -> BoxFuture<'a, Result<Option<OwnCommit>, KrishivError>> {
         self.run_newest_own(own).boxed()
+    }
+
+    fn newest_rewind_commit<'a>(
+        &'a self,
+        mark: &'a RewindMark,
+    ) -> BoxFuture<'a, Result<Option<OwnCommit>, KrishivError>> {
+        async move {
+            let metadata = self.committer.load(true).await?;
+            newest_rewind(&metadata, &self.ref_name, mark)
+        }
+        .boxed()
     }
 }
 
@@ -432,15 +444,42 @@ pub(crate) fn newest_own(
     ref_name: &str,
     own: &SinkMark,
 ) -> Result<Option<OwnCommit>, KrishivError> {
+    newest_marked(metadata, ref_name, |s| {
+        mark_of(s).and_then(|(mark, epoch)| (mark == *own).then_some(epoch))
+    })
+}
+
+/// The newest snapshot in `ref_name`'s ancestry that is the restore `mark` names: its summary
+/// carries the mark under [`ICEBERG_REWIND`]. A restore carries no sink mark, so [`newest_own`]
+/// never answers it.
+///
+/// # Errors
+/// As [`snapshot_refs`].
+pub(crate) fn newest_rewind(
+    metadata: &TableMetadata,
+    ref_name: &str,
+    mark: &RewindMark,
+) -> Result<Option<OwnCommit>, KrishivError> {
+    let text = mark.to_string();
+    newest_marked(metadata, ref_name, |s| {
+        (s.summary().additional_properties.get(ICEBERG_REWIND) == Some(&text)).then(|| mark.epoch())
+    })
+}
+
+/// The newest snapshot in `ref_name`'s ancestry that `epoch_of` answers, as a commit of the epoch
+/// it answers with.
+fn newest_marked(
+    metadata: &TableMetadata,
+    ref_name: &str,
+    epoch_of: impl Fn(&Snapshot) -> Option<u64>,
+) -> Result<Option<OwnCommit>, KrishivError> {
     let mut seen = HashSet::new();
     let mut next = head_id(metadata, ref_name)?.and_then(|h| metadata.snapshot_by_id(h));
     while let Some(s) = next {
         if !seen.insert(s.snapshot_id()) {
             return Ok(None);
         }
-        if let Some((mark, epoch)) = mark_of(s)
-            && mark == *own
-        {
+        if let Some(epoch) = epoch_of(s) {
             let mut tags: Vec<(String, String)> = s
                 .summary()
                 .additional_properties

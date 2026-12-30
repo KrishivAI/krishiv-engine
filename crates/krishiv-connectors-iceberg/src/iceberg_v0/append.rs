@@ -201,6 +201,9 @@ pub(crate) struct NewManifests {
     /// change landing at any point before the request is applied is reverted too. Empty:
     /// properties are kept.
     pub(crate) properties: Vec<(String, String)>,
+    /// The snapshot whose live files this commit puts back (design `0.4-M4-rewind.md` §3): the new manifest list
+    /// names that snapshot's manifests, whatever the branch holds, and the file lists above stay empty.
+    pub(crate) restores: Option<i64>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -233,7 +236,24 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            restores: None,
             attempts: 0,
+        }
+    }
+
+    /// A commit that puts the live files of snapshot `target` back under `schema`. It owns no manifest and no
+    /// file, so a failed commit cleans up nothing of the target's.
+    pub(crate) fn restore(
+        snapshot_id: i64,
+        commit_uuid: String,
+        target: i64,
+        schema: Schema,
+    ) -> Self {
+        Self {
+            restores: Some(target),
+            schema: Some(schema),
+            replaces: None,
+            ..Self::rewrite(snapshot_id, commit_uuid, Vec::new(), Vec::new())
         }
     }
 }
@@ -391,6 +411,7 @@ pub(crate) async fn write_new_manifests(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        restores: None,
         attempts: 0,
     })
 }
@@ -530,6 +551,29 @@ pub(crate) async fn prepare(
         }
         None => Vec::new(),
     };
+    let restored = match new.restores {
+        None => None,
+        Some(id) => {
+            let target = metadata.snapshot_by_id(id).ok_or_else(|| {
+                internal(format!(
+                    "the snapshot {id} to restore is not in the table's metadata"
+                ))
+            })?;
+            let manifests = read_manifest_files(
+                io,
+                target.manifest_list(),
+                version as u8,
+                max_metadata_bytes,
+            )
+            .await?;
+            Some((target, manifests))
+        }
+    };
+    // The totals of a restore are the target's: nothing is added to them.
+    let previous = match &restored {
+        Some((target, _)) => Some(&target.summary().additional_properties),
+        None => previous,
+    };
 
     let snapshot_id = new.snapshot_id;
     let (schema_id, schema_updates) = match &new.schema {
@@ -544,7 +588,7 @@ pub(crate) async fn prepare(
     let first_row_id = metadata.next_row_id();
     // Merging runs on the first attempt only (`merge.rs`); its properties are
     // read then and never again.
-    let merge = if new.attempts == 0 && new.replaces.is_none() {
+    let merge = if new.attempts == 0 && new.replaces.is_none() && new.restores.is_none() {
         Some(MergeConfig::from_properties(metadata.properties())?)
     } else {
         None
@@ -592,9 +636,10 @@ pub(crate) async fn prepare(
             manifests
         }
     };
-    let arranged = match &new.replaces {
-        Some(replaces) => rewritten_list(fresh, base_manifests, replaces, parent_id)?,
-        None => {
+    let arranged = match (restored, &new.replaces) {
+        (Some((_, manifests)), _) => restored_list(manifests, &base_manifests),
+        (None, Some(replaces)) => rewritten_list(fresh, base_manifests, replaces, parent_id)?,
+        (None, None) => {
             let next = new.manifests.len() + new.merged.len();
             arrange(
                 &mut MergeContext {
@@ -792,6 +837,21 @@ pub(crate) async fn prepare(
     })
 }
 
+/// The manifest list of a restore: the target's manifests as they are. `replaced` counts the branch's manifests
+/// that leave the list.
+fn restored_list(target: Vec<ManifestFile>, base: &[ManifestFile]) -> Arranged {
+    let replaced = {
+        let kept: HashSet<&str> = target.iter().map(|m| m.manifest_path.as_str()).collect();
+        base.iter()
+            .filter(|m| !kept.contains(m.manifest_path.as_str()))
+            .count()
+    };
+    Arranged {
+        manifests: target,
+        replaced,
+    }
+}
+
 /// The list of a manifest rewrite's attempt (Java's `BaseRewriteManifests.apply`): `fresh`,
 /// then every manifest of `base` the rewrite does not replace, in the base's order, unmerged.
 /// Each replaced manifest must still be in `base` (`validateDeletedManifestsPresent`), else
@@ -856,6 +916,9 @@ async fn attempt_statistics_file(
 fn operation(new: &NewManifests) -> Operation {
     if new.replaces.is_some() {
         return Operation::Replace;
+    }
+    if new.restores.is_some() {
+        return Operation::Overwrite;
     }
     if new.row_delta {
         // `BaseRowDelta.operation` (`BaseRowDelta.java:50-60`): removed

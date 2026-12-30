@@ -28,7 +28,8 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{
-    ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableVersion,
+    ConstraintChange, MetadataChange, MvTable, OwnCommit, RewindMark, SinkMark, TableCheck,
+    TableVersion,
 };
 use serde_json::{Map, Value};
 use url::Url;
@@ -72,6 +73,7 @@ pub(crate) mod test_hooks {
         }
     }
 }
+mod restore;
 mod sink;
 pub use self::sink::MvWriter;
 
@@ -332,9 +334,11 @@ impl DeltaMvTable {
         head
     }
 
-    async fn run_newest_own(&self, own: &SinkMark) -> Result<Option<OwnCommit>, KrishivError> {
+    /// The newest retained commit that carries the `txn` application id `app`; `what` names the
+    /// mark in an error.
+    async fn run_newest(&self, app: String, what: &str) -> Result<Option<OwnCommit>, KrishivError> {
         let root = self.label();
-        let app = own.delta_app_id();
+        let looked_up = app.clone();
         let found = self
             .engine
             .delta_blocking(
@@ -344,7 +348,7 @@ impl DeltaMvTable {
                         .build(e)
                         .map_err(|err| snapshot_error(&err, &root))?;
                     let epoch = s
-                        .get_app_id_version(&app, e)
+                        .get_app_id_version(&looked_up, e)
                         .map_err(|err| from_kernel(&err, &root))?;
                     Ok((
                         s.version(),
@@ -359,11 +363,10 @@ impl DeltaMvTable {
         };
         let epoch_u = u64::try_from(epoch).map_err(|_| {
             internal(format!(
-                "the Delta table {} records a negative epoch {epoch} for {own}",
+                "the Delta table {} records a negative epoch {epoch} for {what}",
                 self.label()
             ))
         })?;
-        let app = own.delta_app_id();
         let mut version = Some(head);
         while let Some(v) = version {
             let Some(commit) = self.read(v).await? else {
@@ -384,7 +387,7 @@ impl DeltaMvTable {
         // The mark is in the log state but the commit file that wrote it is gone: §8's marker
         // commits keep the live mark younger than the log retention, so this is not expected.
         Err(internal(format!(
-            "the Delta table {} records epoch {epoch} for {own}, but no retained commit wrote it",
+            "the Delta table {} records epoch {epoch} for {what}, but no retained commit wrote it",
             self.label()
         )))
     }
@@ -404,7 +407,19 @@ impl MvTable for DeltaMvTable {
         &'a self,
         own: &'a SinkMark,
     ) -> BoxFuture<'a, krishiv_exec::Result<Option<OwnCommit>>> {
-        self.run_newest_own(own).boxed()
+        async move { self.run_newest(own.delta_app_id(), &own.to_string()).await }.boxed()
+    }
+
+    fn newest_rewind_commit<'a>(
+        &'a self,
+        mark: &'a RewindMark,
+    ) -> BoxFuture<'a, krishiv_exec::Result<Option<OwnCommit>>> {
+        async move {
+            let app = mark.to_string();
+            let found = self.run_newest(app.clone(), &app).await?;
+            Ok(found.filter(|c| c.epoch == mark.epoch()))
+        }
+        .boxed()
     }
 }
 

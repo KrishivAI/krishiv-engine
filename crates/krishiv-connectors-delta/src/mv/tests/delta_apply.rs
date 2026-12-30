@@ -47,7 +47,7 @@ fn change(rows: &[(i64, i64, i64)]) -> Batch {
     .unwrap()
 }
 
-fn keyed(rows: &[(i64, i64, i64)]) -> MvDelta {
+pub(super) fn keyed(rows: &[(i64, i64, i64)]) -> MvDelta {
     MvDelta::new("cat.db.mv", Some(vec![0]), vec![change(rows)]).unwrap()
 }
 
@@ -90,7 +90,7 @@ impl Env {
     }
 
     /// The table's `(k, v)` rows, sorted.
-    fn kv(&self) -> Vec<(i64, i64)> {
+    pub(super) fn kv(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = live_rows(self, &self.open_latest())
             .iter()
             .flat_map(|b| {
@@ -105,7 +105,12 @@ impl Env {
         out
     }
 
-    fn apply(&self, epoch: u64, checked: u64, delta: &MvDelta) -> krishiv_exec::Result<SinkCommit> {
+    pub(super) fn apply(
+        &self,
+        epoch: u64,
+        checked: u64,
+        delta: &MvDelta,
+    ) -> krishiv_exec::Result<SinkCommit> {
         let sink = self.sink();
         self.rt.block_on(commit_delta(
             &sink,
@@ -117,7 +122,7 @@ impl Env {
     }
 
     /// A bare MV table holding `rows`, one file (and one append, epochs 0, 1, ...) per batch.
-    fn seeded(rows: Vec<RecordBatch>) -> Self {
+    pub(super) fn seeded(rows: Vec<RecordBatch>) -> Self {
         let mut env = Self::bare();
         let sink = env.sink();
         for (epoch, b) in (0_u64..).zip(rows) {
@@ -141,7 +146,7 @@ impl Env {
 }
 
 /// `(k, v)` rows of one file.
-fn file(rows: &[(i64, i64)]) -> RecordBatch {
+pub(super) fn file(rows: &[(i64, i64)]) -> RecordBatch {
     RecordBatch::try_new(
         batch(&[]).schema(),
         vec![

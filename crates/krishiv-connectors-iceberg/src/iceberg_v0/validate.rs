@@ -125,6 +125,8 @@ pub(crate) const CHECK_ADDED_DVS: &str = "added DVs";
 /// See [`CHECK_HISTORY`].
 pub(crate) const CHECK_REMOVED: &str = "removed data files";
 /// See [`CHECK_HISTORY`].
+pub(crate) const CHECK_HEAD_MOVED: &str = "head moved";
+/// See [`CHECK_HISTORY`].
 pub(crate) const CHECK_DELETED_DATA: &str = "deleted data files";
 /// See [`CHECK_HISTORY`].
 pub(crate) const CHECK_NEW_DELETES: &str = "new deletes for replaced data files";
@@ -246,6 +248,9 @@ pub(crate) struct Validation {
     /// rows of the same files. The commit loop's caller then checks again and resolves on the
     /// new head. An append resolves nothing and leaves it off.
     pub(crate) own_conflicts: bool,
+    /// The commit is only right on the head it was planned on: any other commit on the branch refuses it, also an
+    /// append (a restore, design `0.4-M4-rewind.md` §3).
+    pub(crate) exact_head: bool,
 }
 
 impl Default for Validation {
@@ -275,6 +280,7 @@ impl Validation {
             staged_schema_id: None,
             own_mark: None,
             own_conflicts: false,
+            exact_head: false,
         }
     }
 
@@ -337,7 +343,8 @@ impl Validation {
 
     /// Whether any check runs (else the walk is skipped, as for an append).
     pub(crate) fn runs(&self) -> bool {
-        self.checks.deleted_data_files
+        self.exact_head
+            || self.checks.deleted_data_files
             || self.added_data()
             || self.checks.added_delete_files
             || self.added_dvs()

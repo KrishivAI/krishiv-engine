@@ -5,8 +5,9 @@
 //! It implements the kernel's public [`Committer`] trait the way `FileSystemCommitter` does (one
 //! `put_if_absent` of the published commit file; an existing file is a conflict) and writes, in
 //! order: the kernel's `commitInfo` (always its first batch, §2.2), the injected `protocol`, the
-//! injected `metaData`, the rest of the kernel's actions, then the injected `cdc` actions. An
-//! iterator whose first batch is not `commitInfo` is an internal error with nothing written.
+//! injected `metaData`, the rest of the kernel's actions, then the injected `cdc` and `add`
+//! actions. An iterator whose first batch is not `commitInfo` is an internal error with nothing
+//! written.
 //!
 //! The injected actions were checked by [`super::actions::prepare`] before the attempt. They are
 //! parsed into action batches with the engine's JSON handler against the kernel's own log
@@ -108,6 +109,14 @@ impl Committer for KrishivCommitter {
             tail.push(parse(
                 engine,
                 &injected.cdc.iter().collect::<Vec<_>>(),
+                schema,
+            )?);
+        }
+        if !injected.restored.is_empty() {
+            let schema = get_commit_schema().project(&["add"])?;
+            tail.push(parse(
+                engine,
+                &injected.restored.iter().collect::<Vec<_>>(),
                 schema,
             )?);
         }

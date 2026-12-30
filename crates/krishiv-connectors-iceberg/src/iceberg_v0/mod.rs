@@ -28,6 +28,7 @@ pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
 pub(crate) mod mv_delta;
+mod mv_restore;
 pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;

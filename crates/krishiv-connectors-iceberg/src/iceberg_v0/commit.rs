@@ -114,7 +114,7 @@ use super::append::{
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::statistics_file::skipped;
-use super::validate::{Validation, validate};
+use super::validate::{CHECK_HEAD_MOVED, Validation, validate};
 
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
@@ -768,6 +768,16 @@ impl Loop<'_> {
             return Ok(());
         }
         let head = self.head(m).flatten();
+        if self.validation.exact_head {
+            if head == self.s0 {
+                return Ok(());
+            }
+            let why = format!(
+                "the branch {} is no longer at the snapshot the commit was planned on",
+                self.ids.branch
+            );
+            return Err(self.conflict(m, CHECK_HEAD_MOVED, why));
+        }
         // The write was checked against a snapshot of its ref: a ref dropped since must not be made
         // again from the table's other lineage by the next attempt.
         if matches!(self.validation.start, Some(Some(_)))

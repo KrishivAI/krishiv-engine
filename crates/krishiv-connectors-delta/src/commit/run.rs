@@ -509,8 +509,9 @@ fn retries_exceeded(
 ) -> KrishivError {
     let adds: usize = p.staged.adds.iter().map(RecordBatch::num_rows).sum();
     // The adds, the removes (a replaced deletion vector's file among them), the add of each
-    // file with a new vector and the commitInfo.
-    let actions = adds + removes + p.staged.dv_descriptors.len() + 1;
+    // file with a new vector, the files a restore puts back and the commitInfo.
+    let restored = p.staged.actions.restored.len();
+    let actions = adds + removes + p.staged.dv_descriptors.len() + restored + 1;
     DeltaMaxCommitRetriesExceeded {
         num_attempts: attempts.to_string(),
         start_version: start_version.to_string(),

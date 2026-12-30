@@ -1709,7 +1709,7 @@ pub(crate) fn select_removes(
 
 /// Every scan metadata batch of `snapshot`'s live files, with its selection, given to `f` as
 /// the listing goes (nothing is kept here).
-pub(super) fn for_each_scan_batch(
+pub(crate) fn for_each_scan_batch(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
     name: &str,

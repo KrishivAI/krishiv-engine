@@ -50,7 +50,7 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConfli
 use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
     ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
-    MvSink, SinkCommit, TableCheck, TableVersion,
+    MvSink, RestoreOutcome, RestoreRequest, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
@@ -88,6 +88,21 @@ pub(crate) struct MvWriter {
     pub(super) table: Arc<IcebergTable>,
     /// Where an incremental MERGE's position read runs ([`IcebergMvTable::with_executor`]).
     pub(super) executor: Option<Arc<dyn Executor>>,
+}
+
+impl MvWriter {
+    /// §2.4's properties, as a full refresh and a restore put them back: the merge-on-read
+    /// row-level modes and, when the catalog's retention is known, the snapshots' maximum age.
+    pub(super) fn table_properties(&self) -> Vec<(String, String)> {
+        ROW_LEVEL_MODES
+            .iter()
+            .map(|k| ((*k).to_owned(), MERGE_ON_READ.to_owned()))
+            .chain(
+                self.retention_ms
+                    .map(|ms| (MAX_SNAPSHOT_AGE.to_owned(), ms.to_string())),
+            )
+            .collect()
+    }
 }
 
 /// §2.4's snapshot retention property.
@@ -189,7 +204,7 @@ impl Made {
 
 /// §2.5's refused heads (r7 F1, in its order): another table at the location, then a
 /// `required` field. `None`: the overwrite may go ahead.
-fn refused_head(
+pub(super) fn refused_head(
     metadata: &TableMetadata,
     ref_name: &str,
     table_id: &str,
@@ -215,7 +230,7 @@ fn refused_head(
 }
 
 /// The default partition spec of `base` names a source field `schema` does not have.
-fn unbindable_default_spec(base: &TableMetadata, schema: &Schema) -> Option<String> {
+pub(super) fn unbindable_default_spec(base: &TableMetadata, schema: &Schema) -> Option<String> {
     base.default_partition_spec()
         .fields()
         .iter()
@@ -228,7 +243,7 @@ fn unbindable_default_spec(base: &TableMetadata, schema: &Schema) -> Option<Stri
         })
 }
 
-fn refused_unrecognized(
+pub(super) fn refused_unrecognized(
     metadata: &TableMetadata,
     ref_name: &str,
     what: String,
@@ -256,7 +271,7 @@ fn with_current_schema(
 }
 
 impl IcebergMvTable {
-    fn writer(&self) -> Result<&MvWriter, KrishivError> {
+    pub(super) fn writer(&self) -> Result<&MvWriter, KrishivError> {
         self.writer.as_ref().ok_or_else(|| {
             internal(format!(
                 "the MV table {} was opened for checks only",
@@ -536,14 +551,7 @@ impl IcebergMvTable {
             // §2.4's properties put back (§3.1: a reverted kind): `check` refuses a head
             // without the row-level modes, so a full refresh is what restores them; the
             // retention is accepted when it changes and put back here only (§3.1, r7 nit).
-            new.properties = ROW_LEVEL_MODES
-                .iter()
-                .map(|k| ((*k).to_owned(), MERGE_ON_READ.to_owned()))
-                .chain(
-                    w.retention_ms
-                        .map(|ms| (MAX_SNAPSHOT_AGE.to_owned(), ms.to_string())),
-                )
-                .collect();
+            new.properties = w.table_properties();
         }
         // From here the commit loop owns cleanup.
         written.armed = false;
@@ -644,5 +652,12 @@ impl MvSink for IcebergMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt, KrishivError>> {
         self.run_apply(commit, head, delta).boxed()
+    }
+
+    fn restore<'a>(
+        &'a self,
+        req: &'a RestoreRequest,
+    ) -> BoxFuture<'a, Result<RestoreOutcome, KrishivError>> {
+        self.run_restore(req).boxed()
     }
 }
