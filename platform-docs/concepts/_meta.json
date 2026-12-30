@@ -1,5 +1,6 @@
 {
   "architecture": "Architecture",
   "workspaces-and-tenancy": "Workspaces and tenancy",
-  "access": "Access"
+  "access": "Access",
+  "compute": "Compute"
 }

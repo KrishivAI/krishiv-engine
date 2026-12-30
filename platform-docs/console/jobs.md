@@ -97,8 +97,8 @@ started with. A new name alone makes no new version.
 - If somebody saved the job while you were editing, nothing is overwritten. Your changes stay in the form: check them
   against the new version, then save again.
 
-The job's page has a tab for each part: **Runs**, **Tasks**, **Triggers**, **Versions** (who saved which, and when) and
-**Code**, the definition as JSON to copy or download.
+The job's page has a tab for each part: **Runs**, **Tasks**, **Triggers**, **Versions** (who saved which, and when),
+**Code**, the definition as JSON to copy or download, and **Access**, see [Who may do what](#who-may-do-what).
 
 ## Follow a run
 
@@ -185,13 +185,14 @@ a job without a grant.
 itself: without `READ` the job does not exist for you, even if you hold `RUN` or `WRITE` on it. The job's owner needs no
 grant.
 
-To share one job, somebody with `MANAGE` on it sends `POST /api/v1/w/{ws}/grants`:
+To share one job, somebody with `MANAGE` on it opens its **Access** tab, or selects **Share**, and chooses a person or
+team and a level. The API does the same with `POST /api/v1/w/{ws}/grants`:
 
 ```json
 {"object": "job/<job id>", "grantee": "<principal or team id>", "verbs": ["READ", "RUN"]}
 ```
 
-The console's **Access** page does not make grants on a job yet. Deleting a job removes its grants.
+Deleting a job removes its grants.
 
 Deleting a job has no button yet. The API does it with `DELETE /api/v1/w/{ws}/jobs/{job}`, which refuses while a run is
 active unless you add `cancel_runs=true`. The runs stay as history.

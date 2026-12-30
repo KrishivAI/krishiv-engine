@@ -52,6 +52,9 @@ A statement sent to a stopped compute starts it and waits. While it waits, the r
 Rows show while the statement still runs, and more are read as you scroll. **Cancel** stops the statement and keeps
 the rows already read.
 
+Above the rows are their number and the statement's time. While the end of the result is not read yet, it gives
+the rows read so far, for example **First 10,000 rows**, and says that there may be more: scroll down to read on.
+
 | Limit | Value |
 |---|---|
 | Rows the console holds | The first 100,000 |
@@ -61,6 +64,29 @@ the rows already read.
 
 A single row larger than 16 MiB is shown alone. When a result has expired, or newer statements have replaced it, run the statement again.
 
+### Download the result
+
+Once a statement has succeeded, **Download** writes its whole result to one file, not only the rows the console holds.
+The file is named after the query. If the server refuses the download, the browser shows it as failed, and the console
+does not say why. Beside **Download all as CSV** it says what to do: run the statement again, and download the result
+before you scroll.
+
+| Format | What the file holds |
+|---|---|
+| CSV | UTF-8 text with a header row. `NULL` is an empty field, an empty string is `""` |
+| Parquet | The columns with the engine's own types |
+
+Download within an hour of reading the last page; a download reads the result too, so the hour starts again. The compute
+keeps a large result (more than about 10 MiB) only from the last page read. After you scroll past its first page, or
+download it once, a download is refused: run the statement again and download before you scroll. A download of such a
+result also ends scrolling through it.
+
+A result of more than 1,000,000 rows is refused unless a workspace
+admin has raised `results.download_max_rows`. If the size becomes known only while the file is being written, the
+transfer fails before the end: discard that partial file. A CSV value that starts with `=`, `+`, `-` or `@` is written
+as it is, and a spreadsheet can run it as a formula: import such a column as text. Each download is recorded in the
+audit log.
+
 **Results** holds the rows, **Plan** the physical plan once the query's record is written, and **Messages** the
 statement's steps with their times and figures. A failed statement shows its error and, when the engine gives one, the
 line and column to go to.
@@ -68,6 +94,47 @@ line and column to go to.
 A query goes on when you leave the page. When you come back, the results area offers your last query of the past 24
 hours: **Show its result** while the result is kept, or **Open its text**, which opens it as a new file. The text has
 its values masked, so put the values back before you run it.
+
+## Share a result
+
+**Share results** gives named people of the workspace a copy of the rows you see, without giving them the table. It is
+there when a query has succeeded.
+
+1. Choose **Share results**, and give the share a title.
+2. Choose up to 20 people. They must be members of the workspace; teams and service principals cannot be chosen.
+3. Choose when the share ends: one hour to 30 days from now. It is seven days if you change nothing.
+4. The rows are copied, which goes on if you close the dialog. Then copy the link and send it: nobody is notified.
+
+Before you share, know what the people get:
+
+- **They see your rows.** The copy holds what your own filters and masks let you see, also for a person who would see
+  more or less of the table.
+- **They can keep what they see.** Ending the share closes the page. It takes nothing back that was read or copied.
+- **The copy does not follow the table.** Later changes to the data, and to your own rights on it, do not change or end
+  the share. End it yourself when it should not be read any more.
+- They do not see the text of the query.
+
+| Limit | Value |
+|---|---|
+| Rows | 100,000, or the workspace's `results.download_max_rows` if that is lower |
+| Size of the copy | 64 MiB |
+| Shares of one person at a time | 50 |
+| Size of all shares of a workspace | 5 GiB |
+
+A result over a limit is refused, never cut short: add a filter or a `LIMIT`, and run the query again.
+
+A result is read from its start to its end once. If you scrolled past its first pages, sharing it may fail with
+`KRISHIV_RESULT_SHARE_START_GONE`, and once it is shared, the grid may no longer load further rows
+(`KRISHIV_STATEMENT_PAGE_GONE`). Run the query again in both cases.
+
+The people find the rows in **Files**, **Shared with me**. Yours are in **Shared by me**, where **End now** ends one. A
+share also ends when its time is over, when you leave the workspace, when nobody it is shared with is left, when the
+workspace is closed or restored from a backup, and when an admin ends it or switches result sharing off. An admin can
+see that a share exists, with its title and people, but not its rows. A share that ended stays ended, also when you
+come back to the workspace or the workspace is restored.
+
+Workspace admins switch result sharing off in the workspace's **Settings**. That ends every share there is, and
+switching it on again brings none back.
 
 ## Queries
 

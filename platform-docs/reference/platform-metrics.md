@@ -1,3 +1,7 @@
+---
+description: "Every metric platformd and krishiv-dataplane serve, with its type, labels and meaning."
+---
+
 # Platform metrics
 
 Written from the registry in `crates/krishiv-platform-telemetry`; do not edit by hand. `platformd` serves them
@@ -34,6 +38,8 @@ A request whose client goes away before the answer is not counted, nor one the f
 | `krishiv_platform_auto_decisions_total` | counter | knob, reason | Changes this process's Auto loop made to a compute's field. `knob` is `idle_timeout` or `concurrency`; `reason` is `idle_unused` (three idle stops no one came back after: shorter), `idle_returned` (someone came back soon after one: longer), `install_max` (Auto's value was above a lowered install maximum), `queue_wait`, `spill` or `oom`. Each is a row of the compute's decisions. |
 | `krishiv_platform_auto_held_total` | counter | reason | `concurrency` changes this process's Auto loop held, one per compute and step. `reason` is `pending` (the limit is not in force yet, so a change would have no effect; counted for every automatic compute, also one with `concurrency` pinned or no limit set), `spill` or `oom` (the window agreed with a raise, but a query spilled or was aborted out of memory). A held change writes no decision. |
 | `krishiv_platform_auto_step_errors_total` | counter |  | Steps of this process's Auto loop that failed for one compute (logged as `auto_step_failed` with the compute); the other computes' steps go on, and the compute's next step is a minute later. |
+| `krishiv_platform_result_download_bytes_total` | counter | format | Bytes of statement results this process sent as files, by `format` (`csv` or `parquet`). |
+| `krishiv_platform_result_download_cut_total` | counter | format | Downloads of a statement's result this process ended before the file was whole, by `format`: a later page could not be read, or the result has more rows than the workspace's `results.download_max_rows`. The client sees a broken transfer. One the client itself ended is not in it. |
 | `krishiv_platform_jobs_runs_total` | counter | state, trigger | Job runs that ended, by their last `state` (`succeeded`, `failed`, `cancelled`, `timed_out`, or `skipped` for a fire that started nothing) and the kind of `trigger` that started them. Counted by the copy that wrote the end. |
 | `krishiv_platform_jobs_run_duration_seconds` | histogram |  | Seconds from the start of a job run's first attempt to the run's end. A run that never started is not in it. |
 | `krishiv_platform_jobs_dispatch_latency_seconds` | histogram |  | Seconds from the time a task attempt was due (a schedule's fire time, the end of the tasks before it, or the end of a retry's backoff) to its start. Every wait is in it: the overlap policy's, a cap's, a machine's. |

@@ -57,7 +57,7 @@ An object opens on these tabs. Each kind of object has only the tabs that apply 
 | Health | tables | A grade for the state of the table's files, and the reasons for it, see [Table health](#table-health) |
 | Branches | managed Iceberg tables | The branches of this table, see [Branches](#branches) |
 | Lineage | tables, views, metric views | What the object is made from and what is made from it, see [Lineage](#lineage) |
-| Permissions | every object | Who has access, see [Give access](#give-access) |
+| Access | every object | Who has access, see [Give access](#give-access) |
 | Details | every object | What is recorded about the object |
 
 You can edit an object's comment if you own the object or have `MANAGE` on it. If someone else changed the object
@@ -211,8 +211,23 @@ To let someone read a table, they need two things:
 1. `USE` on the table's catalog and schema, so that they can get to it. `USE` on the catalog covers its schemas.
 2. `READ` on the table. `READ` on the schema or the catalog covers every table in it.
 
-You can grant on an object if you have `MANAGE` on it. Use its **Permissions** tab. A grant can have an end, after which
-it gives nothing.
+You can grant on an object if you have `MANAGE` on it. Open its **Access** tab, or select **Share** for the same choices
+in a dialog. Both offer levels, such as **Can view** and **Can edit**, and an end date, after which the access is gone.
+**What each level allows** explains the levels of the object that is open.
+
+The **Access** tab lists:
+
+- **People with access**: who has access to this object itself, their level and its end. Someone whose verbs match no
+  level is shown as **Custom**, with the verbs.
+- **Access from elsewhere**: who has access through something above the object, or through a role in the workspace, and
+  where it comes from. Change it there.
+
+**Permissions one by one** opens the list of single grants, where you can give or take one verb. Without `MANAGE` you
+can read the tab but change nothing.
+
+Computes, jobs, volumes, connections, external databases and tags have the same tab. Secrets have none in this release,
+because the secrets page is not served yet. The Access tab is not on dashboards, alerts, notebooks, saved queries,
+pipelines, apps and deployments: one of them cannot be shared by itself yet.
 
 > **Draft.** The `platformd` binary does not serve grants on catalogs, schemas, tables and volumes yet, only on the
 > workspace itself.

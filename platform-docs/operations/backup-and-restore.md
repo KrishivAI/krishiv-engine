@@ -74,6 +74,7 @@ nothing can tell you which. The audit log of the old database has them. Look at 
 
 - **passwords** are those of the time of the backup: change again each one that was changed because it leaked;
 - **sign-in providers** and **trust rules** that were removed or changed since are back as they were;
+- **network allowlists** and their entries that were removed or changed since are back as they were: remove them again;
 - **agent suspensions** and **legal holds** that were set since are gone: set them again;
 - **the record of storage keys** that were handed out ends at the backup: keys handed out since are not in it.
 

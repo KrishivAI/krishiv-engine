@@ -1,5 +1,5 @@
 ---
-description: "The console's Computes, Compute policies, Usage and Budgets pages: create and run a compute, limit what people may create, see who used what, and get an alert when a month's use passes an amount."
+description: "The console's Computes, Compute policies, Usage and Budgets pages: create and run a compute, limit what people may create, see who used what, and get an alert or stop queries when a month's use passes an amount."
 ---
 
 # Computes and cost
@@ -143,8 +143,8 @@ rate for every size that ran. If a rate is missing, the page names the sizes. Th
 ## Budgets
 
 **Budgets**, on the Usage page, sets an amount for each calendar month (UTC) and shows how much of it is used. A budget
-only alerts: it never stops a compute or a query. Workspace admins make and change budgets. Others see those of their
-own teams.
+alerts, and it can also stop running queries when it is used up. It never stops a compute. Workspace admins make and
+change budgets. Others see those of their own teams.
 
 | Setting | Values |
 |---|---|
@@ -153,6 +153,7 @@ own teams.
 | Amount | A whole number from 1 to 5,000,000,000 |
 | Alerts at | 1 to 5 percentages of the amount, each from 1 to 1,000 |
 | Also alert | When the month is forecast to end over the amount, or when a day's use is more than twice what is usual for that weekday (the median of the four weeks before) and more than 1% of the amount |
+| When used up | Only alert (the default), or also stop running queries |
 
 **Edit** and **Delete** are in the menu at the end of each budget's row.
 
@@ -167,3 +168,15 @@ What a budget is for and its unit cannot be changed later. Make a new budget ins
 
 > **Draft.** Alerts are shown on the budget's page, for this month and the last. They are not sent anywhere yet: there
 > are no notification destinations, so look at the page to see them.
+
+### Stop queries when a budget is used up
+
+A budget for the workspace or a compute can stop running queries once its whole amount is used. Alerts at lower
+percentages stop nothing.
+
+- It stops queries started in the console and by agents. It does not stop queries of notebooks and other clients, data
+  loads or jobs. They still count towards the budget.
+- It is not a hard limit. Queries usually stop within 20 minutes after the budget is used up. New queries can still
+  start, and they are stopped too.
+- It ends with the month, or as soon as you raise the amount, change the setting back or delete the budget.
+- The person whose query was stopped sees the name of the budget. Each stop is in the audit log.

@@ -16,6 +16,7 @@ The open edition keeps:
 | Audit records of a workspace and of the organization | 90 days |
 | Audit records of the installation itself | 365 days |
 | Query history, query diagnoses and lineage events | 90 days |
+| The record of a shared query result, without its rows | 90 days after the share ended |
 
 A table with an Iceberg copy keeps at most 30 days in the database for every record except audit records; an
 older row inside its period leaves only after it has been exported.
