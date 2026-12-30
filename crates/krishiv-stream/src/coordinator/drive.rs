@@ -202,7 +202,7 @@ impl DriverConf {
 pub enum DriveEnd {
     /// A triggered run finished its data: the query is `TERMINATED` (S4 §3).
     Terminated,
-    /// The query was cancelled.
+    /// The query was cancelled or stopped; the run has no commit group left to close.
     Cancelled,
     /// A `Stop` was read: the open lake-commit group is committed and no later epoch ran.
     Stopped,

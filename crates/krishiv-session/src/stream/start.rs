@@ -132,7 +132,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             name: request.name,
             lowered,
             source: facts,
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             sink,
             guarantee: DeliveryGuarantee::AtLeastOnce,
             trigger: request.trigger,
@@ -295,10 +295,51 @@ fn source(
         ReadSource::Table { .. } => Err(crate::streaming::unsupported(
             "running a streaming query over a table".into(),
         )),
+        ReadSource::Connector { name, options, .. } => {
+            let sources = &session.runtime().stream_sources;
+            let factory = sources.get(name).ok_or_else(|| {
+                crate::streaming::unsupported(format!(
+                    "running a streaming query over the `{name}` source"
+                ))
+            })?;
+            let built = factory.build(id, options, sources.deps())?;
+            let columns = columns(name, &built.source.schema(), scan)?;
+            let facts = SourceFacts {
+                id,
+                name: name.clone(),
+                supports_available_now: built.source.supports_available_now(),
+                read_limit: built.read_limit,
+            };
+            let source = built.source;
+            Ok((SourceBinding { source, columns }, facts, built.description))
+        }
         _ => Err(crate::streaming::unsupported(
             "running a streaming query over this source".into(),
         )),
     }
+}
+
+/// The place of each scanned column in the schema of the connector `name`'s source.
+fn columns(
+    name: &str,
+    schema: &SchemaRef,
+    scan: &StreamSourcePlan,
+) -> Result<Vec<usize>, KrishivError> {
+    scan.output
+        .iter()
+        .map(|column| {
+            let found = schema
+                .fields()
+                .iter()
+                .position(|f| f.name() == &*column.name);
+            found.ok_or_else(|| {
+                crate::partitions::internal(format!(
+                    "the `{name}` source has no column `{}` it declared",
+                    column.name
+                ))
+            })
+        })
+        .collect()
 }
 
 /// Spark's name for the sink of a request, and whether progress reports count its rows.

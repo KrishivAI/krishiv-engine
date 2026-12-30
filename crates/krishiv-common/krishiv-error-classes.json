@@ -134,6 +134,12 @@
     ],
     "sqlState" : "57014"
   },
+  "KRISHIV_CONNECTOR_DUPLICATE" : {
+    "message" : [
+      "The connector <connector> cannot be registered as a <role>: that name is already taken. Give the connector another name, or register it once."
+    ],
+    "sqlState" : "42710"
+  },
   "KRISHIV_CONNECTOR_INVALID_OPTION" : {
     "message" : [
       "The connector <connector> rejected its options: <message>"
@@ -513,6 +519,18 @@
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST" : {
+    "message" : [
+      "<message>"
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
   },
   "KRISHIV_KINESIS_CLIENT_ERROR" : {
     "message" : [
@@ -1258,6 +1276,12 @@
       "Batch <batch> of streaming source <sourceId> has columns that cannot be added to its schema: <columns>. The stored schema is unchanged, and the query fails the same way when it is started again. Rename the columns in the files or remove the files."
     ],
     "sqlState" : "55000"
+  },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [

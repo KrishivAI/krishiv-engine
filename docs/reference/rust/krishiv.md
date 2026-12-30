@@ -18,10 +18,13 @@ process. Results are Arrow record batches ([`arrow`]). Errors are
 # Cargo features
 
 Every feature links something. `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
-(`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
-the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `extensions-wasm`
-(`LANGUAGE WASM` functions; not in `full`), `extensions-js` (`LANGUAGE JAVASCRIPT` and `TYPESCRIPT`, implies `extensions-wasm`; not in `full`), `collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
-optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
+(`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`), `kafka` (`kafka`,
+implies `streaming`: the Kafka source of `readStream`) and `mcp` (`mcp`) re-export the crate of that name, which
+keeps its own semver. The others are `delta`, `streaming`, `cloud`, `extensions-wasm`
+(`LANGUAGE WASM` functions; not in `full`), `extensions-js` (`LANGUAGE JAVASCRIPT` and `TYPESCRIPT`, implies
+`extensions-wasm`; not in `full`), `collations-icu` (on by
+default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+optional backends together. The 0.3 names `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
 gone: a `Cargo.toml` that names one fails with "feature not found".
 
 ```
