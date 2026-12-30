@@ -12,17 +12,18 @@ goes on where the last one stopped: start the first command again until it exits
 process twice has `"no_answer": true`, which says nothing about its rows. The second command joins the shards.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-try:
+if TYPE_CHECKING:  # imported late: joining needs no Spark
     from pyspark.sql import SparkSession
-except ImportError:  # joining needs no Spark
-    SparkSession = None
 
 QUERY = "hoodie.datasource.query.type"
 BEGIN = "hoodie.datasource.read.begin.instanttime"
@@ -105,6 +106,8 @@ def record(root: Path, answers: Path, shard: int, shards: int) -> None:
     before = saved(answers)
     done = {(a["table"], a["read"]) for a in before if "answer" in a}
     starts = Counter((a["table"], a["read"]) for a in before if "answer" not in a)
+    from pyspark.sql import SparkSession
+
     spark = SparkSession.builder.getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     with answers.open("a") as out:

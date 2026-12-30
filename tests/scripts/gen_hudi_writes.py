@@ -24,11 +24,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-try:
-    from pyspark.sql import SparkSession
-except ImportError:  # joining needs no Spark
-    SparkSession = None
-
 KEY = "hoodie.datasource.write.recordkey.field"
 PARTITION = "hoodie.datasource.write.partitionpath.field"
 ORDERING = "hoodie.table.ordering.fields"
@@ -236,6 +231,8 @@ def run(spark: Any, path: Path, name: str, case: dict[str, Any]) -> list[Step]:
 def record(folder: Path, answers: Path, shard: int, shards: int) -> None:
     lines = answers.read_text().splitlines() if answers.exists() else []
     known = {json.loads(line)["case"] for line in lines}
+    from pyspark.sql import SparkSession
+
     spark = SparkSession.builder.appName("hudi writes").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
     for name, case in list(cases().items())[shard::shards]:
@@ -259,6 +256,8 @@ def join(target: Path, answers: list[Path]) -> None:
 
 
 def read_back(folder: Path, target: Path) -> None:
+    from pyspark.sql import SparkSession
+
     spark = SparkSession.builder.appName("hudi read back").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
     wrong = []

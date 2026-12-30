@@ -14,11 +14,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-try:
-    from pyspark.sql import SparkSession
-except ImportError:  # packing needs no Spark
-    SparkSession = None
-
 # name: old type, its values, new type, a value of it. Hudi refuses to write a date, boolean, decimal or
 # timestamp column as text and an int column as a decimal, and Spark fails to read a change inside a struct,
 # array or map.
@@ -69,6 +64,8 @@ def ask(spark, path: str, where: str | None, options: dict[str, str]) -> dict:
 
 
 def record(kind: str, folder: Path, answers: Path) -> None:
+    from pyspark.sql import SparkSession
+
     spark = SparkSession.builder.getOrCreate()
     spark.sparkContext.setLogLevel("OFF")
     table_type = {"cow": "COPY_ON_WRITE", "mor": "MERGE_ON_READ"}[kind]

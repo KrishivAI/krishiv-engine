@@ -14,11 +14,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-try:
-    from pyspark.sql import SparkSession
-except ImportError:  # packing needs no Spark
-    SparkSession = None
-
 ROWS = ["0, 1, 'a'", "1, 2, 'a'", "2, NULL, 'a'", "3, 1, 'b'", "4, 2, 'b'"]
 # NULL and the empty string share Hudi's default partition.
 DEFAULT = ["5, 1, NULL", "6, 1, ''", "7, NULL, NULL", "8, 2, NULL", "9, 3, ''"]
@@ -79,10 +74,13 @@ def write(spark, path: str, rows: list[str], val: str, ts: int, style: tuple[boo
 
 
 def record(folder: Path, answers: Path) -> None:
+    from pyspark.sql import SparkSession
+
     spark = SparkSession.builder.getOrCreate()
     spark.sparkContext.setLogLevel("OFF")
     with answers.open("w") as out:
-        for name, (rows, *style) in TABLES.items():
+        for name, (rows, hive, encoded) in TABLES.items():
+            style = (hive, encoded)
             path = str(folder / name)
             updated, gone = ([r for r in rows if int(r.split(",")[0]) in ids] for ids in (UPDATED, DELETED))
             write(spark, path, rows, "old", 1, style, "bulk_insert")
