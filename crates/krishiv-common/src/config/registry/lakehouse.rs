@@ -8,26 +8,6 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
-    &DELTA_LOG_THREADS,
-    &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
-    &DELTA_MAX_COMMIT_ATTEMPTS,
-    &WRITE_COMMIT_RETRY_TIMEOUT,
-    &WRITE_IDEMPOTENCY_KEY,
-    &CATALOG_MAX_METADATA_BYTES,
-    &CATALOG_MAX_COLUMNS,
-    &ICEBERG_MANIFEST_CACHE_BYTES,
-    &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
-    &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
-    &CATALOG_VENDED_DEFAULT_TTL,
-    &CATALOG_VENDED_MAX_ENTRIES,
-    &CATALOG_REQUEST_TIMEOUT,
-    &ICEBERG_WRITE_MAX_OPEN_FILES,
-    &ICEBERG_COMMIT_MAX_INTERVENING,
-    &ICEBERG_WRITE_STATISTICS_ENABLED,
-];
-
 /// Threads of the process-wide pool that runs Delta kernel calls.
 pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
     key: "krishiv.delta.logThreads",
@@ -101,9 +81,9 @@ pub static WRITE_IDEMPOTENCY_KEY: ConfigEntry = ConfigEntry {
           deduplicated across statements. Set it per logical write: while it is set on a session, \
           every later write to the same table with the same key writes nothing. A key lasts as long \
           as the commit that holds it (Delta `txn` retention, Iceberg snapshot expiry, the \
-          commit log). Iceberg's writer honours the key, but no SQL or DataFrame write reaches it \
-          yet. A directory without a commit log refuses a key. UPDATE, DELETE and MERGE refuse a key set \
-          on the session (row-level writes do not take one yet). A writer from before this \
+          commit log). A directory without a commit log refuses a key. UPDATE, DELETE and MERGE take \
+          the session's key too: a repeated statement changes nothing and reports zero rows. They \
+          refuse a key on a table whose commits cannot record one. A writer from before this \
           setting drops the keys of a commit-log checkpoint it writes.",
     scope: Scope::Session,
     settable_by: SettableBy::User,

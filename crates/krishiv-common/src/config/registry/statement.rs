@@ -6,18 +6,6 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
-    &STATEMENT_ENABLED,
-    &STATEMENT_RESULT_DIR,
-    &STATEMENT_CHUNK_BYTES,
-    &STATEMENT_RESULT_TTL,
-    &STATEMENT_MAX_STORE_BYTES,
-    &STATEMENT_MAX_RESULT_BYTES,
-    &STATEMENT_MAX_ACTIVE_PER_CALLER,
-    &STATEMENT_STREAM_IDLE_TIMEOUT,
-];
-
 /// Whether the statement API is served on the Spark Connect listener.
 pub static STATEMENT_ENABLED: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.enabled",
@@ -47,6 +35,23 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",
+    spark_alias: None,
+};
+
+/// The object-store prefix finished results are also kept under.
+pub static STATEMENT_RESULT_URL: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.resultUrl",
+    value_type: ValueType::String,
+    default: None,
+    doc: "An object-store prefix (`s3://bucket/results`, `gs://`, `abfss://`) the statement API \
+          also uploads finished kept results to, with the server's own `fs.*` settings. Such a \
+          result can be read after a restart, until `krishiv.statement.resultTtl`, by the same \
+          caller with the same role while the access policy's version is unchanged. A failed \
+          upload fails the statement. Set a lifecycle rule on the bucket as a backstop. Unset: \
+          results do not survive a restart.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

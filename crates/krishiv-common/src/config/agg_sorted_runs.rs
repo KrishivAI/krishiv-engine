@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.exec.agg.sortedRuns` entry.
+//! The `krishiv.exec.agg.sortedRuns` entry (kept out of `registry.rs`, which is at its size
+//! cap).
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
-
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&EXEC_AGG_SORTED_RUNS];
 
 /// A grouped aggregate over a Parquet scan whose row groups hold disjoint
 /// key ranges aggregates each key's run of rows as it streams by.

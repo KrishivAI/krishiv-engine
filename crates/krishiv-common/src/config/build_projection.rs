@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.exec.join.buildProjection` entry.
+//! The `krishiv.exec.join.buildProjection` entry (kept out of `registry.rs`, which is at its size cap).
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
-
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&EXEC_JOIN_BUILD_PROJECTION];
 
 /// Hash joins compute a build-side expression before building
 /// (design S4', `P2b-S4p-q09-amount-below-join.md`).

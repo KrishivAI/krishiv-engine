@@ -6,28 +6,6 @@ use std::borrow::Cow;
 
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
-    &SQL_TIMESTAMP_TYPE,
-    &LOCAL_RELATION_CACHE_THRESHOLD,
-    &LOCAL_RELATION_SIZE_LIMIT,
-    &LOCAL_RELATION_CHUNK_SIZE_ROWS,
-    &LOCAL_RELATION_CHUNK_SIZE_BYTES,
-    &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
-    &PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY,
-    &PANDAS_INFER_DICT_AS_MAP,
-    &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
-    &PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
-    &PYSPARK_LEGACY_INFER_MAP_FROM_FIRST,
-    &ARROW_USE_LARGE_VAR_TYPES,
-    &ARROW_PYSPARK_SELF_DESTRUCT_ENABLED,
-    &PANDAS_STRUCT_HANDLING_MODE,
-    &REPL_EAGER_EVAL_ENABLED,
-    &REPL_EAGER_EVAL_MAX_NUM_ROWS,
-    &REPL_EAGER_EVAL_TRUNCATE,
-    &PYSPARK_PLOTTING_MAX_ROWS,
-];
-
 /// `spark.sql.timestampType`.
 pub static SQL_TIMESTAMP_TYPE: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.timestampType",
@@ -242,6 +220,42 @@ pub static PYSPARK_PLOTTING_MAX_ROWS: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     version_added: "0.3.1",
     spark_alias: Some("spark.sql.pyspark.plotting.max_rows"),
+};
+
+/// `spark.connect.session.planCompression.threshold`.
+pub static CONNECT_PLAN_COMPRESSION_THRESHOLD: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.session.planCompression.threshold",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(10 * 1024 * 1024)),
+    doc: "The plan size in bytes above which a Spark Connect client compresses a plan before sending it; a negative value never compresses. Read by Spark Connect clients.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.connect.session.planCompression.threshold"),
+};
+
+/// `spark.connect.session.planCompression.defaultAlgorithm`.
+pub static CONNECT_PLAN_COMPRESSION_ALGORITHM: ConfigEntry = ConfigEntry {
+    key: "krishiv.connect.session.planCompression.defaultAlgorithm",
+    value_type: ValueType::Enum(&["NONE", "ZSTD"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("ZSTD"))),
+    doc: "The algorithm a Spark Connect client compresses a plan with. Read by Spark Connect clients.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.connect.session.planCompression.defaultAlgorithm"),
+};
+
+/// `spark.sql.connect.serverStacktrace.enabled`.
+pub static CONNECT_SERVER_STACKTRACE_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.connect.serverStacktrace.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Spark Connect client asks for the server's stack trace of an error. Read by Spark Connect clients; the server sends no stack trace.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.connect.serverStacktrace.enabled"),
 };
 
 #[cfg(test)]

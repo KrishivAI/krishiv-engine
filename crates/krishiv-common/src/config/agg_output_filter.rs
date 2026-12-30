@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.exec.agg.outputFilter` entry.
+//! The `krishiv.exec.agg.outputFilter` entry (kept out of `registry.rs`, which is at its size
+//! cap).
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
-
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&EXEC_AGG_OUTPUT_FILTER];
 
 /// A filter over a grouped aggregate's values (a `HAVING`) is also
 /// evaluated by the aggregate before it decodes its groups' keys.

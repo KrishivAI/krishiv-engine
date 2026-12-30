@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.exec.agg.topNBound` entry.
+//! The `krishiv.exec.agg.topNBound` entry (kept out of `registry.rs`, which is at its size
+//! cap).
 
 use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
-
-/// The entries of this file; a test checks that none is missing.
-pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[&EXEC_AGG_TOP_N_BOUND];
 
 /// A top-N ordered first by a grouped aggregate's value hands the
 /// aggregate its bound, tested before the aggregate decodes its groups'
