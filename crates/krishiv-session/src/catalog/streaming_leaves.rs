@@ -35,7 +35,8 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::StreamWindow(_)
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
-            | PhysNode::StreamRecomputeGroups(_) => {}
+            | PhysNode::StreamRecomputeGroups(_)
+            | PhysNode::StreamSource(_) => {}
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {

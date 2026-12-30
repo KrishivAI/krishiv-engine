@@ -178,7 +178,7 @@ impl<'a> LoopCore<'a> {
     ) -> Self {
         let tracker = EpochTracker::new(config.generation, max_in_flight_checkpoints);
         let assignment = Assignment::new(config.tasks.iter().copied());
-        let data_time = DataTime::new(config.sources.iter().copied(), None);
+        let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
         Self {
             io,
@@ -820,7 +820,8 @@ impl<'a> LoopCore<'a> {
         {
             io.data_time(self.data_time.current());
         }
-        for source in self.config.sources.clone() {
+        for entry in self.config.sources.clone() {
+            let source = entry.id;
             let held_back =
                 self.config.destructive_hold_back && io.committed_is_destructive(source);
             let Some((manifest, offsets)) = self.source_commits.due(epoch, source, held_back)

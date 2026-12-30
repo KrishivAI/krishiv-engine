@@ -282,6 +282,10 @@ enum Found<'a> {
         &'a [BoundColumn],
         Origin,
     ),
+    /// A streaming read of a table: its name and columns.
+    StreamTable(&'a [String], &'a [BoundColumn], Origin),
+    /// The paths, secrets and store options of a streaming source.
+    StreamPaths(&'a ReadSource, Origin),
     /// A read by path.
     Files(&'a ReadSource, Origin),
     /// A read through a connector.
@@ -380,6 +384,32 @@ fn visit<'a>(
                     // A connector scan (a stored view's plan) is checked like a fresh read:
                     // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
                     // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
+                    }
+                    ReadSource::Local(_) => {}
+                },
+                PlanNode::StreamScan(s) => match &s.source {
+                    ReadSource::Table { name, options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
+                        found.push(Found::StreamTable(name, &s.output, p.origin));
+                    }
+                    source @ ReadSource::Files { .. } => {
+                        found.push(Found::StreamPaths(source, p.origin));
+                    }
+                    // Checked as the batch scan of a connector is.
                     ReadSource::Connector { options, .. } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
@@ -1328,7 +1358,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
     let mut items: Vec<(Securable, Privilege)> = Vec::new();
     for f in found {
         let name = match f {
-            Found::Table(name, ..) | Found::Scan(name, ..) => *name,
+            Found::Table(name, ..) | Found::Scan(name, ..) | Found::StreamTable(name, ..) => *name,
             _ => continue,
         };
         let Some((catalog, ident)) = locate(ctx, crate::table_parts(name)) else {
@@ -1374,10 +1404,10 @@ async fn load(
     prefetch_reads(ctx, b, &found).await;
     // Scans already validated, by table: a scan of one table may differ from
     // another in version and columns, and each is checked on its own.
-    type Seen<'a> = (Option<crate::Pin>, Canonical, &'a [BoundColumn]);
+    type Seen<'a> = (bool, Option<crate::Pin>, Canonical, &'a [BoundColumn]);
     let mut validated: HashMap<&[String], Vec<Seen<'_>>> = HashMap::new();
     for f in found {
-        let (name, travel, version, columns, origin, options) = match f {
+        let (name, travel, version, columns, origin, options, stream) = match f {
             Found::Connector(source, origin) => {
                 bind_connector(ctx, b, &mut checked, source, origin).await?;
                 continue;
@@ -1408,6 +1438,10 @@ async fn load(
                 authorize_usage(ctx, b, &mut checked, &scopes, origin).await?;
                 continue;
             }
+            Found::StreamPaths(source, origin) => {
+                authorize_stream(ctx, b, &mut checked, source, origin).await?;
+                continue;
+            }
             Found::StoreOptions(origin) => {
                 authorize_store_options(ctx, b, &mut checked, origin).await?;
                 continue;
@@ -1417,10 +1451,13 @@ async fn load(
                 continue;
             }
             Found::Table(name, travel, options, origin) => {
-                (name, travel, None, &[][..], origin, Some(options))
+                (name, travel, None, &[][..], origin, Some(options), false)
             }
             Found::Scan(name, travel, version, columns, origin) => {
-                (name, travel, version, columns, origin, None)
+                (name, travel, version, columns, origin, None, false)
+            }
+            Found::StreamTable(name, columns, origin) => {
+                (name, None, None, columns, origin, None, true)
             }
         };
         // A read names a version of its table; a resolved scan holds the one it was resolved to.
@@ -1444,8 +1481,8 @@ async fn load(
         if !scan && b.tables.get(name, &selected).is_some()
             || scan
                 && validated.get(name).is_some_and(|v| {
-                    v.iter().any(|(ver, c, cols)| {
-                        *ver == version && *c == canonical && *cols == columns
+                    v.iter().any(|(s, ver, c, cols)| {
+                        *s == stream && *ver == version && *c == canonical && *cols == columns
                     })
                 })
         {
@@ -1683,7 +1720,8 @@ async fn load(
                     .iter()
                     .any(|m| m.name == c.name && m.data_type == c.data_type)
             });
-            if !known || version != meta.pin {
+            // A stream reads the table's versions as they come, so it pins none.
+            if !known || (!stream && version != meta.pin) {
                 return Err(unsupported("a scan that does not match its table", origin));
             }
             // A scan resolved before this analysis carries no barrier: a filtered or masked
@@ -1715,7 +1753,7 @@ async fn load(
             validated
                 .entry(name)
                 .or_default()
-                .push((version, canonical, columns));
+                .push((stream, version, canonical, columns));
         } else {
             b.tables.insert(
                 name,
@@ -1807,6 +1845,47 @@ fn sql_on_files(
             ))
         }
     }
+}
+
+/// Asks the policy about a streaming source: every qualified path, the scopes of the secrets its options name, and its
+/// server-scoped store options. Nothing is listed or inferred: the source carries its schema.
+async fn authorize_stream(
+    ctx: &AnalysisContext,
+    b: &mut Bindings,
+    checked: &mut Vec<(Securable, usize)>,
+    source: &ReadSource,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    let ReadSource::Files { paths, options, .. } = source else {
+        return Ok(());
+    };
+    let qualified = match &ctx.files {
+        Some(files) => paths
+            .iter()
+            .map(|p| files.qualify(p))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AnalysisError::new(e, origin))?,
+        None if paths.is_empty() => Vec::new(),
+        None => return Err(unsupported("reading files by path", origin)),
+    };
+    b.reads_files |= !qualified.is_empty();
+    for path in &qualified {
+        authorize_as(
+            ctx,
+            b,
+            checked,
+            Securable::Path(path.clone()),
+            Privilege::Select,
+            origin,
+        )
+        .await?;
+    }
+    let scopes = super::access::secret_scopes(options.values().chain(&qualified));
+    authorize_usage(ctx, b, checked, &scopes, origin).await?;
+    if server_scoped(options) {
+        authorize_store_options(ctx, b, checked, origin).await?;
+    }
+    Ok(())
 }
 
 /// Binds the read by path `source` once per query: qualifies its paths

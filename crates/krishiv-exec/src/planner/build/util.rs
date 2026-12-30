@@ -267,6 +267,27 @@ pub(crate) fn one_row() -> Planned {
     }
 }
 
+/// A streaming query's source; only `krishiv-stream` runs the plan it is in.
+pub(crate) fn stream_source(scan: &krishiv_plan::StreamScan) -> Planned {
+    let fields: Vec<_> = scan
+        .output
+        .iter()
+        .map(|c| arrow_schema::Field::new(&c.name, c.data_type.to_arrow(), c.nullable))
+        .collect();
+    Planned {
+        ordering: Vec::new(),
+        schema: Arc::new(Schema::new(fields)),
+        node: PhysNode::StreamSource(StreamSourcePlan {
+            source: scan.source.clone(),
+            output: scan.output.clone(),
+        }),
+        layout: scan.output.iter().map(|c| c.id).collect(),
+        explain: ExplainNode::leaf("StreamSource", format!("[{}]", columns(&scan.output))),
+        sites: Vec::new(),
+        placement: Placement::Unknown,
+    }
+}
+
 /// The schema of `l`'s columns then `r`'s.
 pub(crate) fn concat_schemas(l: &SchemaRef, r: &SchemaRef) -> SchemaRef {
     let fields: Vec<_> = l.fields().iter().chain(r.fields()).cloned().collect();

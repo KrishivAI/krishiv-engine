@@ -64,6 +64,7 @@
 //! | `PlanNode::Sql` | U | - | `sql` |
 //! | `PlanNode::OneRowRelation` | U, R | - | - |
 //! | `PlanNode::Scan` | R | - | - |
+//! | `PlanNode::StreamScan` | U, R | - | `readStream` |
 //! | `PlanNode::Project` | U, R | Q2, Q4, Q6-Q9, Q11, Q14-Q17, Q19-Q22 | `select` |
 //! | `PlanNode::WithColumns` | U | - | `withColumn` |
 //! | `PlanNode::Filter` | U, R | Q1-Q12, Q14-Q22 | `filter`, `where` |
@@ -263,7 +264,7 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, Cte, CteRef, GeneratorKind,
     Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, Pin,
-    PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs,
+    PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, StreamScan,
     TABLE_FUNCTION_NAME_SEP, TableArg, TableRead, TableVersion, TableVersionSpec, TimeTravel,
     TimeTravelOption, UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg,
     without_generated_marker,
