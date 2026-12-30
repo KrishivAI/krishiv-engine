@@ -3,8 +3,9 @@
 //! access patterns over `StateHandle`, open loop, one 1 s epoch per checkpoint, one task per state instance.
 //!
 //! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|memory] [--instances N]
-//! [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
-//! `DIR` gets `data/` (the object store), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
+//! [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N] [--cache-mb MB]`. Without `--out` it prints this and
+//! stops. `DIR` gets `data/` (the object store), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
+//! `epochs.csv` ends with the phase times of the epoch's slowest instance (`Work::phase_us`).
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
 #![expect(clippy::print_stdout, reason = "the usage line and the summary")]
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::future::join_all;
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use krishiv_state::key::{encode_window_key, window_bound};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
@@ -39,6 +40,8 @@ use support::{Event, Hist, SEC, event, index, mix};
 
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
+/// Auction scans one instance has under way, as many as the stream join's probes.
+const SCANS: usize = 16;
 /// Checkpoints this many epochs old are released.
 const KEEP: u64 = 100;
 /// Event time of the run's start.
@@ -65,6 +68,8 @@ struct Args {
     model: f64,
     rate: u64,
     seed: u64,
+    /// The block cache's size; the backend's default when absent.
+    cache_mb: Option<u64>,
 }
 
 fn args() -> Option<Args> {
@@ -76,6 +81,7 @@ fn args() -> Option<Args> {
         model: 1.0,
         rate: 10_000,
         seed: 1,
+        cache_mb: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -92,6 +98,7 @@ fn args() -> Option<Args> {
             "--model" => a.model = value.parse().ok()?,
             "--rate" => a.rate = value.parse().ok()?,
             "--seed" => a.seed = value.parse().ok()?,
+            "--cache-mb" => a.cache_mb = Some(value.parse().ok()?),
             _ => return None,
         }
     }
@@ -159,6 +166,9 @@ struct Work {
     put_bytes: u64,
     scans: u64,
     release_failures: u64,
+    /// Microseconds of an epoch's phases: point reads, applying the events (with q8's auction scans), puts and
+    /// the eviction's scans, flush (the buffered puts and range deletes), commit.
+    phase_us: [u64; 5],
 }
 
 impl Work {
@@ -169,6 +179,10 @@ impl Work {
         self.put_bytes += o.put_bytes;
         self.scans += o.scans;
         self.release_failures += o.release_failures;
+        // The slowest instance's phases: the one that ends last decides the epoch.
+        if o.phase_us.iter().sum::<u64>() > self.phase_us.iter().sum::<u64>() {
+            self.phase_us = o.phase_us;
+        }
     }
 }
 
@@ -215,7 +229,7 @@ impl Instance {
         self.dirty.push(key);
     }
 
-    async fn apply(&mut self, op: Op, at: EpochId, w: &mut Work) -> Res<()> {
+    fn apply(&mut self, op: Op) {
         match op {
             Op::Count { .. } => {
                 let mut keys = Vec::with_capacity(5);
@@ -240,26 +254,49 @@ impl Instance {
                 let key = encode_window_key(kg(group(seller)), end, &user);
                 self.write(key, Bytes::from(vec![2; 500]));
             }
-            Op::FindAuctions { seller, time } => {
-                let g = kg(group(seller));
-                let end = window_end(time, Q8_SIZE);
-                let from = encode_window_key(g, end, &seller.to_be_bytes());
-                let to = encode_window_key(g, end, &(seller + 1).to_be_bytes());
-                let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
-                while let Some(row) = rows.next().await {
-                    row.map_err(text)?;
-                }
-                w.scans += 1;
-            }
-            Op::FindPerson { .. } => {}
+            // Read before the events are applied: `epoch` and `scan_auctions`.
+            Op::FindPerson { .. } | Op::FindAuctions { .. } => {}
         }
-        Ok(())
+    }
+
+    /// Scans the auctions of the epoch's persons, `SCANS` at a time. The scans read the last commit, so their order
+    /// does not matter. `&mut` because a handle is `Send` and not `Sync`.
+    async fn scan_auctions(&mut self, ops: &[Op], at: EpochId, w: &mut Work) -> Res<()> {
+        let ranges: Vec<(Bytes, Bytes)> = ops
+            .iter()
+            .filter_map(|op| match *op {
+                Op::FindAuctions { seller, time } => {
+                    let g = kg(group(seller));
+                    let end = window_end(time, Q8_SIZE);
+                    Some((
+                        encode_window_key(g, end, &seller.to_be_bytes()),
+                        encode_window_key(g, end, &(seller + 1).to_be_bytes()),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        w.scans += ranges.len() as u64;
+        let scans: Vec<_> = ranges
+            .iter()
+            .map(|(from, to)| self.handle.scan_range(KeyRef(from), KeyRef(to), at))
+            .collect();
+        stream::iter(scans)
+            .flatten_unordered(SCANS)
+            .try_for_each(|_| async { Ok(()) })
+            .await
+            .map_err(text)
     }
 
     /// Reads the epoch's keys a morsel at a time (the next morsel's read in flight while this one is applied),
     /// applies the operations, puts the writes, evicts closed windows and commits.
     async fn epoch(&mut self, ops: &[Op], epoch: u64, watermark: i64, w: &mut Work) -> Res<()> {
         let at = EpochId(epoch - 1);
+        let mut t = Instant::now();
+        let mut lap = |w: &mut Work, i: usize| {
+            w.phase_us[i] = u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
+            t = Instant::now();
+        };
         let mut seen = HashSet::new();
         let wanted: Vec<Vec<Bytes>> = ops
             .chunks(MORSEL)
@@ -288,9 +325,12 @@ impl Instance {
                 self.cache.insert(k.clone(), v);
             }
         }
+        lap(w, 0);
+        self.scan_auctions(ops, at, w).await?;
         for op in ops {
-            self.apply(*op, at, w).await?;
+            self.apply(*op);
         }
+        lap(w, 1);
         self.dirty.sort_unstable();
         self.dirty.dedup();
         for key in self.dirty.drain(..) {
@@ -302,10 +342,15 @@ impl Instance {
         }
         self.cache.clear();
         self.evict(at, watermark, w).await?;
+        lap(w, 2);
+        // The commit would flush too; done here so that its time is counted apart.
+        self.handle.flush().await.map_err(text)?;
+        lap(w, 3);
         self.handle
             .commit_epoch(EpochId(epoch))
             .await
             .map_err(text)?;
+        lap(w, 4);
         Ok(())
     }
 
@@ -465,14 +510,13 @@ struct EpochRow {
 
 /// One query's open loop: epoch `e` starts at its scheduled close (or when `e - 1` ends, if later).
 async fn query(
+    mut instances: Vec<Instance>,
     args: Args,
-    backend: Arc<dyn StateBackend>,
     admin: Option<Arc<dyn ObjectStore>>,
     start: tokio::time::Instant,
     q5: bool,
     rows: tokio::sync::mpsc::UnboundedSender<EpochRow>,
 ) -> Res<()> {
-    let mut instances = open(&args, backend.as_ref(), q5).await?;
     for epoch in 1..=args.secs {
         let ops = route(&args, &instances, q5, epoch);
         let close = start + Duration::from_secs(epoch);
@@ -497,15 +541,12 @@ async fn query(
             committed = committed.max(at);
             instances.push(inst);
         }
-        if let Some(store) = &admin {
-            if epoch == 1 {
-                find_paths(store, &mut instances).await?;
-            }
-            if epoch > KEEP {
-                // A failed release is retried after the next epoch.
-                let done = join_all(instances.iter_mut().map(|i| i.release(store, epoch))).await;
-                work.release_failures += done.iter().filter(|r| r.is_err()).count() as u64;
-            }
+        if let Some(store) = &admin
+            && epoch > KEEP
+        {
+            // A failed release is retried after the next epoch.
+            let done = join_all(instances.iter_mut().map(|i| i.release(store, epoch))).await;
+            work.release_failures += done.iter().filter(|r| r.is_err()).count() as u64;
         }
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
         rows.send(EpochRow {
@@ -708,10 +749,14 @@ async fn run(args: Args) -> Res<()> {
     let (backend, admin): (Arc<dyn StateBackend>, _) = if args.memory {
         (Arc::new(MemoryBackend::new()), None)
     } else {
+        let mut options = SlateDbOptions::default();
+        if let Some(mb) = args.cache_mb {
+            options.block_cache_bytes = mb << 20;
+        }
         let slate = SlateDbBackend::new(
             StateStore::for_tests(Arc::new(soak)),
             Path::from(ROOT),
-            &SlateDbOptions::default(),
+            &options,
         );
         (Arc::new(slate), Some(Arc::clone(&local)))
     };
@@ -722,22 +767,36 @@ async fn run(args: Args) -> Res<()> {
     };
     let mut epochs = csv(
         "epochs.csv",
-        "query,epoch,events,gets,hits,puts,scans,wall_us,late_us,rss_mb,own_cpu_ticks,put,get,range_get,head,list,delete,put_bytes,get_bytes,ssts",
+        "query,epoch,events,gets,hits,puts,scans,wall_us,late_us,rss_mb,own_cpu_ticks,put,get,range_get,head,list,delete,put_bytes,get_bytes,ssts,reads_us,apply_us,evict_us,flush_us,commit_us",
     )?;
     let mut load = csv("load.csv", "secs,load1,other_cpu_share,rss_mb")?;
     let mut objects = csv("objects.csv", "secs,objects,bytes")?;
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // The clock starts once every instance is open: 600 opens take minutes under the latency model.
+    let opening = Instant::now();
+    let (mut of_q5, mut of_q8) = tokio::try_join!(
+        open(&args, backend.as_ref(), true),
+        open(&args, backend.as_ref(), false)
+    )?;
+    if let Some(store) = &admin {
+        tokio::try_join!(find_paths(store, &mut of_q5), find_paths(store, &mut of_q8))?;
+    }
+    println!(
+        "opened {} instances in {:?}",
+        of_q5.len() + of_q8.len(),
+        opening.elapsed()
+    );
     let start = tokio::time::Instant::now();
     let q5 = tokio::spawn(query(
+        of_q5,
         args.clone(),
-        Arc::clone(&backend),
         admin.clone(),
         start,
         true,
         tx.clone(),
     ));
-    let q8 = tokio::spawn(query(args.clone(), backend, admin, start, false, tx));
+    let q8 = tokio::spawn(query(of_q8, args.clone(), admin, start, false, tx));
 
     let mut hours = BTreeMap::<u64, Hour>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -764,10 +823,10 @@ async fn run(args: Args) -> Res<()> {
                 let w = row.work;
                 writeln!(
                     epochs,
-                    "{},{},{events},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    "{},{},{events},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     row.query, row.epoch, w.gets, w.hits, w.puts, w.scans, row.wall_us, row.late_us, rss_mb(),
                     cpu_ticks().2, d.requests[0], d.requests[1], d.requests[2], d.requests[3], d.requests[4],
-                    d.requests[5], d.put_bytes.iter().sum::<u64>(), d.get_bytes, d.ssts,
+                    d.requests[5], d.put_bytes.iter().sum::<u64>(), d.get_bytes, d.ssts, w.phase_us[0], w.phase_us[1], w.phase_us[2], w.phase_us[3], w.phase_us[4],
                 ).map_err(text)?;
             }
             _ = tick.tick() => {
@@ -822,7 +881,7 @@ fn main() {
     let Some(args) = args() else {
         println!(
             "state_soak --out DIR [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
-             [--rate EVENTS_PER_S] [--seed N]"
+             [--rate EVENTS_PER_S] [--seed N] [--cache-mb MB]"
         );
         return;
     };

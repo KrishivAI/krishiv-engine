@@ -78,6 +78,12 @@ harness = false
 # The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.
 required-features = ["test-store"]
 
+[[bench]]
+name = "state_recovery"
+harness = false
+# Recovery at a large state: run by hand with `--out`.
+required-features = ["test-store"]
+
 [[test]]
 name = "soak_support"
 required-features = ["slatedb"]

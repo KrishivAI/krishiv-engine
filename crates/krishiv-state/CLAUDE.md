@@ -89,8 +89,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
   proptest against a `BTreeMap` model.
 
-- `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`): hours-long
-  open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags).
+- `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`):
+  hours-long open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags). The clock
+  starts when every instance is open; `epochs.csv` has the phase times of each epoch's slowest instance.
+- `benches/state_recovery.rs`: kills and reopens the SlateDB backend at a large state (`-- --out DIR --gb GB`), times
+  process start to the first commit and compares every row. Backend only, so a lower bound of a query's recovery.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0019, 0015, 0026
