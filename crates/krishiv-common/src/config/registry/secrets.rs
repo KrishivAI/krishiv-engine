@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 const fn startup(
     key: &'static str,
@@ -22,6 +22,7 @@ const fn startup(
         settable_by: SettableBy::Startup,
         version_added: "0.4.0",
         spark_alias: None,
+        group: ConfigGroup::Credential,
     }
 }
 

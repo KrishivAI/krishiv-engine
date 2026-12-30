@@ -34,10 +34,10 @@ mod denials;
 mod der;
 mod impersonation;
 #[cfg_attr(
-    all(not(feature = "oidc"), not(test)),
+    not(feature = "oidc"),
     expect(
-        dead_code,
-        reason = "only the router's shape test and `Alg` are used without the `oidc` verifier"
+        unused_imports,
+        reason = "only the router's shape test, `Alg` and the format-character and name rules are used without the `oidc` verifier"
     )
 )]
 mod jose;
@@ -47,14 +47,13 @@ mod mcp;
 mod mcp_auth;
 #[cfg(feature = "oidc")]
 mod mcp_issuer;
-#[cfg(feature = "oidc")]
-mod mcp_revoke;
 mod mtls;
 #[cfg(feature = "oidc")]
 mod oidc;
 mod oidc_config;
 mod principals;
 mod program;
+mod revocations;
 mod roles;
 pub(crate) mod secret_ref;
 mod server;
@@ -70,8 +69,6 @@ mod assertion_tests;
 #[cfg(test)]
 mod impersonation_tests;
 #[cfg(test)]
-mod jose_tests;
-#[cfg(test)]
 #[cfg(feature = "oidc")]
 mod mcp_auth_tests;
 #[cfg(test)]
@@ -79,18 +76,20 @@ mod mcp_auth_tests;
 mod mcp_issuer_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
-mod mcp_revoke_tests;
-#[cfg(test)]
-#[cfg(feature = "oidc")]
 mod mcp_tests;
 #[cfg(test)]
 mod mtls_tests;
+#[cfg(test)]
+mod oidc_config_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_http_tests;
 #[cfg(test)]
 #[cfg(feature = "oidc")]
 mod oidc_tests;
+#[cfg(test)]
+#[cfg(feature = "oidc")]
+mod revocations_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -106,19 +105,18 @@ pub use credential::{CredentialKind, ExchangeClaims, InboundCredential};
 pub use denials::{DeniedCount, DeniedCounts};
 pub use der::{CertNames, DerError};
 pub use impersonation::{ActAs, ActAsHint, Denial, ImpersonationConfig, is_name};
-pub use jose::Alg;
+pub use krishiv_jose::Alg;
 #[cfg(feature = "oidc")]
 pub use mcp::{McpCaller, McpIssuer};
 #[cfg(feature = "oidc")]
 pub use mcp_auth::{McpAuth, McpHttpConfig, McpIssuerConfig, McpLimits, McpUnauthorized};
 #[cfg(feature = "oidc")]
 pub use mcp_issuer::{MintError, MintedToken, create_key_file};
-#[cfg(feature = "oidc")]
-pub use mcp_revoke::{Revoke, RevokeError};
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use program::{ConfirmedProgram, ProgramRoles};
+pub use revocations::{Revoke, RevokeError, RevokedEntry, RevokedKind};
 pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;
@@ -385,6 +383,10 @@ pub struct Authenticated {
     /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
     /// that the platform's access check confirms.
     pub program: Option<ConfirmedProgram>,
+    /// Whether the operator lets this impersonated caller work with data only
+    /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
+    /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
+    pub data_only: bool,
 }
 
 impl Authenticated {
@@ -400,6 +402,7 @@ impl Authenticated {
             read_only: false,
             no_paths: false,
             program: None,
+            data_only: false,
         }
     }
 
@@ -414,6 +417,13 @@ impl Authenticated {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result bound to a data-only session when `data_only` is true ([`Self::data_only`]).
+    #[must_use]
+    pub fn with_data_only(mut self, data_only: bool) -> Self {
+        self.data_only = data_only;
         self
     }
 

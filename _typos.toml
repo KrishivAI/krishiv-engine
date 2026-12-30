@@ -22,6 +22,9 @@ extend-exclude = [
     "crates/krishiv-kernels/src/datetime_pattern/zone_names.rs",
     "crates/krishiv-kernels/vendored/legacy_zones.rs",
     "proto/spark-connect/**",
+    # Apache Pulsar's protocol, unchanged, and the code generated from it
+    "proto/pulsar/**",
+    "crates/krishiv-connectors-pulsar/src/proto.pb.rs",
     # PySpark 4.2.0 modules vendored unchanged but for their imports (NOTICE)
     "python/krishiv/_udf/conversion.py",
     "python/krishiv/_udf/pandas_types.py",
@@ -78,10 +81,15 @@ extend-ignore-re = [
 ]
 
 [default.extend-identifiers]
+# mcap crate API (`notify_seeked`), not our spelling
+notify_seeked = "notify_seeked"
 # The ClickBench `hits` column name as the dataset spells it; the queries refer to it.
 TraficSourceID = "TraficSourceID"
+# Spark's class name (`org.apache.spark.sql.execution.streaming.CompactibleFileStreamLog`).
+CompactibleFileStreamLog = "CompactibleFileStreamLog"
 
 [default.extend-words]
+ue = "ue" # table name in the table-constraint golden generator (UNIQUE ... ENFORCED)
 # Spark / Arrow / project vocabulary that looks like a typo.
 nd = "nd"                   # "nondeterministic" shorthand in the function-matrix generator
 unparseable = "unparseable" # key in committed function-matrix manifest

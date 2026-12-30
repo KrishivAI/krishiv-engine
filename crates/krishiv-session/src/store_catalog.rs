@@ -48,7 +48,7 @@ use crate::store::{
     managed_location,
 };
 use crate::table_commands::{
-    OwnedDirectory, OwnedDirectoryError, PROVIDERS, TableName, check_new_name,
+    OwnedDirectory, OwnedDirectoryError, TableName, check_new_name, is_file_provider,
 };
 
 fn internal(message: String) -> KrishivError {
@@ -152,7 +152,7 @@ impl StoreCatalog {
         if self.case_sensitive {
             name.to_owned()
         } else {
-            name.to_lowercase()
+            krishiv_types::fold_name(name)
         }
     }
 
@@ -223,7 +223,7 @@ impl StoreCatalog {
             info.columns.iter().map(|c| c.name.as_str()),
             self.case_sensitive,
         )?;
-        krishiv_io::check_declared_schema(
+        crate::vortex::check_declared_schema(
             provider,
             &arrow_schema::Schema::new(
                 info.columns
@@ -305,7 +305,10 @@ impl Catalog for StoreCatalog {
             let (namespace, name) = if form.case_sensitive {
                 (namespace.clone(), id.name.clone())
             } else {
-                (namespace.to_lowercase(), id.name.to_lowercase())
+                (
+                    krishiv_types::fold_name(namespace),
+                    krishiv_types::fold_name(&id.name),
+                )
             };
             Ok(self
                 .store
@@ -482,7 +485,7 @@ impl CatalogWrite for StoreCatalog {
             let mut properties = info.properties.clone();
             let written = properties.remove("provider");
             let provider = written.clone().unwrap_or_else(|| "parquet".to_owned());
-            if !PROVIDERS.contains(&provider.to_lowercase().as_str()) {
+            if !is_file_provider(&provider.to_lowercase()) {
                 return Err(DataSourceNotFound { provider }.into());
             }
             if info.location.as_deref().is_some_and(str::is_empty) {
@@ -512,6 +515,7 @@ impl CatalogWrite for StoreCatalog {
                 layout,
                 column_stats: BTreeMap::new(),
                 collation: None,
+                created_with_path: None,
                 incarnation: 0,
                 data_version: 0,
                 stamp: 0,
@@ -580,7 +584,7 @@ impl CatalogWrite for StoreCatalog {
             };
             let altered = apply_changes(&input, changes, AlterRules::new(self.case_sensitive))?;
             // The provider must be able to write the columns that result, as at create.
-            krishiv_io::check_declared_schema(
+            crate::vortex::check_declared_schema(
                 &current.provider,
                 &arrow_schema::Schema::new(
                     altered

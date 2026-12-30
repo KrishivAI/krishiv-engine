@@ -19,7 +19,7 @@ use krishiv_io::{SecretRefresh, SecretResolver};
 use krishiv_plan::analyzer::{AccessPolicy, Privilege, Securable, authorize};
 
 use super::decl::{self, ProviderDecl, ScopeDecl, provider_key, refuse};
-use super::path::valid_key;
+use super::path::{Layout, valid_key};
 use super::provider::{
     DirectoryProvider, EnvProvider, SecretProvider, SecretProviderFactory, SecretReadError,
 };
@@ -157,7 +157,7 @@ impl ProviderDecl {
         match self {
             Self::Env { .. } => "env",
             Self::Directory {
-                layout: super::path::Layout::File,
+                layout: Layout::File,
                 ..
             } => "file",
             Self::Directory { .. } => "kubernetes",
@@ -246,9 +246,22 @@ fn check_between(decls: &BTreeMap<String, ScopeDecl>) -> Result<(), KrishivError
                     a.starts_with(b.as_str()) || b.starts_with(a.as_str())
                 }
                 (
-                    ProviderDecl::Directory { root: a, .. },
-                    ProviderDecl::Directory { root: b, .. },
-                ) => resolved(a) == resolved(b),
+                    ProviderDecl::Directory { root: a, layout: x },
+                    ProviderDecl::Directory { root: b, layout: y },
+                ) => {
+                    let theirs = read_from(b, *y);
+                    read_from(a, *x).iter().any(|dir| theirs.contains(dir))
+                }
+                (
+                    ProviderDecl::Plugin {
+                        name: a,
+                        options: x,
+                    },
+                    ProviderDecl::Plugin {
+                        name: b,
+                        options: y,
+                    },
+                ) => a == b && x == y,
                 _ => false,
             };
             if overlap {
@@ -261,6 +274,16 @@ fn check_between(decls: &BTreeMap<String, ScopeDecl>) -> Result<(), KrishivError
         seen.push((name, &decl.provider));
     }
     Ok(())
+}
+
+/// The resolved directories a scope reads: its own and, for a kubelet mount, the one behind
+/// `..data`, where the files are and which another scope may name directly.
+fn read_from(root: &Path, layout: Layout) -> Vec<PathBuf> {
+    let mut dirs = vec![resolved(root)];
+    if layout == Layout::Kubernetes {
+        dirs.push(resolved(&root.join("..data")));
+    }
+    dirs
 }
 
 /// A scope that would read a secret another setting names: the server's own tokens and keys, or

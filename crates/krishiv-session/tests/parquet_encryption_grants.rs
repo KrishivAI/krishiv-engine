@@ -61,6 +61,20 @@ fn run(s: &Session, q: &str) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The text of the one-column result of `q`, or of its error.
+fn text(s: &Session, q: &str) -> String {
+    match block_on(async { s.sql(q).await?.collect().await }) {
+        Err(e) => e.to_string(),
+        Ok(batches) => batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows())
+                    .map(|r| arrow_cast::display::array_value_to_string(b.column(0), r).unwrap())
+            })
+            .collect(),
+    }
+}
+
 fn ok(s: &Session, q: &str) {
     run(s, q).unwrap_or_else(|e| panic!("{q}: {e}"));
 }
@@ -126,6 +140,15 @@ fn usage_on_the_scope_is_the_right_to_a_key() {
         assert!(e.contains(REFUSED), "{q}: {e}");
         assert!(!e.contains(MASTER) && !e.contains("USAGE"), "{q}: {e}");
     }
+    // Neither the minimum and maximum from metadata nor the estimates of a plan reach bob, also
+    // after ana read the footer.
+    let e = run(&bob, "SELECT min(name), max(name) FROM known").unwrap_err();
+    assert!(e.contains(REFUSED), "{e}");
+    let explained = text(&bob, "EXPLAIN COST SELECT * FROM known WHERE name = 'a'");
+    assert!(
+        !explained.contains("Statistics(") || !explained.contains("rowCount"),
+        "{explained}"
+    );
 
     assert_eq!(run(&ana, read), Ok(2));
     ok(&root, "REVOKE USAGE ON SECRET SCOPE keys FROM user:ana");

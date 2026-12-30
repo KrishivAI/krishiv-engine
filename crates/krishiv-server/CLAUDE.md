@@ -15,7 +15,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` `router()`, `serve` and `run_blocking`
 - `src/guard.rs` `Guard`, the one check every guarded admin-listener route asks
-- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`
+- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`; `with_compute_check` also asks the platform for `RUN` on this compute (not for `/metrics` or client certificates) and keeps a refusal 5 s
 - `src/access_external/` the `external` access-policy provider
 - `src/access_check.rs` `AccessCheckConfig` and `HttpAccessCheck`, `krishiv-connect-server`'s `SessionOpenCheck` over reqwest/rustls
 - `src/internal.rs` the UI backend: `router_with_ui(source, token)` and `router_with_ui_guard(source, guard)`, the `UiSource` trait
@@ -35,6 +35,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `examples/console_capture.rs` runs TPC-H queries through an embedded runtime and serves the UI over it
 - `src/mcp_http/` (feature `mcp-http`) `/mcp` on the admin listener: checks before the body, per-token limits, audit, mint and revoke
 - `src/tls.rs` `serve_capped_tls`: the admin listener over rustls, ALPN `http/1.1`
+- `src/serve.rs` the accept loop of both admin listeners, with the limits a client cannot hold them past
+- `tests/http_limits.rs` connections that never finish a request are dropped
 - `tests/serve.rs` server tests
 - `tests/auth.rs` the admin listener with configured tokens
 - `tests/metrics.rs` `/metrics` exposition tests

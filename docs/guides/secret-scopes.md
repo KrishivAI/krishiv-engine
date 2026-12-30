@@ -9,6 +9,9 @@ never contains its value, and the engine keeps the value out of its own output. 
 sent: a caller with `USAGE` on a scope can give its secrets to any endpoint the server lets them reach. Grant `USAGE`
 as you would hand out the credential itself.
 
+**Not working yet:** SQL cannot read a registered connector, and a file format refuses a secret, so no read resolves
+a reference today. This is the form the reference takes:
+
 ```sql
 SELECT * FROM my_connector.`orders`
 WITH ('user' = 'reader', 'password' = secret('warehouse', 'password'));
@@ -22,7 +25,8 @@ option's name, and never the value.
 
 | Place | `secret(...)` |
 |---|---|
-| `FROM t WITH ('option' = secret('scope', 'key'))`, for a connector or a file format | Yes |
+| `FROM t WITH ('option' = secret('scope', 'key'))`, for a connector | Not yet: SQL cannot read a connector |
+| The same, for a file format | Refused: a secret is not allowed there |
 | `WITH (...)` of the table an `INSERT`, `UPDATE`, `DELETE` or `MERGE` writes | Syntax error |
 | `OPTIONS (...)` of `CREATE TABLE`, `CREATE TEMPORARY VIEW` and `CACHE TABLE` | Refused with `KRISHIV_UNSUPPORTED_FEATURE`: these options are stored as text |
 | Credentials of an object store (`fs.s3a.*` and the like) | Refused. Use the server's settings or a [declared catalog](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |

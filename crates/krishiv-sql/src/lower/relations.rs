@@ -874,6 +874,15 @@ impl Lowerer {
                 }
                 inner
             }
+            TableFactorKind::Stream(s) if self.streams => {
+                if let Some(w) = &s.watermark {
+                    return Err(unsupported("WATERMARK in a pipeline definition", w.span));
+                }
+                self.deeper(|l| l.factor_relation(&s.relation))?
+            }
+            TableFactorKind::Stream(_) => {
+                return Err(unsupported("STREAM reads outside a pipeline", tf.span));
+            }
             TableFactorKind::Nested(r) => self.deeper(|l| l.relation(r))?,
             TableFactorKind::DynamicTable { name, .. } => {
                 return Err(unsupported("IDENTIFIER()", name.span));

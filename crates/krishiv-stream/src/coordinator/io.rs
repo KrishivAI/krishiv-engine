@@ -10,9 +10,14 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
+use super::facts::EpochFacts;
 use crate::ack::BarrierAck;
+use crate::data_loss::{SourceGap, SourceLoss};
+use crate::late_rows::LateRowsAlert;
+use crate::manifest::Manifest;
+use crate::propagate::StatefulOpId;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -187,11 +192,82 @@ pub trait CoordinatorIo: Send + Sync {
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset, KrishivError>;
 
+    /// Tells `source` that the positions `offsets` of its splits, held by the manifest of
+    /// `epoch`, are committed (S0 §6.1): called after a commit marker is durable, never before,
+    /// and again after a restart, so it must be idempotent. The positions may be
+    /// lower than an earlier call's ([`StreamSource::committed`](crate::StreamSource::committed)).
+    /// It is dropped when the query fails or is cancelled meanwhile; the restart's call makes up
+    /// for that.
+    ///
+    /// # Errors
+    /// The source's error; the query fails with it.
+    fn source_committed<'a>(
+        &'a self,
+        source: SourceId,
+        epoch: EpochId,
+        offsets: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Whether `source`'s committed call destroys what a replay would read (S0 §5.4 step 3a
+    /// (iv)): see [`super::run::LoopConfig::destructive_hold_back`].
+    fn committed_is_destructive(&self, source: SourceId) -> bool;
+
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;
 
     /// Builds what makes an epoch `Durable` and `Committed`.
     fn writer(&self) -> &dyn CheckpointWriter;
+
+    /// The newest positions `source` knew when it answered `cut`
+    /// ([`StreamSource::head`](crate::source::StreamSource::head)); `None` when it cannot tell,
+    /// and then the query has no data time from this source.
+    fn head(&self, _source: SourceId, _cut: &Offsets) -> Option<Offsets> {
+        None
+    }
+
+    /// Whether `split` read through `at` has everything before `head`
+    /// ([`StreamSource::reached`](crate::source::StreamSource::reached)).
+    fn reached(&self, _split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
+        at == head
+    }
+
+    /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.
+    fn epoch_facts(&self, _epoch: EpochId, _facts: &EpochFacts) {}
+
+    /// An epoch dropped late rows: that epoch's counts, and the totals per operator so far.
+    fn late_rows(&self, _alert: &LateRowsAlert, _totals: &BTreeMap<StatefulOpId, u64>) {}
+
+    /// An epoch read rows dated too far ahead: how many per watermark, and the totals so far.
+    fn future_rows(
+        &self,
+        _epoch: EpochId,
+        _rows: &BTreeMap<WatermarkId, u64>,
+        _totals: &BTreeMap<WatermarkId, u64>,
+    ) {
+    }
+
+    /// An epoch left out bad records (`onBadRecord`): how many, and the total so far.
+    fn bad_records(&self, _epoch: EpochId, _records: u64, _total: u64) {}
+
+    /// The gaps `source` found since the last call; asked after each cut of it
+    /// ([`StreamSource::take_gaps`](crate::source::StreamSource::take_gaps)).
+    fn take_gaps(&self, _source: SourceId) -> Vec<SourceGap> {
+        Vec::new()
+    }
+
+    /// An epoch passed over lost records: the gaps not reported before, and what each split lost
+    /// so far.
+    fn source_gaps(
+        &self,
+        _epoch: EpochId,
+        _gaps: &[SourceGap],
+        _totals: &BTreeMap<SourceSplit, SourceLoss>,
+    ) {
+    }
+
+    /// The query's data time moved: every source change visible at this time is in its output,
+    /// late rows and rows of open windows excepted.
+    fn data_time(&self, _data_time_us: Option<i64>) {}
 
     /// Resolves once `duration` has passed on the run's clock; the loop's timeouts (R16 (a))
     /// race it. Cancel safe.
@@ -216,9 +292,9 @@ pub trait BatchSinkHook: Send + Sync {
 }
 
 /// Turns an epoch's acks into its manifest and commits its sinks; S7 implements it over the
-/// object store, tests use a fake. The bytes go through the write lane (R12).
+/// object store, tests use a fake. The manifest goes through the write lane, in its log entry (R12).
 pub trait CheckpointWriter: Send + Sync {
-    /// The manifest bytes for epoch `epoch` from its acks (and the ended tasks' carried
+    /// The manifest for epoch `epoch` from its acks (and the ended tasks' carried
     /// acks, R15), with `ended_splits`: every split that ended through `epoch`, also in an
     /// `EpochOnly` epoch or before this run, since the manifest's `ended_splits` lives as long as
     /// the checkpoint (S0 §5.5).
@@ -230,7 +306,7 @@ pub trait CheckpointWriter: Send + Sync {
         epoch: EpochId,
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
-    ) -> Result<Vec<u8>, KrishivError>;
+    ) -> Result<Manifest, KrishivError>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

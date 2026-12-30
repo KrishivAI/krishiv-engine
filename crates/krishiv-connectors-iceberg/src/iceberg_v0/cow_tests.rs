@@ -37,9 +37,18 @@ use super::merge::manifest_writer;
 use super::provider_tests::{Env, env, id_field, ixn_schema, render, session, write_parquet};
 use super::scan::read_manifest_files;
 use super::sink_tests::{
-    Catalog, PerDriver, expected, input_schema, parquet_files, provider, range, read_back, run,
+    Catalog, DRIVERS, PerDriver, expected, input_schema, parquet_files, provider, range, read_back,
+    run,
 };
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, encode_dv};
+
+/// `batches`, joined into one when a query gave more of them than [`PerDriver`] has drivers.
+fn at_most_one_per_driver(schema: &SchemaRef, batches: Vec<RecordBatch>) -> Vec<RecordBatch> {
+    if batches.len() <= DRIVERS {
+        return batches;
+    }
+    vec![arrow_select::concat::concat_batches(schema, &batches).unwrap()]
+}
 
 /// A provider whose scan is `0`.
 pub(super) struct Over(pub(super) Arc<dyn ScanPushdown>);
@@ -226,8 +235,9 @@ impl<'a> Dml<'a> {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
         // As the session builds it: every statement here scanned its target.
-        let mut request = RowLevelWrite::new(self.op, "`db`.`t`", schema, touched, None)
-            .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
+        let mut request =
+            RowLevelWrite::new(self.op, "`db`.`t`", Arc::clone(&schema), touched, None)
+                .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
         if let Some(key) = &self.key {
             request
@@ -237,7 +247,7 @@ impl<'a> Dml<'a> {
         let sink = self.table.rewriter(&request)?;
         let input = Arc::new(PerDriver {
             schema: self.input(),
-            batches,
+            batches: at_most_one_per_driver(&schema, batches),
             stall: false,
         });
         run(self.env, sink, input, None).0
@@ -267,10 +277,22 @@ impl<'a> Dml<'a> {
         )
     }
 
+    /// A copy-on-write `MERGE` as the session's join leaves it: `matched` picks the touched
+    /// files, `select` gives the rows they keep or change, `inserted` the new ones.
+    pub(super) fn merge(
+        &self,
+        matched: &str,
+        select: &str,
+        inserted: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        self.rewrite(self.find(matched), select, inserted)
+    }
+
     /// A merge-on-read statement: the rows `select` gives over the whole snapshot (ending with
     /// the row id) into the rewriter, which recognizes them by the row id columns.
     pub(super) fn merge_on_read(&self, select: &str) -> Result<(), KrishivError> {
         let (sink, schema, batches) = self.mor_parts(select);
+        let batches = at_most_one_per_driver(&schema, batches);
         let input = Arc::new(PerDriver {
             schema,
             batches,
@@ -730,25 +752,36 @@ fn an_empty_delete_commits_an_overwrite_snapshot() {
 
 /// Commits a snapshot adding `deletes` (built by `make` from the data file
 /// paths of the current snapshot) on top of the current one, as a foreign
-/// `RowDelta` would.
+/// `RowDelta` would. Data files among them are added by the same snapshot.
 pub(super) fn add_deletes(
     env: &Env,
     catalog: &Arc<Catalog>,
     make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
 ) {
-    foreign_deletes(env, catalog, make, false);
+    foreign_deletes(env, catalog, 0, make, false);
+}
+
+/// [`add_deletes`] for delete files written under partition spec `spec_id`.
+pub(super) fn add_deletes_in_spec(
+    env: &Env,
+    catalog: &Arc<Catalog>,
+    spec_id: i32,
+    make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
+) {
+    foreign_deletes(env, catalog, spec_id, make, false);
 }
 
 /// A foreign `delete` snapshot that removes every live delete file and adds
 /// none (as a compaction or `removeDeletes` would).
 pub(super) fn remove_all_deletes(env: &Env, catalog: &Arc<Catalog>) {
-    foreign_deletes(env, catalog, |_| Vec::new(), true);
+    foreign_deletes(env, catalog, 0, |_| Vec::new(), true);
 }
 
 /// [`add_deletes`], also removing every live delete file when `remove`.
 fn foreign_deletes(
     env: &Env,
     catalog: &Arc<Catalog>,
+    spec_id: i32,
     make: impl FnOnce(&[String]) -> Vec<iceberg::spec::DataFile>,
     remove: bool,
 ) {
@@ -756,7 +789,9 @@ fn foreign_deletes(
     let io = env.reg.file_io();
     let parent = m.current_snapshot().unwrap();
     let files: Vec<String> = iceberg_rust_files(env, &m, &catalog.location());
-    let deletes = make(&files);
+    let (data, deletes): (Vec<_>, Vec<_>) = make(&files)
+        .into_iter()
+        .partition(|f| f.content_type() == iceberg::spec::DataContentType::Data);
     let seq = m.last_sequence_number() + 1;
     // Unique per commit, so one history may hold several of them.
     let id = 555 + seq;
@@ -770,7 +805,7 @@ fn foreign_deletes(
             &env.at(&format!("rowdelta-m0-{seq}.avro")),
             &m,
             id,
-            0,
+            spec_id,
             ManifestContentType::Deletes,
         )
         .unwrap();
@@ -804,6 +839,14 @@ fn foreign_deletes(
             base = kept;
         }
         base.push(w.write_manifest_file().await.unwrap());
+        if !data.is_empty() {
+            let path = env.at(&format!("rowdelta-d0-{seq}.avro"));
+            let mut w = manifest_writer(&io, &path, &m, id, 0, ManifestContentType::Data).unwrap();
+            for d in data {
+                w.add_file(d, UNASSIGNED_SEQUENCE_NUMBER).unwrap();
+            }
+            base.push(w.write_manifest_file().await.unwrap());
+        }
         let list = env.at(&format!("snap-rowdelta-{seq}.avro"));
         let out = io.new_output(&list).unwrap().writer().await.unwrap();
         let mut lw = if m.format_version() == FormatVersion::V3 {

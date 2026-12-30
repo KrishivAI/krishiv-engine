@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
 /// Serve the read-only MCP tools over streamable HTTP at `/mcp` on the admin listener of `krishiv server`.
 pub static MCP_HTTP_ENABLED: ConfigEntry = ConfigEntry {
@@ -13,6 +13,7 @@ pub static MCP_HTTP_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Whether `krishiv server` serves the read-only MCP tools over streamable HTTP at `/mcp` on its admin listener. Every call needs a short-lived signed bearer token. It needs `krishiv.mcp.audience`, `krishiv.mcp.revocation.file` and a token issuer: OIDC (`krishiv.auth.oidc.issuer`), the local issuer (`krishiv.mcp.issuer.enabled`) or both.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -25,6 +26,7 @@ pub static MCP_AUDIENCE: ConfigEntry = ConfigEntry {
     doc: "The audience a bearer token must name, exactly, to be accepted at `/mcp`; `krishiv:engine:<name>:mcp` is recommended. Required when `krishiv.mcp.http.enabled` is true. It must differ from `krishiv.auth.oidc.audience` and must not start with `krishiv:cmp:` or `krishiv:ws:`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -37,6 +39,7 @@ pub static MCP_ISSUER_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Whether the server signs MCP tokens itself (`krishiv auth mcp-token`) and accepts them at `/mcp`. These tokens are refused on every other surface. It needs `krishiv.mcp.issuer.url` and `krishiv.mcp.issuer.keyFile`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -49,6 +52,7 @@ pub static MCP_ISSUER_URL: ConfigEntry = ConfigEntry {
     doc: "The issuer (`iss`) named in the MCP tokens this server signs. It must differ from `krishiv.auth.oidc.issuer`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -61,6 +65,7 @@ pub static MCP_ISSUER_KEY_FILE: ConfigEntry = ConfigEntry {
     doc: "The PKCS#8 PEM file with the ES256 private key that signs local MCP tokens. `krishiv auth mcp-key init` writes one; the server never does. Startup refuses a file that its group or others can read.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -73,6 +78,7 @@ pub static MCP_ISSUER_PREVIOUS_KEY_FILE: ConfigEntry = ConfigEntry {
     doc: "The signing key that was in use before the last key rotation. It verifies tokens that are still valid and signs none.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -82,9 +88,10 @@ pub static MCP_REVOCATION_FILE: ConfigEntry = ConfigEntry {
     key: "krishiv.mcp.revocation.file",
     value_type: ValueType::String,
     default: None,
-    doc: "The file that keeps revoked MCP tokens and principals across restarts. Required when `krishiv.mcp.http.enabled` is true. Startup creates a missing file and refuses one it cannot read or that its group or others can write.",
+    doc: "The file that keeps revoked MCP tokens and principals across restarts. Required when `krishiv.mcp.http.enabled` is true. It holds the server's one revocation list: if `krishiv.auth.revocation.file` is also set, both must name the same file. Startup creates a missing file and refuses one it cannot read or that its group or others can write.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -97,6 +104,7 @@ pub static MCP_LIMITS_MAX_ROWS: ConfigEntry = ConfigEntry {
     doc: "The most rows one MCP call over HTTP returns. A longer result is cut and marked `truncated`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -109,6 +117,7 @@ pub static MCP_LIMITS_MAX_BYTES: ConfigEntry = ConfigEntry {
     doc: "The most result bytes one MCP call over HTTP returns. A larger result is cut and marked `truncated`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -121,6 +130,7 @@ pub static MCP_LIMITS_MAX_COST: ConfigEntry = ConfigEntry {
     doc: "The most data an MCP query over HTTP may read, in bytes, by the optimizer's estimate. A query over it is refused before it runs, with KRISHIV_MCP_COST_LIMIT. A query on a table without statistics has no estimate and runs, under the time and result limits. Unset means no such limit.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -133,6 +143,7 @@ pub static MCP_LIMITS_TIMEOUT: ConfigEntry = ConfigEntry {
     doc: "The longest one MCP call over HTTP may run before it is cancelled.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -145,6 +156,7 @@ pub static MCP_LIMITS_CONCURRENT: ConfigEntry = ConfigEntry {
     doc: "How many MCP calls over HTTP one principal may have running at the same time, over all its tokens. A further call is answered 429.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -157,6 +169,7 @@ pub static MCP_LIMITS_PER_MINUTE: ConfigEntry = ConfigEntry {
     doc: "How many MCP calls over HTTP one principal may make in a minute, over all its tokens. A further call is answered 429 with `Retry-After`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -169,6 +182,20 @@ pub static MCP_LIMITS_PER_TOKEN: ConfigEntry = ConfigEntry {
     doc: "How many MCP calls over HTTP one token may make in a minute, in addition to the limits of its principal. Unset: no limit per token.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The write tools the MCP endpoint offers over HTTP.
+pub static MCP_HTTP_WRITE_TOOLS: ConfigEntry = ConfigEntry {
+    key: "krishiv.mcp.http.writeTools",
+    value_type: ValueType::String,
+    default: None,
+    doc: "The write tools the MCP endpoint offers over HTTP, separated by commas. The one tool there is: `run_write`, which runs an `INSERT INTO` or a `CREATE TABLE ... AS SELECT` with the caller's own privileges, after the caller confirmed its plan. Unset: MCP callers only read.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };

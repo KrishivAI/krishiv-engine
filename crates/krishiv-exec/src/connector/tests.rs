@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType as Arrow, Field, Schema, SchemaRef};
-use krishiv_common::Principal;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivSecretNotFound};
 use krishiv_common::secret::{OptionValue, SecretString};
+use krishiv_common::{Principal, PrincipalKind};
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, Connector, ConnectorError, ConnectorVersion, OpenRequest, PlanContext,
     ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
@@ -182,6 +182,7 @@ fn with_one_secret() -> IoContext {
     IoScheduler::new(IoConfig::default())
         .context()
         .with_secrets(Arc::new(OneSecret))
+        .with_principal(Arc::new(Principal::new("ana", PrincipalKind::User)))
 }
 
 fn with_secret(option: &str, key: &str) -> BTreeMap<String, OptionValue> {

@@ -308,7 +308,7 @@ fn self_signed(host: &str, more: &str) -> Result<(String, String), String> {
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "localhost");
-    let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
     let yesterday = today.yesterday().map_err(|e| e.to_string())?;
     let (year, month, day) = ymd(yesterday);
     params.not_before = rcgen::date_time_ymd(year, month, day);
@@ -322,7 +322,7 @@ fn self_signed(host: &str, more: &str) -> Result<(String, String), String> {
 /// The date [`DAYS`] from today, UTC.
 fn last_day() -> Result<Date, String> {
     Timestamp::now()
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
         .date()
         .checked_add(DAYS.days())
         .map_err(|e| format!("the clock is out of range: {e}"))
@@ -632,6 +632,11 @@ mod tests {
                 c.process_new_packets().unwrap();
             }
             assert!(!c.is_handshaking() && !s.is_handshaking());
+            assert_eq!(
+                c.negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519MLKEM768)
+            );
         }
     }
 

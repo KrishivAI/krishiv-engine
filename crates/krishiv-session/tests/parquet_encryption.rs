@@ -5,6 +5,7 @@
 #![expect(clippy::unwrap_used, clippy::expect_used, reason = "a test")]
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -49,7 +50,9 @@ impl ParquetKeyService for Kms {
 }
 
 fn denied(r: &KeyRequest<'_>) -> bool {
-    r.master_key_id == "refused" || r.token.is_some_and(|t| t.expose_secret() == "stale")
+    r.master_key_id == "refused"
+        || r.token
+            .is_some_and(|t| t.expose_secret().starts_with("stale"))
 }
 
 fn refused(r: KeyRequest<'_>) -> KrishivError {
@@ -199,16 +202,16 @@ fn the_result_cache_does_not_keep_the_rows_of_an_encrypted_file() {
     assert_eq!(write(&s, &plain, "'compression' = 'none'"), "");
     encrypted_table(&s, tmp.path());
     assert!(!run(&s, "SET krishiv.resultCache.enabled = true").starts_with("ERR"));
-    let plain = format!(
-        "SELECT name FROM parquet.`{}` WHERE id = 2",
+    // Both reads are of catalog tables: a read of a path is never cached.
+    let q = format!(
+        "CREATE TABLE clear (id INT, name STRING) USING parquet LOCATION '{}'",
         plain.display()
     );
+    assert_eq!(run(&s, &q), "");
+    let plain = "SELECT name FROM clear WHERE id = 2";
     let encrypted = "SELECT name FROM enc WHERE id = 2";
-    // The plain file shows that the cache is on for this query.
-    for (q, hits) in [
-        (plain.as_str(), "false ; true"),
-        (encrypted, "false ; false"),
-    ] {
+    // The plain table shows that the cache is on for this query.
+    for (q, hits) in [(plain, "false ; true"), (encrypted, "false ; false")] {
         assert_eq!(run(&s, q), "b");
         assert_eq!(run(&s, q), "b");
         let history = format!(
@@ -260,7 +263,7 @@ fn cached_rows_are_not_shared_between_access_tokens() {
     encrypted_table(&s, tmp.path());
     for (view, token) in [("good", "fresh"), ("bad", "stale")] {
         let q = format!(
-            "CREATE TEMPORARY VIEW {view} USING parquet OPTIONS \
+            "CREATE TEMPORARY VIEW {view} (id INT, name STRING) USING parquet OPTIONS \
              (path '{}', 'parquet.encryption.key.access.token' '{token}')",
             tmp.path().join("enc").display()
         );
@@ -270,6 +273,43 @@ fn cached_rows_are_not_shared_between_access_tokens() {
     assert_eq!(run(&s, "SELECT name FROM good WHERE id = 2"), "b");
     let e = run(&s, "SELECT name FROM bad WHERE id = 2");
     assert!(e.contains("KRISHIV_PARQUET_KEY_UNAVAILABLE"), "{e}");
+}
+
+/// A token is in no error and in no explained plan, whether the service takes it or not.
+#[test]
+fn an_access_token_is_not_shown() {
+    let (s, tmp) = (session(), tempfile::tempdir().unwrap());
+    encrypted_table(&s, tmp.path());
+    for (view, token) in [
+        ("good", "fresh-canary-token"),
+        ("bad", "stale-canary-token"),
+    ] {
+        let q = format!(
+            "CREATE TEMPORARY VIEW {view} (id INT, name STRING) USING parquet OPTIONS \
+             (path '{}', 'parquet.encryption.key.access.token' '{token}')",
+            tmp.path().join("enc").display()
+        );
+        assert_eq!(run(&s, &q), "");
+        for q in [
+            format!("SELECT name FROM {view}"),
+            format!("EXPLAIN EXTENDED SELECT name FROM {view}"),
+            format!("DESCRIBE EXTENDED {view}"),
+            format!("SHOW CREATE TABLE {view}"),
+        ] {
+            let shown = run(&s, &q);
+            assert!(!shown.contains(token), "{q}: {shown}");
+        }
+    }
+    let history = run(&s, "SELECT query_text, error_message FROM system.queries");
+    assert!(!history.starts_with("ERR"), "{history}");
+    for token in ["fresh-canary-token", "stale-canary-token"] {
+        // The statements that declare the views are the user's own text.
+        let others: Vec<&str> = history
+            .split(" ; ")
+            .filter(|row| !row.contains("CREATE TEMPORARY VIEW"))
+            .collect();
+        assert!(others.iter().all(|row| !row.contains(token)), "{history}");
+    }
 }
 
 #[test]
@@ -283,4 +323,66 @@ fn a_distributed_plan_refuses_an_encrypted_file() {
         e.contains("an encrypted Parquet file in a distributed plan"),
         "{e}"
     );
+}
+
+/// [`Kms`], counting the keys it unwraps.
+#[derive(Debug, Default)]
+struct CountingKms(AtomicUsize);
+
+impl ParquetKeyService for CountingKms {
+    fn wrap_key<'a>(&'a self, r: KeyRequest<'a>, key: &'a [u8]) -> BoxFuture<'a, Result<String>> {
+        Kms.wrap_key(r, key)
+    }
+
+    fn unwrap_key<'a>(
+        &'a self,
+        r: KeyRequest<'a>,
+        wrapped: &'a str,
+    ) -> BoxFuture<'a, Result<Zeroizing<Vec<u8>>>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Kms.unwrap_key(r, wrapped)
+    }
+
+    fn authorize<'a>(&'a self, r: KeyRequest<'a>) -> BoxFuture<'a, Result<()>> {
+        Kms.authorize(r)
+    }
+}
+
+/// How many keys a second read of the same files unwraps. The read's option asks for an hour of reuse.
+fn unwrapped_again(max_cache_lifetime: Option<&str>) -> usize {
+    let kms = Arc::new(CountingKms::default());
+    let mut runtime = EngineRuntime::builder().parquet_key_service(Arc::<CountingKms>::clone(&kms));
+    if let Some(limit) = max_cache_lifetime {
+        runtime = runtime.config("krishiv.parquet.encryption.maxCacheLifetime", limit);
+    }
+    let runtime = runtime.build().unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    assert_eq!(
+        write(&s, &dir, "'parquet.encryption.uniform.key' = 'k1'"),
+        ""
+    );
+    let view = format!(
+        "CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '{}', \
+         'parquet.encryption.cache.lifetime.seconds' = '3600')",
+        dir.display()
+    );
+    assert_eq!(run(&s, &view), "");
+    let read = || {
+        assert_eq!(
+            run(&s, "SELECT name FROM v ORDER BY id"),
+            format!("{CANARY} ; b")
+        );
+        kms.0.load(Ordering::SeqCst)
+    };
+    let first = read();
+    assert!(first > 0, "the first read asks the service");
+    read() - first
+}
+
+#[test]
+fn an_option_does_not_lengthen_the_cache_lifetime_of_the_server() {
+    assert_eq!(unwrapped_again(None), 0);
+    assert!(unwrapped_again(Some("0s")) > 0);
 }

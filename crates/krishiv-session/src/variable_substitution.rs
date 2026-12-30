@@ -55,6 +55,12 @@ impl crate::Session {
     /// reference is `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`, as in [`Self::substitute_variables`]:
     /// a caller that parses the text itself (a Connect expression string) has no later
     /// substitution to raise it.
+    ///
+    /// # Errors
+    /// The returned function fails with `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` on
+    /// a circular reference, `KRISHIV_SUBSTITUTION_LIMIT` when the expansion passes a
+    /// limit, and with the error of a configuration lookup (an unset typed Spark entry
+    /// is `INVALID_CONF_VALUE`).
     #[cfg(feature = "unstable-ir")]
     pub fn variable_substituter(
         &self,
@@ -127,7 +133,7 @@ impl crate::Session {
     }
 
     fn substitutes_with(&self, config: &krishiv_common::config::Config) -> bool {
-        self.state.mode != crate::session::SessionMode::ReadOnlyBuiltins
+        !self.state.mode.builtins_only()
             && crate::conf::get(config, "spark.sql.variable.substitute")
                 .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
     }

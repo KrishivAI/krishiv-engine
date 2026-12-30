@@ -289,6 +289,16 @@ fn overlapping_scopes_are_refused() {
         &[],
     );
     assert!(env.contains("the same values"), "{env}");
+    let plugin = refusal(
+        &[
+            ("krishiv.secrets.a.provider", "vault"),
+            ("krishiv.secrets.a.role", "r"),
+            ("krishiv.secrets.b.provider", "vault"),
+            ("krishiv.secrets.b.role", "r"),
+        ],
+        &[],
+    );
+    assert!(plugin.contains("the same values"), "{plugin}");
     #[cfg(unix)]
     {
         let link = dir.path().join("link");
@@ -305,6 +315,22 @@ fn overlapping_scopes_are_refused() {
             &[],
         );
         assert!(linked.contains("the same values"), "{linked}");
+        // The directory behind a kubelet mount's `..data` holds the mount's own values.
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(mount.join("..v1")).unwrap();
+        std::os::unix::fs::symlink("..v1", mount.join("..data")).unwrap();
+        for behind in ["..data", "..v1"] {
+            let mounted = refusal(
+                &[
+                    ("krishiv.secrets.a.provider", "kubernetes"),
+                    ("krishiv.secrets.a.path", &format!("{path}/mount")),
+                    ("krishiv.secrets.b.provider", "file"),
+                    ("krishiv.secrets.b.path", &format!("{path}/mount/{behind}")),
+                ],
+                &[],
+            );
+            assert!(mounted.contains("the same values"), "{behind}: {mounted}");
+        }
     }
 }
 
@@ -656,6 +682,13 @@ fn no_surface_shows_the_value() {
         .with_writer(log.writer())
         .finish();
     let mut surfaces: Vec<(String, String)> = Vec::new();
+    // The reads and writes below wait on Tokio timers: a runtime with a worker of its own.
+    let timers = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _timers = timers.enter();
     tracing::subscriber::with_default(subscriber, || {
         let rt = EngineRuntime::builder()
             .secret_provider(Arc::new(vault.clone()))
@@ -750,6 +783,7 @@ fn no_surface_shows_the_value() {
     canary.assert_absent("log", &log);
 }
 
+#[cfg(feature = "unstable-ir")]
 #[test]
 fn an_env_scope_variable_is_not_substituted() {
     let runtime = crate::EngineRuntime::builder()

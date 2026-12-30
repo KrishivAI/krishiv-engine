@@ -29,11 +29,32 @@ use krishiv_plan::analyzer::{
 use krishiv_sql::ast::Statement;
 
 use super::model::{GrantRow, GrantState, KeyKind, ObjectKey};
-use super::{GrantStateHandle, GrantsPolicy};
+use super::{GrantStateHandle, GrantStore, GrantsPolicy};
 use crate::session::QueryEnv;
 use krishiv_common::redact::RedactedSql;
 
 use crate::{DataFrame, Session};
+
+/// A role as refusals and audit records name it.
+fn role_text(name: &str) -> String {
+    format!("role {name}")
+}
+
+/// Applies `f` to the store and says whether it changed anything: a grant already there or a
+/// revoke that matched nothing of the caller's is no change.
+fn change(
+    store: &dyn GrantStore,
+    f: &mut dyn FnMut(&mut GrantStateHandle) -> Result<(), KrishivError>,
+) -> Result<bool, KrishivError> {
+    let mut changed = false;
+    store.update(&mut |s: &mut GrantStateHandle| {
+        let before = s.clone();
+        f(s)?;
+        changed = *s != before;
+        Ok(())
+    })?;
+    Ok(changed)
+}
 
 /// An object a statement creates (it gets an owner if the statement really created it), drops
 /// (its grants and owner go) or renames (they move to the new name).
@@ -144,7 +165,12 @@ impl Session {
                     let store = &self.state.catalog.store;
                     let found = store.table(namespace, &t.name).or_else(|| {
                         (!cs)
-                            .then(|| store.table(&namespace.to_lowercase(), &t.name.to_lowercase()))
+                            .then(|| {
+                                store.table(
+                                    &krishiv_types::fold_name(namespace),
+                                    &krishiv_types::fold_name(&t.name),
+                                )
+                            })
                             .flatten()
                     });
                     if found.as_ref().is_some_and(|e| e.view.is_some()) {
@@ -157,11 +183,14 @@ impl Session {
                     qualified: true,
                     temporary_only: false,
                 };
-                catalog
-                    .load_table(t, None, form)
-                    .await
-                    .ok()
-                    .map(|m| m.is_some())
+                if catalog.load_table(t, None, form).await.ok()?.is_some() {
+                    return Some(true);
+                }
+                // A metric view of a declared catalog is not one of its tables.
+                match catalog.as_views() {
+                    None => Some(false),
+                    Some(views) => views.load_metric_view(t).await.ok().map(|v| v.is_some()),
+                }
             }
             Securable::Namespace(n) => match n.as_slice() {
                 [catalog, namespace] if catalog == crate::catalog::CATALOG => {
@@ -169,7 +198,7 @@ impl Session {
                     let store = &self.state.catalog.store;
                     Some(
                         store.has_namespace(namespace)
-                            || (!cs && store.has_namespace(&namespace.to_lowercase())),
+                            || (!cs && store.has_namespace(&krishiv_types::fold_name(namespace))),
                     )
                 }
                 _ => None,
@@ -182,7 +211,7 @@ impl Session {
                     let namespace = if cs {
                         namespace.clone()
                     } else {
-                        namespace.to_lowercase()
+                        krishiv_types::fold_name(namespace)
                     };
                     Some(
                         self.state
@@ -223,7 +252,7 @@ impl Session {
                     if i == 0 || cs {
                         p.clone()
                     } else {
-                        p.to_lowercase()
+                        krishiv_types::fold_name(p)
                     }
                 })
                 .collect()
@@ -346,7 +375,7 @@ impl Session {
             return Err(unsupported_without_grants(a.command.name()));
         };
         let class = krishiv_sql::classify(&Statement::AccessControl(Box::new(a.clone())));
-        let r = self.exec_access(&policy, &a.command, env).await;
+        let r = self.exec_access(&policy, &a.command, class, env).await;
         crate::access::audit(self, class, r)
     }
 
@@ -354,6 +383,7 @@ impl Session {
         &self,
         policy: &GrantsPolicy,
         command: &AccessCommand,
+        class: krishiv_sql::StatementClass,
         env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let principal = Arc::clone(&self.state.principal);
@@ -370,7 +400,7 @@ impl Session {
                 let (securable, columns) = self.grant_securable(object, env).await?;
                 let rows = self.grant_rows(policy, &securable, &columns, privileges)?;
                 let at = now_ms();
-                store.update(&mut |s: &mut GrantStateHandle| {
+                let changed = change(store, &mut |s: &mut GrantStateHandle| {
                     // A role that does not exist would go to whoever creates it (review M3).
                     missing_role(&s.0, grantees, admin, || {
                         self.refuse(policy, &securable, Privilege::Manage)
@@ -400,6 +430,14 @@ impl Session {
                     }
                     Ok(())
                 })?;
+                if changed {
+                    crate::access::log_access_change(
+                        &self.state,
+                        class,
+                        command,
+                        &securable.to_string(),
+                    );
+                }
                 self.command_done().await
             }
             AccessCommand::Revoke {
@@ -411,7 +449,7 @@ impl Session {
                 let (securable, columns) = self.grant_securable(object, env).await?;
                 let rows = self.grant_rows(policy, &securable, &columns, privileges)?;
                 let cs = ObjectKey::of(&securable).is_none_or(|k| policy.exact_for(&k));
-                store.update(&mut |s: &mut GrantStateHandle| {
+                let changed = change(store, &mut |s: &mut GrantStateHandle| {
                     missing_role(&s.0, grantees, admin, || {
                         self.refuse(policy, &securable, Privilege::Manage)
                     })?;
@@ -451,6 +489,14 @@ impl Session {
                     }
                     Ok(())
                 })?;
+                if changed {
+                    crate::access::log_access_change(
+                        &self.state,
+                        class,
+                        command,
+                        &securable.to_string(),
+                    );
+                }
                 self.command_done().await
             }
             AccessCommand::ShowGrants { object, grantee } => {
@@ -507,7 +553,7 @@ impl Session {
                 .await
             }
             AccessCommand::CreateRole { name } => {
-                store.update(&mut |s: &mut GrantStateHandle| {
+                let changed = change(store, &mut |s: &mut GrantStateHandle| {
                     if s.0.roles.contains_key(name) {
                         return Err(KrishivRoleAlreadyExists { role: quote(name) }.into());
                     }
@@ -520,6 +566,9 @@ impl Session {
                     );
                     Ok(())
                 })?;
+                if changed {
+                    crate::access::log_access_change(&self.state, class, command, &role_text(name));
+                }
                 self.command_done().await
             }
             AccessCommand::DropRole { name }
@@ -529,11 +578,11 @@ impl Session {
                 let refused = || {
                     self.refuse(
                         policy,
-                        &Securable::System(format!("role {name}")),
+                        &Securable::System(role_text(name)),
                         Privilege::Manage,
                     )
                 };
-                store.update(&mut |s: &mut GrantStateHandle| {
+                let changed = change(store, &mut |s: &mut GrantStateHandle| {
                     let Some(entry) = s.0.roles.get(name) else {
                         // No existence oracle for a principal that could not change it anyway.
                         return Err(if admin {
@@ -587,6 +636,9 @@ impl Session {
                     }
                     Ok(())
                 })?;
+                if changed {
+                    crate::access::log_access_change(&self.state, class, command, &role_text(name));
+                }
                 self.command_done().await
             }
             _ => Err(unsupported_without_grants(command.name())),

@@ -20,6 +20,11 @@ use krishiv_common::config::Config;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
 use krishiv_connect::proto::v4_3::config_request::operation::OpType as ConfOp;
+use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::pipeline_command::{
+    self as wire, CommandType as PipelineCommandType,
+};
+use krishiv_connect::proto::v4_3::pipeline_command_result::ResultType;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{
@@ -421,4 +426,61 @@ async fn read_only_wins_when_both_headers_are_sent() {
         ),
         1
     );
+}
+
+/// `StartRun` passes a no-paths session's mode check and is refused in a read-only one. A dry run
+/// with a storage still needs write access to that folder, which the session's policy refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_run_is_allowed_by_the_mode_in_a_no_paths_session() {
+    let run = start().await;
+    for (headers, class) in [
+        (NO_PATHS, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED"),
+        (BOTH, READ_ONLY_REFUSED),
+    ] {
+        let graph = execute(
+            &run,
+            pipeline(PipelineCommandType::CreateDataflowGraph(Default::default())),
+            headers,
+        )
+        .await;
+        // A read-only session cannot define a graph either: name one that does not exist.
+        let graph = graph.ok().and_then(|answers| {
+            answers.into_iter().find_map(|a| match a.response_type {
+                Some(ResponseType::PipelineCommandResult(r)) => match r.result_type {
+                    Some(ResultType::CreateDataflowGraphResult(g)) => g.dataflow_graph_id,
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
+        let graph = graph.unwrap_or_else(|| "none".to_owned());
+        // A read-only session is refused here too; only the no-paths one needs the dataset.
+        let define =
+            PipelineCommandType::DefineSqlGraphElements(Box::new(wire::DefineSqlGraphElements {
+                dataflow_graph_id: Some(graph.clone()),
+                sql_file_path: Some("f.sql".to_owned()),
+                sql_text: Some("CREATE MATERIALIZED VIEW m AS SELECT 1 AS a".to_owned()),
+            }));
+        drop(execute(&run, pipeline(define), headers).await);
+        let start_run = PipelineCommandType::StartRun(Box::new(wire::StartRun {
+            dataflow_graph_id: Some(graph),
+            dry: Some(true),
+            storage: Some(format!("file://{}", run.data.join("state").display())),
+            ..Default::default()
+        }));
+        let status = refusal(&run, pipeline(start_run), headers, "StartRun").await;
+        assert_eq!(error_class(&status), class, "{headers:?}: {status:?}");
+    }
+}
+
+fn pipeline(command_type: PipelineCommandType) -> pb::Plan {
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::PipelineCommand(Box::new(
+                pb::PipelineCommand {
+                    command_type: Some(command_type),
+                },
+            ))),
+        }))),
+    }
 }

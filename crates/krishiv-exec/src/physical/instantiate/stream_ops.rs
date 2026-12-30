@@ -162,7 +162,9 @@ impl Step {
             subqueries: &[],
         };
         let run = || match self {
-            Self::Filter { layout, predicate } => filter_op(input, layout, predicate, &v),
+            Self::Filter { layout, predicate } => {
+                filter_op(input, layout, predicate, &v).map(|f| f as Arc<dyn Operator>)
+            }
             Self::Project {
                 layout,
                 items,

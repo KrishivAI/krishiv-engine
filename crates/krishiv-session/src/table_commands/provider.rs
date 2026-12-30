@@ -101,15 +101,20 @@ pub(crate) fn short_provider(written: &str) -> String {
         return (*short).to_owned();
     }
     let lower = written.to_lowercase();
-    if SHORT_NAMES.contains(&lower.as_str()) {
+    if SHORT_NAMES.contains(&lower.as_str()) || crate::vortex::handles(&lower) {
         lower
     } else {
         written.to_owned()
     }
 }
 
-/// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &[
+/// Whether a table can have the file format `lower` (a lower-case name).
+pub(crate) fn is_file_provider(lower: &str) -> bool {
+    PROVIDERS.contains(&lower) || crate::vortex::handles(lower)
+}
+
+/// The built-in file formats a table can have.
+const PROVIDERS: &[&str] = &[
     "parquet",
     "csv",
     "json",

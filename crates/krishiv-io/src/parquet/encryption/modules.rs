@@ -22,6 +22,9 @@ pub(super) const TAG: usize = 16;
 const LENGTH: usize = 4;
 /// Structs and lists nested deeper than in any footer: not a Parquet file.
 const MAX_DEPTH: usize = 16;
+/// The longest clear-text crypto metadata of a file: key material of at most
+/// 64 KiB and the additional data of the algorithm.
+const MAX_CRYPTO_METADATA: usize = 128 * 1024;
 /// The module type of a footer, the last byte of its additional data.
 const FOOTER_MODULE: u8 = 0;
 
@@ -122,6 +125,9 @@ impl FooterCrypto {
         let mut aad = algorithm.ok_or("the crypto metadata names no algorithm")?;
         aad.push(FOOTER_MODULE);
         let module_at = footer.len() - r.rest.len();
+        if module_at > MAX_CRYPTO_METADATA {
+            return Err(FooterRefusal::Malformed("the crypto metadata is too long"));
+        }
         module(r.rest)?;
         Ok(Self {
             key_metadata,
@@ -170,6 +176,9 @@ pub(crate) fn check_plain_footer(footer: &[u8]) -> Result<PlainFooter, FooterRef
         }
     }
     let file_aad = file_aad.ok_or("it has encrypted columns and names no algorithm")?;
+    if file_aad.len().saturating_add(key_metadata.len()) > MAX_CRYPTO_METADATA {
+        return Err(FooterRefusal::Malformed("the crypto metadata is too long"));
+    }
     Ok(PlainFooter {
         file_aad,
         key_metadata,
@@ -382,6 +391,30 @@ mod tests {
                 "{end}"
             );
         }
+    }
+
+    #[test]
+    fn crypto_metadata_has_its_own_size_limit() {
+        // The fields of `crypto()`, with `length` bytes of key material.
+        let footer = |length: usize| {
+            let mut b = crypto();
+            b.truncate(b.len() - 4);
+            let mut rest = length;
+            while rest >= 0x80 {
+                b.push(u8::try_from(rest % 0x80).unwrap() | 0x80);
+                rest /= 0x80;
+            }
+            b.push(u8::try_from(rest).unwrap());
+            b.extend(std::iter::repeat_n(b'k', length));
+            b.push(0);
+            b.extend(sealed(&[7; 16], b"preuniq\0", b"the footer"));
+            b
+        };
+        assert!(FooterCrypto::parse(&footer(MAX_CRYPTO_METADATA / 2)).is_ok());
+        assert_eq!(
+            FooterCrypto::parse(&footer(MAX_CRYPTO_METADATA)),
+            Err(FooterRefusal::Malformed("the crypto metadata is too long"))
+        );
     }
 
     #[test]

@@ -298,25 +298,25 @@ print("rows", len(res.collect()))
     assert out == "rows 1000"
 
 
-@pytest.mark.parametrize("threads", [1, 2, 3])
-def test_two_grouped_aggregate_udfs_in_one_agg_finish_or_name_the_limit(threads: int) -> None:
+@pytest.mark.parametrize("threads", [1, 2])
+def test_two_grouped_aggregate_udfs_in_one_agg_share_a_worker(threads: int) -> None:
+    # Different kinds (pandas 202, Arrow 252), argument columns and return types, so a result that is
+    # null, swapped or from the wrong column shows.
     out = _run_isolated(
         threads,
         """
-df = spark.range(200).repartition(4)
+import pyarrow.compute as pc
+from krishiv.sql.functions import arrow_udf
+
+df = spark.range(200).selectExpr("id % 2 AS k", "id", "cast(id * 3 AS double) AS x").repartition(4)
 s = pandas_udf(lambda v: v.sum(), "long", 202)
-m = pandas_udf(lambda v: v.max(), "long", 202)
-try:
-    res = df.groupBy("id").agg(s(df["id"]).alias("s"), m(df["id"]).alias("m"))
-    print("rows", len(res.collect()))
-except Exception as e:
-    msg = str(e)
-    print("error", "KRISHIV_PYTHON_WORKER_LIMIT" in msg, msg.count('"krishiv.python.udf.threads" is %d' % THREADS))
-""".replace("THREADS", str(threads)),
+m = arrow_udf(lambda v: pc.max(v), "double", 252)
+grouped = df.groupBy("k").agg(s(df["id"]).alias("s"), m(df["x"]).alias("m"))
+whole = df.agg(s(df["id"]).alias("s"), m(df["x"]).alias("m"))
+print(sorted(tuple(r) for r in grouped.collect()), [tuple(r) for r in whole.collect()])
+""",
     )
-    # Two lanes need two slots. A pool of one has one slot and a pool of two keeps one thread for scalar UDFs,
-    # so both refuse; the message reports the configured setting, not the slot count. A pool of three runs it.
-    assert out == ("rows 200" if threads == 3 else "error True 1")
+    assert out == "[(0, 9900, 594.0), (1, 10000, 597.0)] [(19900, 597.0)]"
 
 
 @pytest.mark.parametrize("threads", [1, 2])
