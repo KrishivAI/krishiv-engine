@@ -74,7 +74,8 @@ fn i128_from_be(bytes: &[u8]) -> Option<i128> {
     Some(i128::from_be_bytes(buf))
 }
 
-fn uuid_string(b: [u8; 16]) -> String {
+/// The canonical text of a `uuid`'s bytes.
+pub(crate) fn uuid_string(b: [u8; 16]) -> String {
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
@@ -159,6 +160,9 @@ pub fn encode(v: &ScalarValue, ty: &IcebergType) -> Option<Vec<u8>> {
         (T::Decimal { .. }, S::Decimal128 { unscaled, .. }) => min_be_bytes(*unscaled),
         (T::String, S::Utf8(s)) => s.as_bytes().to_vec(),
         (T::Fixed(_) | T::Binary, S::Binary(b)) => b.clone(),
+        // Text is a partition value, bytes a data file's statistics.
+        (T::Uuid, S::Utf8(s)) => super::transform::uuid_bytes(s)?.to_vec(),
+        (T::Uuid, S::Binary(b)) if b.len() == 16 => b.clone(),
         _ => return None,
     })
 }

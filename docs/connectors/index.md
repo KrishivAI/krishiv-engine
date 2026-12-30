@@ -23,8 +23,9 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
 | Connector SDK (Rust, experimental) | yes | yes | batch | no (from 0.4, registered from Rust) | n/a | n/a | [Connector SDK](sdk.md) |
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
-| JDBC (PostgreSQL) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
-| Kafka | no | no | n/a | no | no | no | [Kafka](kafka.md) |
+| JDBC (PostgreSQL, MySQL, SQL Server) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
+| PostgreSQL upsert sink | no | written, not selectable yet | streaming | no | no | no | [PostgreSQL streaming sink](postgresql-streaming-sink.md) |
+| Kafka | no (from 0.4, `readStream` from Rust, preview) | no | from 0.4: micro-batch source | no | no | no | [Kafka](kafka.md) |
 | Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
 | Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
 | NATS JetStream | not yet | not yet | n/a | no | no | no | [NATS JetStream](nats.md) |
@@ -33,10 +34,10 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 
 ## Not available in 0.3
 
-- **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL](jdbc.md). Use a
+- **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL, MySQL and SQL Server](jdbc.md). Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
-- **Kafka and CDC.** No artifact has them. The Kafka crate holds no code yet; the CDC crate has a PostgreSQL source that `readStream` does not reach
-  yet. See [Kafka](kafka.md) and [CDC](cdc.md).
+- **Kafka and CDC.** No artifact has them. From 0.4 a Rust program can read Kafka as a stream (source builds); the CDC
+  crate has a PostgreSQL source that `readStream` does not reach yet. See [Kafka](kafka.md) and [CDC](cdc.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
 - **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
 - **NATS JetStream.** The connector's code exists, but no session can use it yet; see [NATS JetStream](nats.md).

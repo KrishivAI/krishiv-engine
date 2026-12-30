@@ -293,11 +293,15 @@ async fn each_refusal_leaves_one_audit_record() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
+/// A view the user named may read what it likes underneath, also through a function: the sample of its
+/// rows gives what a query of it gives, and no more.
 #[tokio::test]
-async fn a_description_gives_no_sample_a_query_would_be_refused() {
+async fn a_description_samples_an_allowed_view_as_a_query_reads_it() {
     let (_dir, s, _) = session().await;
     run(&s, "CREATE VIEW leaky AS SELECT leak() AS value").await;
     let scope = TableScope::new(&s, &["leaky".to_owned()]).await.unwrap();
+    assert_eq!(class(&scope, &s, "SELECT * FROM leaky").await, None);
+    assert_eq!(class(&scope, &s, "SELECT leak()").await, Some(NOT_ALLOWED));
     let tools = crate::read_tools::ReadTools::new(&s).unwrap().for_question(
         Arc::new(scope),
         Arc::new(crate::question::Question::new(u64::MAX)),
@@ -307,9 +311,6 @@ async fn a_description_gives_no_sample_a_query_would_be_refused() {
         .call("describe_table", args.as_object().unwrap())
         .await
         .unwrap();
-    let (_, sample) = out.split_once("-- no sample rows:\n").expect(&out);
-    assert!(
-        sample.contains("KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED"),
-        "{out}"
-    );
+    assert!(!out.contains("no sample rows"), "{out}");
+    assert!(out.contains("| value:int |"), "{out}");
 }
