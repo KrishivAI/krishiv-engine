@@ -57,6 +57,7 @@ use super::source_log::{SkippedCopy, SourceLog, SourceLogEntry};
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+use crate::sources::time_string_ms;
 
 mod sink_log;
 
@@ -222,15 +223,9 @@ impl FileSourceOptions {
         }
         let max_file_age_ms = match get("maxFileAge") {
             None => DEFAULT_MAX_FILE_AGE_MS,
-            Some(text) => parse_duration_ms(text).ok_or_else(|| {
-                invalid(
-                    "maxFileAge",
-                    text,
-                    &format!(
-                        "Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us.\nFailed to parse time string: {text}"
-                    ),
-                )
-            })?,
+            Some(text) => {
+                time_string_ms(text).map_err(|reason| invalid("maxFileAge", text, &reason))?
+            }
         };
         let clean_source = match get("cleanSource").map(|t| (t, t.to_ascii_lowercase())) {
             None => CleanSource::Off,
@@ -714,6 +709,10 @@ impl FileSource {
 
     /// The most files and bytes of one cut under `limit` and the options.
     fn limits(&self, limit: &ReadLimit) -> (Option<u64>, Option<u64>) {
+        // `Trigger.Once` reads every new file whatever the options say (`ReadAllAvailable`).
+        if limit.reads_all() {
+            return (None, None);
+        }
         let (mut max_files, mut max_bytes) = (self.options.max_files, self.options.max_bytes);
         apply_limit(limit, &mut max_files, &mut max_bytes);
         (max_files, max_bytes)
@@ -1079,26 +1078,7 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
                 apply_limit(l, files, bytes);
             }
         }
-        ReadLimit::All | ReadLimit::MaxRows(_) => {}
-    }
-}
-
-/// Spark's `JavaUtils.timeStringAsMs`: a number with an optional unit, milliseconds by default.
-pub(super) fn parse_duration_ms(text: &str) -> Option<i64> {
-    let text = text.trim().to_ascii_lowercase();
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (digits, unit) = text.split_at(split);
-    let n: i64 = digits.parse().ok()?;
-    match unit {
-        "" | "ms" => Some(n),
-        "us" => Some(n / 1000),
-        "s" => n.checked_mul(1000),
-        "m" | "min" => n.checked_mul(60_000),
-        "h" => n.checked_mul(3_600_000),
-        "d" => n.checked_mul(86_400_000),
-        _ => None,
+        ReadLimit::SourceDefault | ReadLimit::All | ReadLimit::MaxRows(_) => {}
     }
 }
 

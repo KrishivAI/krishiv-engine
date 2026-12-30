@@ -202,6 +202,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
+- `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
+- `sources/time_string.rs`: `time_string_ms`, Spark's `timeStringAsMs`; it accepts negative values, so a caller that needs a positive one checks.
+- `coordinator/io.rs` `CoordinatorIo::read_epoch_units` plans all changed ranges of an epoch in one call, so a source can cut by the size of the epoch (Kafka's `minPartitions`).
+- `ReadLimit::SourceDefault` (`source.rs`) lets the source apply its own limits; `ReadLimit::All` reads everything available whatever they are (Trigger.Once).
 - `key_load.rs` (+ `key_load/tests.rs`): `KeyLoad`, the hot and wide keys of one stateful operator in one epoch (S8 D6):
   taken from `StreamStateOp::take_key_load` at the barrier, after the operator emitted, into `BarrierAck::key_load`;
   folded per operator into `EpochFacts::key_load`; never persisted.

@@ -28,13 +28,14 @@ use krishiv_types::equals_ignore_case;
 
 use super::arrival;
 use super::clean_policy::CleanPolicy;
-use super::file::{CleanSource, FileSourceOptions, invalid_for, parse_duration_ms};
+use super::file::{CleanSource, FileSourceOptions, invalid_for};
 use super::fingerprint::{self, SKIP_DUPLICATE_CONTENT};
 use super::notifications::{
     DEFAULT_BACKFILL_INTERVAL_MS, MAX_FETCH_PARALLELISM, NotificationOptions, QueueAddress,
     QueueUrl,
 };
 use super::schema_evolution::SchemaEvolutionMode;
+use super::time_string_ms;
 
 const FORMAT: &str = "cloudFiles";
 const PREFIX: &str = "cloudfiles.";
@@ -328,7 +329,10 @@ impl CloudFilesOptions {
                 })?);
             }
             "maxfileage" => {
-                let age = parse_duration_ms(value).or_else(|| parse_interval_ms(value));
+                let age = time_string_ms(value)
+                    .ok()
+                    .filter(|ms| *ms >= 0)
+                    .or_else(|| parse_interval_ms(value));
                 self.source.max_file_age_ms = Some(age.ok_or_else(|| {
                     invalid(
                         name,
@@ -392,7 +396,8 @@ fn notifications<'a>(of: impl Fn(&str) -> Option<&'a str>) -> Result<Option<Noti
     const USE: &str = "cloudFiles.useNotifications";
     let backfill_interval_ms = match of("backfillinterval") {
         None => DEFAULT_BACKFILL_INTERVAL_MS,
-        Some(value) => parse_duration_ms(value)
+        Some(value) => time_string_ms(value)
+            .ok()
             .or_else(|| parse_interval_ms(value))
             .filter(|ms| *ms > 0)
             .ok_or_else(|| {

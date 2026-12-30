@@ -155,7 +155,7 @@ fn first(source: &FileSource) -> ExecResult<Offsets> {
 /// The number of files the next batch from `from` reads, and the offsets after it.
 fn cut(source: &FileSource, from: &Offsets) -> TestResult<(usize, Offsets)> {
     let split = SplitId::new("0");
-    let end = now(source.latest_offset(from, &ReadLimit::All))?;
+    let end = now(source.latest_offset(from, &ReadLimit::SourceDefault))?;
     let units = now(source.read_units(
         split.clone(),
         from[&split].clone(),

@@ -52,7 +52,9 @@ async fn cut_by(
 }
 
 async fn cut(source: &RedisSource, from: &SourceOffset) -> SourceOffset {
-    cut_by(source, from, ReadLimit::All).await.unwrap()
+    cut_by(source, from, ReadLimit::SourceDefault)
+        .await
+        .unwrap()
 }
 
 /// The batches of `(from, to]`.
@@ -163,6 +165,8 @@ async fn an_epoch_has_no_more_rows_than_the_limits_allow() {
     let limit = ReadLimit::Composite(vec![ReadLimit::MaxFiles(1), ReadLimit::MaxRows(1)]);
     let next = cut_by(&limited, &to, limit).await.unwrap();
     assert_eq!(read(&limited, &to, &next).await, numbered(4..=4));
+    let all = cut_by(&limited, &to, ReadLimit::All).await.unwrap();
+    assert_eq!(read(&limited, &to, &all).await, numbered(4..=7));
 }
 
 #[tokio::test]
@@ -478,4 +482,14 @@ async fn a_credential_providers_name_is_not_a_server() {
         error.contains(&EgressRefusal::PrivateAddress.to_string()),
         "{error}"
     );
+}
+
+#[test]
+fn everything_available_overrides_the_option() {
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::SourceDefault, None), None);
+    assert_eq!(row_limit(&ReadLimit::MaxRows(7), Some(5)), Some(5));
+    assert_eq!(row_limit(&ReadLimit::All, Some(5)), None);
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxRows(4), ReadLimit::All]);
+    assert_eq!(row_limit(&composite, Some(5)), None);
 }

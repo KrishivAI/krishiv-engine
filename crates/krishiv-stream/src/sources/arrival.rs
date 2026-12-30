@@ -20,7 +20,8 @@ use krishiv_types::batch::Batch;
 
 use crate::dedup::DedupKeyPart;
 
-use super::file::{invalid_for, parse_duration_ms};
+use super::file::invalid_for;
+use super::time_string_ms;
 
 /// The option that names the key columns, separated by commas.
 pub const DEDUP_KEYS: &str = "krishiv.fileSource.dedupKeys";
@@ -79,7 +80,8 @@ pub(super) fn parse_options(
         let reason = format!("it names the column '{}' twice", keys[twice]);
         return Err(invalid_for(format, DEDUP_KEYS, names, &reason));
     }
-    let window_us = parse_duration_ms(window)
+    let window_us = time_string_ms(window)
+        .ok()
         .and_then(|ms| ms.checked_mul(1000))
         .filter(|us| *us > 0)
         .ok_or_else(|| {
