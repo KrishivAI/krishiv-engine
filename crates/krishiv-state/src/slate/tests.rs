@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -403,11 +404,16 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
     );
 }
 
-/// An object store whose writes wait while `held` is set.
+/// An object store whose writes wait while `held` is set. It counts its reads, and each takes `latency`.
 #[derive(Debug)]
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
+    latency: std::time::Duration,
+    reads: AtomicUsize,
+    reading: AtomicUsize,
+    /// The most reads there were at once.
+    most: AtomicUsize,
 }
 
 impl fmt::Display for HoldStore {
@@ -417,6 +423,17 @@ impl fmt::Display for HoldStore {
 }
 
 impl HoldStore {
+    fn new(latency: std::time::Duration) -> Self {
+        Self {
+            inner: InMemory::new(),
+            held: tokio::sync::watch::channel(false).0,
+            latency,
+            reads: AtomicUsize::new(0),
+            reading: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        }
+    }
+
     async fn wait(&self) {
         let mut rx = self.held.subscribe();
         drop(rx.wait_for(|held| !held).await);
@@ -449,7 +466,15 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
-        self.inner.get_opts(location, options).await
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let reading = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(reading, Ordering::SeqCst);
+        if !self.latency.is_zero() {
+            tokio::time::sleep(self.latency).await;
+        }
+        let got = self.inner.get_opts(location, options).await;
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        got
     }
 
     fn delete_stream(
@@ -488,11 +513,7 @@ impl ObjectStore for HoldStore {
 /// resolve while the object store holds back writes, and resolves once they go through.
 #[tokio::test(flavor = "multi_thread")]
 async fn commit_waits_until_its_objects_are_durable() {
-    let (held, _) = tokio::sync::watch::channel(false);
-    let store = Arc::new(HoldStore {
-        inner: InMemory::new(),
-        held,
-    });
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let b = SlateDbBackend::new(
         StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
@@ -847,4 +868,148 @@ async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed(
         vec![(key(1, "a"), Bytes::from_static(b"1"))]
     );
     again.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grouped_delete_ranges_keep_their_place_among_puts() {
+    let b = backend();
+    let mut h = b
+        .open(&ns(), 1, 0..64, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for g in 0..40 {
+        h.put(key(g, "old"), Bytes::from_static(b"v"));
+    }
+    // More ranges than are scanned at once, one of them twice.
+    for g in (0..40).chain([7]) {
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&key(g + 1, "")));
+    }
+    h.put(key(3, "new"), Bytes::from_static(b"v"));
+    h.delete_range(KeyRef(&key(4, "")), KeyRef(&key(5, "")));
+    let _ = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rows: Vec<_> = h
+        .scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), EpochId(1))
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, vec![key(3, "new")]);
+}
+
+/// No compactor, so that only the test's own reads reach the store.
+fn no_compactor(s: &mut Settings) {
+    s.compactor_options = None;
+}
+
+fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
+    SlateDbBackend::new(
+        StateStore::for_tests(Arc::clone(store) as Arc<dyn ObjectStore>),
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+    .with_tuning(no_compactor)
+}
+
+/// A backend with an empty block cache and a handle on it that holds eight rows of each of 40 key groups, large enough
+/// that each group has blocks of its own.
+async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
+    let mut h = over_store(store)
+        .open(&ns(), 1, 0..64, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for g in 0..40 {
+        for i in 0..8 {
+            h.put(key(g, &format!("{i}")), Bytes::from(vec![b'v'; 2_000]));
+        }
+    }
+    let snapshot = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.close().await;
+    over_store(store)
+        .open(&ns(), 1, 0..64, &[snapshot])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// How many rows the 64 groups of a [`cold`] handle hold at `at`.
+async fn count(h: &dyn StateHandle, at: EpochId) -> usize {
+    h.scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), at)
+        .try_fold(0, |n, _| async move { Ok(n + 1) })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_scan_reads_the_block_cache() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let h = cold(&store).await;
+    let mut reads = Vec::new();
+    for _ in 0..2 {
+        let before = store.reads.load(Ordering::SeqCst);
+        assert_eq!(count(&*h, EpochId(1)).await, 320);
+        reads.push(store.reads.load(Ordering::SeqCst) - before);
+    }
+    assert!(reads[0] > 0, "the first scan finds an empty cache");
+    assert_eq!(reads[1], 0, "the second scan finds every block");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_range_deletes_scan_together() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::from_millis(20)));
+    let mut h = cold(&store).await;
+    for g in 0..40 {
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&key(g + 1, "")));
+    }
+    store.most.store(0, Ordering::SeqCst);
+    h.commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let most = store.most.load(Ordering::SeqCst);
+    assert!(most > DELETE_SCAN_CONCURRENCY / 2, "{most} reads at once");
+    assert_eq!(count(&*h, EpochId(2)).await, 0);
+    h.close().await;
+}
+
+/// SlateDB's own limit of 8 files in L0 would hold the ninth commit until a compaction ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_go_on_while_the_compactor_is_behind() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let mut h = over_store(&store)
+        .open(&ns(), 1, 0..64, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for epoch in 1..=40 {
+        h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
+        let commit = h.commit_epoch(EpochId(epoch));
+        // It would wait for ever; the limit only ends the test.
+        tokio::time::timeout(std::time::Duration::from_secs(60), commit)
+            .await
+            .unwrap_or_else(|_| panic!("commit {epoch} waits for a compaction"))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(rows(&*h, EpochId(40)).await.len(), 40);
+    h.close().await;
+}
+
+/// Both options hold an `Option` that SlateDB fills: were one empty, the short interval would be lost without an error.
+#[test]
+fn the_compactor_and_its_worker_poll_at_the_short_interval() {
+    let backend = SlateDbBackend::new(
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    );
+    let compactor = backend
+        .settings()
+        .compactor_options
+        .unwrap_or_else(|| panic!("no compactor"));
+    let worker = compactor.worker.unwrap_or_else(|| panic!("no worker"));
+    assert_eq!(compactor.poll_interval, COMPACTOR_POLL);
+    assert_eq!(worker.compactions_poll_interval, COMPACTOR_POLL);
 }
