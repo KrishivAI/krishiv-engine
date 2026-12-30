@@ -23,15 +23,16 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/properties.rs` the `delta.` table properties a create takes (delta-spark's known keys), and the ones Krishiv stores itself
 - `src/table/mod.rs` `DeltaTable`, the `TableProvider` of one table at one version
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
+- `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
 - Push-ingest marks: `StagedCommit::ingest_mark`, a `txn` action (`src/commit/run.rs`)
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort, `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort, `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics, `checkpoint.rs` `.crc` and checkpoints after a commit
 - `src/write/evolve.rs` `Evolution`: the columns and nested fields a write adds, as `SchemaOp`s of its commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
-- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`
+- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
 - `src/optimize/` `OPTIMIZE [FULL]` (also of liquid clustered tables) and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys, `columns.rs`, `ranges.rs` and `zorder.rs` `ZORDER BY`: its columns, the bounds from a sample, the rows split by file
 - `src/clustering.rs` liquid clustering: the table feature, the `delta.clustering` domain, the checks of a `CLUSTER BY` list
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
@@ -81,7 +82,7 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
 - `NOT NULL` columns (the analyzer makes file columns nullable) have no oracle table.
 - Writes: `variantType` stays off the writer allow-list (no Variant round trip yet); a `replaceWhere` on data
   columns (delta-spark rewrites the matching files' other rows); a
-  `krishiv.delta.*` key for the target file size; the CRC after a commit; a `krishiv.delta.checkpointTimeout`
+  `krishiv.delta.*` key for the target file size; a `krishiv.delta.checkpointTimeout`
   key (the checkpoint's budget is a constant 600 s, one per table root at a time); `numDeletedRows` of a
   `replaceWhere`; a file's raw stats rows (up to 64, uncut string bounds per column) are outside the
   driver's reservation; NOT NULL fields inside arrays and maps are checked only by Arrow's own validation. A cancelled write's files (during its batches or `finalize`, up to the commit attempt) are

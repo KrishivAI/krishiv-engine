@@ -225,6 +225,14 @@ SQLSTATE `22003`.
 The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode).
 ~~~
 
+## KRISHIV_DELTA_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The commit of write <writeId> to the Delta table <table> may or may not have been applied at version <version>: <reason>. No data file was deleted. Before you write the data again, look for <writeId> in the "commitInfo" of version <version> in "_delta_log". If the version is another writer's, this write was not applied; if there is no such version yet, it may still appear.
+~~~
+
 ## KRISHIV_DELTA_VACUUM_PATH_UNREADABLE
 
 SQLSTATE `22000`.
@@ -1793,7 +1801,7 @@ Batch <batch> of streaming source <sourceId> has columns that cannot be added to
 SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. Group <group> was not committed, because its rows may be in the table already. The table or its mark row was restored, replaced or changed by hand. Check the table, then set the option onLostCommitMark to skip (leave the group out) or, with an upsertKey, to commit (write it again).
+The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
 ~~~
 
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
@@ -1978,6 +1986,14 @@ SQLSTATE `40001`.
 
 ~~~text
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location has the writer token <maxToken>, and this start has none. Set "krishiv.stream.writerToken" to <maxToken> or more.
+~~~
+
+## KRISHIV_SUBSCRIPTION_EXPIRED
+
+SQLSTATE `55000`.
+
+~~~text
+Cannot subscribe to <table> from this position: <reason>. Subscribe again from the latest position. If the missed changes matter, read the table after subscribing, or subscribe from the version after the one you read.
 ~~~
 
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
