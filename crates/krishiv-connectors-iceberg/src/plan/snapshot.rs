@@ -196,7 +196,8 @@ pub(crate) fn format_timestamp_millis(ms: i64) -> String {
     out
 }
 
-fn civil(days: i64) -> (i64, i64, i64) {
+/// The proleptic Gregorian `(year, month, day)` of `days` since 1970-01-01.
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

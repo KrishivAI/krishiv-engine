@@ -504,6 +504,8 @@ mod pivot_unpivot;
 mod plan_round_trip;
 #[path = "plan_timing.rs"]
 mod plan_timing;
+#[path = "procedure_path.rs"]
+mod procedure_path;
 #[path = "procedure_source.rs"]
 mod procedure_source;
 #[path = "profile_ansi.rs"]
