@@ -128,11 +128,12 @@ impl PipelineStart {
 
     /// The writer the run is started for. A dry run has no run and keeps none.
     ///
-    /// With a writer the pipeline must exist, since the writer's scope is its id, and a request that
-    /// started a run before deploys nothing: it gets that run.
+    /// The writer's scope is the pipeline's id. The first start of a pipeline chooses it: a UUID in lower
+    /// case that no pipeline has. A request that started a run before deploys nothing: it gets that run.
     #[must_use]
     pub fn written_by(mut self, writer: Option<RunWriter>) -> Self {
         if let Some(run) = &mut self.run {
+            self.deploy.writer.clone_from(&writer);
             run.writer = writer;
         }
         self
@@ -500,7 +501,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_writer_does_not_deploy_a_new_pipeline() {
+    async fn a_writer_whose_scope_is_no_uuid_deploys_nothing() {
         let session = crate::Session::new().unwrap();
         let start = start(MV, RunSelection::Refresh, false)
             .unwrap()
@@ -508,7 +509,7 @@ mod tests {
         let error = start.start(&session, &mut |_| {}).await.unwrap_err();
         assert_eq!(
             error.error_class().name(),
-            "KRISHIV_PIPELINE_NOT_FOUND",
+            "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE",
             "{error}"
         );
         assert!(session.pipelines().list().await.unwrap().is_empty());

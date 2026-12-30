@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::error::{
     KrishivPipelineDefinitionChanged, KrishivPipelineStorageAccessDenied,
     KrishivPipelineStorageNotEmpty,
@@ -282,7 +282,8 @@ fn ended(status: RunStatus) -> RunEnd {
     }
 }
 
-/// The deployment of the run that `request`'s writer started before, and `None` for a new request or one without a writer.
+/// The deployment of the run that `request`'s writer started before, and `None` for a new request, one without a
+/// writer, or a pipeline the caller cannot see: the deploy that follows makes that pipeline or refuses the caller.
 pub(super) async fn repeated(
     session: &Session,
     request: &RunRequest,
@@ -291,7 +292,13 @@ pub(super) async fn repeated(
         return Ok(None);
     };
     lifecycle::writable(session)?;
-    let target = lifecycle::resolve(session, &request.key).await?;
+    let target = match lifecycle::resolve(session, &request.key).await {
+        Ok(target) => target,
+        Err(error) if error.error_class() == ErrorClass::KrishivPipelineNotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     writer.check_scope(&target.id, &target.shown)?;
     let store = &session.state.runtime.catalog_store;
     let version = store

@@ -378,6 +378,8 @@ pub struct DeployRequest {
     pub force: bool,
     /// Adopt a storage location that already holds Krishiv content.
     pub adopt: bool,
+    /// The writer of the run this deploy is made for: its scope is the pipeline's id, which a first deploy takes.
+    pub(crate) writer: Option<RunWriter>,
 }
 
 impl DeployRequest {
@@ -395,6 +397,7 @@ impl DeployRequest {
             dry_run: false,
             force: false,
             adopt: false,
+            writer: None,
         }
     }
 }

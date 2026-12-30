@@ -66,6 +66,9 @@ pub(super) async fn deploy(
             // Another pipeline may take a location between the check of ours and the write: the
             // deploy starts again, once.
             for _ in 0..2 {
+                let store = &this.state.runtime.catalog_store;
+                let known = || store.pipelines(|c| existing_pipeline(c, &prepared).is_some());
+                let first_start = prepared.request.writer.is_some() && !known();
                 let pass = attempt(&this, &prepared);
                 #[cfg(test)]
                 // Boxed, so that the wrapper does not grow the future of every test's deploy.
@@ -75,8 +78,13 @@ pub(super) async fn deploy(
                         None => pass.await,
                     }
                 });
-                if let Some(plan) = pass.await? {
-                    return Ok(plan);
+                match pass.await {
+                    Ok(Some(plan)) => return Ok(plan),
+                    Ok(None) => {}
+                    // The same start, sent twice, made the pipeline meanwhile: its tables and its marker are
+                    // no conflict, and the next pass finds it.
+                    Err(_) if first_start && known() => {}
+                    Err(refused) => return Err(refused),
                 }
             }
             Err(concurrent(&prepared.request, None))
@@ -415,6 +423,8 @@ async fn pause(point: Point) {
     if gate.at == point {
         gate.reached.notify_one();
         gate.release.notified().await;
+        // The gate stays open: a deploy that starts again passes here a second time.
+        gate.release.notify_one();
     }
 }
 
@@ -435,6 +445,18 @@ async fn attempt(
         (existing, conflict, catalog.storage_version())
     });
     authorize_pipeline(session, prepared, existing.as_ref()).await?;
+    // Before anything is analysed or written. A pipeline made since the start looked for it is caught here too.
+    let chosen = match (&request.writer, &existing) {
+        (None, _) => None,
+        (Some(writer), Some(found)) => {
+            writer.check_scope(&found.id, &key_text(request))?;
+            None
+        }
+        (Some(writer), None) => {
+            let taken = store.pipelines(|catalog| catalog.row(&writer.scope).is_some());
+            Some(writer.new_id(taken, &key_text(request))?)
+        }
+    };
     if let (Some(deploy_id), Some(found)) = (&prepared.deploy_id, &existing)
         && let Some(version) =
             store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
@@ -482,9 +504,12 @@ async fn attempt(
     let downstream = downstream(prepared, &graph, &left_behind);
     let mut request = request.clone();
     let analysed = assemble(&mut request, prepared, &graph, &found)?;
+    let id_was_chosen = chosen.is_some();
     let id = existing
         .as_ref()
-        .map_or_else(crate::session::job_uuid, |e| e.id.clone());
+        .map(|e| e.id.clone())
+        .or(chosen)
+        .unwrap_or_else(crate::session::job_uuid);
     let current = existing.as_ref().map(|e| &*e.current);
     let mut new = deployment(
         &request,
@@ -614,6 +639,8 @@ async fn attempt(
             Some(version),
         ))),
         Err(DeployRefused::StorageVersionMoved) => Ok(None),
+        // Another first start took the chosen id: the next pass finds its pipeline, or refuses the id.
+        Err(DeployRefused::Moved { .. }) if id_was_chosen => Ok(None),
         // Another deploy was recorded first; it may be this one, sent twice.
         Err(DeployRefused::Moved { version }) => {
             match (

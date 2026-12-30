@@ -1196,6 +1196,14 @@ SQLSTATE `42501`.
 The run was not started, because of the writer it names: its scope <scope> is not the id of the pipeline <pipeline>. A writer token is valid for one pipeline, and its scope is that pipeline's id.
 ~~~
 
+## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has.
+~~~
+
 ## KRISHIV_POSTGRES_CDC_FAILED
 
 SQLSTATE `58000`.

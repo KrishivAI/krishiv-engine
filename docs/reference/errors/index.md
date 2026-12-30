@@ -1952,6 +1952,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE`](krishiv.md#krishiv_pipeline_writer_invalidincomplete) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE`](krishiv.md#krishiv_pipeline_writer_invalidrequest_in_use) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidscope_mismatch) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE`](krishiv.md#krishiv_pipeline_writer_invalidscope_not_usable) | `42501` |
 | [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
 | [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |

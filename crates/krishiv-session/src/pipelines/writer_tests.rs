@@ -79,3 +79,23 @@ fn the_scope_is_the_pipelines_id() {
     assert!(error.to_string().contains("shown"), "{error}");
     assert!(!error.to_string().contains("`q`"), "{error}");
 }
+
+#[test]
+fn a_new_pipeline_takes_a_free_uuid_in_lower_case_only() {
+    const ID: &str = "0b9f1c52-7d3e-4a86-9c11-5e2f60718293";
+    let of = |scope: &str| parts(Some(1), Some(scope), Some("r")).unwrap().unwrap();
+    assert_eq!(of(ID).new_id(false, "p").unwrap(), ID);
+    let upper = ID.to_uppercase();
+    let plain = ID.replace('-', "");
+    let braces = format!("{{{ID}}}");
+    let moved = "0b9f1c5-27d3e-4a86-9c11-5e2f60718293";
+    let not_hex = ID.replace('f', "g");
+    let scopes = ["p", &upper, &plain, &braces, moved, &not_hex];
+    let refused = scopes.iter().map(|scope| of(scope).new_id(false, "p"));
+    for refused in refused.chain([of(ID).new_id(true, "p")]) {
+        assert_eq!(
+            refused.unwrap_err().error_class().name(),
+            "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE"
+        );
+    }
+}

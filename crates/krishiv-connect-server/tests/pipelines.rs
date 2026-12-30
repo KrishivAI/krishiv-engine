@@ -612,7 +612,7 @@ async fn set_conf(run: &Running, pairs: &[(&str, &str)]) {
     .expect("config set");
 }
 
-/// The session's settings name the writer of a run: all three or none, for a pipeline that exists.
+/// The session's settings name the writer of a run: all three or none, with a scope a new pipeline can have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_reads_its_writer_from_the_session() {
     let run = start().await;
@@ -633,6 +633,6 @@ async fn a_run_reads_its_writer_from_the_session() {
     .await;
     assert_eq!(
         refused(&run, run_of(&g, |_| ())).await,
-        "KRISHIV_PIPELINE_NOT_FOUND"
+        "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE"
     );
 }

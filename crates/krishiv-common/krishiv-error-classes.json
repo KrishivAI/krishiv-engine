@@ -911,6 +911,11 @@
         "message" : [
           "its scope <scope> is not the id of the pipeline <pipeline>. A writer token is valid for one pipeline, and its scope is that pipeline's id."
         ]
+      },
+      "SCOPE_NOT_USABLE" : {
+        "message" : [
+          "the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has."
+        ]
       }
     },
     "sqlState" : "42501"

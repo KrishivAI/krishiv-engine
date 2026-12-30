@@ -1173,7 +1173,7 @@ async fn a_first_deploy_sent_twice_at_once_makes_one_pipeline() {
 }
 
 /// Runs `held` until it reaches `at`, then `other` to its end, then the rest of `held`.
-async fn overtaken<T, U>(
+pub(in crate::pipelines) async fn overtaken<T, U>(
     at: Point,
     held: impl Future<Output = T>,
     other: impl Future<Output = U>,

@@ -3,7 +3,8 @@
 
 use krishiv_common::config::{PIPELINES_REQUEST_ID, STREAM_WRITER_SCOPE, STREAM_WRITER_TOKEN};
 use krishiv_common::error::{
-    KrishivError, KrishivPipelineWriterInvalidIncomplete, KrishivPipelineWriterInvalidScopeMismatch,
+    KrishivError, KrishivPipelineWriterInvalidIncomplete,
+    KrishivPipelineWriterInvalidScopeMismatch, KrishivPipelineWriterInvalidScopeNotUsable,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ use crate::Session;
 pub struct RunWriter {
     /// The writer token, 1 or more.
     pub token: u64,
-    /// What the token is valid for: the pipeline's id.
+    /// What the token is valid for: the pipeline's id. The first start of a pipeline chooses it, as a UUID.
     pub scope: String,
     /// The id of this start, chosen by the caller.
     pub request_id: String,
@@ -93,6 +94,27 @@ impl RunWriter {
         }
         .into())
     }
+
+    /// The scope as the id of a new pipeline, shown to the caller as `shown`. `taken` says whether a pipeline has it.
+    pub(super) fn new_id(&self, taken: bool, shown: &str) -> Result<String, KrishivError> {
+        if is_uuid(&self.scope) && !taken {
+            return Ok(self.scope.clone());
+        }
+        Err(KrishivPipelineWriterInvalidScopeNotUsable {
+            pipeline: shown.to_owned(),
+            scope: self.scope.clone(),
+        }
+        .into())
+    }
+}
+
+/// Whether `text` is a UUID in its one canonical spelling: ids are compared as text.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
 #[cfg(test)]

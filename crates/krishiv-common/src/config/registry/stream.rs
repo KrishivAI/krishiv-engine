@@ -337,8 +337,9 @@ pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     ValueType::String,
     None,
     "What `krishiv.stream.writerToken` counts the starts of: the id of the pipeline that is \
-     started. A pipeline run is refused when it names another pipeline, and when only some of \
-     the token, this key and `krishiv.pipelines.requestId` are set.",
+     started. The first start of a pipeline chooses the id: a UUID in lower case that no pipeline \
+     has. A pipeline run is refused when it names another pipeline, and when only some of the \
+     token, this key and `krishiv.pipelines.requestId` are set.",
     None,
 );
 
