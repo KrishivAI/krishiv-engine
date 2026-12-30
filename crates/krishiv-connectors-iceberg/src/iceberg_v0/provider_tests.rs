@@ -373,6 +373,24 @@ pub(super) fn int64s(v: &[i64]) -> ArrayRef {
     Arc::new(Int64Array::from(v.to_vec()))
 }
 
+/// A row `to_json` wrote, or Spark's row, without its NULL fields (`to_json` leaves them out), as
+/// text two of them compare by.
+pub(super) fn json_row(mut row: serde_json::Value) -> String {
+    use serde_json::Value;
+    fn drop_nulls(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.retain(|_, v| !v.is_null());
+                o.values_mut().for_each(drop_nulls);
+            }
+            Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+            _ => {}
+        }
+    }
+    drop_nulls(&mut row);
+    row.to_string()
+}
+
 pub(super) fn strings(v: &[&str]) -> ArrayRef {
     Arc::new(StringArray::from(v.to_vec()))
 }

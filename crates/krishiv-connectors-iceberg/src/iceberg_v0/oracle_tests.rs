@@ -15,7 +15,7 @@ use krishiv_io::IoConfig;
 use serde_json::Value;
 
 use super::provider::IcebergTableProvider;
-use super::provider_tests::{Session, provider_session};
+use super::provider_tests::{Session, json_row, provider_session};
 use super::table::IcebergTable;
 use super::tests::local_on;
 use crate::plan::VersionSpec;
@@ -376,4 +376,45 @@ fn spark_wrote_shredded_and_unshredded_variants() {
             .collect();
         assert_eq!(got, want, "{name}");
     }
+}
+
+/// Columns added with a default value (format v3, `tests/scripts/gen_iceberg_default_goldens.py`):
+/// the schema Spark shows, and every query's rows, among them files written before the column
+/// existed, filters and aggregates on it, nested fields, deletes and a partition column.
+#[test]
+fn spark_reads_column_defaults() {
+    let root = root().join("defaults");
+    let json = std::fs::read_to_string(root.join("wh/EXPECTED.json")).unwrap();
+    let exp: Value = serde_json::from_str(&json).unwrap();
+    let tables = &exp["tables"];
+    let (mut compared, mut wrong) = (0, Vec::new());
+    for (name, table) in tables.as_object().unwrap() {
+        let o = open_table_in(&root, name, tables);
+        let want = krishiv_types::DataType::from_json(&table["schema"].to_string()).unwrap();
+        let ours = o.table.schema().unwrap();
+        let ours = krishiv_types::DataType::Struct(ours);
+        if ours != want {
+            wrong.push(format!(
+                "{name}: schema\n  ours  {ours:?}\n  spark {want:?}"
+            ));
+        }
+        let session = o.session(&VersionSpec::Current);
+        for (sql, answer) in table["queries"].as_object().unwrap() {
+            let mut got: Vec<String> = session
+                .rows(&format!("SELECT to_json(struct(*)) FROM ({sql})"))
+                .iter()
+                .map(|r| json_row(serde_json::from_str(r).unwrap_or_else(|e| panic!("{r}: {e}"))))
+                .collect();
+            let rows = answer["rows"].as_array().unwrap();
+            let mut want: Vec<String> = rows.iter().cloned().map(json_row).collect();
+            got.sort();
+            want.sort();
+            compared += 1;
+            if got != want {
+                wrong.push(format!("{name}: {sql}\n  ours  {got:?}\n  spark {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(compared >= 44, "only {compared} queries");
 }

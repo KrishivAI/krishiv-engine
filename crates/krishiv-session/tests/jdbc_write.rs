@@ -76,7 +76,11 @@ fn what_a_jdbc_write_does_not_do_is_refused_before_dialling() {
     });
     assert_eq!(class(&error), unsupported, "{error}");
     assert!(error.to_string().contains("sslrootcert"), "{error}");
+    // Spark writes to Oracle; Krishiv has no writer for it.
     let other = format!("jdbc:oracle:thin:scott/{PASSWORD}@//h/d");
+    let error = server.refuses(&s, |w| w.option("url", &other));
+    assert_eq!(class(&error), unsupported, "{error}");
+    let other = format!("jdbc:none://h/d?password={PASSWORD}");
     let error = server.refuses(&s, |w| w.option("url", &other));
     // As in Spark, where no registered driver takes the URL.
     assert_eq!(

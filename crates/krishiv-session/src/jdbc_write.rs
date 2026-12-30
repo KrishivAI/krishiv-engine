@@ -319,7 +319,8 @@ impl Session {
         let parsed = WriteOptions::parse(given.iter().copied(), release(self.state.profile))
             .map_err(|e| invalid("options", &e.to_string()))?;
         let address = &parsed.common.url;
-        let dialect = dialect::of(address).ok_or_else(|| unsupported(OTHER_URL))?;
+        // As in Spark, where no registered driver takes such a URL.
+        let dialect = dialect::of(address).ok_or_else(|| invalid("url", "No suitable driver"))?;
         // Every option is a connection property too, as Spark hands them to the driver.
         let properties: url::Properties = given
             .iter()
@@ -354,9 +355,13 @@ impl Session {
             .scope(std::iter::empty::<&str>());
         match database {
             Database::PostgreSql => {
-                let user = std::env::var("USER").unwrap_or_default();
+                let local = crate::jdbc_read::is_local_user(&self.state.principal);
+                let user = crate::jdbc_read::os_user(local);
                 let resolved = url::resolve(address, properties, &user)
                     .map_err(|e| invalid("url", &e.to_string()))?;
+                if resolved.get("user").is_none_or(str::is_empty) {
+                    return Err(invalid("user", "it is required"));
+                }
                 // It would make the engine read a file of its own machine for the caller.
                 if root_file(&resolved).is_some() {
                     return Err(unsupported("the JDBC connection property sslrootcert"));
@@ -555,7 +560,7 @@ impl<T> Drop for Task<T> {
     }
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(crate) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }
@@ -563,7 +568,7 @@ fn unsupported(feature: &str) -> KrishivError {
 }
 
 /// A refused option. The value is left out: a URL or an option may hold a password.
-fn invalid(option: &str, reason: &str) -> KrishivError {
+pub(crate) fn invalid(option: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: "(not shown)".to_owned(),
         option: format!("\"{option}\""),
@@ -574,7 +579,7 @@ fn invalid(option: &str, reason: &str) -> KrishivError {
 }
 
 /// The Spark release whose option and type rules apply; 3.5 reads them as 4.0.
-fn release(profile: SparkProfile) -> Release {
+pub(crate) fn release(profile: SparkProfile) -> Release {
     match profile {
         SparkProfile::V3_5 | SparkProfile::V4_0 => Release::V4_0,
         SparkProfile::V4_1 => Release::V4_1,
