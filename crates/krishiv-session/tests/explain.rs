@@ -374,17 +374,30 @@ fn explain_incremental_of_an_aggregate_shows_its_plan_and_state() {
 }
 
 #[test]
-fn explain_incremental_reasons() {
+fn explain_incremental_of_a_top_n_shows_its_plan() {
     let s = tpch();
-    let one = explain_sql(
+    let text = explain_sql(
         &s,
         "EXPLAIN INCREMENTAL SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
     );
+    let plan = section(&text, "Incremental Plan").join("\n");
+    assert!(plan.contains("TopN #"), "{text}");
+    assert_eq!(
+        section(&text, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{text}"
+    );
+}
+
+#[test]
+fn explain_incremental_reasons() {
+    let s = tpch();
+    let one = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT n_name FROM nation LIMIT 3");
     assert_eq!(
         section(&one, "Refresh-Level Reasons"),
         [
-            "non_incremental_operator(sort_limit): the query has an operator with no \
-          incremental rule: ORDER BY with LIMIT, OFFSET or TAIL (top-N)"
+            "non_incremental_operator(limit): the query has an operator with no \
+          incremental rule: LIMIT, OFFSET or TAIL with no ORDER BY"
         ],
         "{one}"
     );
@@ -477,6 +490,58 @@ fn explain_incremental_lints_an_all_columns_key_without_a_primary_key() {
     assert_eq!(section(&keyed, "Lints"), ["(none)"], "{keyed}");
 }
 
+/// A non-deterministic value column under a declared key (M5 §3): incremental, with the serving index at the root;
+/// names match by the session's case rule, and without a usable key the reason stays.
+#[test]
+fn explain_incremental_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let q = "SELECT n_regionkey, count(*) AS c, rand() AS r FROM nation GROUP BY n_regionkey";
+    let explain = |key: &str| {
+        explain_sql(
+            &s,
+            &format!("EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v {key} AS {q}"),
+        )
+    };
+    let keyed = explain("PRIMARY KEY (N_RegionKey)");
+    assert_eq!(
+        section(&keyed, "Refresh-Level Reasons"),
+        ["(none)"],
+        "{keyed}"
+    );
+    assert!(
+        section(&keyed, "Incremental Plan")[0].contains("ServeIndex"),
+        "{keyed}"
+    );
+    for key in ["", "PRIMARY KEY (c)", "PRIMARY KEY (n_regionkey, r)"] {
+        let text = explain(key);
+        assert!(
+            section(&text, "Refresh-Level Reasons")[0].starts_with("non_deterministic_expression"),
+            "{text}"
+        );
+    }
+}
+
+/// `INCREMENTAL ALWAYS` follows the same rule.
+#[test]
+fn mv_always_takes_a_nondeterministic_value_column_under_a_primary_key() {
+    let s = tpch();
+    let class = |key: &str| {
+        block_on(s.sql(&format!(
+            "CREATE MATERIALIZED VIEW keyed {key} INCREMENTAL ALWAYS \
+             AS SELECT n_regionkey, rand() AS r FROM nation GROUP BY n_regionkey"
+        )))
+        .map(|_| ())
+        .unwrap_err()
+        .error_class()
+    };
+    assert_eq!(class(""), ErrorClass::KrishivMvNotIncrementalizable);
+    // The statement's own refusal without a lake table to write to, as for any incremental view.
+    assert_eq!(
+        class("PRIMARY KEY (n_regionkey)"),
+        ErrorClass::UnsupportedFeatureCreatePipelineDatasetQueryExecution
+    );
+}
+
 #[test]
 fn explain_incremental_lints_an_implicitly_cast_join_key() {
     let s = tpch();
@@ -510,8 +575,8 @@ fn explain_incremental_refuses_a_command() {
 fn mv_always_refused_at_create() {
     let s = tpch();
     let e = block_on(s.sql(
-        "CREATE MATERIALIZED VIEW top_nations INCREMENTAL ALWAYS \
-         AS SELECT n_name FROM nation ORDER BY n_name LIMIT 3",
+        "CREATE MATERIALIZED VIEW some_nations INCREMENTAL ALWAYS \
+         AS SELECT n_name FROM nation LIMIT 3",
     ))
     .map(|_| ())
     .unwrap_err();
@@ -520,7 +585,10 @@ fn mv_always_refused_at_create() {
         ErrorClass::KrishivMvNotIncrementalizable,
         "{e}"
     );
-    assert!(e.to_string().contains("sort_limit"), "{e}");
+    assert!(
+        e.to_string().contains("non_incremental_operator(limit)"),
+        "{e}"
+    );
     // A view that can refresh incrementally gets the statement's own refusal.
     let e = block_on(
         s.sql("CREATE MATERIALIZED VIEW ok INCREMENTAL ALWAYS AS SELECT n_name FROM nation"),
