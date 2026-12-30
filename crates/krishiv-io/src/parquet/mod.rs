@@ -49,6 +49,7 @@ mod meta;
 mod page_stage;
 mod row_filter;
 mod thrift_guard;
+mod uuid;
 mod variant;
 mod variant_check;
 pub(crate) mod variant_read;
