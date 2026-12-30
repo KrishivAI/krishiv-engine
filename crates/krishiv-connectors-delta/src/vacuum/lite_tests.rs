@@ -50,6 +50,7 @@ fn only_commit_files_have_a_version() {
     assert_eq!(v("0000000000000000012.json"), None);
     assert_eq!(v("0000000000000000001a.json"), None);
     assert_eq!(v("_last_checkpoint"), None);
+    assert_eq!(v("_sidecars/00000000000000000012.json"), None);
 }
 
 /// A table at version 2: `p=a/live.parquet` live; `p=b/gone.parquet` (with a relative deletion

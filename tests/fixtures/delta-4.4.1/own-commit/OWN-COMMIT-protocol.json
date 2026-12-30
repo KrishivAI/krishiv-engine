@@ -1,0 +1,3849 @@
+{
+ "part": "protocol",
+ "cases": [
+  {
+   "name": "plain_w2",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2,'b')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-6f16d262-579a-4415-8db3-01907397a79f-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "666",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-4084b0e2-7b28-46db-9b54-7a0e5514be2a-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"s\":\"b\"},\"maxValues\":{\"id\":2,\"s\":\"b\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "part-00000-6f16d262-579a-4415-8db3-01907397a79f-c000.snappy.parquet",
+        "deletionTimestamp": 1797959786476,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {},
+        "size": 666
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "ict_w2",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableInCommitTimestamps'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableInCommitTimestamps\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableInCommitTimestamps": "true",
+         "delta.inCommitTimestampEnablementVersion": "1",
+         "delta.inCommitTimestampEnablementTimestamp": "1797959793178"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "inCommitTimestamp",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-e261352d-419b-4ddf-b227-713833b7d117-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "plain_w3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='3')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2,'b')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-15f5b270-2c88-46d4-b1e2-aa04ffd6de16-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "666",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-e3bdc5a0-ff8d-4ca3-b763-0720fe901bd3-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"s\":\"b\"},\"maxValues\":{\"id\":2,\"s\":\"b\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "part-00000-15f5b270-2c88-46d4-b1e2-aa04ffd6de16-c000.snappy.parquet",
+        "deletionTimestamp": 1797959807454,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {},
+        "size": 666
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "ict_w3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='3')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableInCommitTimestamps'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableInCommitTimestamps\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableInCommitTimestamps": "true",
+         "delta.inCommitTimestampEnablementVersion": "1",
+         "delta.inCommitTimestampEnablementTimestamp": "1797959813197"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "inCommitTimestamp",
+         "checkConstraints",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-57bfe274-32eb-4b7c-96d5-412a0e095038-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "plain_w4",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2,'b')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-4f393d90-a58a-436a-a029-7b5346e8eef6-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "666",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-301977ee-135f-4800-8b17-9bef7ecaa839-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"s\":\"b\"},\"maxValues\":{\"id\":2,\"s\":\"b\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "part-00000-4f393d90-a58a-436a-a029-7b5346e8eef6-c000.snappy.parquet",
+        "deletionTimestamp": 1797959824663,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {},
+        "size": 666
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "ict_w4",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableInCommitTimestamps'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableInCommitTimestamps\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableInCommitTimestamps": "true",
+         "delta.inCommitTimestampEnablementVersion": "1",
+         "delta.inCommitTimestampEnablementTimestamp": "1797959829842"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "checkConstraints",
+         "generatedColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly",
+         "inCommitTimestamp"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-82cff778-456e-447a-8cef-326cb09d3e88-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "plain_w5",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='5','delta.columnMapping.mode'='name')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2,'b')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.columnMapping.mode\":\"name\",\"delta.columnMapping.maxColumnId\":\"2\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\"}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\"}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.columnMapping.mode": "name",
+         "delta.columnMapping.maxColumnId": "2"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 5
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "1151"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "Fd/part-00000-dbcbf8af-b161-46f9-bb3c-76945e47bfae-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":1,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":\"a\"},\"maxValues\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":1,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":\"a\"},\"nullCount\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":0,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "1151",
+         "numOutputRows": "1",
+         "numOutputBytes": "1151"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "xA/part-00000-f617f67a-724b-4b46-b968-cf1c5c74c8ce-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":2,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":\"b\"},\"maxValues\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":2,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":\"b\"},\"nullCount\":{\"col-25b93123-e57f-40ae-904a-b8bfbbd8b14a\":0,\"col-a8d394e8-acc2-4885-b0b9-0ce9703511be\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "Fd/part-00000-dbcbf8af-b161-46f9-bb3c-76945e47bfae-c000.snappy.parquet",
+        "deletionTimestamp": 1797959843048,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {},
+        "size": 1151
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "ict_w5",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='5','delta.columnMapping.mode'='name')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableInCommitTimestamps'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.columnMapping.mode\":\"name\",\"delta.columnMapping.maxColumnId\":\"2\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-c4343d79-871b-4a3e-a7ef-9d5b51f3e6d9\"}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-268980bb-1b8c-4e64-8f35-3cd110ea75c4\"}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.columnMapping.mode": "name",
+         "delta.columnMapping.maxColumnId": "2"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 5
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableInCommitTimestamps\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-c4343d79-871b-4a3e-a7ef-9d5b51f3e6d9\"}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-268980bb-1b8c-4e64-8f35-3cd110ea75c4\"}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.inCommitTimestampEnablementVersion": "1",
+         "delta.columnMapping.mode": "name",
+         "delta.columnMapping.maxColumnId": "2",
+         "delta.inCommitTimestampEnablementTimestamp": "1797959848000",
+         "delta.enableInCommitTimestamps": "true"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "checkConstraints",
+         "generatedColumns",
+         "invariants",
+         "changeDataFeed",
+         "inCommitTimestamp",
+         "appendOnly",
+         "columnMapping"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "1151"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "Mx/part-00000-8d324c30-8fca-4bdf-b49d-a5f82e1ef671-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"col-c4343d79-871b-4a3e-a7ef-9d5b51f3e6d9\":1,\"col-268980bb-1b8c-4e64-8f35-3cd110ea75c4\":\"a\"},\"maxValues\":{\"col-c4343d79-871b-4a3e-a7ef-9d5b51f3e6d9\":1,\"col-268980bb-1b8c-4e64-8f35-3cd110ea75c4\":\"a\"},\"nullCount\":{\"col-c4343d79-871b-4a3e-a7ef-9d5b51f3e6d9\":0,\"col-268980bb-1b8c-4e64-8f35-3cd110ea75c4\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "plain_w6",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2,'b')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-76b1ca46-d901-4896-9fbc-e1e61175c3f7-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Overwrite",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numRemovedFiles": "1",
+         "numRemovedBytes": "666",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-8b7e0274-8b3f-4dc9-974f-8b94e13d1798-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"s\":\"b\"},\"maxValues\":{\"id\":2,\"s\":\"b\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      },
+      {
+       "remove": {
+        "path": "part-00000-76b1ca46-d901-4896-9fbc-e1e61175c3f7-c000.snappy.parquet",
+        "deletionTimestamp": 1797959859888,
+        "dataChange": true,
+        "extendedFileMetadata": true,
+        "partitionValues": {},
+        "size": 666
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "ict_w6",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableInCommitTimestamps'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableInCommitTimestamps\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableInCommitTimestamps": "true",
+         "delta.inCommitTimestampEnablementVersion": "1",
+         "delta.inCommitTimestampEnablementTimestamp": "1797959864809"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "inCommitTimestamp",
+         "appendOnly",
+         "columnMapping"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-00ecd529-e771-4b43-97e8-cc4a31c96e96-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w2_min7",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-b58aafe1-758d-424a-abb4-1821b7fc7b69-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w2_min7_r3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minReaderVersion'='3','delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minReaderVersion\":\"3\",\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-0d6ba732-5f75-4358-9d29-ca0d092ff05c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w2_dv",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableDeletionVectors'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableDeletionVectors\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableDeletionVectors": "true"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "deletionVectors"
+        ],
+        "writerFeatures": [
+         "deletionVectors",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-47c027a5-8b18-4921-8956-994254aa69f0-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0},\"tightBounds\":true}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w2_domain",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='2')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 2
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-91f21251-3f13-40f7-8d3e-59c50609f099-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w4_min7",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-1ae7df62-6964-41b6-9db4-6ad06dd6051f-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w4_min7_r3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minReaderVersion'='3','delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minReaderVersion\":\"3\",\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-380c2255-41a3-478f-aae5-4913e1b18bfb-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w4_dv",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableDeletionVectors'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableDeletionVectors\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableDeletionVectors": "true"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "deletionVectors"
+        ],
+        "writerFeatures": [
+         "deletionVectors",
+         "checkConstraints",
+         "generatedColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-88b2976e-d2f2-4ad2-a63a-197bd0c16e2a-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0},\"tightBounds\":true}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w4_domain",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='4')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "generatedColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-0f5f2dbd-87bf-4603-a7da-61f8b777f203-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w6_min7",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-40e9e38b-ac69-483a-9b9d-2a401baef33b-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w6_min7_r3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.minReaderVersion'='3','delta.minWriterVersion'='7')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.minReaderVersion\":\"3\",\"delta.minWriterVersion\":\"7\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-529b3cd9-a796-43b1-88f6-42dd15f7de1c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w6_dv",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.enableDeletionVectors'='true')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.enableDeletionVectors\":\"true\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.enableDeletionVectors": "true"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 3,
+        "minWriterVersion": 7,
+        "readerFeatures": [
+         "deletionVectors",
+         "columnMapping"
+        ],
+        "writerFeatures": [
+         "deletionVectors",
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly",
+         "columnMapping"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-dbbd0ae3-feb4-414d-8ed7-048fc2dcc6b8-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0},\"tightBounds\":true}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "up_w6_domain",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRING) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1,'a')",
+     "conf": {},
+     "ok": true
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly",
+         "columnMapping"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "666"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-648c337f-253e-4f94-8909-dbdf1c970400-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":\"a\"},\"maxValues\":{\"id\":1,\"s\":\"a\"},\"nullCount\":{\"id\":0,\"s\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "check_w3",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRUCT<x: INT>) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='3')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T ADD CONSTRAINT pos CHECK (s.x > 0)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "pos",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "ADD CONSTRAINT",
+        "operationParameters": {
+         "name": "pos",
+         "expr": "s . x > 0"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "773"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-1ce3cae7-c459-49c3-99eb-4613e9cd212c-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":{\"x\":1}},\"maxValues\":{\"id\":1,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "check_w3_up",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRUCT<x: INT>) USING delta TBLPROPERTIES ('delta.minReaderVersion'='1','delta.minWriterVersion'='3')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T ADD CONSTRAINT pos CHECK (s.x > 0)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "pos",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 3
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "ADD CONSTRAINT",
+        "operationParameters": {
+         "name": "pos",
+         "expr": "s . x > 0"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 3,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 2,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "773"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-db2515e0-2eb0-476b-b1df-f7f6a5968fca-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":{\"x\":1}},\"maxValues\":{\"id\":1,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "check_w6",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRUCT<x: INT>) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T ADD CONSTRAINT pos CHECK (s.x > 0)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "pos",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "ADD CONSTRAINT",
+        "operationParameters": {
+         "name": "pos",
+         "expr": "s . x > 0"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "773"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-d5657c0d-d055-41c0-a607-6a1739a56712-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":{\"x\":1}},\"maxValues\":{\"id\":1,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "check_w6_up",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT, s STRUCT<x: INT>) USING delta TBLPROPERTIES ('delta.minReaderVersion'='2','delta.minWriterVersion'='6')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T ADD CONSTRAINT pos CHECK (s.x > 0)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "ALTER TABLE $T SET TBLPROPERTIES ('delta.feature.domainMetadata'='supported')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 1, named_struct('x', 1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T SELECT 2, named_struct('x', -1)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "pos",
+       "expression": "(s.x > 0)",
+       "values": " - s.x : -1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (s.x > 0) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 6
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "ADD CONSTRAINT",
+        "operationParameters": {
+         "name": "pos",
+         "expr": "s . x > 0"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": false,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "version": 2,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "SET TBLPROPERTIES",
+        "operationParameters": {
+         "properties": "{\"delta.feature.domainmetadata\":\"supported\"}"
+        },
+        "readVersion": 1,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"s\",\"type\":{\"type\":\"struct\",\"fields\":[{\"name\":\"x\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]},\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.constraints.pos": "s . x > 0"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 2,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "domainMetadata",
+         "checkConstraints",
+         "generatedColumns",
+         "identityColumns",
+         "invariants",
+         "changeDataFeed",
+         "appendOnly",
+         "columnMapping"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 3,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 2,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "773"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-bb99edd5-435c-402a-a9e4-6d7acd0e2fb4-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"s\":{\"x\":1}},\"maxValues\":{\"id\":1,\"s\":{\"x\":1}},\"nullCount\":{\"id\":0,\"s\":{\"x\":0}}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "generated",
+   "steps": [
+    {
+     "do": "generated",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T (id) VALUES (1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T (id, g) VALUES (1, 5)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "sqlstate": "23001",
+      "parameters": {
+       "constraintName": "Generated Column",
+       "expression": "(g <=> (id + 1))",
+       "values": " - g : 5\n - id : 1"
+      },
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint Generated Column (g <=> (id + 1)) violated by row with values:"
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"g\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.generationExpression\":\"id + 1\"}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "generatedColumns",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "673"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-0552555e-152b-44fc-8b20-4e6b929a911d-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"g\":2},\"maxValues\":{\"id\":1,\"g\":2},\"nullCount\":{\"id\":0,\"g\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "identity",
+   "steps": [
+    {
+     "do": "identity",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T (id) VALUES (1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T (id, g) VALUES (1, 5)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "condition": "DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED",
+      "sqlstate": "42808",
+      "parameters": {
+       "colName": "g"
+      },
+      "message": "[DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED] Providing values for GENERATED ALWAYS AS IDENTITY column g is not supported."
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"g\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 7,
+        "writerFeatures": [
+         "identityColumns",
+         "invariants",
+         "appendOnly"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "698"
+        },
+        "tags": {
+         "delta.identity.schemaUpdate": "true"
+        }
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"g\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.highWaterMark\":1,\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}}]}",
+        "partitionColumns": [],
+        "configuration": {}
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-9978eb1b-69b0-40b0-a562-45079ef015e8-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"g\":1},\"maxValues\":{\"id\":1,\"g\":1},\"nullCount\":{\"id\":0,\"g\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  },
+  {
+   "name": "append_only",
+   "steps": [
+    {
+     "do": "CREATE TABLE $T (id INT) USING delta TBLPROPERTIES ('delta.appendOnly'='true','delta.minWriterVersion'='4','delta.minReaderVersion'='1')",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT INTO $T VALUES (1)",
+     "conf": {},
+     "ok": true
+    },
+    {
+     "do": "INSERT OVERWRITE $T VALUES (2)",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "condition": "DELTA_CANNOT_MODIFY_APPEND_ONLY",
+      "sqlstate": "42809",
+      "parameters": {
+       "table_name": "null",
+       "config": "delta.appendOnly"
+      },
+      "message": "[DELTA_CANNOT_MODIFY_APPEND_ONLY] This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE null SET TBLPROPERTIES (delta.appendOnly=false)'."
+     }
+    },
+    {
+     "do": "DELETE FROM $T WHERE id=1",
+     "conf": {},
+     "ok": false,
+     "error": {
+      "condition": "DELTA_CANNOT_MODIFY_APPEND_ONLY",
+      "sqlstate": "42809",
+      "parameters": {
+       "table_name": "null",
+       "config": "delta.appendOnly"
+      },
+      "message": "[DELTA_CANNOT_MODIFY_APPEND_ONLY] This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE null SET TBLPROPERTIES (delta.appendOnly=false)'."
+     }
+    }
+   ],
+   "log": [
+    {
+     "version": 0,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "CREATE TABLE",
+        "operationParameters": {
+         "partitionBy": "[]",
+         "clusterBy": "[]",
+         "description": null,
+         "isManaged": "false",
+         "properties": "{\"delta.appendOnly\":\"true\"}"
+        },
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {}
+       }
+      },
+      {
+       "metaData": {
+        "format": {
+         "provider": "parquet",
+         "options": {}
+        },
+        "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}",
+        "partitionColumns": [],
+        "configuration": {
+         "delta.appendOnly": "true"
+        }
+       }
+      },
+      {
+       "protocol": {
+        "minReaderVersion": 1,
+        "minWriterVersion": 4
+       }
+      }
+     ]
+    },
+    {
+     "version": 1,
+     "actions": [
+      {
+       "commitInfo": {
+        "operation": "WRITE",
+        "operationParameters": {
+         "mode": "Append",
+         "partitionBy": "[]"
+        },
+        "readVersion": 0,
+        "isolationLevel": "Serializable",
+        "isBlindAppend": true,
+        "operationMetrics": {
+         "numFiles": "1",
+         "numOutputRows": "1",
+         "numOutputBytes": "454"
+        }
+       }
+      },
+      {
+       "add": {
+        "path": "part-00000-b1dcb8d6-6817-4925-9dd0-58333b0f7433-c000.snappy.parquet",
+        "partitionValues": {},
+        "dataChange": true,
+        "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1},\"maxValues\":{\"id\":1},\"nullCount\":{\"id\":0}}"
+       }
+      }
+     ]
+    }
+   ],
+   "rows": 1
+  }
+ ]
+}
