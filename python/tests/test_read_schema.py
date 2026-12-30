@@ -117,6 +117,8 @@ def test_schema_none_reads_as_before(spark: SparkSession, path: str) -> None:
 
 def test_sql_declares_the_columns(spark: SparkSession, path: str) -> None:
     columns = "LocationID INT, Borough STRING"
+    # A backslash is an escape in a SQL string, so a Windows path is written with forward slashes.
+    path = Path(path).as_posix()
     spark.sql(f"CREATE OR REPLACE TEMPORARY VIEW zones ({columns}) USING csv OPTIONS (path '{path}', header 'true')")
     rows = spark.sql("SELECT LocationID FROM zones ORDER BY LocationID").collect()
     assert [r[0] for r in rows] == [1, 2, 10]
