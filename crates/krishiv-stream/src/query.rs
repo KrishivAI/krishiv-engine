@@ -276,7 +276,7 @@ async fn run_generation(
     );
     let task_ids = tasks.iter().map(|t| t.ctx.task).collect();
     let mut io = LocalQuery {
-        source: Arc::clone(run.lowered.source()),
+        sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
         sink_id: run.sink_id.clone(),
         tasks,

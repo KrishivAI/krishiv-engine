@@ -167,6 +167,7 @@ impl LoweredQuery {
                 exec: Arc::new(context(0, "StreamTask")),
                 released: run.released.clone(),
             },
+            source: self.source.id(),
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))
                 .collect(),
