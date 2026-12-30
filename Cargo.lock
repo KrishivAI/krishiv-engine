@@ -4830,6 +4830,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "krishiv-plan-codec",
+ "krishiv-workspace-hack",
  "openraft",
  "prost",
  "tempfile",

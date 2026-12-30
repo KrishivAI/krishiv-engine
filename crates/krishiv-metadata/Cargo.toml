@@ -24,6 +24,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures = { workspace = true, features = ["std"] }
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 openraft = { workspace = true, features = ["tokio-rt"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
