@@ -6,6 +6,9 @@ name: Development branch (daily)
 # merge queue or a weekly schedule runs on main, and the all-features tests. The dispatched runs show on the
 # branch in the Actions tab; the next day's run fails when the last ci.yml run of a branch failed.
 # With no `dev/*` branch the run does nothing.
+#
+# The scheduled run is on main and runs no branch code: a job here would write main's caches. The all-features
+# tests are therefore this workflow dispatched on the branch, where they use the branch's own cache scope.
 on:
   schedule:
     - cron: "37 0 * * *"
@@ -58,33 +61,40 @@ jobs:
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
-      - name: Start the runs, then report the previous one
+      - name: Start the runs, then report the previous ones
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ matrix.branch }}
         run: |
-          last=$(gh run list --workflow ci.yml --branch "$BRANCH" --event workflow_dispatch --status completed \
-            --limit 1 --json conclusion,url --jq '.[] | "\(.conclusion) \(.url)"')
-          for wf in ci.yml dbt-suite.yml iceberg-interop.yml prefect-blocks.yml; do
-            gh workflow run "$wf" --ref "$BRANCH"
+          # A failure is reported at the end, so one missing trigger or one red run does not stop the rest.
+          failed=0
+          for wf in ci.yml dev-branch-daily.yml; do
+            if ! last=$(gh run list --workflow "$wf" --branch "$BRANCH" --event workflow_dispatch \
+              --status completed --limit 1 --json conclusion,url --jq '.[] | "\(.conclusion) \(.url)"'); then
+              echo "::error::could not read the last $wf run of $BRANCH"
+              failed=1
+              continue
+            fi
+            echo "Last completed $wf run of $BRANCH: ${last:-none}" >> "$GITHUB_STEP_SUMMARY"
+            case "$last" in
+              failure*) echo "::error::the last $wf run of $BRANCH failed: ${last#* }"; failed=1 ;;
+            esac
           done
-          echo "Last completed full run of $BRANCH: ${last:-none}" >> "$GITHUB_STEP_SUMMARY"
-          case "$last" in
-            failure*) echo "::error::the last full run of $BRANCH failed: ${last#* }"; exit 1 ;;
-          esac
+          for wf in ci.yml dev-branch-daily.yml dbt-suite.yml iceberg-interop.yml prefect-blocks.yml; do
+            if ! gh workflow run "$wf" --ref "$BRANCH"; then
+              echo "::error::could not start $wf on $BRANCH"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # As nightly.yml's all-features job, tests and doctests only.
   all-features:
-    needs: branches
-    if: needs.branches.outputs.list != '[]'
-    name: all features (${{ matrix.branch }})
+    if: github.repository == 'KrishivAI/krishiv-engine' && startsWith(github.ref, 'refs/heads/dev/')
+    name: all features
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        branch: ${{ fromJSON(needs.branches.outputs.list) }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "false"
       CARGO_PROFILE_TEST_DEBUG: "false"
@@ -95,7 +105,6 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.branch }}
           persist-credentials: false
       - name: Free runner disk
         run: |

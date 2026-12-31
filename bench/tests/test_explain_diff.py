@@ -423,6 +423,11 @@ def test_compare_builds_reports_changed_plans_without_their_text(tmp_path, monke
             assert query.sql.startswith("EXPLAIN SELECT secret")
             if query.id == "q03" and self.binary == "new":
                 raise RuntimeError("near secret")
+            # A planning failure is a row, the same on both builds or on one.
+            if query.id == "q04" or (query.id == "q05" and self.binary == "new"):
+                return [("Error occurred during query planning: ",), ("near secret",)]
+            if query.id == "q06":
+                return [("== Physical Plan ==\norg.apache.spark.sql.AnalysisException: near secret\n",)]
             # Ids differ on every build; only q02's operator does.
             op = "Sort" if query.id == "q02" and self.binary == "new" else "Scan"
             n = 1 if self.binary == "base" else 7
@@ -432,12 +437,15 @@ def test_compare_builds_reports_changed_plans_without_their_text(tmp_path, monke
     (tmp_path / "clickbench" / "hits.parquet").write_bytes(b"")
     monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
     monkeypatch.setattr(krishiv, "KrishivEngine", Fake)
-    queries = [Query(q, "SELECT secret FROM hits;", "clickbench") for q in ("q01", "q02", "q03")]
+    queries = [Query(q, "SELECT secret FROM hits;", "clickbench") for q in ("q01", "q02", "q03", "q04", "q05", "q06")]
     monkeypatch.setattr(runner, "load_queries", lambda *a, **k: queries)
 
     text = ed.compare_builds(None, None, "base", "new", out_dir=tmp_path / "out").read_text()
 
     assert "q01 unchanged\nq02 changed\nq03 not compared (new: RuntimeError)\n" in text
-    assert "3 queries: 1 changed, 1 unchanged, 1 not compared" in text
+    assert "q04 not compared (base: PlanningFailed, new: PlanningFailed)\n" in text
+    assert "q05 not compared (new: PlanningFailed)\n" in text
+    assert "q06 not compared (base: PlanningFailed, new: PlanningFailed)\n" in text
+    assert "6 queries: 1 changed, 1 unchanged, 4 not compared" in text
     assert "secret" not in text
     assert "hits [" not in text

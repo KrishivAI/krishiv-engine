@@ -498,12 +498,21 @@ def markdown(qid: str, k: PNode, d: PNode, res: Diff, k_seconds: float, d_second
     return "\n".join(lines)
 
 
+class PlanningFailed(Exception):
+    """``EXPLAIN`` answered with a planning error instead of a plan."""
+
+
 def plan_text(engine: Any, query: Any) -> str:
     """The ``EXPLAIN`` text of ``query`` on ``engine``, without expression and plan ids. The query does not run."""
     from dataclasses import replace
 
     rows = engine.run(replace(query, sql="EXPLAIN " + query.sql.strip().rstrip(";")))
-    return re.sub(r"plan_id=\d+", "plan_id=", _strip_ids("\n".join(str(r[0]) for r in rows)))
+    text = "\n".join(str(r[0]) for r in rows)
+    # A query that fails to plan answers with rows, not an error (Spark's forms: its own line, or 3.5's under
+    # the plan's header). The message may quote the query, so it is not carried.
+    if text.startswith("Error occurred during query planning") or "\norg.apache.spark.sql.AnalysisException: " in text:
+        raise PlanningFailed
+    return re.sub(r"plan_id=\d+", "plan_id=", _strip_ids(text))
 
 
 def compare_builds(
@@ -537,7 +546,7 @@ def compare_builds(
     missing = [q for q in queries or [] if q not in loaded]
     if missing:
         raise SystemExit(f"unknown queries for clickbench: {', '.join(missing)}")
-    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
     lines: list[str] = []
     changed = failed = 0
     with bench_lock():
