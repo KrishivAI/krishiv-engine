@@ -196,7 +196,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `commit_retry.rs` (`run/tests/commit_retry.rs`, `continuous/tests/commit_retry.rs`) `GroupCommit`: a group's sink commit,
   repeated with a doubling wait (100 ms to 10 s) until `krishiv.stream.sinkCommitRetryTimeout` has passed since the first
   failure (no attempt starts after it); a lost query (`CONCURRENT_STREAM_LOG_UPDATE`, a fenced writer) or sink
-  (`KRISHIV_SINK_WRITER_CONFLICT`) is never repeated; a cancel ends the wait, a stop does not,
+  (`KRISHIV_SINK_WRITER_CONFLICT`), also as a cause of the error, is never repeated; a cancel ends the wait, a stop does not,
   `source_commit.rs` (+ `source_commit/tests.rs`) `SourceCommits`: which manifest's positions a source's `committed`
   gets after a commit marker (its own epoch's; one manifest behind for a destructive source under
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).

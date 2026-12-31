@@ -32,6 +32,14 @@ fn sink_taken_over() -> KrishivError {
     .into()
 }
 
+/// What a sink returns when the answer to a commit was lost and a later run then wrote its table.
+fn taken_over_after_a_lost_answer() -> KrishivError {
+    KrishivError::from(InternalError {
+        message: "whether the group was committed is not known".to_owned(),
+    })
+    .with_cause(sink_taken_over())
+}
+
 fn limited(limit: Duration) -> LoopConfig {
     LoopConfig {
         commit_retry: limit,
@@ -101,6 +109,7 @@ async fn a_commit_that_lost_the_query_to_another_writer_is_not_repeated() {
         concurrent_update("log/3.json"),
         crate::recovery::token::replaced(Some(4), 3, Some(5)),
         sink_taken_over(),
+        taken_over_after_a_lost_answer(),
     ] {
         let (io, store) = (FakeIo::new(5), MemoryCheckpointStore::new());
         let class = error.error_class();

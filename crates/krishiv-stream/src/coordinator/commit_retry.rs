@@ -11,7 +11,8 @@
 //!
 //! Every error is repeated, also `INTERNAL_ERROR`, because a sink may wrap a store's failure in
 //! it: a failure that cannot go away ends the query only at the limit. The exception is that
-//! another writer took over the query or its sink ([`is_final`]), which is returned at once.
+//! another writer took over the query or its sink ([`is_final`], also as a cause), which is
+//! returned at once.
 
 use std::future::poll_fn;
 use std::task::{Context, Poll};
@@ -132,15 +133,18 @@ impl<'a> GroupCommit<'a> {
 }
 
 /// Whether another writer owns the query, or its sink's table, now: no attempt of this one may
-/// follow.
+/// follow. The causes count too: a sink that lost the answer to a commit reports that, and names
+/// the writer it then found as the cause.
 fn is_final(error: &KrishivError) -> bool {
-    matches!(
-        error.error_class(),
-        ErrorClass::ConcurrentStreamLogUpdate
-            | ErrorClass::KrishivSinkWriterConflict
-            | ErrorClass::KrishivStreamWriterFencedLowerToken
-            | ErrorClass::KrishivStreamWriterFencedReplaced
-            | ErrorClass::KrishivStreamWriterFencedSealed
-            | ErrorClass::KrishivStreamWriterFencedTokenRequired
-    )
+    std::iter::once(error).chain(error.causes()).any(|error| {
+        matches!(
+            error.error_class(),
+            ErrorClass::ConcurrentStreamLogUpdate
+                | ErrorClass::KrishivSinkWriterConflict
+                | ErrorClass::KrishivStreamWriterFencedLowerToken
+                | ErrorClass::KrishivStreamWriterFencedReplaced
+                | ErrorClass::KrishivStreamWriterFencedSealed
+                | ErrorClass::KrishivStreamWriterFencedTokenRequired
+        )
+    })
 }
