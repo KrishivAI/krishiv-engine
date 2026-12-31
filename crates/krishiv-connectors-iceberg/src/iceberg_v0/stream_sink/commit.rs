@@ -25,6 +25,7 @@ use krishiv_exec::mv_table::{
     SinkMark, mark_lost,
 };
 use krishiv_stream::StreamCommitOutcome;
+use krishiv_types::stream::{QueryId, SinkId};
 
 use super::super::append::{WRITE_ID_PROP, WriteIds, write_new_manifests};
 use super::super::commit::{CommitClock, CommitContext, CommitTable, commit_validated};
@@ -40,6 +41,7 @@ use super::super::storage::{Registered, from_iceberg};
 use super::super::validate::{Validation, marked, ref_history};
 use super::compat::incompatible;
 use super::payload::Payload;
+use super::recover::OwnFiles;
 
 /// How often a commit starts again because the table's schema changed under it.
 const SCHEMA_CHANGES: usize = 5;
@@ -78,6 +80,8 @@ pub(super) struct Committer {
     /// The uuid of the table that the query started on.
     pub(super) uuid: String,
     pub(super) mark: SinkMark,
+    pub(super) query: QueryId,
+    pub(super) sink: SinkId,
     pub(super) writer: Option<SinkLineage>,
     /// `krishiv.stream.writerScope`; none for the query's own id.
     pub(super) scope: Option<String>,
@@ -221,6 +225,7 @@ impl Committer {
             Some(reason) => return Err(self.conflict(base, reason, &files)),
         };
         if group.recovered {
+            self.check_owned(base, &files)?;
             self.check_files(&files).await?;
         }
         let stored_fence = fence.store.then_some(&fence.check);
@@ -364,6 +369,33 @@ impl Committer {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .find_map(|(schema, spec)| incompatible(base, schema, spec))
+    }
+
+    /// Refuses files that this sink did not stage: the locations come from the checkpoint, and a
+    /// damaged or changed one could name any file that the server can read.
+    fn check_owned(
+        &self,
+        base: &TableMetadata,
+        files: &[(&Payload, &StagedFile)],
+    ) -> Result<(), KrishivError> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let own = OwnFiles::of(&self.registered, base, self.query, &self.sink)?;
+        for (p, f) in files {
+            if !own.holds(f.location())? {
+                let message = format!(
+                    "the checkpoint names the file {} for epoch {}, which is not a file that this \
+                     query staged in the table's data folder. If write.data.path was changed \
+                     while the query had files to commit, set it back, start the query once, and \
+                     change it again",
+                    f.location(),
+                    p.files.epoch
+                );
+                return Err(self.conflict(base, message, &[(*p, *f)]));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses files that are gone: the append would name them, and every read would then fail.

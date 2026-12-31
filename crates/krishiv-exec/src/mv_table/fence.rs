@@ -73,7 +73,7 @@ impl SinkFence {
         generation: u64,
     ) -> Result<Self> {
         let scope = scope.map_or_else(|| mark.query_id().to_owned(), str::to_owned);
-        if !valid_scope(&scope) {
+        if !Self::is_scope(&scope) {
             return Err(internal(format!(
                 "the writer scope of a sink is not valid: {scope:?}"
             )));
@@ -87,6 +87,15 @@ impl SinkFence {
             token,
             generation,
         })
+    }
+
+    /// Whether `scope` can be the scope of a fence: 1 to 128 of `[A-Za-z0-9_-]`.
+    #[must_use]
+    pub fn is_scope(scope: &str) -> bool {
+        (1..=MAX_SCOPE).contains(&scope.len())
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     }
 
     /// The scope the token is compared in.
@@ -241,13 +250,6 @@ impl SinkFence {
     }
 }
 
-fn valid_scope(scope: &str) -> bool {
-    (1..=MAX_SCOPE).contains(&scope.len())
-        && scope
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 fn delta_version(number: u64) -> Result<i64> {
     i64::try_from(number)
         .map_err(|_| internal(format!("a sink's writer token or generation is {number}")))
@@ -275,7 +277,7 @@ fn parse(text: &str) -> Option<(Option<u64>, &str, u64)> {
 fn parse_tag(tag: &str) -> Option<(&str, String)> {
     let (scope, rest) = tag.strip_prefix(TEXT_VERSION)?.split_once('/')?;
     let text = format!("{TEXT_VERSION}{rest}");
-    (valid_scope(scope) && parse(&text).is_some()).then_some((scope, text))
+    (SinkFence::is_scope(scope) && parse(&text).is_some()).then_some((scope, text))
 }
 
 #[cfg(test)]

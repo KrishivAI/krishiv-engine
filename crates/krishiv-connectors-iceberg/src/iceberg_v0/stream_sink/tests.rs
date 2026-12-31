@@ -17,7 +17,9 @@ use krishiv_types::stream::{EpochId, TaskId};
 
 use super::super::commit::{CommitOutcome, CommitTable};
 use super::super::provider_tests::{Env, env, ixn_schema};
-use super::super::sink_tests::{Catalog, create, expected, parquet_files, range, read_back};
+use super::super::sink_tests::{
+    Catalog, create, expected, local_path, parquet_files, range, read_back,
+};
 use super::*;
 
 const QUERY: QueryId = QueryId(7);
@@ -388,25 +390,130 @@ fn a_read_only_table_and_another_query_are_refused() {
     assert!(f.sink(options()).writer(&ctx).is_err());
 }
 
+/// `txn` with the location of its one file replaced, as a changed checkpoint would have it.
+fn renamed(txn: &PreparedTxn, to: &str) -> PreparedTxn {
+    let from = staged_at(txn);
+    let krishiv_stream::TxnPayload::Inline(bytes) = &txn.payload else {
+        panic!("a payload outside the manifest");
+    };
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert!(text.contains(&from));
+    let mut txn = txn.clone();
+    let bytes = text.replace(&from, to).into_bytes();
+    txn.payload = krishiv_stream::TxnPayload::Inline(Arc::from(bytes));
+    txn
+}
+
+/// The location of the one file of `txn`.
+fn staged_at(txn: &PreparedTxn) -> String {
+    let payload = Payload::of(txn).unwrap();
+    let [file] = payload.files.files.as_slice() else {
+        panic!("not one file");
+    };
+    file.location().to_owned()
+}
+
+#[test]
+fn a_recovered_file_that_the_sink_did_not_stage_is_refused() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    let own = staged_at(&txn);
+    let (folder, name) = own.rsplit_once('/').unwrap();
+    let table = f.catalog.metadata().location().to_owned();
+    // The right name outside the table, also in a folder whose name only starts like the table's;
+    // another query's name; a name of no stream.
+    let other_query = name.replace(&format!("{:032x}", QUERY.0), &format!("{:032x}", 8));
+    assert_ne!(other_query, name);
+    let foreign = [
+        format!("{table}-other/data/{name}"),
+        format!("{folder}/{other_query}"),
+        format!("{folder}/part-0.parquet"),
+    ];
+    for to in foreign {
+        let path = local_path(&to);
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        std::fs::copy(local_path(&own), &path).unwrap();
+        let changed = renamed(&txn, &to);
+        let error = f
+            .commit(&sink, 0, true, std::slice::from_ref(&changed))
+            .unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::KrishivIcebergCommitConflict,
+            "{to}"
+        );
+        assert!(
+            error.to_string().contains("not a file that this"),
+            "{error}"
+        );
+        assert_eq!(f.snapshots(), 0);
+        // Giving the transaction up does not delete it either.
+        let sink_id = SinkId::default_single();
+        let aborted = f
+            .env
+            .rt
+            .block_on(sink.abort(QUERY, &sink_id, vec![changed]));
+        aborted.unwrap();
+        assert!(std::fs::exists(&path).unwrap(), "{to}");
+    }
+    f.commit(&sink, 0, true, &[txn]).unwrap();
+    assert_eq!(f.rows(), expected(0..10));
+}
+
+/// `base` after an `ALTER TABLE` that added `field`.
+fn with_field(base: &TableMetadata, field: NestedField) -> TableMetadata {
+    let fields = base.current_schema().as_struct().fields().iter().cloned();
+    let schema = iceberg::spec::Schema::builder()
+        .with_fields(fields.chain([Arc::new(field)]))
+        .build()
+        .unwrap();
+    base.clone()
+        .into_builder(None)
+        .add_current_schema(schema)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata
+}
+
+#[test]
+fn a_schema_change_under_the_request_is_checked_before_the_files_land() {
+    let int = Type::Primitive(PrimitiveType::Int);
+    for (field, fits) in [
+        (NestedField::optional(99, "extra", int.clone()), true),
+        (NestedField::required(99, "extra", int), false),
+    ] {
+        let f = Fixture::new(false);
+        let sink = f.sink(options());
+        let txn = f.prepare(&sink, 1, 0, (0, 10));
+        // The change lands after the sink checked the files, before the catalog applies the
+        // request. It moves no branch.
+        let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+        *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+            if !once.swap(true, Ordering::SeqCst) {
+                let (metadata, location) = catalog.state();
+                catalog.restore((with_field(&metadata, field.clone()), location));
+            }
+        }));
+        let done = f.commit(&sink, 0, false, &[txn]);
+        if fits {
+            assert_eq!(done.unwrap(), StreamCommitOutcome::Committed);
+            assert_eq!(f.snapshots(), 1);
+        } else {
+            let error = done.unwrap_err();
+            assert!(error.to_string().contains("extra"), "{error}");
+            assert_eq!(f.snapshots(), 0);
+        }
+    }
+}
+
 #[test]
 fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
     let base = Fixture::new(false).catalog.metadata();
     let schema_id = base.current_schema_id();
     let spec_id = base.default_partition_spec_id();
-    let with = |field: NestedField| {
-        let fields = base.current_schema().as_struct().fields().iter().cloned();
-        let schema = iceberg::spec::Schema::builder()
-            .with_fields(fields.chain([Arc::new(field)]))
-            .build()
-            .unwrap();
-        base.clone()
-            .into_builder(None)
-            .add_current_schema(schema)
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata
-    };
+    let with = |field| with_field(&base, field);
     let int = Type::Primitive(PrimitiveType::Int);
     assert_eq!(compat::incompatible(&base, schema_id, spec_id), None);
     let optional = with(NestedField::optional(99, "extra", int.clone()));

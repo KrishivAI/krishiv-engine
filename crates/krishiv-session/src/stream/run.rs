@@ -16,7 +16,8 @@ use krishiv_common::config::{
     STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     STREAM_RECOVERY_VERIFY_STATE, STREAM_WRITER_SCOPE, STREAM_WRITER_TOKEN,
 };
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InvalidConfValueRequirement, KrishivError};
+use krishiv_exec::mv_table::SinkFence;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{SpillConfig, SpillManager, SystemClock};
@@ -196,6 +197,25 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
     }
 }
 
+/// `krishiv.stream.writerScope`, refused when no sink could record it.
+fn writer_scope(config: &Config) -> Result<Option<String>, KrishivError> {
+    let Some(scope) = config
+        .get(&STREAM_WRITER_SCOPE)
+        .and_then(ConfigValue::as_str)
+    else {
+        return Ok(None);
+    };
+    if SinkFence::is_scope(scope) {
+        return Ok(Some(scope.to_owned()));
+    }
+    Err(InvalidConfValueRequirement {
+        conf_value: scope.to_owned(),
+        conf_name: STREAM_WRITER_SCOPE.key.to_owned(),
+        conf_requirement: "The scope must be 1 to 128 letters, digits, `_` or `-`.".to_owned(),
+    }
+    .into())
+}
+
 /// Starts a query and returns once its source and sink are open.
 ///
 /// # Errors
@@ -223,6 +243,7 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    let scope = writer_scope(&config)?;
     let started_at_ms = crate::system::now_ms();
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
@@ -265,10 +286,7 @@ pub(super) async fn start(
     let sink_run = SinkRun {
         query_id: metadata.query_id,
         token: start.claim.token,
-        scope: config
-            .get(&STREAM_WRITER_SCOPE)
-            .and_then(ConfigValue::as_str)
-            .map(ToOwned::to_owned),
+        scope,
     };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);

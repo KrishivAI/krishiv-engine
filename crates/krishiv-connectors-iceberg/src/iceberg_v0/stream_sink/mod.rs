@@ -124,6 +124,8 @@ impl IcebergTable {
                 branch: branch.clone(),
                 uuid: metadata.uuid().to_string(),
                 mark,
+                query: options.query_id,
+                sink: options.sink_id.clone(),
                 writer: options.writer,
                 scope: options.scope,
                 token: options.token,
@@ -241,7 +243,7 @@ impl StreamSink for IcebergStreamSink {
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         async move {
             self.own(query_id, sink_id)?;
-            recover::discard(&self.committer, &txns).await
+            recover::discard(&self.target, &self.committer, &txns).await
         }
         .boxed()
     }

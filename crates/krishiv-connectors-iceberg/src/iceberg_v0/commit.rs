@@ -584,10 +584,11 @@ impl Loop<'_> {
                 }
                 Err(FilterError::Error(e)) => return Err(End::Error(e)),
             };
-            // An MV commit keeps every field optional: a `SET NOT NULL` that lands between the
-            // check and the catalog applying this request leaves the ref where it is, so the
-            // request itself asserts the schema the rows were checked against.
-            if self.validation.no_required_fields
+            // A schema change (a `SET NOT NULL`, say) that lands between the check and the catalog
+            // applying this request leaves the ref where it is, so the request itself asserts the
+            // schema: of an MV commit, which keeps every field optional, and of files that were
+            // checked against one schema.
+            if (self.validation.no_required_fields || self.validation.staged_schema_id.is_some())
                 && !attempt
                     .requirements
                     .iter()

@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::files::LocatedPath;
 use krishiv_stream::{LeftStaged, PreparedTxn, StagedCleanup};
+use krishiv_types::stream::{QueryId, SinkId};
 
 use super::super::data_file::DataLocations;
 use super::super::dynamic::staged::StagedFile;
-use super::super::storage::delete_or_warn;
+use super::super::storage::{Registered, delete_or_warn};
 use super::commit::Committer;
 use super::names::{Staged, Sweep, hex_ids};
 use super::payload::Payload;
@@ -43,6 +45,60 @@ fn data_folder(metadata: &TableMetadata) -> Result<Option<String>, KrishivError>
         .strip_prefix(&folder)
         .is_some_and(|rest| rest.starts_with('/'))
         .then_some(folder))
+}
+
+/// Tells the files that one sink staged for a table from all others. A checkpoint only names
+/// files; this decides which of them the sink may commit or delete.
+pub(super) struct OwnFiles<'a> {
+    registered: &'a Registered,
+    /// The table's location and its data folder.
+    roots: Vec<LocatedPath>,
+    query: QueryId,
+    sink: &'a SinkId,
+}
+
+impl<'a> OwnFiles<'a> {
+    /// The files of `sink` in `query` for the table of `metadata`.
+    ///
+    /// # Errors
+    /// Table settings that no data file can be written with, and a folder that cannot be placed.
+    pub(super) fn of(
+        registered: &'a Registered,
+        metadata: &TableMetadata,
+        query: QueryId,
+        sink: &'a SinkId,
+    ) -> Result<Self, KrishivError> {
+        let folder = data_folder(metadata)?;
+        let roots = [Some(metadata.location()), folder.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|root| registered.paths.locate(root))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            registered,
+            roots,
+            query,
+            sink,
+        })
+    }
+
+    /// Whether the sink staged the file at `location`: it is in the table's folders and has a
+    /// name that the sink gives.
+    ///
+    /// # Errors
+    /// A location that cannot be placed.
+    pub(super) fn holds(&self, location: &str) -> Result<bool, KrishivError> {
+        let at = self.registered.paths.locate(location)?;
+        let named = at
+            .path
+            .filename()
+            .is_some_and(|name| Staged::parse(name, self.query, self.sink).is_some());
+        Ok(named
+            && self
+                .roots
+                .iter()
+                .any(|root| at.store == root.store && at.path.prefix_matches(&root.path)))
+    }
 }
 
 /// Deletes what older runs staged for `target` and left behind.
@@ -120,11 +176,13 @@ pub(super) async fn sweep(
     Ok(left)
 }
 
-/// Deletes the files of transactions whose checkpoint was given up.
+/// Deletes the files of transactions whose checkpoint was given up. A file that the sink did not
+/// stage stays, with a warning.
 ///
 /// # Errors
 /// A transaction that cannot be read. A file that cannot be deleted is logged and stays.
 pub(super) async fn discard(
+    target: &Target,
     committer: &Committer,
     txns: &[PreparedTxn],
 ) -> Result<(), KrishivError> {
@@ -136,7 +194,20 @@ pub(super) async fn discard(
         .iter()
         .flat_map(|p| p.files.files.iter().map(StagedFile::location))
         .collect();
+    let own = OwnFiles::of(
+        &committer.registered,
+        &target.metadata,
+        target.query,
+        &target.sink,
+    )?;
     for file in files {
+        if !own.holds(file)? {
+            tracing::warn!(
+                file,
+                "not deleted: the streaming Iceberg sink did not stage this file"
+            );
+            continue;
+        }
         delete_or_warn(&committer.file_io, file).await;
     }
     Ok(())

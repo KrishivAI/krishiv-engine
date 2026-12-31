@@ -138,6 +138,9 @@ so a short trigger makes many small files.
 - Columns are matched by name, in any order. Each table column needs one of the query, with exactly its type: nothing is
   cast, so write the cast in the query. A column that may be null does not go into a `NOT NULL` one; use `coalesce`.
   `CHAR` and `VARCHAR` columns cannot be written yet.
+- A restart commits only files that this query wrote into the table's folder or its `write.data.path`. Change
+  `write.data.path` while the query is stopped and has nothing left to commit; otherwise the restart fails until the old
+  value is back.
 - The user needs the right to insert into the table. It is checked at the start and again while the query runs.
 - `krishiv.stream.writerToken` orders deployments of a query: the table refuses a commit with a lower token than it has
   seen, and the query ends with `STREAM_FAILED`, which names both tokens. Give deployments with different checkpoint locations the same
@@ -145,7 +148,7 @@ so a short trigger makes many small files.
 
 | Option | Values | Meaning |
 |---|---|---|
-| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A restart does not find the mark of its last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out |
+| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A restart does not find the mark of its last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. A restart with no files to commit goes on and writes the mark again |
 | `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit: fail, or leave them out |
 
 ## Watch and stop a query
