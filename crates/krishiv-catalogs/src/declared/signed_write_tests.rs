@@ -427,7 +427,7 @@ fn the_signer_is_found_by_the_specs_names_first() {
         let all = server.seen();
         let signers: BTreeSet<_> = all
             .iter()
-            .map(|r| path(r))
+            .map(path)
             .filter(|p| p.ends_with("/sign"))
             .collect();
         assert_eq!(signers, BTreeSet::from([at]));
