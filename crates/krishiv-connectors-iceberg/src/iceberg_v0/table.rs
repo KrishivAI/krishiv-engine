@@ -240,6 +240,21 @@ impl IcebergMetadata {
         }
     }
 
+    /// Whether a read of `version` has the snapshot's schema rather than the table's current one, as a scan
+    /// planning request states it (`use-snapshot-schema`): true for a snapshot id, a time and a tag.
+    ///
+    /// # Errors
+    /// Refs of the metadata that do not parse.
+    pub fn reads_snapshot_schema(&self, version: &VersionSpec) -> Result<bool, KrishivError> {
+        Ok(match version {
+            VersionSpec::Current | VersionSpec::Branch(_) => false,
+            VersionSpec::Id(_)
+            | VersionSpec::IdWithSchema { .. }
+            | VersionSpec::TimestampMicros(_) => true,
+            VersionSpec::Ref(name) => !self.is_branch(name)?,
+        })
+    }
+
     /// Whether `name` is a branch of the table (and not a tag or nothing).
     fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?

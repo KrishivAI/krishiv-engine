@@ -175,6 +175,11 @@ through the catalog's signer under vended storage; writing it or running a proce
 with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
+A catalog can plan the reads of a table itself (`scan-planning-mode = server` in the table's configuration). Krishiv then
+reads the files the catalog names, and does not open the table's manifests. The catalog must offer the planning endpoints
+of the Iceberg REST specification; if it does not, the table is refused. Such a table can be read, but not written,
+altered or maintained with a procedure.
+
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
 `fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session, or reads go to the AWS endpoint.
 
