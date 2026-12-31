@@ -78,7 +78,7 @@ required-features = ["slatedb", "test-store"]
 [[bench]]
 name = "state_join"
 harness = false
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_soak"

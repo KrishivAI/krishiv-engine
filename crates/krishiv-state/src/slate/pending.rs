@@ -30,6 +30,9 @@ use super::{DELETE_BATCH, DELETE_SCAN_CONCURRENCY, Unflushed, scan_options};
 /// deleted at once.
 const MAX_ENCODED_BYTES: usize = 16 << 10;
 
+/// The ends of a range without their key groups.
+type Ends<'a> = (&'a [u8], &'a [u8]);
+
 /// Disjoint ranges, by their lower ends.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pending(BTreeMap<Bytes, Bytes>);
@@ -91,7 +94,7 @@ impl Pending {
 
     /// The bytes of the module's table; `None` when a key is too long for them.
     pub(crate) fn encode(&self) -> Option<Vec<u8>> {
-        let mut entries: BTreeMap<(&[u8], &[u8]), Vec<(u16, u16)>> = BTreeMap::new();
+        let mut entries: BTreeMap<Ends<'_>, Vec<(u16, u16)>> = BTreeMap::new();
         for (from, to) in &self.0 {
             let group = group_of(from)?;
             let end = if group_of(to)? == group {

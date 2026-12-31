@@ -805,7 +805,6 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         max_unflushed_bytes: 8 << 20,
         // So that the checkpoint of the fixture has a deleted range that is not finished.
         range_deletes_per_commit: 1,
-        ..SlateDbOptions::default()
     };
     let state = QueryState::slatedb(SlateDbBackend::new(
         StateStore::for_tests(store),
