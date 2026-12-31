@@ -153,6 +153,29 @@ fn an_active_version_that_is_not_supported_is_refused() {
         matches!(error, TaskError::Protocol { found: 2, .. }),
         "{error}"
     );
+
+    // An envelope of version 1 that makes version 2 the active one.
+    let next = Record::ClusterVersion { protocol: 2 };
+    let mut bytes = bytes;
+    assert_eq!(bytes[6..], [0x32, 2, 0x08, 1]);
+    bytes[9] = 2;
+    for error in [
+        decode_record(&bytes, SUPPORTED).unwrap_err(),
+        encode_record(&next, PROTOCOL, 1).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, TaskError::Protocol { found: 2, supported } if supported == SUPPORTED),
+            "{error}"
+        );
+    }
+    let both = Supported { min: 1, max: 2 };
+    assert_eq!(
+        decode_record(&bytes, both).unwrap(),
+        StoredRecord {
+            term: 1,
+            record: next
+        }
+    );
 }
 
 #[test]
@@ -188,7 +211,15 @@ fn a_record_that_breaks_a_rule_is_not_written() {
             "{record:?}: {error}"
         );
     }
-    assert!(encode_record(&version("x".repeat(MAX_BINARY_VERSION)), PROTOCOL, 1).is_ok());
+    let longest = version("x".repeat(MAX_BINARY_VERSION));
+    let bytes = encode_record(&longest, PROTOCOL, 1).unwrap();
+    assert_eq!(
+        decode_record(&bytes, SUPPORTED).unwrap(),
+        StoredRecord {
+            term: 1,
+            record: longest
+        }
+    );
     let error = encode_record(&term_start(), PROTOCOL, 0).unwrap_err();
     assert!(matches!(error, TaskError::Invalid(_)), "{error}");
 }
