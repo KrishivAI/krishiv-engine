@@ -7,7 +7,7 @@ name: Coverage
 # reports at once as a pass-through, and in the merge queue the job is skipped.
 # When the change is not Rust-relevant it passes without building. Codecov upload
 # stays informational (codecov.yml). The full line+branch run is
-# coverage-main.yml (each push to main, and nightly).
+# coverage-main.yml (pushes to main, and nightly).
 #
 # The Rust run tests only the packages the PR touches plus the packages that
 # depend on them (`cargo xtask coverage-scope`, from the changed paths and the

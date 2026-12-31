@@ -19,6 +19,7 @@ use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::manifest::Manifest;
 use crate::propagate::StatefulOpId;
+use crate::sink::PreparedTxn;
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
@@ -278,11 +279,16 @@ pub trait CoordinatorIo: Send + Sync {
 /// The `foreachBatch` call between "all acks of e" and `Aligned` (R14): one call at a time, in
 /// epoch order. T024 supplies it; tests use a fake.
 pub trait BatchSinkHook: Send + Sync {
-    /// Runs the user function for epoch `epoch`.
+    /// Runs the user function for epoch `epoch`. `txns` is what its tasks prepared, of every sink:
+    /// no later commit gets them.
     ///
     /// # Errors
     /// The user function's error.
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>>;
+    fn call(
+        &self,
+        epoch: EpochId,
+        txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>>;
 
     /// Cancels the actions of the call for `epoch` after a task failure was recorded before
     /// the call returned (S0 §2.7); its outcome is dropped.

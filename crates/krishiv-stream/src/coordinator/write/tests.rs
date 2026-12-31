@@ -254,6 +254,7 @@ impl CheckpointWriter for Sealer {
                     *s = StateSnapshot::new(
                         s.namespace.clone(),
                         s.groups.clone(),
+                        s.epoch,
                         "memory",
                         1,
                         new.as_bytes(),
@@ -275,7 +276,14 @@ fn checkpoint<'s>(sealer: &'s Sealer, epoch: u64, acked: [&str; 2]) -> Checkpoin
     manifest.epoch = EpochId(epoch);
     for (s, handle) in manifest.state.values_mut().flatten().zip(acked) {
         let (namespace, groups) = (s.namespace.clone(), s.groups.clone());
-        *s = StateSnapshot::new(namespace, groups, "memory", 1, handle.as_bytes());
+        *s = StateSnapshot::new(
+            namespace,
+            groups,
+            manifest.epoch,
+            "memory",
+            1,
+            handle.as_bytes(),
+        );
     }
     let start = EntryHeader::start(None, None, manifest.generation);
     CheckpointWrite {

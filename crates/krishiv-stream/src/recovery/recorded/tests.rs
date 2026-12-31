@@ -22,7 +22,14 @@ fn manifest(epoch: u64, stores: &[&str]) -> Manifest {
         m.state.clear();
     }
     for (s, store) in m.state.values_mut().flatten().zip(stores.iter().cycle()) {
-        *s = StateSnapshot::new(s.namespace.clone(), s.groups.clone(), store, 1, b"h");
+        *s = StateSnapshot::new(
+            s.namespace.clone(),
+            s.groups.clone(),
+            s.epoch,
+            store,
+            1,
+            b"h",
+        );
     }
     m
 }

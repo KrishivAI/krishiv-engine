@@ -29,7 +29,7 @@ use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutco
 use crate::coordinator::watermark::WatermarkTracker;
 use crate::log_entry::{EntryBody, EntryHeader, LOG_DIR, decode_entry, entry_path, entry_slot};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::marker_path;
 use crate::record::{EpochCut, RecordHeader, cut_path, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -225,10 +225,9 @@ impl CheckpointWriter for FakeWriter {
             splits.push(split.split.clone());
         }
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
             ended_splits: ended,
-            ..sample()
+            ..sample_at(epoch)
         })
     }
 
@@ -264,7 +263,11 @@ impl CheckpointWriter for FakeWriter {
 struct NoHook;
 
 impl BatchSinkHook for NoHook {
-    fn call(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        _epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async { Ok(()) })
     }
 
