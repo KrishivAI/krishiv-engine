@@ -114,6 +114,22 @@ container. One run of a grouping query over `range(n)` with `n` groups, read wit
 
 The pool can report more than the resident memory, as in the 50 million row with no limit set.
 
+### Sizing a function
+
+The same query was also run in containers with a hard memory cap and swap off (`docker run --memory`), so a run that
+needs more than the cap is killed (memory in MiB):
+
+| Container cap | Groups | Limit | Result | Peak resident |
+| --- | --- | --- | --- | --- |
+| 1 GB | 10 million | `256m` | finished | 954 |
+| 1 GB | 50 million | `256m` | finished once in 167 s, killed once | 1000 |
+| 1 GB | 50 million | `512m` | killed | |
+| 2 GB | 50 million | `512m` | finished, 4 runs of 4 | 1619 to 1730 |
+| 2 GB | 50 million | `1g` | finished, 1 run | 1917 |
+
+For a 2 GB function, set the limit to `512m`. For a 1 GB function, no limit we tried holds the 50 million group query:
+use 2 GB for work of that size. These runs saw 24 cores; measure your own queries with your function's CPU setting.
+
 ## Errors and settings
 
 Engine failures are `KrishivError` values with `errorClass` and `sqlState`, the same
