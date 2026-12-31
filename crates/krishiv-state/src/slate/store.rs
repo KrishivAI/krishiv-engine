@@ -17,6 +17,7 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 
 use super::load_err;
+use super::local_store::LocalStore;
 use crate::backend::Result;
 
 /// An object store whose completed writes are durable.
@@ -41,7 +42,7 @@ impl StateStore {
             .map_err(|e| load_err(&format!("directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
-            store: Arc::new(store),
+            store: Arc::new(LocalStore::new(Arc::new(store))),
         })
     }
 
@@ -51,7 +52,7 @@ impl StateStore {
     #[must_use]
     pub fn anchored(store: krishiv_io::BeneathStore) -> Self {
         Self {
-            store: Arc::new(store.with_fsync(true)),
+            store: Arc::new(LocalStore::new(Arc::new(store.with_fsync(true)))),
         }
     }
 

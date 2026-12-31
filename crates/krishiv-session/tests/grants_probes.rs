@@ -1058,6 +1058,35 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// `#` and `?` are part of a local name: a grant on `p` is not one on its neighbour `p#1`.
+#[test]
+fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    let part = std::fs::read_dir(w.dir.path().join("wh").join("t"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    let base = w.dir.path().join("ext");
+    for name in ["p", "p#1", "p?1"] {
+        std::fs::create_dir_all(base.join(name)).unwrap();
+        std::fs::copy(&part, base.join(name).join("rows.parquet")).unwrap();
+    }
+    let at = |name: &str| base.join(name).display().to_string();
+    let read = |name: &str| format!("SELECT * FROM parquet.`{}/rows.parquet`", at(name));
+    ok(
+        &root,
+        &format!("GRANT SELECT ON PATH '{}' TO user:ana", at("p")),
+    );
+    assert_eq!(ok(&ana, &read("p")), 1);
+    for name in ["p#1", "p?1"] {
+        assert_eq!(ok(&root, &read(name)), 1, "{name} is readable by its name");
+        denied(&ana, &read(name));
+    }
+}
+
 #[test]
 fn q3_managed_dirs_do_not_reach_siblings() {
     let w = World::new();
