@@ -9,11 +9,13 @@ use arrow_array::{Array, Int64Array, StringArray, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, TimeUnit};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::MemoryBackend;
+use krishiv_state::key::{slot_end, slot_start};
+use krishiv_state::{MemoryBackend, StateSlot, ValueSchemaId};
 use krishiv_types::stream::{EpochContext, TaskId};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::test_layout;
 
 mod goldens;
 
@@ -54,12 +56,19 @@ fn part(ordinal: usize, data_type: DataType) -> DedupKeyPart {
     }
 }
 
+/// The places of the states of a dedup of `kind` on `keys`.
+fn layout_of(keys: &[DedupKeyPart], kind: DedupKind) -> OperatorLayout {
+    let types: Vec<DataType> = keys.iter().map(|key| key.data_type.clone()).collect();
+    test_layout(&StreamDedup::state_names(&types, kind).expect("the names"))
+}
+
 /// `dropDuplicates` on `k`, or on `k` and `t`.
 fn keys_spec(backend: &Arc<MemoryBackend>, time_in_key: bool) -> StreamDedupSpec {
     let mut keys = vec![part(0, DataType::String)];
     if time_in_key {
         keys.push(part(1, DataType::Timestamp));
     }
+    let layout = layout_of(&keys, DedupKind::Keys);
     StreamDedupSpec {
         operator: StateOperatorId(3),
         schema: schema(),
@@ -70,17 +79,21 @@ fn keys_spec(backend: &Arc<MemoryBackend>, time_in_key: bool) -> StreamDedupSpec
         }),
         kind: DedupKind::Keys,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout,
         restore: Vec::new(),
     }
 }
 
 /// `dropDuplicatesWithinWatermark` on `k` with a delay of 10 seconds.
 fn within_spec(backend: &Arc<MemoryBackend>) -> StreamDedupSpec {
+    let keys = keys_spec(backend, false);
+    let kind = DedupKind::WithinWatermark {
+        delay_us: 10 * SECOND,
+    };
     StreamDedupSpec {
-        kind: DedupKind::WithinWatermark {
-            delay_us: 10 * SECOND,
-        },
-        ..keys_spec(backend, false)
+        kind,
+        layout: layout_of(&keys.keys, kind),
+        ..keys
     }
 }
 
@@ -224,21 +237,17 @@ impl Run {
         let evicted_us = task.evicted_us;
         for group in task.groups.clone() {
             let group = KeyGroup::new(group).expect("a group");
-            let (from, _) = expired_buckets(group, i64::MIN);
-            let from = from.slice(..2);
-            let mut to = from.to_vec();
-            to.push(0xff);
-            to.extend([0xff; 64]);
+            let place = task.entries.place;
+            let (from, to) = (slot_start(group, place.slot), slot_end(group, place.slot));
             let mut found = task
-                .entries
                 .handle
                 .scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
             while let Some(entry) = found.next().await {
                 let (key, value) = entry.expect("an entry");
                 let until = if within {
-                    expiry_of(&value).expect("an expiry")
+                    expiry_of(place, &value).expect("an expiry")
                 } else {
-                    let time = key[2..10].try_into().expect("eight bytes");
+                    let time = key[4..12].try_into().expect("eight bytes");
                     krishiv_state::key::decode_ordered_i64(time)
                 };
                 if !evicts || until > evicted_us {
@@ -322,7 +331,7 @@ async fn an_expired_entry_is_gone_before_and_after_the_checkpoint_that_deletes_i
             2
         );
         if checkpoint_first {
-            assert_eq!(run.checkpoint().await.len(), 2);
+            assert_eq!(run.checkpoint().await.len(), 1);
         } else {
             run.barrier(BarrierKind::EpochOnly).await;
         }
@@ -573,7 +582,7 @@ async fn an_empty_batch_passes_nothing() {
     let mut run = Run::new(within_spec(&Arc::new(MemoryBackend::new()))).await;
     run.begin(1).await;
     assert_eq!(run.push(&[]).await, [""; 0]);
-    assert!(run.checkpoint().await.len() == 2);
+    assert_eq!(run.checkpoint().await.len(), 1);
 }
 
 #[tokio::test]
@@ -635,10 +644,15 @@ fn a_spec_that_does_not_fit_is_refused() {
 
 #[test]
 fn a_damaged_entry_is_an_error() {
-    assert_eq!(expiry_of(&expiry_value(-7)).expect("an expiry"), -7);
-    assert!(expiry_of(&[]).is_err());
-    assert!(expiry_of(&[NO_TTL, 1]).is_err());
-    assert!(expiry_of(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+    let place = StatePlace {
+        slot: StateSlot(6),
+        value_schema: ValueSchemaId(0),
+    };
+    let expiry = |value: &[u8]| expiry_of(place, value);
+    assert_eq!(expiry(&expiry_value(place, -7)).expect("an expiry"), -7);
+    assert!(expiry(&[]).is_err());
+    assert!(expiry(&[0, 0, 0, 1]).is_err());
+    assert!(expiry(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
 }
 
 /// What Spark does, one row at a time over a map from the key to its expiry.

@@ -38,6 +38,7 @@ use crate::context::StreamTaskContext;
 use crate::delta_scan::delta_scan;
 use crate::delta_scan::tests::{MemoryChanges, plan, planned};
 use crate::operator::{EmitStep, EmitTrigger};
+use crate::state_layout::test_layout;
 use crate::task::{
     BarrierStep, ControlInput, EpochSourceInput, FrameInput, FrameStep, SourceControl, Stage,
     StepInput, WatermarkFrom,
@@ -76,6 +77,19 @@ fn expr_env() -> ExprEnv {
     }
 }
 
+/// The operator id of an incremental node; 0 for another node.
+fn operator_of(node: &PhysNode) -> OperatorId {
+    match node {
+        PhysNode::StreamDeltaJoin(plan) => plan.operator_id,
+        PhysNode::StreamMatchJoin(plan) => plan.operator_id,
+        PhysNode::StreamRecomputeGroups(plan) | PhysNode::StreamIncAggregate(plan) => {
+            plan.operator_id
+        }
+        PhysNode::StreamDistinct(plan) => plan.operator_id,
+        _ => OperatorId(0),
+    }
+}
+
 /// `ivm_operator` with the state of `backend`, starting from `restore`.
 fn build(
     node: &PhysNode,
@@ -92,6 +106,9 @@ fn build(
             .or_default()
             .push(snapshot.clone());
     }
+    let layouts = ivm_state_names(node, &inputs)
+        .map(|names| BTreeMap::from([(operator_of(node), test_layout(&names))]))
+        .unwrap_or_default();
     ivm_operator(
         node,
         inputs,
@@ -101,6 +118,7 @@ fn build(
             late: LateRetraction::Error,
             eval: StreamAggregateEval::default(),
             backend: Arc::clone(backend),
+            layouts,
             restore: by_operator,
         },
     )

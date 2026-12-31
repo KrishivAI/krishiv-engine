@@ -8,6 +8,7 @@ use krishiv_state::MemoryBackend;
 
 use super::*;
 use crate::aggregate::StreamAggregate;
+use crate::state_layout::test_layout;
 
 fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> StreamAggregatePlan {
     StreamAggregatePlan {
@@ -40,12 +41,14 @@ fn lower(plan: &StreamAggregatePlan) -> Result<StreamAggregateSpec> {
         ansi: true,
         ..StreamAggregateEval::default()
     };
+    let layout = test_layout(&[aggregate_state_name(plan, &input)?]);
     aggregate_spec(
         plan,
         input,
         StreamAggregateOutput::Complete,
         eval,
         Arc::new(MemoryBackend::new()),
+        layout,
         Vec::new(),
     )
 }

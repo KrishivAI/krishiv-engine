@@ -732,7 +732,7 @@ impl CheckpointWriter for Io<'_> {
             operator.descriptor = self.cluster.operator();
             let names = operator.descriptor.states.keys().cloned();
             operator.places = names.zip((0..).map(place)).collect();
-            m.next_state_slot = u32::try_from(operator.places.len()).unwrap();
+            m.next_state_slot = u32::try_from(operator.places.len()).unwrap_or(u32::MAX);
         }
         m.source_offsets = ack
             .source_positions
@@ -914,7 +914,7 @@ async fn two_operators_over_200_partitions_start_at_the_default_limit() {
     let started = start(&log, &config(&cluster.state), &checks).await.unwrap();
     let open = checks.open(&started).await.unwrap();
     let handles: usize = open.handles.values().map(Vec::len).sum();
-    assert_eq!((handles, budget.reserved()), (600, 600));
+    assert_eq!((handles, budget.reserved()), (400, 400));
     drop(open.close().await);
     assert_eq!(budget.reserved(), 0);
 }

@@ -35,8 +35,9 @@ use krishiv_exec::{FnPredicate, LocalState, OperatorOutput, Predicate};
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_plan::AttrId;
 use krishiv_state::{MemoryBackend, StateSnapshot};
-use krishiv_stream::join::lower::{JoinState, join_spec};
+use krishiv_stream::join::lower::{JoinState, join_spec, join_state_names};
 use krishiv_stream::join::symmetric::SymmetricJoin;
+use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::{
     EmitStep, EmitTrigger, PrefetchStep, ReleasedThrough, StreamStateOp as _, StreamTaskContext,
     WriterId,
@@ -459,8 +460,12 @@ impl Task {
             .map(|ms| (BUCKET_MS.to_owned(), ms.to_owned()))
             .into_iter()
             .collect();
+        let names = join_state_names(&schedule.plan()).unwrap();
+        let names = names.iter().map(String::as_str);
+        let layout = OperatorLayout::assign(names, &BTreeMap::new(), &mut 0).unwrap();
         let state = JoinState {
             backend: Arc::clone(backend) as _,
+            layout,
             restore,
         };
         let spec = join_spec(

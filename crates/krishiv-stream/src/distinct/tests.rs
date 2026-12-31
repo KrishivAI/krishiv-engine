@@ -15,12 +15,13 @@ use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamDistinctPlan
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::{
-    MemoryBackend, StateHandle, StateNamespace, SweepReport, VerifyDepth, VerifyError,
+    MemoryBackend, StateHandle, StateNamespace, StateSlots, SweepReport, VerifyDepth, VerifyError,
 };
 use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::test_layout;
 
 /// A change: a row of two nullable strings and its weight.
 type Change = (Option<&'static str>, Option<&'static str>, i64);
@@ -35,6 +36,8 @@ fn schema() -> SchemaRef {
 }
 
 fn spec(backend: &Arc<MemoryBackend>) -> StreamDistinctSpec {
+    let types = [DataType::String, DataType::String];
+    let names = StreamDistinct::state_names(StateOperatorId(3), &types).expect("the names");
     StreamDistinctSpec {
         operator: StateOperatorId(3),
         schema: schema(),
@@ -42,6 +45,7 @@ fn spec(backend: &Arc<MemoryBackend>) -> StreamDistinctSpec {
         group_columns: 2,
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout: test_layout(&names),
         restore: Vec::new(),
     }
 }
@@ -226,7 +230,7 @@ async fn a_restored_task_holds_the_committed_rows() {
         .epoch(&[&[X, X]], BarrierKind::Checkpoint, &mut sink)
         .await
         .expect("a checkpoint");
-    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots.len(), 1);
 
     let mut run = {
         let mut restored = Run::new(StreamDistinctSpec {
@@ -338,11 +342,13 @@ fn aggregate_spec(
         keys,
         args,
     };
+    let layout = test_layout(&lower::distinct_state_names(&plan, &schema())?);
     lower::distinct_spec(
         &plan,
         schema(),
         LateRetraction::Error,
         Arc::clone(backend) as Arc<dyn StateBackend>,
+        layout,
         Vec::new(),
     )
 }
@@ -357,7 +363,7 @@ async fn state_groups(spec: StreamDistinctSpec, changes: &[Change]) -> Vec<u32> 
     let mut held = Vec::new();
     for group in 0..KEY_GROUPS {
         let key_group = KeyGroup::new(group).expect("a key group");
-        let entries = task.rows.entries(&[], key_group).await;
+        let entries = task.rows.entries(&*task.handle, &[], key_group).await;
         if !entries.expect("the entries").is_empty() {
             held.push(group);
         }
@@ -419,7 +425,7 @@ async fn a_distinct_aggregates_state_is_in_its_group_keys_key_group() {
     };
     assert_eq!(output.num_rows(), changes.len());
     let empty_key = KeyGroup::new(579).expect("a key group");
-    let entries = task.rows.entries(&[], empty_key).await;
+    let entries = task.rows.entries(&*task.handle, &[], empty_key).await;
     assert_eq!(entries.expect("the entries").len(), changes.len());
 }
 
@@ -483,6 +489,7 @@ async fn loading_a_keys_variants_is_charged_to_the_pool() {
         .parse::<krishiv_types::DataType>()
         .expect("a type");
     let schema = Arc::new(Schema::new(vec![ty.to_arrow_field("a", true)]));
+    let names = StreamDistinct::state_names(StateOperatorId(3), &[ty]).expect("the names");
     let delta = |values: Vec<String>| {
         let weights = Int64Array::from(vec![1; values.len()]);
         let data = RecordBatch::try_new(
@@ -511,6 +518,7 @@ async fn loading_a_keys_variants_is_charged_to_the_pool() {
                 schema: Arc::clone(&schema),
                 columns: vec![0],
                 group_columns: 1,
+                layout: test_layout(&names),
                 restore: std::mem::take(&mut snapshots),
                 ..spec(&backend)
             })
@@ -606,10 +614,11 @@ impl StateBackend for Recording {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
+        slots: &'a StateSlots,
         from: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         Box::pin(async move {
-            let inner = self.inner.open(ns, generation, groups, from).await?;
+            let inner = self.inner.open(ns, generation, groups, slots, from).await?;
             let reads = Arc::clone(&self.reads);
             Ok(Box::new(RecordingHandle { inner, reads }) as Box<dyn StateHandle>)
         })

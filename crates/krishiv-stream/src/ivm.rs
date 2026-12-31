@@ -19,18 +19,20 @@ use krishiv_exec::physical::{
 use krishiv_state::{StateBackend, StateSnapshot};
 
 use crate::aggregate::incremental::StreamIncAggregate;
-use crate::aggregate::incremental::lower::inc_aggregate_spec;
+use crate::aggregate::incremental::lower::{inc_aggregate_spec, inc_aggregate_state_names};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::delta_join::StreamDeltaJoin;
-use crate::delta_join::lower::delta_join_spec;
+use crate::delta_join::lower::{delta_join_spec, delta_join_state_names};
 use crate::distinct::StreamDistinct;
-use crate::distinct::lower::distinct_spec;
+use crate::distinct::lower::{distinct_spec, distinct_state_names};
 use crate::ivm_state::internal;
+use crate::join::lower::JoinState;
 use crate::match_join::StreamMatchJoin;
-use crate::match_join::lower::match_join_spec;
+use crate::match_join::lower::{match_join_spec, match_join_state_names};
 use crate::operator::StreamStateOp;
 use crate::recompute::StreamRecomputeGroups;
-use crate::recompute::lower::recompute_spec;
+use crate::recompute::lower::{recompute_spec, recompute_state_names};
+use crate::state_layout::OperatorLayout;
 
 #[cfg(test)]
 mod tests;
@@ -50,11 +52,25 @@ pub struct IvmEnv<'a> {
     pub backend: Arc<dyn StateBackend>,
     /// The snapshots each operator starts from; an operator that is not here starts empty.
     pub restore: BTreeMap<OperatorId, Vec<StateSnapshot>>,
+    /// The slots of every operator's states ([`ivm_state_names`]).
+    pub layouts: BTreeMap<OperatorId, OperatorLayout>,
 }
 
 impl IvmEnv<'_> {
     fn restore(&self, operator: OperatorId) -> Vec<StateSnapshot> {
         self.restore.get(&operator).cloned().unwrap_or_default()
+    }
+
+    fn layout(&self, operator: OperatorId) -> OperatorLayout {
+        self.layouts.get(&operator).cloned().unwrap_or_default()
+    }
+
+    fn join_state(&self, operator: OperatorId) -> JoinState {
+        JoinState {
+            backend: Arc::clone(&self.backend),
+            layout: self.layout(operator),
+            restore: self.restore(operator),
+        }
     }
 }
 
@@ -73,34 +89,52 @@ pub fn ivm_operator(
         PhysNode::StreamDeltaJoin(plan) => {
             let schema = joined_schema(&plan.inputs, &inputs)?;
             let residual = delta_join_residual(plan, &schema, env.expr, env.worker)?;
-            let restore = env.restore(plan.operator_id);
-            let spec = delta_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
+            let state = env.join_state(plan.operator_id);
+            let spec = delta_join_spec(plan, inputs, residual, schema, env.late, state)?;
             Arc::new(StreamDeltaJoin::new(spec)?)
         }
         PhysNode::StreamMatchJoin(plan) => {
             let schema = joined_schema(&plan.inputs, &inputs)?;
             let residual = match_join_residual(plan, &schema, env.expr, env.worker)?;
-            let restore = env.restore(plan.operator_id);
-            let spec = match_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
+            let state = env.join_state(plan.operator_id);
+            let spec = match_join_spec(plan, inputs, residual, schema, env.late, state)?;
             Arc::new(StreamMatchJoin::new(spec)?)
         }
         PhysNode::StreamRecomputeGroups(plan) => {
             let input = only_input(inputs)?;
+            let layout = env.layout(plan.operator_id);
             let restore = env.restore(plan.operator_id);
-            let spec = recompute_spec(plan, input, env.late, env.eval.clone(), backend, restore)?;
+            let spec = recompute_spec(
+                plan,
+                input,
+                env.late,
+                env.eval.clone(),
+                backend,
+                layout,
+                restore,
+            )?;
             Arc::new(StreamRecomputeGroups::new(spec)?)
         }
         PhysNode::StreamIncAggregate(plan) => {
             let input = only_input(inputs)?;
+            let layout = env.layout(plan.operator_id);
             let restore = env.restore(plan.operator_id);
-            let spec =
-                inc_aggregate_spec(plan, input, env.late, env.eval.clone(), backend, restore)?;
+            let spec = inc_aggregate_spec(
+                plan,
+                input,
+                env.late,
+                env.eval.clone(),
+                backend,
+                layout,
+                restore,
+            )?;
             Arc::new(StreamIncAggregate::new(spec)?)
         }
         PhysNode::StreamDistinct(plan) => {
             let input = only_input(inputs)?;
+            let layout = env.layout(plan.operator_id);
             let restore = env.restore(plan.operator_id);
-            let spec = distinct_spec(plan, input, env.late, backend, restore)?;
+            let spec = distinct_spec(plan, input, env.late, backend, layout, restore)?;
             Arc::new(StreamDistinct::new(spec)?)
         }
         _ => {
@@ -109,6 +143,26 @@ pub fn ivm_operator(
             ));
         }
     })
+}
+
+/// The names of the states of the operator that runs `node` over inputs of the schemas `inputs`.
+///
+/// # Errors
+/// As [`ivm_operator`].
+pub fn ivm_state_names(node: &PhysNode, inputs: &[SchemaRef]) -> Result<Vec<String>> {
+    let input = || only_input(inputs.to_vec());
+    match node {
+        PhysNode::StreamDeltaJoin(plan) => delta_join_state_names(plan, inputs),
+        PhysNode::StreamMatchJoin(plan) => match_join_state_names(plan, inputs),
+        PhysNode::StreamRecomputeGroups(plan) => {
+            Ok(recompute_state_names(plan, &*input()?)?.into())
+        }
+        PhysNode::StreamIncAggregate(plan) => inc_aggregate_state_names(plan, &*input()?),
+        PhysNode::StreamDistinct(plan) => Ok(distinct_state_names(plan, &*input()?)?.into()),
+        _ => Err(internal(
+            "the plan node is not a stateful incremental operator",
+        )),
+    }
 }
 
 fn only_input(inputs: Vec<SchemaRef>) -> Result<SchemaRef> {

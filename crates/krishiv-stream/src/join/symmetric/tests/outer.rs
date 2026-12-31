@@ -240,7 +240,7 @@ async fn a_full_pool_at_a_barrier_loses_and_repeats_nothing() {
         let Ok(EmitStep::NeedMemory { bytes }) = step else {
             panic!("a full pool gave {step:?}");
         };
-        assert_eq!(bytes, 135);
+        assert_eq!(bytes, 137);
         assert_eq!(run.stored(Left).await, 2);
     }
     other.shrink(other.size());

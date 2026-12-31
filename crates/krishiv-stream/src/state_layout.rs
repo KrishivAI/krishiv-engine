@@ -185,6 +185,13 @@ fn take_slot(next: &mut u32) -> Result<StateSlot, KrishivError> {
     Ok(StateSlot(slot))
 }
 
+/// The layout of a new operator with the states `names`, from slot 6 on.
+#[cfg(test)]
+pub(crate) fn test_layout<S: AsRef<str>>(names: &[S]) -> OperatorLayout {
+    let names = names.iter().map(AsRef::as_ref);
+    OperatorLayout::assign(names, &BTreeMap::new(), &mut 6).expect("free slots")
+}
+
 #[cfg(test)]
 mod tests {
     use krishiv_common::error::ErrorClass;

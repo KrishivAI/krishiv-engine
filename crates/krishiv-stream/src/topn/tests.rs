@@ -12,6 +12,7 @@ use krishiv_types::stream::{EpochContext, TaskId};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::test_layout;
 
 /// Where [`spec`] puts the rows.
 const PLACE: StatePlace = StatePlace {
@@ -142,7 +143,7 @@ fn spec(
         }),
         output: TopNOutput::Changelog,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        layout: OperatorLayout::assign([STATE_NAME], &BTreeMap::new(), &mut 6).expect("a slot"),
+        layout: test_layout(&["topn_rows.k1"]),
         restore: Vec::new(),
     }
 }

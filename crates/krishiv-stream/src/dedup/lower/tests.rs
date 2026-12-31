@@ -8,6 +8,7 @@ use krishiv_types::DataType;
 
 use super::super::StreamDedup;
 use super::*;
+use crate::state_layout::test_layout;
 
 /// `k BIGINT, t TIMESTAMP`.
 fn schema() -> SchemaRef {
@@ -42,7 +43,9 @@ fn plan(kind: StreamDedupKind) -> StreamDedupPlan {
 }
 
 fn lower(plan: &StreamDedupPlan) -> Result<StreamDedupSpec> {
-    dedup_spec(plan, schema(), Arc::new(MemoryBackend::new()), Vec::new())
+    let layout = test_layout(&dedup_state_names(plan)?);
+    let backend = Arc::new(MemoryBackend::new());
+    dedup_spec(plan, schema(), backend, layout, Vec::new())
 }
 
 #[test]

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The overlay against a plain map: whatever is committed and whatever waits, a read shows the last write of each key.
 
-use std::sync::Arc;
-
-use krishiv_state::{MemoryBackend, StateBackend, StateNamespace, StateOperatorId};
+use krishiv_state::{
+    MemoryBackend, StateBackend, StateNamespace, StateOperatorId, StateSlot, StateSlots,
+};
 use krishiv_types::stream::QueryId;
 
 use super::*;
@@ -11,17 +11,18 @@ use super::*;
 const LATEST: EpochId = EpochId(u64::MAX);
 
 fn b(s: &str) -> Bytes {
-    // Key group 0, then the text.
-    Bytes::from([&[0, 0], s.as_bytes()].concat())
+    // Key group 0 and slot 6, then the text.
+    Bytes::from([&[0, 0, 0, 6], s.as_bytes()].concat())
 }
 
 async fn handle(backend: &MemoryBackend) -> Box<dyn StateHandle> {
     let ns = StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("join_l"),
     };
-    backend.open(&ns, 0, 0..1, &[]).await.expect("a handle")
+    let slots = StateSlots::new([StateSlot(6)], []);
+    let handle = backend.open(&ns, 0, 0..1, &slots, &[]).await;
+    handle.expect("a handle")
 }
 
 async fn committed(rows: &[(&str, &str)]) -> Box<dyn StateHandle> {
@@ -56,7 +57,7 @@ async fn read_all(
             chunk
                 .entries
                 .iter()
-                .map(|(k, v)| format!("{}={}", k[2..].escape_ascii(), v.escape_ascii()))
+                .map(|(k, v)| format!("{}={}", k[4..].escape_ascii(), v.escape_ascii()))
                 .collect(),
         );
         match chunk.next {
@@ -106,7 +107,7 @@ fn a_forgotten_range_ends_before_its_end() {
     overlay.forget_range(&b("b"), &b("c"));
     let left: Vec<_> = overlay.points.keys().cloned().collect();
     assert_eq!(left, [b("a"), b("c")]);
-    assert_eq!(overlay.held_bytes(), 2 * (ENTRY_OVERHEAD + 3 + 1));
+    assert_eq!(overlay.held_bytes(), 2 * (ENTRY_OVERHEAD + 5 + 1));
 }
 
 #[tokio::test]
@@ -151,7 +152,7 @@ fn forgotten_writes_leave_nothing() {
     let mut overlay = Overlay::default();
     overlay.put(b("a"), Bytes::from_static(b"1"));
     overlay.put(b("a"), Bytes::from_static(b"22"));
-    assert_eq!(overlay.held_bytes(), ENTRY_OVERHEAD + 3 + 2);
+    assert_eq!(overlay.held_bytes(), ENTRY_OVERHEAD + 5 + 2);
     overlay.forget(&b("a"));
     assert!(overlay.is_empty());
     assert_eq!(overlay.held_bytes(), 0);
@@ -181,15 +182,15 @@ async fn a_read_within_its_budget_stops_before_the_row_that_passes_it() {
         to: &to,
         committed_from: &from,
     };
-    // `a` takes 4 bytes and its marker 4, `b` 9 and room for a marker 4, `c` 4, the entry it hides 4 and a marker 4.
+    // `a` takes 6 bytes and its marker 6, `b` 11 and room for a marker 6, `c` 6, the entry it hides 6 and a marker 6.
     for (budget, read, next) in [
         (0, 0, Some("a")),
-        (7, 0, Some("a")),
-        (8, 8, Some("b")),
-        (20, 8, Some("b")),
-        (21, 17, Some("c")),
-        (28, 17, Some("c")),
-        (29, 25, None),
+        (11, 0, Some("a")),
+        (12, 12, Some("b")),
+        (28, 12, Some("b")),
+        (29, 23, Some("c")),
+        (40, 23, Some("c")),
+        (41, 35, None),
     ] {
         let chunk = overlay.read_within(&*state, LATEST, at_span, budget).await;
         let chunk = chunk.expect("a read");

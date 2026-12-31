@@ -25,7 +25,7 @@ use krishiv_exec::ivm::weighted::{LateRetraction, PreparedDelta};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
-use krishiv_state::{KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateOperatorId, StateSnapshot};
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
@@ -37,6 +37,8 @@ use crate::ivm_state::{
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, StatePlace, open_state};
 
 pub mod lower;
 #[cfg(test)]
@@ -76,6 +78,8 @@ pub struct StreamDeltaJoinSpec {
     pub late: LateRetraction,
     /// Where the state is kept.
     pub backend: Arc<dyn StateBackend>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
     pub restore: Vec<StateSnapshot>,
 }
@@ -92,6 +96,9 @@ pub struct StreamDeltaJoin {
 
 /// One task's state.
 pub(crate) struct Task {
+    /// The operator's state, for every table.
+    pub(crate) handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     pub(crate) groups: Range<u32>,
     pub(crate) memory: Reservation,
     /// The epoch under way.
@@ -158,22 +165,23 @@ impl Task {
         self.settle_memory();
     }
 
-    /// Commits every table, in order.
+    /// Writes every table and commits them together.
     pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<Vec<StateSnapshot>> {
-        let mut snapshots = Vec::with_capacity(self.tables.len());
+        let handle = self.handle.as_mut();
         for table in &mut self.tables {
-            snapshots.push(table.commit(epoch).await?);
+            table.stage(handle);
         }
+        let snapshot = self.released.commit(handle, epoch).await?;
         self.settle_memory();
-        Ok(snapshots)
+        Ok(vec![snapshot])
     }
 }
 
-/// What `writes` take once they are in the overlay.
-pub(crate) fn write_bytes(writes: &[(Bytes, i64)]) -> usize {
+/// What `writes` to the state at `place` take once they are in the overlay.
+pub(crate) fn write_bytes(place: StatePlace, writes: &[(Bytes, i64)]) -> usize {
     writes
         .iter()
-        .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
+        .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(place, *weight)))
         .sum()
 }
 
@@ -235,9 +243,10 @@ pub(crate) fn build_bytes(rows: usize, bytes: usize, width: usize) -> usize {
         .saturating_add(bytes.saturating_mul(2))
 }
 
-/// The state entries `delta` changes, with the weights `weight` gives them.
+/// The entries of the state at `place` that `delta` changes, with the weights `weight` gives them.
 pub(crate) fn writes(
     delta: &PreparedDelta,
+    place: StatePlace,
     group: KeyGroup,
     weight: impl Fn(&[u8]) -> i64,
 ) -> Writes {
@@ -245,7 +254,10 @@ pub(crate) fn writes(
         .rows()
         .map(|(key, row, _)| {
             let state_key = [key, row].concat();
-            (encode_key(group, &state_key), weight(&state_key))
+            (
+                encode_key(group, place.slot, &state_key),
+                weight(&state_key),
+            )
         })
         .collect()
 }
@@ -371,8 +383,8 @@ impl StreamDeltaJoin {
             )));
         }
         let join = Self { spec, keys, fields };
-        // A key type without an encoding fails here and not in the first epoch.
-        join.arrangements()?;
+        // A key type without an encoding, or a state without a slot, fails here and not in the first epoch.
+        join.tables()?;
         Ok(join)
     }
 
@@ -391,18 +403,40 @@ impl StreamDeltaJoin {
             .collect()
     }
 
+    /// The names of the states of a join of `inputs` inputs on `keys`, in input order.
+    ///
+    /// # Errors
+    /// An internal error when a key's type has no state key.
+    pub fn state_names(
+        operator: StateOperatorId,
+        inputs: usize,
+        keys: &[JoinKey],
+    ) -> Result<Vec<String>> {
+        (0..inputs)
+            .map(|input| {
+                let arrangement = Arrangement::new(operator.0, input, 0, keys)?;
+                Ok(arrangement.state_name().to_owned())
+            })
+            .collect()
+    }
+
+    /// Every input's table, empty.
+    fn tables(&self) -> Result<Vec<Table>> {
+        let place = |arrangement: &Arrangement| self.spec.layout.place(arrangement.state_name());
+        self.arrangements()?
+            .iter()
+            .map(|arrangement| Ok(Table::new(place(arrangement)?)))
+            .collect()
+    }
+
     pub(crate) async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let mut tables = Vec::with_capacity(self.spec.inputs.len());
-        for arrangement in self.arrangements()? {
-            let namespace = StateNamespace {
-                query: ctx.query,
-                operator: self.spec.operator,
-                name: arrangement.state_name().to_owned().into(),
-            };
-            let backend = self.spec.backend.as_ref();
-            tables.push(Table::open(backend, &self.spec.restore, namespace, ctx).await?);
-        }
+        let spec = &self.spec;
+        let tables = self.tables()?;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(backend, ctx, spec.operator, &spec.layout, &spec.restore).await?;
         Ok(Task {
+            handle,
+            released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
@@ -531,12 +565,19 @@ impl StreamDeltaJoin {
         touched: &Touched,
         arrangements: &mut [Arrangement],
     ) -> Result<Option<usize>> {
-        for (arrangement, table) in arrangements.iter_mut().zip(&mut task.tables) {
+        let handle = task.handle.as_ref();
+        for (arrangement, table) in arrangements.iter_mut().zip(&task.tables) {
             for key in &touched.keys {
                 let missing = table
-                    .load_entries(key, touched.group, &mut task.memory, |row, weight| {
-                        arrangement.load_row(row, weight);
-                    })
+                    .load_entries(
+                        handle,
+                        key,
+                        touched.group,
+                        &mut task.memory,
+                        |row, weight| {
+                            arrangement.load_row(row, weight);
+                        },
+                    )
                     .await?;
                 if missing.is_some() {
                     return Ok(missing);
@@ -619,12 +660,17 @@ impl StreamDeltaJoin {
                 return Ok(task.refused(missing));
             }
             kept += self.join(&mut arrangements, &deltas, raw, &mut joined)?;
-            for ((delta, arrangement), written) in
-                deltas.iter().zip(&arrangements).zip(&mut written)
+            for (((delta, arrangement), table), written) in deltas
+                .iter()
+                .zip(&arrangements)
+                .zip(&task.tables)
+                .zip(&mut written)
             {
                 late_dropped += delta.late_retractions_dropped();
-                let new = writes(delta, touched.group, |key| arrangement.weight(key));
-                kept += write_bytes(&new);
+                let new = writes(delta, table.place, touched.group, |key| {
+                    arrangement.weight(key)
+                });
+                kept += write_bytes(table.place, &new);
                 written.extend(new);
             }
             if let Some(missing) = resize(&mut task.memory, kept) {

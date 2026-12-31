@@ -8,10 +8,27 @@ use krishiv_exec::Result;
 use krishiv_exec::physical::{StreamDedupKind, StreamDedupPlan};
 use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 
-use super::{DedupKeyPart, DedupKind, DedupTime, StreamDedupSpec, internal};
+use super::{DedupKeyPart, DedupKind, DedupTime, StreamDedup, StreamDedupSpec, internal};
+use crate::state_layout::OperatorLayout;
 
-/// The spec of the operator that runs `plan`, whose input has the schema `schema`. Its state is in `backend` and starts
-/// from the snapshots `restore` (empty for new state).
+fn kind_of(plan: &StreamDedupPlan) -> DedupKind {
+    match plan.kind {
+        StreamDedupKind::Keys => DedupKind::Keys,
+        StreamDedupKind::WithinWatermark { delay_us } => DedupKind::WithinWatermark { delay_us },
+    }
+}
+
+/// The names of the states that the operator of `plan` keeps, for its [`OperatorLayout`].
+///
+/// # Errors
+/// Those of [`StreamDedup::state_names`].
+pub fn dedup_state_names(plan: &StreamDedupPlan) -> Result<Vec<String>> {
+    let keys: Vec<_> = plan.keys.iter().map(|key| key.data_type.clone()).collect();
+    StreamDedup::state_names(&keys, kind_of(plan))
+}
+
+/// The spec of the operator that runs `plan`, whose input has the schema `schema`. Its state is in `backend` at
+/// `layout` and starts from the snapshots `restore` (empty for new state).
 ///
 /// # Errors
 /// An internal error for a plan that is no deduplication ([`StreamDedupPlan::fault`]).
@@ -19,6 +36,7 @@ pub fn dedup_spec(
     plan: &StreamDedupPlan,
     schema: SchemaRef,
     backend: Arc<dyn StateBackend>,
+    layout: OperatorLayout,
     restore: Vec<StateSnapshot>,
 ) -> Result<StreamDedupSpec> {
     if let Some(fault) = plan.fault() {
@@ -37,13 +55,9 @@ pub fn dedup_spec(
             ordinal: time.column,
             window: time.window,
         }),
-        kind: match plan.kind {
-            StreamDedupKind::Keys => DedupKind::Keys,
-            StreamDedupKind::WithinWatermark { delay_us } => {
-                DedupKind::WithinWatermark { delay_us }
-            }
-        },
+        kind: kind_of(plan),
         backend,
+        layout,
         restore,
     })
 }

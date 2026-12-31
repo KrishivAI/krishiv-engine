@@ -275,14 +275,25 @@ async fn calls_out_of_order_are_errors() {
 
 #[test]
 fn a_count_reads_back_and_a_damaged_one_is_an_error() {
+    let layout = spec(&Arc::default(), 5).layout;
+    let place = layout.place(STATE_NAME).expect("a place");
     for count in [0, 1, u64::MAX] {
-        assert_eq!(
-            count_of(PLACE, &count_value(PLACE, count)).expect("a count"),
-            count
-        );
+        let read = count_of(place, &count_value(place, count));
+        assert_eq!(read.expect("a count"), count);
     }
-    for damaged in [&[][..], &[NO_TTL], &[NO_TTL; 8], &[NO_TTL; 10], &[1; 9]] {
-        assert!(count_of(PLACE, damaged).is_err(), "{damaged:?}");
+    let value = count_value(place, 5).to_vec();
+    let longer = [&value[..], &[0]].concat();
+    let with_ttl = [&[1], &value[1..]].concat();
+    let shorter = &value[..value.len() - 1];
+    for damaged in [
+        &[][..],
+        &value[..1],
+        &value[..3],
+        shorter,
+        &longer,
+        &with_ttl,
+    ] {
+        assert!(count_of(place, damaged).is_err(), "{damaged:?}");
     }
 }
 
