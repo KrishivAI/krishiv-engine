@@ -38,8 +38,11 @@ REFRESH MATERIALIZED VIEW daily_sales;
   again.
 - `REFRESH` does nothing when no source changed. `REFRESH MATERIALIZED VIEW daily_sales FULL` always computes every row
   again.
-- In this release every refresh that finds a change recomputes the whole view. With `INCREMENTAL ALWAYS` such a refresh
-  fails, so use `INCREMENTAL AUTO`.
+- A refresh applies only what changed when Krishiv is built with the `delta` and `streaming-state` features. The
+  released packages do not have `streaming-state`: there every refresh that finds a change recomputes the whole view,
+  and with `INCREMENTAL ALWAYS` it fails, so use `INCREMENTAL AUTO`.
+- Updated and deleted source rows are followed only when the source table has Delta's change data feed turned on
+  (`delta.enableChangeDataFeed`). Without it such a change recomputes the view, or fails with `INCREMENTAL ALWAYS`.
 - The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
   column mask.
 - Rows are not checked to be unique on the `PRIMARY KEY`.
