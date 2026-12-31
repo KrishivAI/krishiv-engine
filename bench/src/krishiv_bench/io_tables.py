@@ -14,8 +14,28 @@ from typing import Any
 
 from . import io_data
 
-TABLES = ("delta",)
+TABLES = ("delta", "iceberg")
 STEPS = ("write", "append", "delete", "scan", "merge", "compaction")
+
+# The Iceberg REST catalog of docker-compose.io-iceberg.yml, as this host and as the Spark container reach it. Its
+# warehouse is on the compose MinIO; the credentials are the compose file's development ones.
+CATALOG = "lake"
+NAMESPACE = f"{CATALOG}.io_bench"
+BUCKET = "krishiv-io-bench"
+MINIO = {"endpoint": "127.0.0.1:19100", "access_key": "krishiv", "secret_key": "krishiv-bench-secret"}
+KRISHIV_ICEBERG_CONF = [
+    ("krishiv.catalog.lake.type", "iceberg-rest"),
+    ("krishiv.catalog.lake.uri", "http://127.0.0.1:18281"),
+    ("krishiv.catalog.lake.allowInsecure", "true"),
+    ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+    ("krishiv.catalog.lake.option.write", "true"),
+    # A server reads and writes a catalog table's files only under these prefixes.
+    ("krishiv.io.objectStore.allowedPrefixes", f"s3://{BUCKET}"),
+    ("fs.s3a.endpoint", f"http://{MINIO['endpoint']}"),
+    ("fs.s3a.path.style.access", "true"),
+    ("fs.s3a.access.key", MINIO["access_key"]),
+    ("fs.s3a.secret.key", MINIO["secret_key"]),
+]
 
 _APPENDED = "(SELECT * FROM src UNION ALL SELECT * FROM src)"
 _DELETED = f"(SELECT * FROM {_APPENDED} WHERE id % 10 != 0)"
@@ -49,10 +69,33 @@ def expected(source: Path) -> dict[str, list]:
         }
 
 
-def run_step(spark: Any, step: str, source: str, table: str) -> None:
-    name = f"delta.`{table}`"
+def make_bucket() -> None:
+    """The warehouse bucket on the compose MinIO, if it is not there."""
+    from pyarrow import fs
+
+    s3 = fs.S3FileSystem(
+        endpoint_override=MINIO["endpoint"],
+        access_key=MINIO["access_key"],
+        secret_key=MINIO["secret_key"],
+        scheme="http",
+        allow_bucket_creation=True,
+    )
+    s3.create_dir(BUCKET)
+
+
+def _name(fmt: str, table: str) -> str:
+    """The table in SQL: a Delta table is a path, an Iceberg one a name in the catalog."""
+    return f"delta.`{table}`" if fmt == "delta" else table
+
+
+def run_step(spark: Any, fmt: str, step: str, source: str, table: str) -> None:
+    name = _name(fmt, table)
     if step in ("write", "append"):
-        spark.read.parquet(source).write.format("delta").mode("append").save(table)
+        frame = spark.read.parquet(source)
+        if fmt == "delta":
+            frame.write.format("delta").mode("append").save(table)
+        else:
+            frame.writeTo(table).append()
     elif step == "delete":
         spark.sql(f"DELETE FROM {name} WHERE id % 10 = 0").collect()
     elif step == "merge":
@@ -61,23 +104,33 @@ def run_step(spark: Any, step: str, source: str, table: str) -> None:
             "WHEN MATCHED THEN UPDATE SET qty = u.qty + 1 WHEN NOT MATCHED THEN INSERT *"
         ).collect()
     elif step == "compaction":
-        spark.sql(f"OPTIMIZE {name}").collect()
+        if fmt == "delta":
+            spark.sql(f"OPTIMIZE {name}").collect()
+        else:
+            _, namespace, leaf = table.split(".")
+            spark.sql(f"CALL {CATALOG}.system.rewrite_data_files(table => '{namespace}.{leaf}')").collect()
 
 
-def create(spark: Any, table: str) -> None:
-    """The empty table, with deletion vectors on: not part of any timed step."""
+def create(spark: Any, fmt: str, table: str) -> None:
+    """The empty table: not part of any timed step. Delta has deletion vectors on; Iceberg has its defaults, so
+    ``DELETE`` and ``MERGE`` rewrite files (copy-on-write) on both engines."""
+    if fmt == "iceberg":
+        spark.sql(f"CREATE SCHEMA IF NOT EXISTS {NAMESPACE}").collect()
+        spark.sql(f"CREATE TABLE {table} ({io_data.SCHEMA_DDL}) USING iceberg").collect()
+        return
     spark.sql(
         f"CREATE TABLE delta.`{table}` ({io_data.SCHEMA_DDL}) USING delta "
         "TBLPROPERTIES ('delta.enableDeletionVectors'='true')"
     ).collect()
 
 
-def read_summary(spark: Any, table: str) -> list:
-    row = spark.read.format("delta").load(table).selectExpr(*io_data.summary_exprs("parquet")).collect()[0]
+def read_summary(spark: Any, fmt: str, table: str) -> list:
+    frame = spark.read.format("delta").load(table) if fmt == "delta" else spark.table(table)
+    row = frame.selectExpr(*io_data.summary_exprs("parquet")).collect()[0]
     return io_data.normalise(tuple(row))
 
 
-def lifecycle(driver: Any, source: str, table: str, rows: int, want: dict[str, list]) -> dict[str, dict[str, Any]]:
+def lifecycle(driver: Any, fmt: str, source: str, table: str, want: dict[str, list]) -> dict[str, dict[str, Any]]:
     """One table's life on one engine: a sample per step. A step that fails or answers wrong ends the life; the
     steps after it are failed, as their starting state is not the one they are checked against."""
     out: dict[str, dict[str, Any]] = {}
@@ -89,12 +142,12 @@ def lifecycle(driver: Any, source: str, table: str, rows: int, want: dict[str, l
         spark = driver.engine.spark
         try:
             if step == "write":
-                create(spark, table)
+                create(spark, fmt, table)
             if step == "scan":
-                answer, seconds, measure = _measured(driver, lambda sp=spark: read_summary(sp, table))
+                answer, seconds, measure = _measured(driver, lambda sp=spark: read_summary(sp, fmt, table))
             else:
-                _, seconds, measure = _measured(driver, lambda sp=spark, s=step: run_step(sp, s, source, table))
-                answer = read_summary(spark, table)
+                _, seconds, measure = _measured(driver, lambda sp=spark, s=step: run_step(sp, fmt, s, source, table))
+                answer = read_summary(spark, fmt, table)
         except Exception as e:  # an engine's error is a result of the case, not the end of the run
             out[step] = {"status": "failed", "error": f"{type(e).__name__}: {e}"[:500]}
             broken = step

@@ -315,8 +315,12 @@ def run_table_cases(
                     for done in samples[driver.name].values():
                         done.append({"status": "unsupported"})
                     continue
-                target, _ = driver.target(f"{table}-{i}")  # a new path: Spark keeps a path table it has seen
-                life = io_tables.lifecycle(driver, driver.source(source), target, rows, want)
+                # a new table: Spark keeps a path table it has seen
+                if table == "delta":
+                    target, _ = driver.target(f"{table}-{i}")
+                else:
+                    target = f"{io_tables.NAMESPACE}.{driver.name.replace('-', '_')}_{os.getpid()}_{i}"
+                life = io_tables.lifecycle(driver, table, driver.source(source), target, want)
                 for step, sample in life.items():
                     samples[driver.name][step].append(sample)
         for step in io_tables.STEPS:
@@ -366,7 +370,7 @@ def main(argv: list[str] | None = None) -> None:
         "--tables",
         type=lambda t: _list(t, io_tables.TABLES),
         default=[],
-        help="table formats to run; Spark needs their packages (docker-compose.io-tables.yml)",
+        help="table formats to run; Spark needs the packages of the compose override (bench/README.md)",
     )
     ap.add_argument("--rows", type=int, default=1_000_000)
     ap.add_argument("--iterations", type=int, default=3)
@@ -375,11 +379,15 @@ def main(argv: list[str] | None = None) -> None:
     if a.rows < 1 or a.iterations < 1 or a.warmup < 0:
         ap.error("--rows and --iterations must be at least 1, --warmup at least 0")
     root = io_data.generate(a.rows)
+    if "iceberg" in a.tables:
+        io_tables.make_bucket()
     drivers: list[Driver] = []
     started: dict[str, Any] = {}
     try:
         for name in a.engines:
             driver = make_driver(name)
+            if "iceberg" in a.tables and name == "krishiv-connect":
+                driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF  # read when setup starts the server
             driver.setup(root)
             drivers.append(driver)
             started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
