@@ -11,7 +11,7 @@ use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
 use crate::source_ids::{SourceEntry, check_sources};
 
 /// The format version of the three generation files.
-pub const GENERATION_FORMAT_VERSION: u16 = 1;
+pub const GENERATION_FORMAT_VERSION: u16 = 2;
 /// The oldest generation file format this build reads.
 pub const GENERATION_MIN_FORMAT_VERSION: u16 = 1;
 
@@ -43,6 +43,9 @@ pub struct GenerationStart {
     pub verify: VerifyDepth,
     /// The highest `StateSnapshot` format version this build writes (S0 §5.4 step 3, D5).
     pub state_format_version: u16,
+    /// The [checkpoint level](crate::checkpoint_level) this build writes.
+    #[serde(default = "crate::checkpoint_level::first_level")]
+    pub checkpoint_level: u16,
 }
 
 /// A checkpoint entry skipped by a fall-back, and why.

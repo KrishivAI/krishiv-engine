@@ -21,7 +21,7 @@ use crate::coordinator::cadence::{Cadence, Profile};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
-use crate::coordinator::retention::Retention;
+use crate::coordinator::retention::{Inherited, Retention};
 use crate::coordinator::run::{EpochOutcome, LoopConfig, Resume};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
 use crate::coordinator::watermark::WatermarkTracker;
@@ -1654,7 +1654,8 @@ async fn a_destructive_source_is_told_the_checkpoint_before() {
 }
 
 /// A cancel or an error between the marker and the source's call: the checkpoint stays committed,
-/// and the one before it is not released, since the source was not told.
+/// and the one two before it, which the next release removes, is still there: the source was not
+/// told.
 #[tokio::test(start_paused = true)]
 async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
     for end in [ToldEnd::Cancel, ToldEnd::Error] {
@@ -1662,13 +1663,14 @@ async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_rele
         let io = FakeIo::new(&log);
         let store = LogStore::new(Arc::clone(&log));
         let cadence = cadence(Duration::from_secs(1), 1, 1);
-        let mut lp = new_loop(&io, &store, &cadence).with_retention(Retention::new(1, []));
+        let mut lp =
+            new_loop(&io, &store, &cadence).with_retention(Retention::new(1, [], Inherited::FRESH));
         let _start = started(&mut lp, &io).await;
         // The first checkpoint epoch opens at 1 s and closes with the barrier at 2 s.
         let (outcome, last) = tokio::join!(
             tokio::time::timeout(Duration::from_millis(13_500), lp.run()),
             async {
-                tokio::time::sleep(Duration::from_millis(3_500)).await;
+                tokio::time::sleep(Duration::from_millis(5_500)).await;
                 let calls = told(&io);
                 let last = *calls.last().unwrap_or_else(|| panic!("no source call"));
                 if let Ok(mut ends) = io.told_ends.lock() {
@@ -1682,10 +1684,15 @@ async fn an_end_between_the_marker_and_the_source_call_keeps_the_marker_and_rele
             (ToldEnd::Error, Ok(Err(e))) => assert!(e.to_string().contains("cleanup failed")),
             (_, other) => panic!("the run ended with {other:?}"),
         }
-        let at = *told(&io).last().unwrap_or_else(|| panic!("no source call"));
+        let calls = told(&io);
+        let [.., kept, before, at] = calls.as_slice() else {
+            panic!("too few source calls: {calls:?}");
+        };
+        let at = *at;
         assert!(at > last);
         assert!(store.inner.get(&marker_path(EpochId(at))).is_some());
-        assert!(checkpoints(&store).contains_key(&EpochId(last)));
+        let left = checkpoints(&store);
+        assert!(left.contains_key(&EpochId(*kept)) && left.contains_key(&EpochId(*before)));
     }
 }
 

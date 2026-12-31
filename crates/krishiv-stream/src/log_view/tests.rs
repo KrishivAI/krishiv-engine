@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::log_entry::{OperatorBody, StartBody, encode_entry};
 use crate::manifest::tests::sample;
 
@@ -29,6 +30,7 @@ impl Log {
         let body = StartBody {
             update_id: None,
             expected_checkpoint: None,
+            checkpoint_level: CHECKPOINT_LEVEL,
         };
         self.add(header, &EntryBody::Start(body))
     }

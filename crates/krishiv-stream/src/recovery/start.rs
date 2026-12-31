@@ -45,7 +45,9 @@ use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::checkpoint_log::{Above, CheckpointLog};
+use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationRestore, GenerationStart, OnCorruptCheckpoint,
     SkippedManifest, VerifyDepth, VerifyOutcome,
@@ -346,6 +348,7 @@ async fn attempt<C: StartChecks + Sync>(
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,
+            checkpoint_level: CHECKPOINT_LEVEL,
         });
         // Every file from here on relies on it, and nothing is written yet.
         log.require_exclusive_create().await?;
@@ -367,6 +370,7 @@ async fn attempt<C: StartChecks + Sync>(
             destructive_hold_back: config.destructive_hold_back,
             verify: look.verify,
             state_format_version: config.state_format_version,
+            checkpoint_level: CHECKPOINT_LEVEL,
         };
         log.create_start(look.generation, &record).await?;
         let refusal = Refusal {
@@ -457,6 +461,11 @@ async fn look<C: StartChecks + Sync>(
         root: generations
             .iter()
             .filter_map(|g| g.start.as_ref().ok().map(|s| s.state_format_version))
+            .max(),
+        level_build: CHECKPOINT_LEVEL,
+        level_root: generations
+            .iter()
+            .filter_map(|g| g.start.as_ref().ok().map(|s| s.checkpoint_level))
             .max(),
     };
     generations.retain(|g| after.is_none_or(|a| g.generation > a));
@@ -648,7 +657,25 @@ async fn choose<C: StartChecks + Sync>(
     let restored_slot = chosen.as_ref().map(|(slot, _, _)| *slot);
     let (restored, depth, fall_back) = match (chosen, last_bad) {
         (Some((_, manifest, depth)), None) => (Some(manifest), depth, None),
-        (Some((slot, manifest, depth)), Some(_)) => {
+        (Some((slot, manifest, depth)), Some(bad)) => {
+            // Before anything of the older checkpoint is used: its state may be gone.
+            let missing = missing_above(log, view, slot).await?;
+            let refused = match fall_back_limit(view, &missing) {
+                Ok(kept_from) if manifest.epoch >= kept_from => None,
+                Ok(kept_from) => Some(format!(
+                    "state from before checkpoint {} may be removed already",
+                    kept_from.0
+                )),
+                Err(why) => Some(why),
+            };
+            if let Some(why) = refused {
+                let Bad { file, cause, state } = bad;
+                let cause = format!(
+                    "{cause}; a start cannot fall back to checkpoint {}: {why}",
+                    manifest.epoch.0
+                );
+                return Err(Stop::Unusable { file, cause, state });
+            }
             let cleaned_past = view.checkpoint_between(slot).map_err(KrishivError::from)?
                 || log
                     .generations(manifest.generation.checked_sub(1))
@@ -711,6 +738,30 @@ async fn choose<C: StartChecks + Sync>(
         replay,
         conf,
     })
+}
+
+/// The slots above the checkpoint in `slot` that no entry is in. The listing left them out, so
+/// each is looked up by its number: one that is there means the listing was not complete, and the
+/// start reads the log again.
+async fn missing_above(log: &CheckpointLog, view: &LogView, slot: u64) -> Result<Vec<u64>, Stop> {
+    let mut missing = Vec::new();
+    let mut next = slot.saturating_add(1);
+    let mut listed: Vec<u64> = view
+        .entries()
+        .map(|(s, _)| s)
+        .filter(|s| *s > slot)
+        .collect();
+    listed.sort_unstable();
+    for s in listed {
+        for absent in next..s {
+            if log.has_entry(absent).await? {
+                return Err(Stop::Moved);
+            }
+            missing.push(absent);
+        }
+        next = s.saturating_add(1);
+    }
+    Ok(missing)
 }
 
 /// The refusal of a start whose settings come from a record that is not there.

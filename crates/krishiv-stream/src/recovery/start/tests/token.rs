@@ -159,6 +159,35 @@ async fn a_start_with_a_token_raises_the_state_format_only_when_allowed() {
     assert_eq!((s.formats.build, s.formats.root), (2, Some(1)));
 }
 
+/// A build whose state format is the checkpoint's own but whose other files are newer: a build of
+/// the level before could not read the location any more.
+#[tokio::test]
+async fn a_start_with_a_token_raises_the_checkpoint_level_only_when_allowed() {
+    let (store, log) = ran(&[1]).await;
+    let old = GenerationStart {
+        checkpoint_level: 1,
+        ..gen_start(1)
+    };
+    put_raw(&store, "generations/0", old.encode(W).unwrap()).await;
+    let mut c = with_token(5);
+    let r = start(&log, &c, &Fake::default()).await;
+    let raised = format!("file formats from version 1 to {CHECKPOINT_LEVEL}");
+    refused_as(r, &raised);
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(r, "krishiv.stream.stateFormatUpgrade");
+    wrote_nothing(&log, &[0, 1], 0).await;
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+    let s = start(&log, &c, &Fake::default()).await.unwrap();
+    assert_eq!((s.formats.build, s.formats.root), (1, Some(1)));
+    assert_eq!(
+        (s.formats.level_build, s.formats.level_root),
+        (CHECKPOINT_LEVEL, Some(1))
+    );
+    // The location is at this build's level now: the next start needs no permission.
+    c.claim.state_format_upgrade = None;
+    assert!(start(&log, &c, &Fake::default()).await.is_ok());
+}
+
 #[tokio::test]
 async fn a_start_without_a_token_raises_the_state_format_unless_refused() {
     let (_, log) = ran(&[1]).await;

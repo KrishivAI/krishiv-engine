@@ -188,6 +188,14 @@ impl CheckpointLog {
         Ok(true)
     }
 
+    /// Whether an entry is in `slot`, asked by its name: a listing can miss one.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_entry(&self, slot: u64) -> Result<bool, KrishivError> {
+        Ok(self.root.get(&entry_path(slot)).await?.is_some())
+    }
+
     /// What the entries above `slot` say about the start at `slot` with `token`: replaced by the
     /// newest `start`, `fence` or `sealed` entry with an equal or higher token, or only other
     /// entries (checkpoints, lower tokens, unreadable headers) there.
