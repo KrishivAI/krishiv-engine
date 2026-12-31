@@ -29,6 +29,14 @@ pub(in crate::mv) struct RowSum {
 }
 
 impl RowSum {
+    /// Of `rows` rows whose hashes, of their [`KeyEncoder`] bytes, add up to `hashes`.
+    pub(in crate::mv) fn of(rows: u64, hashes: u128) -> Self {
+        Self {
+            rows: rows.cast_signed(),
+            hashes,
+        }
+    }
+
     /// Reads the form [`fmt::Display`] writes. `None` when it is of another version or damaged: the sum is unknown.
     pub(in crate::mv) fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split(':');

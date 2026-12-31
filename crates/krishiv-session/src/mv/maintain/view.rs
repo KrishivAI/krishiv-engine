@@ -123,15 +123,6 @@ impl Session {
                 "the saved state of a materialized view is gone");
             *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
         }
-        // A saved root has a checkpoint. A run without it would start over, and the view would keep its old rows.
-        if reasons.is_empty()
-            && let Some(root) = &entry.state.root
-            && self.checkpoint_is_gone(&root.location).await?
-        {
-            tracing::warn!(target: "krishiv::mv", view = %name, folder = %root.location,
-                "the saved state of a materialized view is gone");
-            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
-        }
         if reasons.is_empty() {
             // Its result may come from another plan than the one now chosen; nothing may go on with it.
             entry.state.abandon_pending(now_us());

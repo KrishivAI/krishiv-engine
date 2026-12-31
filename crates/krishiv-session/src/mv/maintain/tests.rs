@@ -27,6 +27,8 @@ fn texts(batches: &[RecordBatch]) -> Vec<Vec<String>> {
     rows
 }
 
+mod upkeep;
+
 struct World {
     dir: tempfile::TempDir,
     session: Session,
@@ -429,23 +431,6 @@ fn a_view_whose_state_is_gone_is_recomputed() {
     assert_ne!(root(&w.state()).query_id, root(&first).query_id);
     w.ok("INSERT INTO s VALUES (2, 22)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
-}
-
-#[test]
-fn a_view_whose_checkpoint_is_gone_is_recomputed() {
-    let w = World::new();
-    w.create("INCREMENTAL AUTO", GROUPED);
-    for keep_folder in [false, true] {
-        let folder = root(&w.state()).location.clone();
-        std::fs::remove_dir_all(&folder).unwrap();
-        if keep_folder {
-            std::fs::create_dir(&folder).unwrap();
-        }
-        w.ok("INSERT INTO s VALUES (2, 21)");
-        assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
-        w.ok("INSERT INTO s VALUES (2, 22)");
-        assert_eq!(w.refresh(GROUPED), [""; 0]);
-    }
 }
 
 #[test]

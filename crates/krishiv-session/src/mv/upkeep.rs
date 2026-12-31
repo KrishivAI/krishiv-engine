@@ -21,6 +21,9 @@ mod row_sum;
 
 pub(crate) use history::history_floors;
 pub(super) use planning::planning_failed;
+pub(super) use row_sum::RowSum;
+#[cfg(test)]
+pub(super) use row_sum::RowSummer;
 
 #[cfg(test)]
 mod source_schema_tests;
