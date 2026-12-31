@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_connector_sdk as sdk;
@@ -409,7 +410,17 @@ impl ContextHost for StreamHost {
         &self,
         job: Box<dyn FnOnce() + Send>,
     ) -> sdk::BoxFuture<'static, std::result::Result<(), ConnectorError>> {
-        self.host.run_blocking(job)
+        // The engine counts the job here, before the check: a stopped stream cancels its query
+        // and then waits for the counted jobs, so a job is either waited for or refused. A
+        // background task can still be asking while it is aborted.
+        let done = self.host.run_blocking(job);
+        if tokio::task::unconstrained(self.host.cancelled())
+            .now_or_never()
+            .is_some()
+        {
+            return Box::pin(async { Err(ConnectorError::cancelled()) });
+        }
+        done
     }
 
     fn add_metric(&self, name: &str, delta: u64) {

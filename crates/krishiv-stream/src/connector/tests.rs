@@ -379,6 +379,30 @@ async fn the_context_offers_java_patterns_time_strings_memory_and_the_blocking_p
     assert_eq!(context.spawn_blocking(|| 7).await.expect("job"), 7);
 }
 
+#[tokio::test]
+async fn a_cancelled_query_runs_no_new_blocking_job_of_a_source() {
+    let task = krishiv_exec::testing::standalone_task_context().expect("task");
+    let context = stream_context(krishiv_exec::connector::context_host(
+        Arc::clone(task.query()),
+        Arc::clone(task.executor()),
+        krishiv_memory::ConsumerHandle::register(
+            Arc::clone(task.query().pool()),
+            "connector",
+            None,
+        ),
+    ));
+    task.query().cancel();
+    // A background task polled as it is aborted may still ask for one, after the stream saw none.
+    let ran = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&ran);
+    let refused = context
+        .spawn_blocking(move || *seen.lock().expect("lock") = true)
+        .await
+        .expect_err("cancelled");
+    assert_eq!(refused.kind, ConnectorError::cancelled().kind);
+    assert!(!*ran.lock().expect("lock"));
+}
+
 /// Tells when it is dropped, which is when the work that owns it ends or is stopped.
 struct TellsDrop(Option<tokio::sync::oneshot::Sender<()>>);
 
