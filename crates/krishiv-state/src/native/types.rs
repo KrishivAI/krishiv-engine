@@ -200,7 +200,8 @@ pub struct FileEntry {
     pub last: KeyEnd,
     /// Rows, delete marks included.
     pub rows: u64,
-    /// Cuts in its cut block.
+    /// Cuts in its cut block. The entry does not say what they cover, so only a merge may take a file that has some
+    /// out of a version, never the check whether its rows are hidden.
     pub cuts: u32,
     /// Bounds of the user keys per slot, in slot order.
     pub slots: Arc<[SlotBounds]>,
@@ -288,8 +289,9 @@ pub trait DataFiles: Send + Sync + fmt::Debug {
     /// The merge `version` needs most, if any, without a file named in `busy` (inputs of running merges).
     fn pick(&self, version: &Version, busy: &HashSet<Arc<str>>) -> Option<MergeJob>;
 
-    /// Runs `job`. The entries have the stamp of the newest input; their valid part is [`Valid::All`]. The inputs
-    /// stay: the next seal takes them out of the version, and release deletes them.
+    /// Runs `job`. The entries have the stamp of the newest input **with rows**; their valid part is [`Valid::All`].
+    /// Cuts of the inputs that are still needed are written as [`CutStamp::Fixed`] with their own age. The inputs stay:
+    /// the next seal takes them out of the version, and release deletes them.
     fn merge(
         &self,
         job: MergeJob,
@@ -406,7 +408,7 @@ mod tests {
     fn a_valid_part_holds_only_its_slots_and_groups() {
         let valid = Valid::Slots(Arc::from([
             (StateSlot(1), vec![0..2, 8..9]),
-            (StateSlot(5), vec![3..4]),
+            (StateSlot(5), vec![3..4, 6..7]),
         ]));
         assert!(valid.contains(1, StateSlot(1)) && valid.contains(8, StateSlot(1)));
         assert!(!valid.contains(2, StateSlot(1)) && !valid.contains(1, StateSlot(5)));
