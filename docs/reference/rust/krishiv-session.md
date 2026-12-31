@@ -3530,6 +3530,11 @@ pub struct CatalogSetup {
   One setting; keys that are not catalog declarations are ignored.
 
 - ```rust
+  pub fn warehouses(self: &Self) -> impl Iterator<Item = (&str, &str)> { /* ... */ }
+  ```
+  The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+
+- ```rust
   pub fn factory(self: Self, factory: Arc<dyn CatalogFactory>) -> Self { /* ... */ }
   ```
   The factory of one catalog type (a later one of the same type replaces it).
@@ -16170,6 +16175,30 @@ pub use metric_view::metric_view_outline;
 
 ```rust
 pub use observation::Observation;
+```
+
+### Re-export `PartitionBatches`
+
+```rust
+pub use partitioned_source::PartitionBatches;
+```
+
+### Re-export `PartitionedSource`
+
+```rust
+pub use partitioned_source::PartitionedSource;
+```
+
+### Re-export `PlannedPartitions`
+
+```rust
+pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `SourceRead`
+
+```rust
+pub use partitioned_source::SourceRead;
 ```
 
 ### Re-export `ExplainVerbose`

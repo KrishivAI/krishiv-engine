@@ -13,6 +13,10 @@ publish = true
 [lints]
 workspace = true
 
+[features]
+# `PythonStreamSource` and `PythonStreamSink`: a Python data source as a source or sink of the streaming runtime.
+streaming = []
+
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true

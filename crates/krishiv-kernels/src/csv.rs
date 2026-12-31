@@ -1612,6 +1612,10 @@ pub fn from_csv(
     let arrays: Vec<ArrayRef> = cols.iter_mut().map(Column::finish).collect();
     let nulls = arrow_buffer::NullBuffer::from_iter(valid.iter().copied());
     let nulls = (nulls.null_count() > 0).then_some(nulls);
+    // `struct<>` has no child array to take the row count from.
+    if fields.is_empty() {
+        return Ok(StructArray::new_empty_fields(valid.len(), nulls));
+    }
     Ok(StructArray::new(fields.clone(), arrays, nulls))
 }
 
