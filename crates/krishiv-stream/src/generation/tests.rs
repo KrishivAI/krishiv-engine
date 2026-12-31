@@ -16,6 +16,7 @@ fn start(state_format_version: u16) -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version,
+        state_store: Some("slatedb".to_owned()),
         checkpoint_level: CHECKPOINT_LEVEL,
     }
 }
@@ -118,7 +119,7 @@ fn a_newer_build_that_died_after_its_restore_is_the_version_error() {
     for (restored, ended) in [(true, false), (false, false), (true, true)] {
         let gens = [files(3, N, true, true), files(4, N + 1, restored, ended)];
         assert_eq!(
-            class(check_downgrade(&gens, Some(3), N)),
+            class(check_downgrade(&gens, Some(3), N, &[])),
             Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
             "restored {restored}, ended {ended}"
         );
@@ -129,7 +130,7 @@ fn a_newer_build_that_died_after_its_restore_is_the_version_error() {
 #[test]
 fn the_version_error_names_the_generation_and_the_way_out() {
     let gens = [files(3, N, true, true), files(4, N + 1, true, false)];
-    let e = check_downgrade(&gens, Some(3), N).err();
+    let e = check_downgrade(&gens, Some(3), N, &[]).err();
     let cause = e
         .as_ref()
         .and_then(KrishivError::cause)
@@ -152,14 +153,14 @@ fn a_rollback_after_a_refused_upgrade_starts() {
         files(4, N + 1, false, true),
         files(5, N + 1, false, true),
     ];
-    assert_eq!(check_downgrade(&gens, Some(3), N).ok(), Some(()));
+    assert_eq!(check_downgrade(&gens, Some(3), N, &[]).ok(), Some(()));
     // No readable manifest: every generation counts, and 2 restored.
     assert_eq!(
-        class(check_downgrade(&gens, None, N)),
+        class(check_downgrade(&gens, None, N, &[])),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
     );
     // N+1 reads N's generations.
-    assert_eq!(check_downgrade(&gens, None, N + 1).ok(), Some(()));
+    assert_eq!(check_downgrade(&gens, None, N + 1, &[]).ok(), Some(()));
 }
 
 /// r5: a generation record with a bad checksum is a hard error that names the file and is not the
@@ -176,7 +177,7 @@ fn a_damaged_record_names_the_file() {
         restored: false,
         end: Some(Ok(end(true))),
     };
-    let e = check_downgrade(&[damaged], Some(5), N).err();
+    let e = check_downgrade(&[damaged], Some(5), N, &[]).err();
     assert!(
         e.as_ref().is_some_and(|e| e.error_class()
             != ErrorClass::InvalidLogVersionMaxSupportedVersion
@@ -192,7 +193,7 @@ fn a_damaged_record_names_the_file() {
         restored: false,
         end: Some(Ok(end(true))),
     };
-    let e = check_downgrade(&[newer], Some(5), N).err();
+    let e = check_downgrade(&[newer], Some(5), N, &[]).err();
     assert_eq!(
         e.as_ref().map(KrishivError::error_class),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
@@ -242,4 +243,24 @@ fn the_restore_file_carries_the_sources() {
         assert!(matches!(e, CheckpointFileError::Body { .. }), "{e}");
         assert!(!e.is_corrupt());
     }
+}
+
+/// A record of a build before the field is of a run on SlateDB, the only store there was.
+#[test]
+fn a_record_without_a_store_is_of_slatedb() {
+    let start = files(3, N, true, true).start.unwrap();
+    let mut body = serde_json::to_value(&start).unwrap();
+    assert!(
+        body.as_object_mut()
+            .unwrap()
+            .remove("state_store")
+            .is_some()
+    );
+    let read: GenerationStart = serde_json::from_value(body).unwrap();
+    assert_eq!(read.state_store.as_deref(), Some("slatedb"));
+
+    let stores = |s: &str| vec![s.to_owned()];
+    assert_eq!(read.state_format_in(&stores("slatedb")), Some(N));
+    assert_eq!(read.state_format_in(&stores("native")), None);
+    assert_eq!(read.state_format_in(&[]), Some(N));
 }

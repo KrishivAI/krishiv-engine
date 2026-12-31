@@ -695,8 +695,9 @@ impl CheckpointLog {
         &self,
         after: Option<u32>,
         reads: u16,
+        stores: &[String],
     ) -> Result<(), KrishivError> {
-        generation::check_downgrade(&self.generations(after).await?, after, reads)
+        generation::check_downgrade(&self.generations(after).await?, after, reads, stores)
     }
 }
 

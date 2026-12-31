@@ -110,9 +110,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   water, read anew by the caller for every start (`StatePlan::sources`); before state is opened, a source that holds
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
+  `recovery/recorded.rs` (+ `recovery/recorded/tests.rs`): `recorded_store`, the state store the newest checkpoint that
+  reads was written with; the caller hands it to `QueryState::choose`.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
+  `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first one that of
+  `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is refused; memory
+  only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState`; the checkpoint's partition count wins on a

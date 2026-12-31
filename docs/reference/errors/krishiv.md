@@ -1708,6 +1708,14 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_STORE_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: "krishiv.state.store" is <given>, but checkpoint <checkpoint> keeps the state of this query in the store <found>. A query stays with the state store of its first start. Remove the setting to go on with <found>, or start the query with a new checkpoint location, where it reads its sources from the beginning.
+~~~
+
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
 
 SQLSTATE `0A000`.
