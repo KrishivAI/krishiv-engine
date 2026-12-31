@@ -21,19 +21,60 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 use crate::checkpoint_file::{concurrent_update, is_own_create};
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 
+/// A store whose files can be in place and still be lost in a power failure: a local directory.
+pub trait SyncFound: std::fmt::Debug + Send + Sync {
+    /// Makes a file durable that the caller found and did not write: its bytes, and its name in
+    /// every directory above it.
+    fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>>;
+}
+
+#[cfg(unix)]
+impl SyncFound for krishiv_io::BeneathStore {
+    fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        Box::pin(self.sync_file(path))
+    }
+}
+
 /// A checkpoint root: an object store and the root's path in it. Paths given to it are relative
 /// to the root (`epochs/3.json`).
 #[derive(Debug, Clone)]
 pub struct CheckpointRoot {
     store: Arc<dyn ObjectStore>,
     root: Path,
+    sync: Option<Arc<dyn SyncFound>>,
 }
 
 impl CheckpointRoot {
     /// The root at `root` in `store`.
     #[must_use]
     pub fn new(store: Arc<dyn ObjectStore>, root: Path) -> Self {
-        Self { store, root }
+        Self {
+            store,
+            root,
+            sync: None,
+        }
+    }
+
+    /// This root on a store whose found files need a sync before a decision may rest on them.
+    #[must_use]
+    pub fn with_sync(mut self, sync: Arc<dyn SyncFound>) -> Self {
+        self.sync = Some(sync);
+        self
+    }
+
+    /// Makes `rel`, a file that was found, durable. Nothing to do on an object store, where a file
+    /// that can be read is.
+    ///
+    /// # Errors
+    /// The store's error; also when `rel` does not exist.
+    pub async fn sync_found(&self, rel: &str) -> Result<(), KrishivError> {
+        match &self.sync {
+            None => Ok(()),
+            Some(s) => s
+                .sync_found(&self.path(rel))
+                .await
+                .map_err(|e| store_error("sync", rel, &e)),
+        }
     }
 
     /// The root's location in its store, for error messages.

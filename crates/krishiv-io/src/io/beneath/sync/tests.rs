@@ -147,8 +147,8 @@ async fn a_file_sync_that_fails_leaves_no_name() {
         .put_part(PutPayload::from_static(b"part"))
         .await
         .unwrap();
-    let staging = f.base.join("t/.big#1");
-    fail_next(&s, &staging);
+    let staging = std::fs::read_dir(f.base.join("t")).unwrap().next();
+    fail_next(&s, &staging.unwrap().unwrap().path());
     assert!(is_sync_failure(&upload.complete().await.unwrap_err()));
     assert_eq!(std::fs::read_dir(f.base.join("t")).unwrap().count(), 0);
 }
@@ -232,6 +232,39 @@ async fn the_directories_above_the_anchor_are_synced_up_to_the_root() {
     }
     fail_next(&s, f.base.parent().unwrap());
     assert!(is_sync_failure(&s.sync_above().await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn a_found_file_is_synced_with_every_directory_above_it() {
+    let (f, s) = fixture();
+    create(&s, &obj(&f, "t/log/0")).await.unwrap();
+    synced(&s);
+    // Another process's store: it has synced nothing yet, and the second call skips nothing.
+    let s = BeneathStore::anchor(&f.base.join("t")).unwrap();
+    for _ in 0..2 {
+        s.sync_file(&obj(&f, "t/log/0")).await.unwrap();
+        let got = synced(&s);
+        assert_eq!(got[0], inode(&f.base.join("t/log/0")), "the bytes go first");
+        for dir in f.base.join("t/log").ancestors() {
+            if std::fs::read_dir(dir).is_ok() {
+                assert!(got.contains(&inode(dir)), "{}", dir.display());
+            }
+        }
+    }
+    let e = s.sync_file(&obj(&f, "t/log/1")).await.unwrap_err();
+    assert!(matches!(e, object_store::Error::NotFound { .. }), "{e}");
+    symlink(f.base.join("t/log/0"), f.base.join("t/log/link")).unwrap();
+    for not_a_file in ["t/log/link", "t/log"] {
+        let e = s.sync_file(&obj(&f, not_a_file)).await.unwrap_err();
+        assert!(
+            matches!(e, object_store::Error::PermissionDenied { .. }),
+            "{e}"
+        );
+    }
+    assert!(synced(&s).is_empty(), "a refused call syncs nothing");
+    fail_next(&s, &f.base.join("t/log/0"));
+    let e = s.sync_file(&obj(&f, "t/log/0")).await.unwrap_err();
+    assert!(is_sync_failure(&e), "{e}");
 }
 
 #[tokio::test]

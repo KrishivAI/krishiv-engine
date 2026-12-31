@@ -64,7 +64,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `checkpoint_root.rs` (+ `checkpoint_root/tests.rs`): `CheckpointRoot`, create-if-absent with read-back (D6:
   identical bytes are its own create, other bytes `CONCURRENT_STREAM_LOG_UPDATE`), `create_if_free` (a taken name is `false`), list and delete,
   and `require_exclusive_create`, the check every start makes that the store refuses a second create;
-  also the coordinator's `CheckpointStore` (D7).
+  `SyncFound` / `sync_found` (a local disk: a found file is made durable before a decision rests on it); also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
   entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
@@ -96,6 +96,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   stands above this run's newest).
   `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
   `fence_damaged` (over a newest entry that cannot be read) and `headers`, the platform's look at the log.
+  The first three sync the entry they found before they answer or write on top of it.
   `recovery/replay.rs` (+ `recovery/replay/tests.rs`): `plan_replay`, pure: the chain of epoch records above the
   restored checkpoint (by `prev_epoch`), the first new epoch, the confs and the watermark seed; two
   branches above an operator's fence are refused (`ReplayError::TwoBranches`), never guessed.

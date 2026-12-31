@@ -100,6 +100,14 @@ impl CheckpointLog {
         self.root.create_if_free(&entry_path(slot), bytes).await
     }
 
+    /// Makes the entry `slot`, which was found, outlive a power failure.
+    ///
+    /// # Errors
+    /// As [`CheckpointRoot::sync_found`].
+    pub async fn sync_entry(&self, slot: u64) -> Result<(), KrishivError> {
+        self.root.sync_found(&entry_path(slot)).await
+    }
+
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
     /// are ignored. Listed until two lists agree on the newest one: a local directory's listing
     /// is not one moment's.

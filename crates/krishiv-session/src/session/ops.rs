@@ -1012,10 +1012,12 @@ impl Session {
                 .sync_above()
                 .await
                 .map_err(|e| anchor_failed(&checked.at, &e.to_string()))?;
+            let store = Arc::new(anchored.durable());
             let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
-                Arc::new(anchored.durable()),
+                Arc::<krishiv_io::BeneathStore>::clone(&store),
                 checked.at.path.clone(),
-            );
+            )
+            .with_sync(store);
             return Ok((root, checked.at.display));
         }
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(

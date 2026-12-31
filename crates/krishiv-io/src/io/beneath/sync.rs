@@ -27,7 +27,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use object_store::Result as StoreResult;
 use object_store::path::Path;
-use rustix::fs::{Access, AtFlags, Mode, accessat, fstat, openat};
+use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags, accessat, fstat, openat};
 use rustix::io::Errno;
 
 use super::{BeneathStore, DIR_FLAGS, LIST_FLAGS, STORE, blocking, errno};
@@ -148,7 +148,7 @@ impl Syncs {
     fn sync_once(&self, file: &File) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let inode = file.metadata()?.ino();
-        let mut probe = self.probe.lock().unwrap();
+        let mut probe = self.probe.lock().unwrap_or_else(PoisonError::into_inner);
         if probe.fail == Some(inode) {
             probe.fail = None;
             return Err(std::io::Error::other("injected"));
@@ -243,8 +243,10 @@ fn sync_dir(syncs: &Syncs, dir: &File, location: &Path) -> StoreResult<()> {
 
 impl BeneathStore {
     /// This store with durable writes: a write that succeeds is on disk with its name. "Already
-    /// exists" means that the found file's name is on disk; its bytes are if a durable store wrote it. Deletes are not synced: after a
-    /// power failure a deleted file may be back. See the module docs of `beneath/sync.rs`.
+    /// exists" means that the found file's name is on disk; its bytes are if a durable store wrote
+    /// it. Deletes are not synced: after a power failure a deleted file may be back. See the module
+    /// docs of `beneath/sync.rs`. Only this form offers `PutMode::Update`, by a lock that the
+    /// processes of one machine share (`beneath/replace.rs`).
     #[must_use]
     pub fn durable(&self) -> Self {
         Self {
@@ -363,29 +365,73 @@ impl BeneathStore {
     /// As [`Self::make_dir_synced`].
     pub async fn sync_above(&self) -> StoreResult<()> {
         let store = self.clone();
-        blocking(move || {
-            let at = store.base_path()?;
-            let failed = |e| errno(&at, e);
-            let mut dir = store.dir(&[], false).map_err(failed)?;
-            let mut depth = 0;
-            loop {
-                if let Some(open) = open_for_sync(&dir).map_err(failed)? {
-                    sync_dir(&store.inner.syncs, &open, &at)?;
-                }
-                // `..` of an open directory follows no name, and the root is its own parent. A
-                // directory mounted on its own child looks the same, so the depth counts too.
-                let parent = openat(&dir, "..", DIR_FLAGS, Mode::empty()).map_err(failed)?;
-                let (here, above) = (
-                    fstat(&dir).map_err(failed)?,
-                    fstat(&parent).map_err(failed)?,
-                );
-                let same = here.st_dev == above.st_dev && here.st_ino == above.st_ino;
-                if same && depth >= store.inner.base.len() {
-                    return Ok(());
-                }
-                dir = parent;
-                depth += 1;
+        blocking(move || store.sync_to_root()).await
+    }
+
+    fn sync_to_root(&self) -> StoreResult<()> {
+        let at = self.base_path()?;
+        let failed = |e| errno(&at, e);
+        let mut dir = self.dir(&[], false).map_err(failed)?;
+        let mut depth = 0;
+        loop {
+            if let Some(open) = open_for_sync(&dir).map_err(failed)? {
+                sync_dir(&self.inner.syncs, &open, &at)?;
             }
+            // `..` of an open directory follows no name, and the root is its own parent. A
+            // directory mounted on its own child looks the same, so the depth counts too.
+            let parent = openat(&dir, "..", DIR_FLAGS, Mode::empty()).map_err(failed)?;
+            let (here, above) = (
+                fstat(&dir).map_err(failed)?,
+                fstat(&parent).map_err(failed)?,
+            );
+            let same = here.st_dev == above.st_dev && here.st_ino == above.st_ino;
+            if same && depth >= self.inner.base.len() {
+                return Ok(());
+            }
+            dir = parent;
+            depth += 1;
+        }
+    }
+
+    /// Syncs a file this process found and did not write, and every directory above it up to the
+    /// file system's root: for one file that a decision rests on. Bytes whose write-back failed
+    /// before this call may be reported as synced.
+    ///
+    /// # Errors
+    /// As [`Self::make_dir_synced`]; `NotFound` for a file that does not exist;
+    /// `PermissionDenied` for a link or anything else that is not a file.
+    pub async fn sync_file(&self, location: &Path) -> StoreResult<()> {
+        let store = self.clone();
+        let location = location.clone();
+        blocking(move || {
+            store.inner.syncs.usable()?;
+            let failed = |e| errno(&location, e);
+            let mut rel = store.rel(&location)?;
+            let Some(name) = rel.pop() else {
+                return Err(super::violation(
+                    &location,
+                    "the anchor itself is not an object",
+                ));
+            };
+            let chain = store.chain(&rel, false).map_err(failed)?;
+            let Some(parent) = chain.last() else {
+                return Err(failed(Errno::NOENT));
+            };
+            // Non-blocking, so a FIFO is not waited on.
+            let flags = OFlags::RDONLY
+                .union(OFlags::NOFOLLOW)
+                .union(OFlags::NONBLOCK)
+                .union(OFlags::CLOEXEC);
+            let file = openat(parent, name.as_str(), flags, Mode::empty()).map_err(failed)?;
+            let kind = FileType::from_raw_mode(fstat(&file).map_err(failed)?.st_mode);
+            if kind != FileType::RegularFile {
+                return Err(super::violation(&location, "it is not a file"));
+            }
+            let mut done = HashSet::new();
+            let plan = store.plan(&rel, &chain, Skip::Done(&mut done), &location)?;
+            plan.sync_file(&File::from(file))?;
+            plan.sync_dirs()?;
+            store.sync_to_root()
         })
         .await
     }
