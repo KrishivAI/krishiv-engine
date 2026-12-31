@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use arrow_schema::{Field, Schema, SchemaRef};
 use krishiv_common::config::Config;
@@ -75,6 +76,7 @@ use crate::planner::eval::{self, Compiled, EvalEnv, PhysExpr};
 use crate::planner::nodes::{BreakerNode, OperatorNode, OrderedInput, OrderedNode, SourceNode};
 use crate::planner::subquery::{SubquerySink, SubqueryValue, WithSubqueries};
 use crate::shared::{Output, SharedSink, SharedSource};
+use crate::task_partitions::{TaskPartitions, stage_salts};
 use crate::values::{
     BroadcastBuild, BuildMarks, LocalValues, Partial, Producer, Publication, Value, ValueService,
 };
@@ -83,6 +85,7 @@ mod detached;
 mod distributed;
 mod expand;
 mod order;
+mod partitions;
 mod python_eval;
 mod python_relation;
 mod reads;
@@ -535,6 +538,8 @@ fn instantiate_with_schemas(
         let mut env = EvalEnv::from_plan(plan.env());
         // The UDFs travel with the worker, never with the plan.
         env.udfs = worker.udfs.clone();
+        env.task = TaskPartitions::new(task.partition, task.partitions);
+        env.seed_salt = Arc::new(AtomicU64::new(stage_salts(task.stage)));
         let mut cx = Instantiation {
             worker,
             task: task.clone(),
@@ -1357,8 +1362,9 @@ impl Instantiation<'_> {
                 seed,
             } => {
                 sampled_scans(input, &mut self.partition_ordered);
+                let task = self.sample_partitions(input);
                 let input = self.node(input)?;
-                let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
+                let op = Sample::in_task(Arc::clone(&input.schema), (*lower, *upper), *seed, task);
                 Ok(operator(input, op))
             }
             PhysNode::Sort { input, keys } => {
@@ -1787,7 +1793,7 @@ impl Instantiation<'_> {
         let mut plans = Vec::with_capacity(subqueries.len());
         let mut values = Vec::with_capacity(subqueries.len());
         for s in subqueries {
-            let plan = self.node(&s.plan)?;
+            let plan = self.subquery_plan(&s.plan)?;
             let sink = SubquerySink::new(
                 s.id,
                 s.kind,

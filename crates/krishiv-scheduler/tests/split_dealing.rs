@@ -9,6 +9,9 @@
     reason = "test helpers sit outside #[test] fns"
 )]
 
+#[path = "split_dealing/task_ids.rs"]
+mod task_ids;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -236,6 +239,11 @@ impl Fixture {
 
     /// `plan`'s ids through `scheduler`, in stream order.
     fn run(&self, scheduler: &dyn Scheduler, plan: &PhysicalPlan) -> Vec<i32> {
+        ids(&self.rows(scheduler, plan))
+    }
+
+    /// `plan`'s result through `scheduler`, in stream order.
+    fn rows(&self, scheduler: &dyn Scheduler, plan: &PhysicalPlan) -> Vec<RecordBatch> {
         let query = self.query();
         self.rt.block_on(async {
             let stream = scheduler
@@ -244,20 +252,29 @@ impl Fixture {
                 .unwrap();
             let batches: Vec<_> = stream.map(|b| b.unwrap().into_parts().0).collect().await;
             query.finished().await;
-            ids(&batches)
+            batches
         })
     }
 
     /// The ids one task reads of `plan`, in stream order.
     fn task(&self, plan: &PhysicalPlan, spec: &TaskSpec) -> Vec<i32> {
+        ids(&self.task_rows(plan, spec, &self.query()))
+    }
+
+    /// The result of one task of `plan` as `query`, in stream order.
+    fn task_rows(
+        &self,
+        plan: &PhysicalPlan,
+        spec: &TaskSpec,
+        query: &Arc<QueryContext>,
+    ) -> Vec<RecordBatch> {
         let node = instantiate_task(plan, &self.worker, spec).unwrap();
         let runner = QueryRunner::new(Arc::clone(&self.executor) as _);
-        let query = self.query();
         self.rt.block_on(async {
-            let stream = runner.execute(node, Arc::clone(&query)).await.unwrap();
+            let stream = runner.execute(node, Arc::clone(query)).await.unwrap();
             let batches: Vec<_> = stream.map(|b| b.unwrap().into_parts().0).collect().await;
             query.finished().await;
-            ids(&batches)
+            batches
         })
     }
 

@@ -76,6 +76,7 @@ use super::build::{internal, unsupported};
 use crate::error::Result;
 use crate::operators::{Predicate, ScalarExpr};
 use crate::physical::ExprEnv;
+use crate::task_partitions::TaskPartitions;
 
 /// A value of an expression over one batch: a column, or one value for
 /// every row (a literal, or an expression of literals only).
@@ -270,6 +271,9 @@ pub(crate) struct EvalEnv {
     /// seeded random streams start at partition `k - 1` (`rand(7)` gives
     /// the seed's first value in round 1, `rand(8)`'s in round 2, ...).
     pub(crate) partition_shift: u32,
+    /// The task's place in its stage: a function that reads the partition index gets the stage's
+    /// (`TaskPartitions::WHOLE` in a subquery's plan, which every task of the stage runs for the same value).
+    pub(crate) task: TaskPartitions,
     /// Whether the expression is inside a conditional, whose branches may not run: a constant
     /// that fails to evaluate there fails only if a row reaches it. Set while compiling, never
     /// plan data.
@@ -357,6 +361,7 @@ impl EvalEnv {
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            task: TaskPartitions::WHOLE,
             lazy: false,
         }
     }
@@ -399,6 +404,7 @@ impl EvalEnv {
                 .unwrap_or_default(),
             seed_salt: Arc::new(AtomicU64::new(0)),
             partition_shift: 0,
+            task: TaskPartitions::WHOLE,
             lazy: false,
         }
     }
@@ -1798,6 +1804,7 @@ mod tests {
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             partition_shift: 0,
+            task: crate::task_partitions::TaskPartitions::WHOLE,
             lazy: false,
         }
     }

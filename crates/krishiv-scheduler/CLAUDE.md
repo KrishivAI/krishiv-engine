@@ -51,7 +51,8 @@ Paths are relative to this crate.
   pool) equals one worker.
 - `tests/shared_bodies.rs` shared plans read by several stages: one run, the same rows, each partition read once.
 - `tests/split_dealing.rs` every dealable source at several tasks: each row read once, a retried task reads the same
-  rows, and the tasks in order give the one-task order.
+  rows, and the tasks in order give the one-task order. `split_dealing/task_ids.rs`: ids and random draws do not repeat between
+  tasks or stages, and an attempt run again draws the same.
 
 ## Invariants
 - Tasks get only bytes-shaped inputs: the fragment (plan data) and a `TaskSpec`; nothing live crosses a task but the

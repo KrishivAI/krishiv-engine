@@ -118,6 +118,7 @@ pub mod rows;
 mod runner;
 pub(crate) mod shared;
 mod sync;
+mod task_partitions;
 pub mod testing;
 pub mod values;
 mod views;

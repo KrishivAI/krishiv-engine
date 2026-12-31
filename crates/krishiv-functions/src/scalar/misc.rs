@@ -29,6 +29,7 @@
 //! executing partition (see [`super::ScalarFunction::invoke_in`]); each
 //! bound function counts its partition's rows in the partitioned body.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use arrow_array::{ArrayRef, Int32Array, Int64Array, StringArray};
@@ -113,7 +114,7 @@ fn input_file_block() -> Binding {
 /// `spark_partition_id()`: the executing partition's index.
 fn spark_partition_id() -> Binding {
     Binding::partitioned(DataType::Int32, |x: &Inputs<'_>, partition| {
-        // Driver counts never approach `2^31` (one slot per worker thread).
+        // The caller keeps a stage's indexes below `2^31`.
         debug_assert!(i32::try_from(partition).is_ok());
         Ok(Arc::new(Int32Array::from(vec![partition as i32; x.rows()])) as ArrayRef)
     })
@@ -121,24 +122,22 @@ fn spark_partition_id() -> Binding {
 
 /// `monotonically_increasing_id()`: `(partition << 33) + row_in_partition`,
 /// counted per partition in the partitioned body. The per-partition counts
-/// are untracked by `krishiv-memory`, but bounded by the partition count
-/// (bytes), like the other per-partition state.
+/// are untracked by `krishiv-memory`, but bounded by the partitions the
+/// function runs in (bytes), like the other per-partition state; a task of
+/// many has few of them, far apart.
 fn monotonically_increasing_id() -> Binding {
-    let counts = Mutex::new(Vec::<u64>::new());
+    let counts = Mutex::new(HashMap::<u32, u64>::new());
     Binding::partitioned(DataType::Int64, move |x: &Inputs<'_>, partition| {
         let mut counts = counts
             .lock()
             .map_err(|_| internal("a row counter is poisoned".to_owned()))?;
-        let index = partition as usize;
-        if counts.len() <= index {
-            counts.resize(index + 1, 0);
-        }
-        let first = counts[index];
+        let count = counts.entry(partition).or_default();
+        let first = *count;
         // Java's `long` arithmetic wraps; partitions past `2^31` wrap the
         // same way instead of panicking.
         let base = (u64::from(partition) << 33).wrapping_add(first);
         let rows = x.rows() as u64;
-        counts[index] = first.wrapping_add(rows);
+        *count = first.wrapping_add(rows);
         Ok(Arc::new(Int64Array::from(
             (0..rows)
                 .map(|i| base.wrapping_add(i) as i64)
