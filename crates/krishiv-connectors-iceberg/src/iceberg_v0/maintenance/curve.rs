@@ -270,6 +270,33 @@ impl RewriteTransform for CurveKey {
         DataType::Binary
     }
 
+    /// The key columns, the interleaved keys, and their copy into views.
+    fn memory_bytes(&self, columns: &[ArrayRef]) -> usize {
+        let rows = columns.first().map_or(0, arrow_array::Array::len);
+        let widths = columns.iter().fold(0_usize, |n, c| {
+            n.saturating_add(match c.data_type() {
+                ArrowType::Utf8
+                | ArrowType::LargeUtf8
+                | ArrowType::Utf8View
+                | ArrowType::Binary
+                | ArrowType::LargeBinary
+                | ArrowType::BinaryView => self.text_width,
+                _ => NUMBER_BYTES,
+            })
+        });
+        let key = if self.hilbert {
+            columns.len().saturating_mul(NUMBER_BYTES)
+        } else {
+            widths.min(self.max_width)
+        };
+        // A view takes 16 bytes.
+        rows.saturating_mul(
+            widths
+                .saturating_add(key.saturating_mul(2))
+                .saturating_add(16),
+        )
+    }
+
     fn apply(&self, columns: &[ArrayRef]) -> krishiv_exec::Result<ArrayRef> {
         let keys = columns
             .iter()

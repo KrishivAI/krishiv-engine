@@ -5,7 +5,8 @@
 //! A file's first rows are held back until there are 4,096 of them or they
 //! hold 64 MiB (the row that takes the sum past it is the last one sampled,
 //! as in Spark; the rest of its batch is written at once), the file closes,
-//! or memory pressure flushes the encoder. The
+//! or memory pressure flushes the encoder. An Iceberg table's sample is its
+//! buffer size in rows, with the same 64 MiB limit. The
 //! shredding schema of every variant column is inferred from them, and the
 //! whole file is written with it. Only variants at the top level or inside
 //! structs are shredded, as in Spark. A flush before the sample is full
@@ -105,15 +106,15 @@ fn row_bytes(batch: &RecordBatch, i: usize) -> usize {
         .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
 }
 
-/// The variable-length part of value `i` of `a`, rounded up to 8 bytes. A
-/// map is not counted (Spark's `UnsafeMapData`: 8 bytes, a key array and a
-/// value array), so a table with map columns is cut a little late.
+/// The variable-length part of value `i` of `a`, rounded up to 8 bytes.
 fn value_bytes(a: &dyn Array, i: usize) -> usize {
     if a.is_null(i) {
         // Spark's `rowWriter.write(i, (Decimal) null, p, s)` still grows the
         // row by 16 bytes for a decimal above 18 digits (an array's null
         // element adds nothing: the list arm skips it).
-        return usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
+        let decimal =
+            usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
+        return decimal.saturating_add(null_bytes(a.data_type()));
     }
     match a.data_type() {
         DataType::Utf8 => pad(a.as_string::<i32>().value(i).len()),
@@ -122,6 +123,8 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
         DataType::Binary => pad(a.as_binary::<i32>().value(i).len()),
         DataType::LargeBinary => pad(a.as_binary::<i64>().value(i).len()),
         DataType::BinaryView => pad(a.as_binary_view().value(i).len()),
+        // Iceberg's `fixed(n)`, a binary value to Spark.
+        DataType::FixedSizeBinary(n) => pad(usize::try_from(*n).unwrap_or(0)),
         // Spark's `UnsafeWriter.write(int, VariantVal)`: a 4-byte length, then
         // the value and the metadata, rounded up to 8 bytes.
         t if is_variant_struct(t) => {
@@ -136,29 +139,59 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
                 .iter()
                 .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
         }
-        DataType::List(_) => {
-            // `UnsafeArrayData`: an 8-byte count, a null bitset of whole
-            // words, a slot per element (its width, 8 for a variable-length
-            // one) rounded to a word, then the variable-length data.
-            let l = a.as_list::<i32>();
-            let v = l.value(i);
-            let n = v.len();
-            // Spark's slot is the type's `defaultSize`: 1 for a boolean, 8
-            // for a decimal that fits a long (more, held after it, above).
-            let slot = match v.data_type() {
-                DataType::Boolean => 1,
-                DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
-                t => t.primitive_width().unwrap_or(8),
-            };
-            let data = (0..n)
-                .filter(|&j| v.is_valid(j))
-                .fold(0, |m, j| m + value_bytes(v.as_ref(), j));
-            8 + n.div_ceil(64) * 8 + pad(slot * n) + data
+        DataType::List(_) => array_bytes(a.as_list::<i32>().value(i).as_ref()),
+        DataType::LargeList(_) => array_bytes(a.as_list::<i64>().value(i).as_ref()),
+        DataType::FixedSizeList(..) => array_bytes(a.as_fixed_size_list().value(i).as_ref()),
+        // `UnsafeMapData`: the key array's size in 8 bytes, the keys, the values.
+        DataType::Map(..) => {
+            let entries = a.as_map().value(i);
+            entries
+                .columns()
+                .iter()
+                .fold(8, |n, c| n.saturating_add(array_bytes(c.as_ref())))
         }
         // A decimal above 18 digits keeps its 16 bytes after the slot.
         DataType::Decimal128(p, _) if *p > 18 => 16,
         _ => 0,
     }
+}
+
+/// What a null of type `t` holds in a fixed-size array: as much as a value. Spark has no such
+/// arrays and counts nothing, but here the sample keeps those bytes in memory.
+fn null_bytes(t: &DataType) -> usize {
+    match t {
+        DataType::FixedSizeBinary(n) => pad(usize::try_from(*n).unwrap_or(0)),
+        DataType::FixedSizeList(f, n) => {
+            let t = f.data_type();
+            let element = t.primitive_width().unwrap_or(0).max(null_bytes(t));
+            pad(usize::try_from(*n).unwrap_or(0).saturating_mul(element))
+        }
+        // A null struct has a slot in each of its children.
+        DataType::Struct(fields) => fields
+            .iter()
+            .fold(0, |n, f| n.saturating_add(null_bytes(f.data_type()))),
+        _ => 0,
+    }
+}
+
+/// The size of `v` as Spark's `UnsafeArrayData`: an 8-byte count, a null bitset
+/// of whole words, a slot per element (its width, 8 for a variable-length one)
+/// rounded to a word, then the variable-length data; and what its nulls hold
+/// ([`null_bytes`]).
+fn array_bytes(v: &dyn Array) -> usize {
+    let n = v.len();
+    // Spark's slot is the type's `defaultSize`: 1 for a boolean, 8 for a
+    // decimal that fits a long (more, held after it, in `value_bytes`).
+    let slot = match v.data_type() {
+        DataType::Boolean => 1,
+        DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
+        t => t.primitive_width().unwrap_or(8),
+    };
+    let nulls = v.null_count().saturating_mul(null_bytes(v.data_type()));
+    let fixed = (8 + n.div_ceil(64) * 8 + pad(slot * n)).saturating_add(nulls);
+    (0..n)
+        .filter(|&j| v.is_valid(j))
+        .fold(fixed, |m, j| m.saturating_add(value_bytes(v, j)))
 }
 
 /// The unpadded length of a binary value (0 for anything else).
@@ -238,12 +271,9 @@ impl Shredding {
                 rows: 0,
                 bytes: 0,
             },
-            // Iceberg counts rows only.
-            sample_bytes: if iceberg.is_some() {
-                usize::MAX
-            } else {
-                SAMPLE_BYTES
-            },
+            // Iceberg counts rows only; the byte limit holds for it too, so that a large
+            // buffer of large values is not held whole.
+            sample_bytes: SAMPLE_BYTES,
             sample_rows: iceberg.unwrap_or(SAMPLE_ROWS),
         }))
     }
