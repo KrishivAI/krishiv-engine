@@ -23,6 +23,7 @@
 
 mod compaction_store;
 mod handle_bytes;
+mod local_store;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;

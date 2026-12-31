@@ -900,11 +900,17 @@ mod durable {
         std::fs::rename(&at, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(&target, &at).unwrap();
         let checks = starting(&state, plan(2), &budget, &pool);
-        let refused = match start(&log, &config(&state), &checks).await {
-            Ok(started) => checks.open(&started).await.is_err(),
-            Err(_) => true,
+        let restart = async {
+            match start(&log, &config(&state), &checks).await {
+                Ok(started) => checks.open(&started).await.err(),
+                Err(e) => Some(e),
+            }
         };
-        assert!(refused);
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(60), restart)
+            .await
+            .expect("a refused directory ends the start");
+        let refused = refused.expect("the link is refused").to_string();
+        assert!(refused.contains("symbolic link"), "{refused}");
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
 }

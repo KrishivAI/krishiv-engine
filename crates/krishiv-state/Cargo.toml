@@ -19,10 +19,19 @@ workspace = true
 # The SlateDB backend (ADR 0019). On by default so this crate's own tests and benches run it; dependents take
 # `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
-slatedb = ["dep:async-trait", "dep:krishiv-io", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+slatedb = [
+    "dep:async-trait",
+    "dep:krishiv-io",
+    "dep:krishiv-store",
+    "dep:slatedb",
+    "dep:slatedb-common",
+    "dep:object_store",
+    "dep:tokio",
+    "dep:uuid",
+]
 # `StateStore::for_tests` (a backend over any object store: in-memory, fault-injecting) and
 # `SlateDbBackend::with_simulation` (its clock and seed). Never on in a product build.
-test-store = ["slatedb", "dep:chrono", "dep:slatedb-common", "tokio/time"]
+test-store = ["slatedb", "dep:chrono", "tokio/time"]
 
 [dependencies]
 arrow-array.workspace = true
