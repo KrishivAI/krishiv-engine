@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{PrincipalKind, Privilege};
 use tokio::sync::Semaphore;
 
 use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
@@ -1023,6 +1023,33 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+#[tokio::test]
+async fn a_new_owner_cannot_resume_over_the_previous_owners_code() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let status = f.session.pipelines().status(&key).await.unwrap();
+    let store = &f.session.state.runtime.catalog_store;
+    store.change_pipelines(|catalog| {
+        let owner = catalog.row(&status.pipeline_id).unwrap().owner.clone();
+        catalog.add_client_code_for_test(&status.pipeline_id, &owner);
+    });
+    let by_id = PipelineKey::Id(status.pipeline_id);
+    let moved = f
+        .session
+        .pipelines()
+        .transfer(&by_id, PrincipalKind::User, "heir")
+        .await
+        .unwrap();
+    assert_eq!(moved.owner, "heir");
+
+    let heir = f.as_user("heir", &[]);
+    let class = "KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER";
+    fails_with(heir.pipelines().resume(&by_id).await, class);
+    let status = heir.pipelines().status(&by_id).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
 }
 
 #[tokio::test]

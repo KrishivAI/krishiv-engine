@@ -12,7 +12,7 @@ use krishiv_session::auth::{Authenticated, Role, RolePolicy};
 use krishiv_session::pipelines::{
     MemberRun, PipelineKey, PipelineStatus, RunRecord, RunRequest, RunTrigger,
 };
-use krishiv_session::{PolicyVersion, Privilege, Session};
+use krishiv_session::{PolicyVersion, PrincipalKind, Privilege, Session};
 
 use super::page::Page;
 use super::session_admin::{SessionAdmin, Who, timestamp};
@@ -23,7 +23,8 @@ use super::{
     ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
     PausePipelineResponse, Pipeline, PipelineMemberRun, PipelineRun, RefreshPipelineRequest,
     RefreshPipelineResponse, ResumePipelineRequest, ResumePipelineResponse, RunPipelineRequest,
-    RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
+    RunPipelineResponse, StopPipelineRequest, StopPipelineResponse, TransferPipelineRequest,
+    TransferPipelineResponse,
 };
 
 fn signed(n: u64) -> i64 {
@@ -81,6 +82,27 @@ fn pipeline_message(p: &PipelineStatus) -> Pipeline {
         last_epoch: p.last_epoch.map(signed),
         stale_members: p.stale_members.iter().map(|m| shown(m)).collect(),
     }
+}
+
+/// The owner a transfer names. Both parts are required: a guessed kind would give the pipeline to
+/// another principal of the same name, and a name no caller can have would leave it without an owner.
+fn new_owner(request: &TransferPipelineRequest) -> AdminResult<(PrincipalKind, &str)> {
+    let kind = match request.owner_kind.as_str() {
+        "user" => PrincipalKind::User,
+        "service" => PrincipalKind::Service,
+        _ => {
+            return Err(AdminError::invalid_argument(
+                "ownerKind must be `user` or `service`",
+            ));
+        }
+    };
+    let name = request.owner_name.as_str();
+    if name.is_empty() || name.trim() != name {
+        return Err(AdminError::invalid_argument(
+            "ownerName must name the new owner, without spaces around it",
+        ));
+    }
+    Ok((kind, name))
 }
 
 /// The state changes the API offers.
@@ -389,5 +411,35 @@ impl SessionAdmin {
             .change_pipeline(call, &request.pipeline_id, Change::Resume)
             .await?;
         Ok(ResumePipelineResponse { pipeline })
+    }
+
+    /// `TransferPipeline`: the engine's own transfer, which asks for `Manage` on the cluster.
+    pub(super) async fn do_transfer_pipeline(
+        &self,
+        call: &Call,
+        request: &TransferPipelineRequest,
+    ) -> AdminResult<TransferPipelineResponse> {
+        const RPC: &str = "TransferPipeline";
+        let (kind, name) = new_owner(request)?;
+        let (who, id) = (Who::of(call), &request.pipeline_id);
+        let session = self.session_for(call, &who).await?;
+        let pipelines = session.pipelines();
+        let key = PipelineKey::Id(id.clone());
+        // Read before the change: afterwards the pipeline is the new owner's.
+        let before = pipelines
+            .status(&key)
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, id, false, &e))?;
+        let own = before.owner == who.principal.name;
+        // The record names the new owner too, as who holds the pipeline is what the call changes.
+        let target = format!("{id} to {} {name}", request.owner_kind);
+        let status = pipelines
+            .transfer(&key, kind, name)
+            .await
+            .map_err(|e| self.change_error(call, &who, RPC, &target, own, &e))?;
+        self.log(call, RPC, &target, own, "ok", "");
+        Ok(TransferPipelineResponse {
+            pipeline: Some(pipeline_message(&status)),
+        })
     }
 }
