@@ -501,7 +501,9 @@ impl<'a> LoopCore<'a> {
         hook: &'a dyn BatchSinkHook,
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
-        let mut call = hook.call(epoch);
+        let acks = self.tracker.acks(epoch);
+        let txns = acks.flat_map(|a| a.prepared.iter().cloned()).collect();
+        let mut call = hook.call(epoch, txns);
         let failure = loop {
             match select(self.io.next_event(), &mut call).await {
                 Either::Right((result, _)) => return result.map(Some),
