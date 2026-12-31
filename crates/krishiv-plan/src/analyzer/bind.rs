@@ -32,9 +32,9 @@ use crate::{
     BoundColumn, Canonical, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId,
     SqlArgs, TableRead, TimeTravel,
 };
+pub(super) use authorize::securable_ident;
 use authorize::{
     asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
-    securable_ident,
 };
 
 /// A table name as written in the plan, resolved.

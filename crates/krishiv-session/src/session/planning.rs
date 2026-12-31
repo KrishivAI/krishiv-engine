@@ -290,10 +290,7 @@ impl Session {
             env.catalog.scan_file_metadata(s)
         })? {
             Some(plan) => {
-                bound = AnalyzedPlan {
-                    plan,
-                    ..analyzed.clone()
-                };
+                bound = analyzed.clone().with_plan(plan);
                 &bound
             }
             None => analyzed,
