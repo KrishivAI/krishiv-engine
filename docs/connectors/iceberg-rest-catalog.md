@@ -55,7 +55,8 @@ catalog decides what that user may see. `delegation` and `vended` are reserved n
 
 ## Let the catalog decide who may read
 
-On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user when all four of these are true:
+On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user of Spark Connect when all four of
+these are true:
 
 1. Clients log in with OIDC, so every request carries the user's own token.
 2. The catalog has `auth = delegated`. The catalog then sees the user, not the server.
@@ -72,8 +73,12 @@ krishiv.catalog.lake.audience = lakekeeper
 krishiv.catalog.lake.storage = vended
 ```
 
-A user without the right to a table then gets `TABLE_OR_VIEW_NOT_FOUND`, the same answer as for a table that does not exist, and a read
-of the table's files by path is refused.
+A user without the right to a table is then refused, and so is a read of the table's files by path. The catalog chooses the error: when it
+answers 404, as Lakekeeper does for a table the user may not see, the user gets `TABLE_OR_VIEW_NOT_FOUND`, as for a table that does not
+exist. When it answers 403, the user gets `KRISHIV_CATALOG_FAILURE` with that status, which tells them that the catalog refused the request.
+
+Flight SQL and the SQL statement API do not pass the user's token to a delegated catalog yet. Use Spark Connect for these tables: the other
+two answer `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`, also for users who have the right.
 
 **When the catalog's rights do not hold for each user.** In these setups Krishiv's roles decide, not the catalog's table rights:
 

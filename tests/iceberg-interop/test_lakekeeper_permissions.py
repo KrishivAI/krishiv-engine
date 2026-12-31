@@ -368,15 +368,15 @@ def test_flight_sql_answers_no_other_user(stack, peter):
             asks.execute(f"SELECT * FROM parquet.`{stack.data_file}`")
 
 
-@pytest.mark.xfail(strict=True, reason="Flight SQL does not hand the user's token to a delegated catalog yet")
-def test_the_catalog_decides_over_flight_sql(stack):
-    """No other test reads `tpch.region`, so no cached answer stands in for the catalog's."""
+def test_flight_sql_reaches_no_delegated_catalog_yet(stack):
+    """Flight SQL does not hand the user's token to a delegated catalog yet, so it refuses both users, each with the
+    error that says so. When it does, this fails: peter then gets the rows, and anna `TABLE_OR_VIEW_NOT_FOUND`.
+    No other test reads `tpch.region`, so no cached answer serves peter."""
     query = "SELECT * FROM lake.tpch.region ORDER BY id"
-    with stack.flight("peter") as his, stack.flight("anna") as hers, his.cursor() as reads, hers.cursor() as asks:
-        reads.execute(query)
-        assert [tuple(r) for r in reads.fetchall()] == ROWS
-        with pytest.raises(hers.Error, match="TABLE_OR_VIEW_NOT_FOUND"):
-            asks.execute(query)
+    for user in ("anna", "peter", "anna"):
+        with stack.flight(user) as connection, connection.cursor() as cursor:
+            with pytest.raises(connection.Error, match="KRISHIV_CATALOG_DELEGATION_UNAVAILABLE"):
+                cursor.execute(query)
 
 
 @pytest.mark.parametrize(
