@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 
 from krishiv import _native
-from krishiv.errors import UnsupportedOperationException
+from krishiv.errors import PySparkNotImplementedError, UnsupportedOperationException
 from krishiv.sql.session import SparkSession
 
 
@@ -584,3 +584,14 @@ def test_a_grouped_aggregate_iterator_udf_over_a_window_is_refused() -> None:
     df = _spark().createDataFrame([(1, 1.0), (1, 2.0)], ["g", "v"])
     with pytest.raises(Exception, match=r"KRISHIV_UNSUPPORTED_FEATURE"):
         df.select(total(df["v"]).over(Window.partitionBy("g"))).collect()
+
+
+def test_the_stateful_kinds_say_that_an_embedded_session_does_not_run_them() -> None:
+    grouped = _spark().range(3).groupBy("id")
+    for call in (
+        lambda: grouped.applyInPandasWithState(None, "id long", "n long", "update", "NoTimeout"),
+        lambda: grouped.transformWithStateInPandas(None, "id long", "update", "None"),
+        lambda: grouped.transformWithState(None, "id long", "update", "None"),
+    ):
+        with pytest.raises(PySparkNotImplementedError, match="in an embedded session"):
+            call()
