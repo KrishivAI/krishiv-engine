@@ -32,6 +32,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivSpillFileCorrupt, KrishivSpillIoError,
 };
+use krishiv_exec::PartitionStats;
 use krishiv_exec::exchange::{
     Exchange, ExchangeFrame, ExchangeReader, ExchangeWriter, MapOutputId,
 };
@@ -198,6 +199,7 @@ impl Exchange for LocalShuffle {
                 file,
             },
             offset: 0,
+            stats: vec![PartitionStats::default(); partitions as usize],
         }))
     }
 
@@ -247,6 +249,8 @@ struct LocalWriter {
     output: MapOutput,
     /// The file's length so far.
     offset: u64,
+    /// What each reduce partition got.
+    stats: Vec<PartitionStats>,
 }
 
 impl LocalWriter {
@@ -304,10 +308,15 @@ impl ExchangeWriter for LocalWriter {
             )));
         }
         let body = frame::batch_body(batch).map_err(|e| internal(e.to_string()))?;
-        self.append(reduce, FrameKind::Data, &body)
+        self.append(reduce, FrameKind::Data, &body)?;
+        if let Some(s) = self.stats.get_mut(reduce as usize) {
+            s.rows += batch.num_rows() as u64;
+            s.bytes += batch.get_array_memory_size() as u64;
+        }
+        Ok(())
     }
 
-    fn commit(mut self: Box<Self>) -> Result<()> {
+    fn commit(mut self: Box<Self>) -> Result<Vec<PartitionStats>> {
         for reduce in 0..self.output.frames.len() {
             let reduce = u32::try_from(reduce)
                 .map_err(|_| internal(format!("reduce partition {reduce}")))?;
@@ -316,6 +325,7 @@ impl ExchangeWriter for LocalWriter {
         let LocalWriter {
             shuffle,
             mut output,
+            stats,
             ..
         } = *self;
         if let Some(f) = &mut output.file {
@@ -334,7 +344,7 @@ impl ExchangeWriter for LocalWriter {
             .or_default()
             .entry(map)
             .or_insert_with(|| Arc::new(output));
-        Ok(())
+        Ok(stats)
     }
 }
 

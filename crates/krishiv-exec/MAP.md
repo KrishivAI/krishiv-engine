@@ -142,6 +142,10 @@ finalize) and `ExchangeRead` (a reduce task's `PhysNode::ExchangeSource`: `(map,
 in map order for a gather). `instantiate_task` writes a root exchange when `TaskSpec::output` is set and reads each
 source as `TaskSpec::exchanges` says; `exchange_schemas` gives a fragmenter each exchange's columns. Storage is
 `krishiv-shuffle`'s, fragments and stages are `krishiv-scheduler`'s.
+`exchange/read_list.rs` (+ `read_list/tests.rs`) `ReadList`: the winning map outputs one reduce task reads, grouped by the
+place that holds them (`OutputLocation`: in the message, a worker's disk, a store object), with `check` for a
+list no reader can answer (an empty range, or a slice that does not fit its members); `Exchange::read_list` reads one as a single stream, by default one local
+`reader` after the other (`chained`).
 `planner/probe_select.rs` (design P2-E3 U2) fuses a `Filter` (nothing may raise: predicate, keys, residual) and a
 scan's row stage below a hash probe's column-only projections into `HashJoinPlan::select` (codec feature `fused_probe`);
 the probe (`join/probe.rs`) encodes the selected rows' keys and gathers by composed ids; `EXPLAIN` prints `probe filter:` on the join.

@@ -69,6 +69,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/files.rs` `FileReads`: reads by path listed and their schema inferred, or taken from a user schema; `src/files/left_out.rs` the unlisted and missing files of a commit log
 - `src/profile/hints.rs` `hints(plan, metrics, settings)`, the advisor
 - `src/profile/diagnosis.rs` `diagnose(profile, settings)`: why a finished query was slow, from its saved profile alone
+- `exchange/read_list.rs` `ReadList`: which map outputs a reduce task reads, and where they are
 - `exchange/stream/` the stream exchange: `route.rs`, `align.rs` `EpochAligner` (the one alignment state machine), `reader.rs`, `writer.rs`
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data

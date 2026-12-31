@@ -22,6 +22,8 @@ arrow-ipc.workspace = true
 arrow-row.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
+# Exchange frames carried in a message (`exchange::read_list`).
+bytes.workspace = true
 foldhash.workspace = true
 hashbrown.workspace = true
 futures = { workspace = true, features = ["alloc", "executor"] }

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_exec::PartitionStats;
 use krishiv_exec::exchange::{
     Exchange, ExchangeFrame, ExchangeReader, ExchangeWriter, MapOutputId,
 };
@@ -172,8 +173,9 @@ struct Faulty {
     output: MapOutputId,
 }
 
-impl ExchangeWriter for Faulty {
-    fn write(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()> {
+impl Faulty {
+    /// Counts one frame, or fails when the fault is due.
+    fn frame(&mut self) -> Result<()> {
         if self.left == 0 {
             return Err(internal(format!(
                 "simulated fault: map {} attempt {} of exchange {} killed",
@@ -181,10 +183,26 @@ impl ExchangeWriter for Faulty {
             )));
         }
         self.left -= 1;
+        Ok(())
+    }
+}
+
+impl ExchangeWriter for Faulty {
+    fn write(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()> {
+        self.frame()?;
         self.inner.write(reduce, batch)
     }
 
-    fn commit(self: Box<Self>) -> Result<()> {
+    fn write_through(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()> {
+        self.frame()?;
+        self.inner.write_through(reduce, batch)
+    }
+
+    fn commit_blocks(&self) -> bool {
+        self.inner.commit_blocks()
+    }
+
+    fn commit(self: Box<Self>) -> Result<Vec<PartitionStats>> {
         if self.left == 0 {
             return Err(internal(format!(
                 "simulated fault: map {} attempt {} killed before its commit",

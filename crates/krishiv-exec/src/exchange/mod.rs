@@ -40,6 +40,7 @@ use krishiv_types::batch::Batch;
 
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::exchange_stats::PartitionStats;
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut};
 use crate::physical::{ExchangeFilterPlan, ExchangeId, HashScheme, Partitioning, ValueId, Version};
@@ -123,6 +124,28 @@ pub trait Exchange: Send + Sync + fmt::Debug {
         let _ = (exchange, stage_attempt, reduce);
         None
     }
+
+    /// A reader of everything `list` names, as one stream that ends once.
+    /// What it holds of frames not yet handed out is charged to `memory`.
+    ///
+    /// By default one [`reader`](Self::reader) after the other, all opened
+    /// here, which reads outputs of this process only and charges nothing:
+    /// see [`reads_lists`](Self::reads_lists).
+    ///
+    /// # Errors
+    /// A list that fails [`ReadList::check`]; an output that is not there;
+    /// by default also a list with a slice.
+    fn read_list(&self, list: ReadList, memory: &Reservation) -> Result<Box<dyn ExchangeReader>> {
+        let _ = memory;
+        read_list::chained(self, &list)
+    }
+
+    /// Whether [`read_list`](Self::read_list) is this exchange's own. If
+    /// not, a task claims its map outputs one at a time through
+    /// [`reader`](Self::reader).
+    fn reads_lists(&self) -> bool {
+        false
+    }
 }
 
 /// One map task's writer. Writes are sync: they run on the writing driver
@@ -134,12 +157,30 @@ pub trait ExchangeWriter: Send {
     /// A partition out of range; a failed write.
     fn write(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()>;
 
+    /// As [`write`](Self::write), for rows written to free their memory (a
+    /// spill): a writer that keeps frames in memory while there is room
+    /// writes this one to its storage at once. By default the same as
+    /// `write`.
+    ///
+    /// # Errors
+    /// As [`write`](Self::write).
+    fn write_through(&mut self, reduce: u32, batch: &RecordBatch) -> Result<()> {
+        self.write(reduce, batch)
+    }
+
+    /// Whether [`commit`](Self::commit) copies enough on disk to belong on
+    /// the blocking pool.
+    fn commit_blocks(&self) -> bool {
+        false
+    }
+
     /// Makes the output visible to readers (unless another attempt of the
-    /// same map partition committed first, which keeps its own).
+    /// same map partition committed first, which keeps its own). Returns the
+    /// rows and in-memory bytes written to each reduce partition.
     ///
     /// # Errors
     /// A failed write; the output is then not visible.
-    fn commit(self: Box<Self>) -> Result<()>;
+    fn commit(self: Box<Self>) -> Result<Vec<PartitionStats>>;
 }
 
 /// One reduce partition of one map output.
@@ -844,7 +885,10 @@ impl Source for ExchangeRead {
     }
 }
 
+mod read_list;
 pub mod stream;
+
+pub use read_list::{Cut, Member, NodeId, ObjectName, OutputLocation, ReadList, ReadSource, Slice};
 
 #[cfg(test)]
 mod tests;

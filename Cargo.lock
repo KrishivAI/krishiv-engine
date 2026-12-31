@@ -4774,6 +4774,7 @@ dependencies = [
  "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
+ "bytes",
  "codspeed-criterion-compat",
  "console-subscriber",
  "foldhash",

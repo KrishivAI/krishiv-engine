@@ -253,11 +253,11 @@ impl super::ExchangeWriter for RecordedWriter {
         Ok(())
     }
 
-    fn commit(self: Box<Self>) -> crate::Result<()> {
+    fn commit(self: Box<Self>) -> crate::Result<Vec<crate::PartitionStats>> {
         self.0
             .committed
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
+        Ok(Vec::new())
     }
 }
 
