@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::super::super::commit_tests::TestClock;
 use super::super::clean::{Touched, TouchedId};
 use super::super::prepared::Preparer;
-use super::super::retry::{Retrier, Retries};
+use super::super::retry::Retries;
 use super::super::table::tests::{Answer, ClosedBelow, World};
 use super::*;
 use crate::sink_tables::CreateOutcome;
@@ -24,9 +24,9 @@ const OTHER: WriterId = WriterId([0xcd; 16]);
 const FOLDER: &str = "krishiv-stream/q/s/";
 
 /// Has the world's table as `db.t` while `there`.
-struct Names {
+pub(crate) struct Names {
     world: Arc<World>,
-    there: AtomicBool,
+    pub(crate) there: AtomicBool,
 }
 
 impl std::fmt::Debug for Names {
@@ -63,16 +63,16 @@ impl Catalog for Names {
     }
 }
 
-struct Setup {
-    world: Arc<World>,
-    names: Arc<Names>,
-    closed: Arc<ClosedBelow>,
-    clock: Arc<TestClock>,
-    records: Records,
+pub(crate) struct Setup {
+    pub(crate) world: Arc<World>,
+    pub(crate) names: Arc<Names>,
+    pub(crate) closed: Arc<ClosedBelow>,
+    pub(in crate::iceberg_v0) clock: Arc<TestClock>,
+    pub(crate) records: Records,
 }
 
 impl Setup {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let world = Arc::new(World::new());
         let root = world.env.at("cp/sinks/s");
         let root = world.storage.paths.locate(&root).unwrap();
@@ -92,12 +92,16 @@ impl Setup {
         }
     }
 
-    fn run<T>(&self, work: impl Future<Output = T>) -> T {
+    pub(crate) fn run<T>(&self, work: impl Future<Output = T>) -> T {
         self.world.env.rt.block_on(work)
     }
 
     fn committer(&self, generation: u32) -> Committer {
-        Committer::new(Parts {
+        Committer::new(self.parts(generation))
+    }
+
+    pub(crate) fn parts(&self, generation: u32) -> Parts {
+        Parts {
             catalog: Arc::clone(&self.names) as Arc<dyn Catalog>,
             closed: Arc::clone(&self.closed) as Arc<dyn ClosedGroups>,
             clock: Arc::clone(&self.clock) as Arc<dyn CommitClock>,
@@ -113,11 +117,11 @@ impl Setup {
             },
             on_lost: OnLost::Fail,
             max_age: Duration::from_secs(3600),
-        })
+        }
     }
 
     /// The transaction of one task with `files`.
-    fn txn(&self, task: u32, epoch: u64, files: Files<StagedFile>) -> PreparedTxn {
+    pub(crate) fn txn(&self, task: u32, epoch: u64, files: Files<StagedFile>) -> PreparedTxn {
         let preparer = Preparer {
             sink: sink_id(),
             generation: 1,
@@ -182,11 +186,11 @@ impl Setup {
     }
 }
 
-fn sink_id() -> SinkId {
+pub(crate) fn sink_id() -> SinkId {
     SinkId::parse("s").unwrap()
 }
 
-fn key(epoch: u64, recovered: bool) -> StreamCommit {
+pub(crate) fn key(epoch: u64, recovered: bool) -> StreamCommit {
     StreamCommit {
         query_id: QueryId(5),
         sink_id: sink_id(),
@@ -197,7 +201,7 @@ fn key(epoch: u64, recovered: bool) -> StreamCommit {
     }
 }
 
-fn snapshot(epoch: u64, rows: &str) -> (Option<String>, String) {
+pub(crate) fn snapshot(epoch: u64, rows: &str) -> (Option<String>, String) {
     (Some(epoch.to_string()), rows.to_owned())
 }
 
@@ -260,14 +264,8 @@ fn a_deferred_table_is_taken_over_by_the_next_generation() {
     setup.run(second.restore()).unwrap();
     let waiting = second.waiting();
     assert_eq!(waiting[0].table, "db.t");
-    let retrier = Retrier {
-        tables: second.tables(),
-        open: |waiting: &Waiting| second.retry(waiting),
-        rules: second.rules,
-        clock: setup.clock.as_ref(),
-    };
     let mut retries = Retries::default();
-    setup.run(retrier.drain(&mut retries)).unwrap();
+    setup.run(second.retrier().drain(&mut retries)).unwrap();
     assert_eq!(second.waiting(), []);
     assert_eq!(setup.world.catalog.history(), [snapshot(1, "20")]);
 }

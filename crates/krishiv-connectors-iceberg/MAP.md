@@ -247,8 +247,14 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   progress events. `restore` must run before the first commit and needs the intents of earlier runs: without them a
   commit that the owner rolled back looks like one that never landed, and a replay writes its rows again. `options.rs`: `DynamicOptions`, the sink's options with their
   defaults and checks, read before the query starts; an unknown `dynamic…` option is refused. `retry.rs`: `Retries` (when a deferred table is tried
-  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop) and the progress
-  metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
+  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop).
+  `coordinator.rs`: `Coordinator`, the committer over one run with the calls of S0 §6.3 (`open` first and once,
+  `background`, `settle`, `metrics` from `progress.rs`). Its work runs on the I/O runtime and ends when its future is
+  dropped; that is safe at any await, as the intents and deferred records are written first. `sink.rs`: `DynamicSink`, the
+  `StreamSink` made of all this. `new` makes no request; it checks the option columns against the query's result and
+  refuses a process without a spill directory. All writers of a process share one `Combiner` and one `CatalogGate`, and
+  their catalog calls run on the I/O runtime (`OnIo`), never on the compute worker that polls the writer. `CatalogGate::pause`
+  is not called yet: the catalog errors carry no `Retry-After`. `payload.rs`: `PayloadReader`, for rows that bring
   their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
   returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
   `shares.rs`: one table's commit in another task (`dynamicCommitters` above 1): `share_of`, `Request`, `Reply`, `run`.

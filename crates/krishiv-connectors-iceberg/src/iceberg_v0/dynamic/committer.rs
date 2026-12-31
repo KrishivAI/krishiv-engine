@@ -32,6 +32,7 @@ use super::intent::{IntentId, TableIntent};
 use super::intent_writer::IntentWriter;
 use super::prepared::{Section, sections};
 use super::records::{PARALLEL, Records, RecordsError};
+use super::retry::Retrier;
 use super::route::{Target, name_parts};
 use super::staged::StagedFile;
 use super::table::{ClosedGroups, Loaded, SinkContext, SinkTable, failure, shared_failure};
@@ -321,8 +322,8 @@ impl Committer {
         }
     }
 
-    /// A retry of a deferred table, for [`Retrier::open`](super::retry::Retrier::open).
-    pub(crate) fn retry(&self, waiting: &Waiting) -> Due<OwnTable> {
+    /// A retry of a deferred table.
+    fn retry(&self, waiting: &Waiting) -> Due<OwnTable> {
         // `Due::name` wrote the name. One that does not parse is a table that is not found.
         let mut namespace = name_parts(&waiting.table).unwrap_or_default();
         let table = namespace.pop().unwrap_or_else(|| waiting.table.clone());
@@ -333,9 +334,21 @@ impl Committer {
         }
     }
 
-    /// The sink's tables, for a [`Retrier`](super::retry::Retrier).
-    pub(crate) fn tables(&self) -> &SinkTables<'static, OwnTable, Records> {
-        &self.tables
+    /// The retries of the deferred tables.
+    pub(crate) fn retrier(
+        &self,
+    ) -> Retrier<'_, OwnTable, Records, impl Fn(&Waiting) -> Due<OwnTable> + Send + Sync + '_> {
+        Retrier {
+            tables: &self.tables,
+            open: |waiting: &Waiting| self.retry(waiting),
+            rules: self.rules,
+            clock: self.shared.clock.as_ref(),
+        }
+    }
+
+    /// Whether the marks it writes are of this query and sink.
+    pub(crate) fn is_of(&self, query_id: &str, sink_id: &str) -> bool {
+        self.shared.query_id == query_id && self.shared.sink_id == sink_id
     }
 
     /// Deletes intents that nothing needs any more. The marker of `committed` exists, and no
@@ -640,4 +653,4 @@ fn failed(error: RecordsError) -> KrishivError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

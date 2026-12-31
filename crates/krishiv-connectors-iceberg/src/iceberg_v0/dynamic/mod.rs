@@ -24,12 +24,15 @@
 //! [`sink_writer`] is the engine's writer over the tasks,
 //! one from each checkpoint to the next, and [`prepared`] is what it hands to the commit.
 //! [`committer`] is that commit for all tables of the sink, and the cleaning after a crash.
+//! [`coordinator`] is the committer over a run of the query, with [`retry`] between the groups.
+//! [`sink`] is the whole sink: it makes the writers and holds the coordinator.
 
 pub(crate) mod attempt;
 pub(crate) mod catalog;
 pub(crate) mod clean;
 pub(crate) mod committer;
 pub(crate) mod convert;
+pub(crate) mod coordinator;
 pub(crate) mod create;
 pub(crate) mod dead_letter;
 pub(crate) mod decide;
@@ -54,6 +57,7 @@ pub(crate) mod retry;
 pub(crate) mod route;
 pub(crate) mod runs;
 pub(crate) mod shares;
+pub(crate) mod sink;
 pub(crate) mod sink_writer;
 pub(crate) mod spread;
 pub(crate) mod staged;
