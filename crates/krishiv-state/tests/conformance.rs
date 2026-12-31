@@ -91,7 +91,18 @@ mod durable {
     use super::*;
 
     pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-        vec![("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1")))]
+        let one_delete = SlateDbBackend::new(
+            StateStore::for_tests(Arc::new(InMemory::new())),
+            Path::from("q1"),
+            &SlateDbOptions {
+                range_deletes_per_commit: 1,
+                ..SlateDbOptions::default()
+            },
+        );
+        vec![
+            ("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1"))),
+            ("slatedb, one range delete per commit", Arc::new(one_delete)),
+        ]
     }
 
     fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {

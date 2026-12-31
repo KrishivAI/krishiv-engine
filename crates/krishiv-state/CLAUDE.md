@@ -60,11 +60,13 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   holds its key hashes and index in memory), read ahead at most 32 MiB and, through
   `compaction_store.rs` (the compactor's own store), read no further while more than 16 MiB of output is being uploaded. `commit_epoch` = write, then one
   checkpoint `e<epoch>` with `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
-  per key group; consecutive ones are scanned 16 at a time, and no put or delete passes them. Scans fill the block
+  per key group; `pending.rs` holds the ranges whose rows are not all deleted: a commit deletes about
+  `range_deletes_per_commit` rows (4,096; doubled while some are left), 16 ranges at a time, reads and restores hide the
+  rest, a put into a pending range finishes it first, and an epoch with some left is not idle. Scans fill the block
   cache. Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
   groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: the format versions this build
   reads (`reads_format`, the one check of open, verify and sweep; one outside the range is the version error, never damage) and snapshot handle format 1
-  (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
+  (epoch, groups, checkpoint id, pending ranges (at most 16 KiB), ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:
   `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` (open, restore, read; `UNEXPECTED_VERSION` for a newer format),

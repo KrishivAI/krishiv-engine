@@ -97,14 +97,18 @@ mod durable {
     use super::*;
 
     pub(super) fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
-        vec![(
-            "slatedb",
-            Arc::new(SlateDbBackend::new(
-                StateStore::for_tests(Arc::new(InMemory::new())),
-                Path::from("w"),
-                &SlateDbOptions::default(),
-            )),
-        )]
+        let slate = |range_deletes_per_commit| {
+            let options = SlateDbOptions {
+                range_deletes_per_commit,
+                ..SlateDbOptions::default()
+            };
+            let store = StateStore::for_tests(Arc::new(InMemory::new()));
+            Arc::new(SlateDbBackend::new(store, Path::from("w"), &options))
+        };
+        vec![
+            ("slatedb", slate(SlateDbOptions::RANGE_DELETES_PER_COMMIT)),
+            ("slatedb, one range delete per commit", slate(1)),
+        ]
     }
 
     /// The backend of the full-size runs: local files, with a 32 MiB block cache.

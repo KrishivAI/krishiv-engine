@@ -315,7 +315,9 @@ async fn a_range_delete_flushes_the_memtable_by_row_count() {
     };
     let before = files().await;
     h.delete_range(KeyRef(&key(0, "")), KeyRef(&end(0)));
-    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    h.commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     let after = files().await;
     assert!(after >= before + 4, "{before} files, then {after}");
     assert_eq!(rows(&*h, EpochId(1)).await.len(), 4 * DELETE_BATCH);
@@ -330,10 +332,99 @@ async fn a_range_delete_flushes_the_memtable_by_row_count() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*restored, EpochId(1)).await.len(), 4 * DELETE_BATCH);
-    h.commit_epoch(EpochId(2))
+    assert!(rows(&*h, EpochId(2)).await.is_empty());
+}
+
+/// The rows a snapshot's instance holds, those of pending ranges included.
+async fn held(b: &SlateDbBackend, snap: &StateSnapshot) -> usize {
+    let mut snap = snap.clone();
+    let mut handle = SlateHandle::decode(&snap.handle).unwrap_or_else(|| panic!("handle"));
+    handle.pending = Pending::default();
+    snap.handle = handle.encode().unwrap_or_else(|| panic!("handle")).into();
+    let h = restored(b, 0..16, &snap).await;
+    rows(&*h, snap.epoch).await.len()
+}
+
+async fn restored(
+    b: &SlateDbBackend,
+    groups: Range<u32>,
+    snap: &StateSnapshot,
+) -> Box<dyn StateHandle> {
+    let from = Restore::for_tests(std::slice::from_ref(snap));
+    b.open(&ns(), 2, groups, &slots(), from)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A range of more rows than a commit deletes: every commit deletes some, none is visible, and the last leaves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_range_delete_is_spread_over_epochs() {
+    let b = SlateDbBackend::new(
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
+        &SlateDbOptions {
+            range_deletes_per_commit: 1,
+            ..SlateDbOptions::default()
+        },
+    );
+    let mut h = b
+        .open(&ns(), 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(rows(&*h, EpochId(2)).await.is_empty());
+    for i in 0..20 {
+        h.put(key(0, &format!("{i:02}")), Bytes::from_static(b"old"));
+        h.put(key(1, &format!("{i:02}")), Bytes::from_static(b"kept"));
+    }
+    let mut commit = async |h: &mut Box<dyn StateHandle>, epoch| {
+        h.commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    commit(&mut h, 1).await;
+    h.delete_range(KeyRef(&key(0, "")), KeyRef(&end(0)));
+    let second = commit(&mut h, 2).await;
+    assert_eq!(held(&b, &second).await, 39, "one row deleted");
+    assert_eq!(rows(&*h, EpochId(1)).await.len(), 40);
+    assert_eq!(rows(&*h, EpochId(2)).await.len(), 20);
+    // From inside the hidden range, up to inside it, and by key.
+    let from_to = [("05", "15"), ("", "05"), ("15", "99")];
+    for (from, to) in from_to {
+        let found: Vec<_> = h
+            .scan_range(KeyRef(&key(0, from)), KeyRef(&key(0, to)), EpochId(2))
+            .try_collect()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(found.is_empty(), "{from}..{to}: {found:?}");
+    }
+    let got = h.multi_get(&[KeyRef(&key(0, "19"))], EpochId(2)).await;
+    assert_eq!(got.unwrap_or_else(|e| panic!("{e}")), [None]);
+
+    // An epoch without writes goes on with the range, and so does a restored handle, which hides it too.
+    let third = commit(&mut h, 3).await;
+    assert_eq!(third.epoch, EpochId(3));
+    assert_eq!(held(&b, &third).await, 37, "twice as many");
+    let half = restored(&b, 1..16, &second).await;
+    assert_eq!(rows(&*half, EpochId(2)).await.len(), 20);
+    let mut again = restored(&b, 0..16, &second).await;
+    assert_eq!(rows(&*again, EpochId(2)).await.len(), 20);
+    commit(&mut again, 3).await;
+    assert_eq!(rows(&*again, EpochId(3)).await.len(), 20);
+
+    // A put into the range survives what is left of it.
+    again.put(key(0, "19"), Bytes::from_static(b"new"));
+    let fourth = commit(&mut again, 4).await;
+    assert_eq!(held(&b, &fourth).await, 21);
+    let found = rows(&*again, EpochId(4)).await;
+    assert_eq!(found.len(), 21);
+    assert_eq!(found[0], (key(0, "19"), Bytes::from_static(b"new")));
+    assert_eq!(commit(&mut again, 5).await, fourth, "nothing is left");
+
+    let mut last = third;
+    for epoch in 4..=6 {
+        last = commit(&mut h, epoch).await;
+    }
+    assert_eq!(held(&b, &last).await, 20);
+    assert_eq!(commit(&mut h, 7).await, last, "nothing is left");
 }
 
 /// Small L0 files and a compactor and collector that run every 50 ms and delete at once: the old

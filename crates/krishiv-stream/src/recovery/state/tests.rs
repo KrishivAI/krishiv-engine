@@ -716,6 +716,7 @@ mod durable {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: PER_INSTANCE as u64,
+                ..SlateDbOptions::default()
             },
         );
         (store, QueryState::slatedb(backend))
