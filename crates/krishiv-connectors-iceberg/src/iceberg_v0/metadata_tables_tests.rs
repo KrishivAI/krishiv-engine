@@ -17,17 +17,17 @@ use serde_json::{Map, Value, json};
 use super::metadata_tables::MetadataTableKind;
 use super::oracle_tests::{Oracle, open_at};
 
-fn root() -> PathBuf {
+pub(super) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/iceberg-1.12.0/metadata-tables")
 }
 
-fn goldens() -> Value {
+pub(super) fn goldens() -> Value {
     let text = std::fs::read_to_string(root().join("tables.json")).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
-fn open(name: &str) -> Oracle {
+pub(super) fn open(name: &str) -> Oracle {
     let dir = format!("wh/md/{name}/metadata");
     let version = std::fs::read_to_string(root().join(&dir).join("version-hint.text")).unwrap();
     let metadata = format!("file:/{dir}/v{}.metadata.json", version.trim());
@@ -127,7 +127,7 @@ fn value(array: &dyn Array, i: usize) -> Value {
     }
 }
 
-fn rows(batch: &RecordBatch) -> Vec<Value> {
+pub(super) fn rows(batch: &RecordBatch) -> Vec<Value> {
     let schema = batch.schema();
     let mut out: Vec<Value> = (0..batch.num_rows())
         .map(|i| {
@@ -235,7 +235,7 @@ fn normal(schema: &Value) -> Value {
 }
 
 /// The first place two values differ, so that a failure of a wide row stays readable.
-fn difference(at: &str, ours: &Value, spark: &Value) -> Option<String> {
+pub(super) fn difference(at: &str, ours: &Value, spark: &Value) -> Option<String> {
     match (ours, spark) {
         (Value::Object(a), Value::Object(b)) if a.keys().eq(b.keys()) => a
             .iter()

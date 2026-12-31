@@ -16,8 +16,8 @@ use crate::analyzer::testing::context;
 use crate::analyzer::{
     AccessDecision, AccessPolicy, AnalysisContext, AnalysisError, AnalyzedPlan, BoxFuture, Catalog,
     CatalogResolver, MemoryCatalog, NameForm, PolicyVersion, Principal, Privilege, ResolutionConf,
-    Securable, SessionZone, TableColumn, TableIdent, TableMeta, pin_without_time_travel,
-    timestamp_micros,
+    RowColumnPolicy, Securable, SessionZone, TableColumn, TableIdent, TableMeta,
+    pin_without_time_travel, timestamp_micros,
 };
 use crate::{
     Canonical, Expr, JoinCondition, JoinKind, Literal, LogicalPlan, Pin, PlanNode, ReadSource,
@@ -78,7 +78,8 @@ impl Catalog for Travelling {
 
     fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
         let (name, namespace) = id.namespace.split_last()?;
-        let selects = !namespace.is_empty() && id.name.starts_with("branch_");
+        let selects = !namespace.is_empty()
+            && (id.name.starts_with("branch_") || id.name.eq_ignore_ascii_case("files"));
         selects.then(|| TableIdent {
             catalog: id.catalog.clone(),
             namespace: namespace.to_vec(),
@@ -95,6 +96,18 @@ impl Catalog for Travelling {
         self.asked.lock().unwrap().push(read.clone());
         if let Some(base) = self.base_table(id) {
             return Box::pin(async move {
+                if id.name.eq_ignore_ascii_case("files") {
+                    // Derived from the version asked for, as the table itself answers it.
+                    let meta = self.load_table(&base, read, form).await?;
+                    return Ok(meta.map(|m| TableMeta {
+                        canonical: Canonical::Metadata {
+                            table: "files".to_owned(),
+                            of: Box::new(m.canonical.clone()),
+                        },
+                        columns: vec![m.columns[0].clone()],
+                        ..m
+                    }));
+                }
                 let meta = self
                     .table
                     .load_table(&base, TableRead::Current, form)
@@ -392,6 +405,40 @@ fn an_analyzed_plan_with_versions_is_a_fixed_point() {
     assert_eq!(again.pins, first.pins);
 }
 
+fn files(travel: Option<TimeTravel>) -> LogicalPlan {
+    LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+        time_travel: travel,
+        name: ["default", "t", "files"].map(str::to_owned).to_vec(),
+        options: BTreeMap::new(),
+    }))
+}
+
+/// The metadata table of a table is read at the version the query holds of the table: one pin for
+/// both, and a scan that says which of the two it reads.
+#[test]
+fn a_metadata_table_shares_the_pin_of_its_table() {
+    let catalog = Travelling::new();
+    let ctx = travelling(&catalog, ResolutionConf::default());
+    let plan = read(None)
+        .join(files(None), JoinKind::Cross, JoinCondition::None)
+        .join(files(version("tag")), JoinKind::Cross, JoinCondition::None);
+    let first = run(plan, &ctx).unwrap();
+    assert_eq!(
+        pins(&first),
+        [
+            (Canonical::Current, pin(7, 2)),
+            (Canonical::Snapshot(5), pin(5, 1)),
+        ]
+    );
+    let printed = first.plan.root().to_string();
+    assert!(printed.contains("default.t.files"), "{printed}");
+    assert!(printed.contains("t.files VERSION AS OF '5'"), "{printed}");
+    // Bound again, each scan finds the same table and pin.
+    let again = run(LogicalPlan::clone(first.plan.root()), &ctx).unwrap();
+    assert_eq!(again.plan.root(), first.plan.root());
+    assert_eq!(again.pins, first.pins);
+}
+
 #[test]
 fn a_catalog_without_time_travel_names_the_table() {
     let ctx = context(memory(), ResolutionConf::default());
@@ -559,6 +606,10 @@ fn the_expression_folds_under_the_session_ansi_mode() {
 #[derive(Default)]
 struct Grants {
     refused: Vec<&'static str>,
+    /// Decides reads by column: `refused` names whole tables, and every column may be read.
+    by_column: bool,
+    /// Every read goes through a row filter.
+    filtered: bool,
     denied: Mutex<Vec<String>>,
     hinted: Mutex<Vec<String>>,
 }
@@ -572,16 +623,26 @@ impl AccessPolicy for Grants {
         &'a self,
         _: &'a Principal,
         securable: &'a Securable,
-        _: Privilege,
+        privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let decision = if self.refused.contains(&securable.to_string().as_str()) {
+        let asked = !self.by_column || privilege == Privilege::Select;
+        let decision = if asked && self.refused.contains(&securable.to_string().as_str()) {
             AccessDecision::Deny {
                 reason: String::new(),
             }
+        } else if self.filtered {
+            AccessDecision::AllowWith(RowColumnPolicy {
+                row_filter: Some(Arc::new(Expr::literal(Literal::Boolean(true)))),
+                ..RowColumnPolicy::default()
+            })
         } else {
             AccessDecision::Allow
         };
         Box::pin(std::future::ready(Ok(decision)))
+    }
+
+    fn column_level(&self) -> bool {
+        self.by_column
     }
 
     fn denied(&self, _: &Principal, securable: &Securable, _: Privilege) {
@@ -672,6 +733,50 @@ fn the_policy_is_told_the_table_behind_a_branch_ahead_of_the_checks() {
     }
 }
 
+/// The class `plan` fails with under `policy`, and the policy.
+fn under(policy: Grants, plan: LogicalPlan) -> (Option<&'static str>, Arc<Grants>) {
+    let policy = Arc::new(policy);
+    let mut ctx = travelling(&Travelling::new(), ResolutionConf::default());
+    ctx.policy = Arc::clone(&policy) as Arc<dyn AccessPolicy>;
+    let class = run(plan, &ctx).err().map(|e| e.error.error_class().name());
+    (class, policy)
+}
+
+/// A row filter does not reach the paths, counts and bounds a metadata table holds, so a filtered
+/// reader of the table is refused its metadata tables.
+#[test]
+fn a_filtered_table_has_no_metadata_tables() {
+    let filtered = || Grants {
+        filtered: true,
+        ..Grants::default()
+    };
+    assert_eq!(under(filtered(), read(None)).0, None);
+    let (class, policy) = under(filtered(), files(None));
+    assert_eq!(class, DENIED);
+    assert_eq!(*policy.denied.lock().unwrap(), [T]);
+}
+
+/// A metadata table tells of every column, so a policy that decides columns is asked about the whole
+/// table, whatever columns of the metadata table are read.
+#[test]
+fn a_metadata_table_needs_a_grant_on_the_whole_table() {
+    let by_column = || Grants {
+        refused: vec![T],
+        by_column: true,
+        ..Grants::default()
+    };
+    let of_a = |input: LogicalPlan| {
+        LogicalPlan::new(PlanNode::Project {
+            input: Arc::new(input),
+            exprs: vec![Arc::new(c("a"))],
+        })
+    };
+    assert_eq!(under(by_column(), of_a(read(None))).0, None);
+    let (class, policy) = under(by_column(), of_a(files(None)));
+    assert_eq!(class, DENIED);
+    assert_eq!(*policy.denied.lock().unwrap(), [T]);
+}
+
 /// One snapshot read under its own schema and under another are two pins; a current or branch read
 /// is keyed by its selector alone.
 #[test]
@@ -706,5 +811,13 @@ fn only_a_snapshot_pin_is_keyed_by_its_schema() {
     );
     for canonical in [Canonical::Current, Canonical::Branch("b".to_owned())] {
         assert_eq!(key(canonical.clone(), 1), key(canonical, 2));
+    }
+    // A metadata table is keyed as the version of its table.
+    for of in [Canonical::Current, Canonical::Snapshot(5)] {
+        let files = Canonical::Metadata {
+            table: "files".to_owned(),
+            of: Box::new(of.clone()),
+        };
+        assert_eq!(key(files, 1), key(of, 1));
     }
 }

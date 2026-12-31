@@ -17,6 +17,7 @@ use krishiv_types::StructType;
 
 use super::scans::collect_scans;
 use super::{FileScans, FilesKey, QueryCatalog, TempTable, run_on};
+use crate::catalog_registry::DeclaredKey;
 
 /// A scan of files in an analyzed plan: what it reads, the table's columns,
 /// the scan's column ids with their names, and a permanent table's
@@ -264,7 +265,8 @@ impl QueryCatalog {
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
             // open the table, so a declared table's snapshot options are refused here too.
             if self.is_declared_scan(scan) {
-                super::declared::refuse_snapshot_options(name, options)?;
+                let changes = DeclaredKey::of_scan(scan).is_some_and(|key| key.is_changes());
+                super::declared::refuse_snapshot_options(name, changes, options)?;
             }
             // A selector its catalog resolved is the pin the scan holds.
             let resolved = matches!(time_travel, Some(TimeTravel::Resolved(_)));

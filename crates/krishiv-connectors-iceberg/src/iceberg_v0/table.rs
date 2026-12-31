@@ -241,7 +241,7 @@ impl IcebergMetadata {
     }
 
     /// Whether `name` is a branch of the table (and not a tag or nothing).
-    fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
+    pub(super) fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?
             .get(name)
             .is_some_and(SnapshotReference::is_branch))

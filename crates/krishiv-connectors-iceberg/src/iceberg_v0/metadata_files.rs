@@ -19,6 +19,7 @@ use krishiv_io::ScalarValue;
 use krishiv_memory::MemoryPool;
 
 use super::manifest_avro::parse_avro;
+use super::metadata_position_deletes::position_deletes_schema;
 use super::metadata_tables::{
     MetadataTableKind, Value, internal, optional, partition_summaries, partition_types,
     record_batch, required, schema, unsupported,
@@ -157,7 +158,7 @@ fn metric_columns(table: &Schema, last_id: i32) -> (Vec<MetricColumn>, i32) {
 }
 
 impl Layout {
-    fn new(metadata: &TableMetadata) -> Result<Self, KrishivError> {
+    pub(super) fn new(metadata: &TableMetadata) -> Result<Self, KrishivError> {
         let mut specs: Vec<_> = metadata.partition_specs_iter().collect();
         specs.sort_by_key(|spec| std::cmp::Reverse(spec.spec_id()));
         // Field id -> name, type and whether the field is void; the newest spec names it.
@@ -323,6 +324,27 @@ impl Layout {
     }
 
     /// A file's partition tuple in the unified type; a field its spec does not have is null.
+    /// The schema of `kind`, a table made from manifest entries.
+    pub(super) fn schema_of(
+        &self,
+        metadata: &TableMetadata,
+        kind: MetadataTableKind,
+    ) -> Result<Schema, KrishivError> {
+        use MetadataTableKind as K;
+        match kind {
+            K::PositionDeletes => position_deletes_schema(metadata, self),
+            K::Partitions => self.partitions_schema(),
+            K::Entries | K::AllEntries => self.entries_schema(),
+            K::Files
+            | K::DataFiles
+            | K::DeleteFiles
+            | K::AllFiles
+            | K::AllDataFiles
+            | K::AllDeleteFiles => self.files_schema(),
+            other => Err(not_from_entries(other)),
+        }
+    }
+
     pub(super) fn partition_values(&self, file: &ContentFile) -> Result<Vec<Value>, KrishivError> {
         let positions = self.positions.get(&file.spec_id).ok_or_else(|| {
             internal(format!(
@@ -605,6 +627,13 @@ fn leaf(bytes: &[u8], r#type: &PrimitiveType) -> Option<Value> {
     }))
 }
 
+fn not_from_entries(kind: MetadataTableKind) -> KrishivError {
+    internal(format!(
+        "the metadata table {} is not made from manifest entries",
+        kind.name()
+    ))
+}
+
 fn content_id(content: DataContentType) -> i32 {
     match content {
         DataContentType::Data => 0,
@@ -613,7 +642,7 @@ fn content_id(content: DataContentType) -> i32 {
     }
 }
 
-fn all_manifests_schema() -> Result<Schema, KrishivError> {
+pub(super) fn all_manifests_schema() -> Result<Schema, KrishivError> {
     use PrimitiveType as P;
     let summary = Type::Struct(StructType::new(vec![
         required(10, "contains_null", P::Boolean),
@@ -651,11 +680,22 @@ impl IcebergTable {
         snapshot: Option<i64>,
         pool: &Arc<dyn MemoryPool>,
     ) -> Result<RecordBatch, KrishivError> {
-        use MetadataTableKind as K;
-        if kind == K::AllManifests {
+        if kind == MetadataTableKind::AllManifests {
             return self.all_manifests().await;
         }
-        let metadata = self.table.metadata();
+        let manifests = self.manifests_of(kind, snapshot).await?;
+        let layout = Layout::new(self.table.metadata())?;
+        let entries = self.all_entries(&manifests).await?;
+        self.entry_rows(kind, &layout, &entries, pool).await
+    }
+
+    /// The manifests whose entries are the rows of `kind`, in the order Java reads them.
+    pub(super) async fn manifests_of(
+        &self,
+        kind: MetadataTableKind,
+        snapshot: Option<i64>,
+    ) -> Result<Vec<ManifestFile>, KrishivError> {
+        use MetadataTableKind as K;
         let all = matches!(
             kind,
             K::AllFiles | K::AllDataFiles | K::AllDeleteFiles | K::AllEntries
@@ -676,31 +716,38 @@ impl IcebergTable {
                 manifests.retain(|m| m.content == ManifestContentType::Deletes);
             }
             K::Files | K::AllFiles | K::Entries | K::AllEntries | K::Partitions => {}
-            other => {
-                return Err(unsupported(format!(
-                    "the Iceberg metadata table {}",
-                    other.name()
-                )));
-            }
+            other => return Err(not_from_entries(other)),
         }
-        let layout = Layout::new(metadata)?;
-        let entries = self.all_entries(&manifests).await?;
-        match kind {
-            K::PositionDeletes => self.position_deletes(&layout, &entries, pool).await,
-            K::Partitions => record_batch(
-                &layout.partitions_schema()?,
-                layout.partition_rows(metadata, &entries)?,
-            ),
-            K::Entries | K::AllEntries => {
-                let rows = entries.iter().map(|entry| layout.entry_row(entry));
-                record_batch(&layout.entries_schema()?, rows.collect::<Result<_, _>>()?)
+        Ok(manifests)
+    }
+
+    /// The rows of `kind` over `entries`: any part of its manifests' entries, but all of them for `partitions`.
+    pub(super) async fn entry_rows(
+        &self,
+        kind: MetadataTableKind,
+        layout: &Layout,
+        entries: &[Entry],
+        pool: &Arc<dyn MemoryPool>,
+    ) -> Result<RecordBatch, KrishivError> {
+        use MetadataTableKind as K;
+        let metadata = self.table.metadata();
+        let schema = layout.schema_of(metadata, kind)?;
+        let rows = match kind {
+            K::PositionDeletes => {
+                return self.position_deletes(layout, entries, &schema, pool).await;
             }
-            _ => {
-                let live = entries.iter().filter(|entry| entry.is_live());
-                let rows = live.map(|entry| layout.file_row(entry));
-                record_batch(&layout.files_schema()?, rows.collect::<Result<_, _>>()?)
-            }
-        }
+            K::Partitions => layout.partition_rows(metadata, entries)?,
+            K::Entries | K::AllEntries => entries
+                .iter()
+                .map(|entry| layout.entry_row(entry))
+                .collect::<Result<_, _>>()?,
+            _ => entries
+                .iter()
+                .filter(|entry| entry.is_live())
+                .map(|entry| layout.file_row(entry))
+                .collect::<Result<_, _>>()?,
+        };
+        record_batch(&schema, rows)
     }
 
     /// The manifests of every snapshot in the metadata, each once.
@@ -769,7 +816,10 @@ impl IcebergTable {
         Ok(entries.into_iter().flatten().collect())
     }
 
-    async fn manifest_entries(&self, manifest: &ManifestFile) -> Result<Vec<Entry>, KrishivError> {
+    pub(super) async fn manifest_entries(
+        &self,
+        manifest: &ManifestFile,
+    ) -> Result<Vec<Entry>, KrishivError> {
         if manifest.key_metadata.is_some() {
             return Err(unsupported("encrypted Iceberg manifests".to_owned()));
         }

@@ -325,6 +325,8 @@ fn a_selector_is_authorized_as_its_base_table() {
             "t.tag_x",
             "t.tag_none",
             "t.snapshot_id_1",
+            "t.files",
+            "t.FILES.branch_none",
             "t VERSION AS OF 'b'",
             "t VERSION AS OF 'none'",
             "t WITH ('branch' = 'none')",

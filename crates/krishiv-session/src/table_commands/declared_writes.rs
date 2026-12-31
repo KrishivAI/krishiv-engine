@@ -149,9 +149,15 @@ fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteB
 }
 
 /// Refuses a write whose name selects a fixed version (`t.tag_x`, `t.snapshot_id_1`): only the
-/// table's current state and a branch take one.
+/// table's current state and a branch take one. A metadata table (`t.files`) takes none.
 fn refuse_version_target(meta: &TableMeta) -> Result<(), KrishivError> {
-    match meta.canonical {
+    match &meta.canonical {
+        Canonical::Metadata { table, .. } => Err(unsupported(&format!(
+            "a write to {} (Cannot write to a metadata table)",
+            krishiv_common::names::quote_parts(
+                &[&meta.ident.parts()[..], &[table.clone()]].concat()
+            )
+        ))),
         Canonical::Snapshot(_) => Err(unsupported(&format!(
             "a write to {} at a fixed version (Cannot write to table with time travel)",
             krishiv_common::names::quote_parts(&meta.ident.parts())

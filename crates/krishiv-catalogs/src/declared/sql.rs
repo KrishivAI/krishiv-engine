@@ -14,7 +14,8 @@
 //!   and capped at `krishiv.catalog.maxMetadataBytes`. A metadata file on an object store, or one compressed with
 //!   gzip (`write.metadata.compression-codec = gzip`, `*.gz.metadata.json`), is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). Its schema becomes the columns and the snapshot read the version, as for a REST
-//!   catalog; `AS OF` clauses and `t.branch_x` names read another version (`iceberg_read.rs`), and metadata tables are refused.
+//!   catalog; `AS OF` clauses and `t.branch_x` names read another version (`iceberg_read.rs`),
+//!   and `t.files` or `t.changes` a table derived from it.
 //! - **Reads** go through the Iceberg connector with the query's I/O and path placement.
 //! - **Views** are the file's `VIEW` rows (version 1 layout). A view's metadata file is read through the query's I/O,
 //!   plain or gzip (what Iceberg's Java writes), after the same location check, and listed, loaded and dropped here;
@@ -46,7 +47,7 @@ use krishiv_session::catalog_registry::{
     LoadedDeclared, ScanInputs,
 };
 
-use super::iceberg_read::{LastPart, base_table, describe, metadata_table_refused};
+use super::iceberg_read::{Candidate, DerivedRead, Described, Part, candidates, describe};
 use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
 use super::{key_of, quoted, unsupported, writes};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
@@ -573,41 +574,35 @@ impl CallerCatalog for SqlCatalog {
             if form.temporary_only || id.namespace.is_empty() {
                 return Ok(None);
             }
-            // The full name first, then its prefix with a selector (Iceberg's order).
-            let (namespace, name) = (id.namespace.clone(), id.name.clone());
-            let (found, namespace, name, selector) = if let Some(found) =
-                self.blocking(move |c| c.find(&namespace, &name)).await?
-            {
-                (found, id.namespace.clone(), id.name.clone(), None)
-            } else {
-                let (Some((parent, table)), Some(part)) =
-                    (base_table(&id.namespace), LastPart::parse(&id.name))
-                else {
-                    return Ok(None);
-                };
-                let (namespace, name) = (parent.to_vec(), table.to_owned());
-                let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
-                    return Ok(None);
-                };
-                match part {
-                    LastPart::MetadataTable => {
-                        return Err(metadata_table_refused(
-                            &self.inner.name,
-                            parent,
-                            table,
-                            &id.name,
-                        ));
-                    }
-                    LastPart::Selector(s) => (found, parent.to_vec(), table.to_owned(), Some(s)),
-                }
+            // The full name first, then what its end may ask of a table before it (Iceberg's order).
+            let whole = Candidate {
+                namespace: &id.namespace,
+                table: &id.name,
+                part: Part::default(),
             };
-            let Some((meta, spec)) = describe(
+            let mut found = None;
+            for candidate in std::iter::once(whole).chain(candidates(&id.namespace, &id.name)) {
+                let (namespace, name) = (candidate.namespace.to_vec(), candidate.table.to_owned());
+                if let Some(table) = self.blocking(move |c| c.find(&namespace, &name)).await? {
+                    found = Some((table, candidate));
+                    break;
+                }
+            }
+            let Some((found, candidate)) = found else {
+                return Ok(None);
+            };
+            let (namespace, name) = (candidate.namespace.to_vec(), candidate.table.to_owned());
+            let Some(Described {
+                meta,
+                spec,
+                derived,
+            }) = describe(
                 &self.inner.name,
                 &namespace,
                 &name,
                 &found.metadata,
                 caller.profile,
-                selector,
+                candidate.part,
                 &read,
             )?
             else {
@@ -619,6 +614,7 @@ impl CallerCatalog for SqlCatalog {
                 name,
                 found,
                 spec,
+                derived,
                 registrations: Mutex::new(Vec::new()),
             };
             Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
@@ -691,6 +687,8 @@ struct SqlTable {
     name: String,
     found: Found,
     spec: VersionSpec,
+    /// The metadata table read in the table's place.
+    derived: Option<DerivedRead>,
     /// The storage registrations of the providers opened, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
 }
@@ -718,6 +716,7 @@ impl DeclaredTable for SqlTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                derived: self.derived,
                 branch: None,
                 committer: None,
             };
@@ -732,7 +731,7 @@ impl DeclaredTable for SqlTable {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(registration);
-            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
+            Ok(provider)
         })
     }
 }

@@ -103,7 +103,7 @@ impl QueryCatalog {
     ) -> Result<(), KrishivError> {
         let loads = Arc::clone(self.system.catalogs.loads());
         if loads.loaded(key).is_some() {
-            refuse_snapshot_options(key.name(), options)?;
+            refuse_snapshot_options(key.name(), key.is_changes(), options)?;
         }
         if !target && loads.opened(key).is_some() {
             return Ok(());
@@ -112,6 +112,7 @@ impl QueryCatalog {
             return Ok(());
         };
         let mut inputs: ScanInputs = query.inputs.clone();
+        inputs.changes_range = key.range().clone();
         if query.confine {
             inputs.paths = Arc::new(ConfinedPaths::new(
                 Arc::clone(&inputs.paths),
@@ -127,15 +128,21 @@ impl QueryCatalog {
         } else {
             table.open(inputs)
         };
-        let provider = run_on(&self.scans.runtime, opened).await?;
+        let mut provider = run_on(&self.scans.runtime, opened).await?;
+        if query.confine && key.is_metadata_table() {
+            provider = Arc::new(super::metadata_paths::HiddenPaths::new(
+                provider,
+                key.name(),
+            ));
+        }
         loads.put_opened(key.clone(), provider);
         Ok(())
     }
 }
 
 /// Iceberg's read options that choose an incremental range of snapshots, or an internal task set that chooses the
-/// files (`SparkReadOptions`; keys are case-insensitive there). Neither is read yet, so each is refused rather than
-/// ignored. The options that name one snapshot are the analyzer's (`TableVersionSpec::REFERENCE_OPTIONS`).
+/// files (`SparkReadOptions`; keys are case-insensitive there). A range is read of `t.changes` only and a task set
+/// never, so each is refused rather than ignored. The options that name one snapshot are the analyzer's (`TableVersionSpec::REFERENCE_OPTIONS`).
 const SNAPSHOT_OPTIONS: &[&str] = &[
     "start-snapshot-id",
     "end-snapshot-id",
@@ -145,17 +152,20 @@ const SNAPSHOT_OPTIONS: &[&str] = &[
 ];
 
 /// Refuses a read of the declared table `name` with an option that would choose other rows
-/// (above): reading one snapshot instead would return the wrong ones.
+/// (above): reading one snapshot instead would return the wrong ones. `changes`: it reads the
+/// table's changes, whose range the options choose.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` naming the option.
 pub(super) fn refuse_snapshot_options(
     name: &[String],
+    changes: bool,
     options: &std::collections::BTreeMap<String, OptionValue>,
 ) -> Result<(), KrishivError> {
     for key in options.keys() {
         let lower = key.to_ascii_lowercase();
-        if SNAPSHOT_OPTIONS.contains(&lower.as_str()) {
+        let ranged = changes && lower != "scan-task-set-id";
+        if SNAPSHOT_OPTIONS.contains(&lower.as_str()) && !ranged {
             return Err(unsupported(&format!(
                 "the Iceberg read option {key} on {} (changes between snapshots are not read)",
                 relation_id(name)

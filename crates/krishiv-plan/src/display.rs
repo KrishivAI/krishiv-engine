@@ -821,17 +821,26 @@ impl Display for SourceText<'_> {
                 return Ok(());
             }
         };
-        match self.0.time_travel() {
-            None | Some(crate::TimeTravel::Resolved(crate::Canonical::Current)) => {}
+        let travel = self.0.time_travel();
+        let resolved = match travel {
+            Some(crate::TimeTravel::Resolved(c)) => {
+                if let Some(table) = c.metadata_table() {
+                    write!(f, ".{table}")?;
+                }
+                Some(c.version())
+            }
+            _ => None,
+        };
+        match travel {
+            None => {}
             Some(crate::TimeTravel::Spec(spec)) => version_spec(f, spec)?,
             Some(crate::TimeTravel::Timestamp(e)) => write!(f, " TIMESTAMP AS OF {}", Text(e))?,
             Some(crate::TimeTravel::Unlowered) => f.write_str(" TIMESTAMP AS OF <expression>")?,
-            Some(crate::TimeTravel::Resolved(crate::Canonical::Branch(b))) => {
-                write!(f, " VERSION AS OF '{b}'")?;
-            }
-            Some(crate::TimeTravel::Resolved(crate::Canonical::Snapshot(id))) => {
-                write!(f, " VERSION AS OF '{id}'")?;
-            }
+            Some(crate::TimeTravel::Resolved(_)) => match resolved {
+                Some(crate::Canonical::Branch(b)) => write!(f, " VERSION AS OF '{b}'")?,
+                Some(crate::Canonical::Snapshot(id)) => write!(f, " VERSION AS OF '{id}'")?,
+                _ => {}
+            },
         }
         if !options.is_empty() {
             f.write_str(" {")?;

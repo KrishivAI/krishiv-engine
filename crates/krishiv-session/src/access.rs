@@ -678,8 +678,11 @@ impl Session {
             temporary_only: false,
         };
         match catalog.load_table(ident, TableRead::Current, form).await {
-            // The answer names the table the catalog found: the base has a shorter namespace.
-            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
+            // The answer names the table the catalog found, whose namespace is shorter than the
+            // name's: the base, or for `t.files.branch_b` a real table `t.files`.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => {
+                Ok(Securable::Table(meta.ident))
+            }
             Ok(_) => Ok(securable),
             Err(e) if may_base => Err(e),
             // Refused on the table itself, so the failure tells nothing about it.

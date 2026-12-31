@@ -177,6 +177,7 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         self.refuse_guarded_change_feed(p.origin, *securable, options)?;
+        self.refuse_guarded_metadata(p.origin, *securable, &meta.canonical)?;
         let mut parts = meta.ident.parts();
         // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
         // catalog's identifier folds them: the scan keeps the spelling written.
@@ -196,6 +197,7 @@ impl Resolver<'_> {
         } else {
             Arc::from(read_qualifier(name, &parts))
         };
+        let derived = meta.canonical.metadata_table().is_some();
         let mut out = Vec::new();
         for c in &meta.columns {
             let col = BoundColumn {
@@ -213,7 +215,8 @@ impl Resolver<'_> {
             out.push(Attr {
                 col,
                 qual: Arc::clone(&qual),
-                source: Some((*securable, Arc::from(c.name.as_str()))),
+                // A derived table's columns are not the table's (`t.files`).
+                source: (!derived).then(|| (*securable, Arc::from(c.name.as_str()))),
                 duplicate: false,
             });
         }

@@ -50,7 +50,7 @@ use krishiv_plan::analyzer::{
     CreateMode, DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable,
     SparkProfile, TableChange, TableIdent, TableInfo, TableMeta, ViewCatalog,
 };
-use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion};
+use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableRead, TableVersion, TableVersionSpec};
 
 pub use views::CallerViews;
 pub(crate) use views::RecordedView;
@@ -213,6 +213,9 @@ pub struct ScanInputs {
     pub worker_slots: u64,
     /// What a table read with credentials of its own builds its stores from (vended).
     pub stores: ScopedStores,
+    /// The read options that choose the range of an Iceberg changelog (`t.changes`), with lower-case names; empty for
+    /// every other read.
+    pub changes_range: BTreeMap<String, String>,
 }
 
 /// What a table read with credentials of its own (vended) builds its stores from: the query's
@@ -313,6 +316,7 @@ impl ScanInputs {
             config,
             worker_slots,
             stores,
+            changes_range: BTreeMap::new(),
         }
     }
 }
@@ -903,7 +907,22 @@ pub(crate) struct DeclaredKey {
     name: Vec<String>,
     canonical: Canonical,
     pin: Option<Pin>,
+    /// The range options of a scan of `t.changes`: each range is a provider of its own. Not part of what the table was
+    /// loaded as.
+    range: BTreeMap<String, String>,
 }
+
+/// The table of an Iceberg table's changes, as its [`Canonical::Metadata`] names it.
+const CHANGES: &str = "changes";
+
+/// The read options that choose what a scan of `t.changes` returns.
+const CHANGES_OPTIONS: [&str; 5] = [
+    "start-snapshot-id",
+    "end-snapshot-id",
+    "start-timestamp",
+    "end-timestamp",
+    "krishiv.read-delete-files",
+];
 
 impl DeclaredKey {
     /// The key of the table a catalog answered with `meta`.
@@ -912,6 +931,7 @@ impl DeclaredKey {
             name: meta.ident.parts(),
             canonical: meta.canonical.clone(),
             pin: meta.pin,
+            range: BTreeMap::new(),
         }
     }
 
@@ -919,21 +939,54 @@ impl DeclaredKey {
     /// one with a clause no catalog resolved.
     pub(crate) fn of_scan(scan: &Scan) -> Option<Self> {
         let ReadSource::Table {
-            name, time_travel, ..
+            name,
+            time_travel,
+            options,
+            ..
         } = &scan.source
         else {
             return None;
         };
+        let canonical = Canonical::of_scan(time_travel.as_ref())?;
+        let range = if canonical.metadata_table() == Some(CHANGES) {
+            options
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .filter(|(k, _)| {
+                    let k = k.as_str();
+                    CHANGES_OPTIONS.contains(&k) || TableVersionSpec::REFERENCE_OPTIONS.contains(&k)
+                })
+                .map(|(k, v)| (k, v.as_plain().unwrap_or_default().to_owned()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
         Some(Self {
             name: name.clone(),
-            canonical: Canonical::of_scan(time_travel.as_ref())?,
+            canonical,
             pin: scan.version,
+            range,
         })
     }
 
     /// The table's name, as its catalog spells it.
     pub(crate) fn name(&self) -> &[String] {
         &self.name
+    }
+
+    /// Whether the scan reads one of the table's metadata tables (`t.files`) in its place.
+    pub(crate) fn is_metadata_table(&self) -> bool {
+        self.canonical.metadata_table().is_some() && !self.is_changes()
+    }
+
+    /// Whether the scan reads the table's changes (`t.changes`) in its place.
+    pub(crate) fn is_changes(&self) -> bool {
+        self.canonical.metadata_table() == Some(CHANGES)
+    }
+
+    /// The range options of a scan of the table's changes.
+    pub(crate) fn range(&self) -> &BTreeMap<String, String> {
+        &self.range
     }
 }
 
@@ -1015,14 +1068,23 @@ impl DeclaredLoads {
     ///
     /// Analysing a resolved plan again loads a scan's pin, so the table is recorded as a snapshot
     /// read while the scan keeps the branch or current selector it was written with. When no key
-    /// matches, the table loaded for the same name and pin serves.
+    /// matches, the table loaded for the same name, metadata table (`t.files`) and pin serves.
     pub(crate) fn loaded(&self, key: &DeclaredKey) -> Option<Arc<dyn DeclaredTable>> {
         let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let exact = |held: &&DeclaredKey| {
+            (&held.name, &held.canonical, held.pin) == (&key.name, &key.canonical, key.pin)
+        };
         loaded
-            .get(key)
+            .keys()
+            .find(exact)
+            .and_then(|held| loaded.get(held))
             .or_else(|| {
                 let pin = key.pin?;
-                let same = |held: &&DeclaredKey| held.name == key.name && held.pin == Some(pin);
+                let same = |held: &&DeclaredKey| {
+                    held.name == key.name
+                        && held.pin == Some(pin)
+                        && held.canonical.metadata_table() == key.canonical.metadata_table()
+                };
                 loaded.keys().find(same).and_then(|held| loaded.get(held))
             })
             .cloned()

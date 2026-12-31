@@ -14,11 +14,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::{
     KrishivError, KrishivIcebergProcedureArgument, KrishivUnsupportedFeature,
 };
+use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_plan::analyzer::BoxFuture;
 use krishiv_plan::procedure::{
     Procedure, ProcedureContext, ProcedureParameter, ProcedureSource, ProcedureType, ProcedureValue,
@@ -246,6 +247,15 @@ const PUBLISH_CHANGES: &[ProcedureParameter] = &[req("table", T::String), req("w
 const ANCESTORS_OF: &[ProcedureParameter] = &[req("table", T::String), opt("snapshot_id", T::Long)];
 const REGISTER_TABLE: &[ProcedureParameter] =
     &[req("table", T::String), req("metadata_file", T::String)];
+/// `CreateChangelogViewProcedure`'s parameters.
+const CREATE_CHANGELOG_VIEW: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("changelog_view", T::String),
+    opt("options", T::StringMap),
+    opt("compute_updates", T::Boolean),
+    opt("identifier_columns", T::StringArray),
+    opt("net_changes", T::Boolean),
+];
 
 /// Spark's candidate order of each procedure's parameter names (`Seq(..).toSet.toSeq` in Scala
 /// 2.13, printed by a Spark 4.1.0 + Iceberg 1.12.0 run, 2026-11-23, and checked through the
@@ -281,7 +291,16 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
     "prefix_mismatch_mode",
     "older_than",
 ];
-/// Computed with Scala 2.13's `HashSet` hashing, which gives the three printed orders above.
+/// Printed by a Spark 4.1.0 run (2026-12-31), as the orders above.
+const CREATE_CHANGELOG_VIEW_ORDER: &[&str] = &[
+    "changelog_view",
+    "compute_updates",
+    "identifier_columns",
+    "table",
+    "options",
+    "net_changes",
+];
+/// Computed with Scala 2.13's `HashSet` hashing, which gives the printed orders above.
 const ADD_FILES_ORDER: &[&str] = &[
     "parallelism",
     "check_duplicate_files",
@@ -327,7 +346,7 @@ const ALTER_TABLE_PARAMETERS: &[ProcedureParameter] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 20] = [
+const NAMES: [&str; 21] = [
     "add_files",
     "migrate",
     "snapshot",
@@ -346,6 +365,7 @@ const NAMES: [&str; 20] = [
     "register_table",
     "cherrypick_snapshot",
     "publish_changes",
+    "create_changelog_view",
     ALTER_REFS,
     ALTER_TABLE,
 ];
@@ -457,6 +477,7 @@ impl Procedure for Maintenance {
             "register_table" => REGISTER_TABLE,
             "cherrypick_snapshot" => CHERRYPICK_SNAPSHOT,
             "publish_changes" => PUBLISH_CHANGES,
+            "create_changelog_view" => CREATE_CHANGELOG_VIEW,
             ALTER_REFS => ALTER_REFS_PARAMETERS,
             ALTER_TABLE => ALTER_TABLE_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
@@ -471,6 +492,7 @@ impl Procedure for Maintenance {
             "expire_snapshots" => EXPIRE_SNAPSHOTS_ORDER.to_vec(),
             "rewrite_data_files" => REWRITE_DATA_FILES_ORDER.to_vec(),
             "remove_orphan_files" => REMOVE_ORPHAN_FILES_ORDER.to_vec(),
+            "create_changelog_view" => CREATE_CHANGELOG_VIEW_ORDER.to_vec(),
             _ => self.parameters().iter().map(|p| p.name).collect(),
         }
     }
@@ -478,7 +500,7 @@ impl Procedure for Maintenance {
     fn modifies_table(&self) -> bool {
         !matches!(
             self.name,
-            "remove_orphan_files" | "ancestors_of" | "register_table"
+            "remove_orphan_files" | "ancestors_of" | "register_table" | "create_changelog_view"
         )
     }
 
@@ -487,7 +509,7 @@ impl Procedure for Maintenance {
     }
 
     fn reads_table(&self) -> bool {
-        self.name == "ancestors_of"
+        matches!(self.name, "ancestors_of" | "create_changelog_view")
     }
 
     fn read_path(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -554,6 +576,9 @@ impl Procedure for Maintenance {
                 "convert_equality_deletes" => self.convert_deletes(table, &args, ctx).await,
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                // The session makes the view, a query over `t.changes` (`krishiv-session`
+                // `table_commands/changelog_view.rs`), and asks here for the identifier fields.
+                "create_changelog_view" => self.identifier_fields(table).await,
                 "register_table" => self.register(table, &args, ctx).await,
                 "cherrypick_snapshot" | "publish_changes" => self.cherry_pick(table, &args).await,
                 ALTER_REFS => self.alter_refs(table, &args).await,
@@ -672,6 +697,36 @@ impl Maintenance {
                 Arc::new(Int64Array::from(ids)),
                 Arc::new(Int64Array::from(times)),
             ],
+        )
+    }
+
+    /// The names of the table's identifier fields, quoted as SQL writes a column, one per row.
+    async fn identifier_fields(&self, table: &str) -> Result<RecordBatch, KrishivError> {
+        let t = self.tables.open(table).await?;
+        let (committer, _, _) = t.maintenance_parts(io_clock)?;
+        let meta = committer.load(true).await?;
+        let schema = meta.current_schema();
+        // Bare where SQL allows it: the procedure's errors list the names so.
+        let quoted = |name: &str| quote_if_needed(name, NameRule::Spark4).into_owned();
+        let mut ids: Vec<i32> = schema.identifier_field_ids().collect();
+        ids.sort_unstable();
+        let names: Vec<String> = ids
+            .into_iter()
+            .filter_map(|id| {
+                // A top-level field's name may hold a dot; a nested one is its path.
+                let top = schema.as_struct().field_by_id(id);
+                match top {
+                    Some(f) => Some(quoted(&f.name)),
+                    None => schema
+                        .name_by_field_id(id)
+                        .map(|path| path.split('.').map(quoted).collect::<Vec<_>>().join(".")),
+                }
+            })
+            .collect();
+        batch(
+            self.name,
+            vec![Field::new("identifier_field", DataType::Utf8, false)],
+            vec![Arc::new(StringArray::from(names))],
         )
     }
 
@@ -1270,6 +1325,7 @@ mod order_tests {
             (EXPIRE_SNAPSHOTS_ORDER, EXPIRE_SNAPSHOTS),
             (REWRITE_DATA_FILES_ORDER, REWRITE_DATA_FILES),
             (REMOVE_ORPHAN_FILES_ORDER, REMOVE_ORPHAN_FILES),
+            (CREATE_CHANGELOG_VIEW_ORDER, CREATE_CHANGELOG_VIEW),
         ] {
             let mut a: Vec<&str> = order.to_vec();
             let mut b: Vec<&str> = signature.iter().map(|p| p.name).collect();

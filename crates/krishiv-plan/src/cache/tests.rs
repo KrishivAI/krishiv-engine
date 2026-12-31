@@ -86,6 +86,38 @@ fn renumbered_attribute_ids_hash_equal() {
     assert_eq!(hash(&a), hash(&b));
 }
 
+/// A cached read of a table never answers a read of its metadata table, nor one of another.
+#[test]
+fn metadata_tables_enter_the_hash() {
+    use crate::{Canonical, TimeTravel};
+    let read = |canonical: Canonical| {
+        let mut plan = scan(&[1], &["a"]);
+        if let PlanNode::Scan(crate::Scan {
+            source: ReadSource::Table { time_travel, .. },
+            ..
+        }) = &mut plan.node
+        {
+            *time_travel = Some(TimeTravel::Resolved(canonical));
+        }
+        hash(&plan)
+    };
+    let derived = |table: &str, of: Canonical| {
+        read(Canonical::Metadata {
+            table: table.to_owned(),
+            of: Box::new(of),
+        })
+    };
+    let all = [
+        read(Canonical::Snapshot(1)),
+        derived("files", Canonical::Snapshot(1)),
+        derived("files", Canonical::Snapshot(2)),
+        derived("entries", Canonical::Snapshot(1)),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        assert!(!all[i + 1..].contains(a), "{i}");
+    }
+}
+
 /// Calls that differ only in their `WITHIN GROUP` ordering hash apart.
 #[test]
 fn within_group_orderings_enter_the_hash() {

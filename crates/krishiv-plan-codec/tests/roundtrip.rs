@@ -2030,6 +2030,23 @@ fn a_write_at_a_fixed_version_is_refused_and_never_sent_to_main() {
 }
 
 #[test]
+fn a_read_of_a_metadata_table_is_refused_and_never_sent_as_its_table() {
+    let mut scan = inventory::table_scan();
+    scan.scan.source = scan
+        .scan
+        .source
+        .clone()
+        .with_time_travel(TimeTravel::Resolved(Canonical::Metadata {
+            table: "files".to_owned(),
+            of: Box::new(Canonical::Snapshot(7)),
+        }));
+    assert_eq!(
+        encode(&plan_of(PhysNode::Scan(scan))).unwrap_err(),
+        CodecError::Unsupported("a read of the metadata table `files`".to_owned())
+    );
+}
+
+#[test]
 fn a_write_branch_without_a_name_is_not_encoded() {
     assert_eq!(
         encode(&write_to(Canonical::Branch(String::new()))).unwrap_err(),

@@ -26,7 +26,7 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::{PolicyConnector, Redirects};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::iceberg_read::LastPart;
+use super::iceberg_read::candidates;
 use super::table::RestCatalog;
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
@@ -198,18 +198,28 @@ impl UnityDeclared {
 }
 
 impl UnityDeclared {
-    /// `schema.table.<metadata name>`: handed to the Iceberg catalog when UC says `schema.table` is an Iceberg table,
-    /// else no such table.
+    /// `namespace.last` as a metadata table or a version of an Iceberg table (`s.t.files`, `s.t.branch_x`,
+    /// `s.t.files.branch_x`): handed to the Iceberg catalog when UC says that table is an Iceberg table, else no such
+    /// table. A UC table has exactly one schema, so only one table can be meant.
     async fn iceberg_part(
         &self,
         caller: &CatalogCaller,
-        (schema, table): (&str, &str),
+        namespace: &[String],
         last: &str,
         read: &TableRead,
         form: NameForm,
     ) -> Result<Option<LoadedDeclared>, KrishivError> {
-        let schema = folded(schema, form.case_sensitive);
-        let table = folded(table, form.case_sensitive);
+        let folded: Vec<String> = namespace
+            .iter()
+            .map(|p| folded(p, form.case_sensitive))
+            .collect();
+        let Some(candidate) = candidates(&folded, last)
+            .into_iter()
+            .find(|c| c.namespace.len() == 1)
+        else {
+            return Ok(None);
+        };
+        let (schema, table) = (candidate.namespace.join("."), candidate.table.to_owned());
         let relation = format!(
             "{}.{}.{}",
             quoted(&self.name),
@@ -224,9 +234,11 @@ impl UnityDeclared {
         if !matches!(routed, Some(UnityRouted::Iceberg)) {
             return Ok(None);
         }
-        self.iceberg
-            .load_part(caller, (&[schema], &table), last, read)
-            .await
+        Ok(self
+            .iceberg
+            .load_candidate(caller, candidate, read)
+            .await?
+            .flatten())
     }
 
     /// `call` on the blocking pool.
@@ -359,15 +371,14 @@ impl CallerCatalog for UnityDeclared {
                 return Ok(None);
             }
             // A UC table has exactly one schema; the longer names that mean anything are an Iceberg table's
-            // metadata tables (`cat.s.t.files`, refused by the Iceberg catalog) and selectors (`cat.s.t.branch_x`).
+            // metadata tables (`cat.s.t.files`) and selectors (`cat.s.t.branch_x`, `cat.s.t.files.branch_x`).
             let schema = match id.namespace.as_slice() {
                 [schema] => schema,
-                [schema, table] if LastPart::parse(&id.name).is_some() => {
+                longer => {
                     return self
-                        .iceberg_part(caller, (schema, table), &id.name, &read, form)
+                        .iceberg_part(caller, longer, &id.name, &read, form)
                         .await;
                 }
-                _ => return Ok(None),
             };
             let schema = folded(schema, form.case_sensitive);
             let table = folded(&id.name, form.case_sensitive);

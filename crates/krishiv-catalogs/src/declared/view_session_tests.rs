@@ -78,7 +78,7 @@ const CASES: &[&str] = &[
 ///
 /// `foreign_cycle`: for views `v` and `w` that read each other, Spark 4.1.0 names `w` and Spark 4.0.0 names `v`.
 /// Krishiv names the view whose second read closes the cycle in every version. Iceberg's SQL functions
-/// and metadata tables are not yet readable inside a view. `SHOW VIEWS IN cat.nope` lists, in the golden
+/// are not yet readable inside a view. `SHOW VIEWS IN cat.nope` lists, in the golden
 /// run, views an earlier case left in a namespace its reset did not clear. Every other step is a refusal
 /// in Krishiv, where Spark refuses with another class, fails internally, or (`DELETE` and `UPDATE` of a
 /// view) reaches the table the view reads.
@@ -106,12 +106,6 @@ const DEVIATIONS: &[(&str, &str, &str, &str)] = &[
         "SELECT * FROM cat.db.v",
         "UNRESOLVED_ROUTINE",
         "`system`.`bucket`",
-    ),
-    (
-        "names_metadata_table",
-        "SELECT * FROM cat.db.v",
-        "KRISHIV_CATALOG_TABLE_UNSUPPORTED",
-        "metadata table `snapshots`",
     ),
     (
         "schema_mode_values",
@@ -264,9 +258,16 @@ impl World {
             }
             "ALTER TABLE cat.db.t DROP COLUMN b" => table(vec![("a", a)]),
             "ALTER TABLE cat.db.t RENAME COLUMN b TO bb" => table(vec![("a", a), ("bb", b)]),
-            "ALTER TABLE cat.db.t ALTER COLUMN a TYPE bigint" => {
+            "ALTER TABLE cat.db.t ALTER COLUMN a TYPE bigint"
+            | "ALTER TABLE cat.db.t ALTER COLUMN a TYPE BIGINT" => {
                 let a: ArrayRef = Arc::new(Int64Array::from(vec![1, 2]));
                 table(vec![("a", a), ("b", b)])
+            }
+            // The golden case widens `a` first.
+            "ALTER TABLE cat.db.t ADD COLUMN c INT" => {
+                let a: ArrayRef = Arc::new(Int64Array::from(vec![1, 2]));
+                let c: ArrayRef = Arc::new(Int32Array::from(vec![None, None]));
+                table(vec![("a", a), ("b", b), ("c", c)])
             }
             other => panic!("no stand-in for {other}"),
         };

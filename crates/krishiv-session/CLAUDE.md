@@ -49,6 +49,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/conf.rs` configuration snapshot taken per query
 - `src/spark_catalog.rs` `Session::catalog()`: `Database`/`Table`/`Column`/`Function` structs
 - `src/catalog/declared.rs` the declared-catalog tables one query loads, by name, version and options
+- `src/catalog/metadata_paths.rs` `HiddenPaths`, the path columns of a metadata table under confinement
+- `src/table_commands/changelog_view.rs` `CALL system.create_changelog_view`
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink

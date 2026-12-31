@@ -59,6 +59,7 @@ mod identities;
 use self::global_views::is_shared_name;
 pub(crate) use self::global_views::{GlobalViewSets, GlobalViews};
 mod key_facts;
+mod metadata_paths;
 mod ndv_sampling;
 mod pinning;
 pub(crate) use self::pinning::pin_temp_tables;

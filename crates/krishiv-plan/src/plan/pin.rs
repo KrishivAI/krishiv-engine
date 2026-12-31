@@ -24,6 +24,14 @@ pub enum Canonical {
     Branch(String),
     /// One snapshot, with its own schema.
     Snapshot(i64),
+    /// What the catalog derives from a version of the table instead of its rows: a metadata table
+    /// (`t.files`) or its changes (`t.changes`). A scan of it names the table `t` and shares its pin.
+    Metadata {
+        /// The derived table's name, in lower case: `files`, `changes`.
+        table: String,
+        /// The version it is derived from, never itself a `Metadata`.
+        of: Box<Canonical>,
+    },
 }
 
 impl Canonical {
@@ -35,6 +43,24 @@ impl Canonical {
             None => Some(Self::Current),
             Some(TimeTravel::Resolved(canonical)) => Some(canonical.clone()),
             Some(_) => None,
+        }
+    }
+
+    /// The version of the table itself: what [`Self::Metadata`] is derived from, else `self`.
+    #[must_use]
+    pub fn version(&self) -> &Self {
+        match self {
+            Self::Metadata { of, .. } => of,
+            other => other,
+        }
+    }
+
+    /// The name of the derived table [`Self::Metadata`] reads; `None` for a read of the table's rows.
+    #[must_use]
+    pub fn metadata_table(&self) -> Option<&str> {
+        match self {
+            Self::Metadata { table, .. } => Some(table),
+            _ => None,
         }
     }
 }

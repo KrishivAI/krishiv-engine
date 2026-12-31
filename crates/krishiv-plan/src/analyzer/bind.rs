@@ -1360,6 +1360,11 @@ async fn load(
             }
             _ => (crate::table_parts(name), false),
         };
+        // A resolved scan of a derived table (`t.files`) names `t`: the catalog knows it by both.
+        let derived = canonical
+            .metadata_table()
+            .map(|table| [parts, &[table.to_owned()]].concat());
+        let parts = derived.as_deref().unwrap_or(parts);
         // What a table the catalog lacks may name as files: the name as written.
         let written = match name {
             [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
@@ -1523,6 +1528,9 @@ async fn load(
             meta = loaded.map_err(failed)?;
             // The catalog answers a pin without knowing which selector chose it.
             if scan && let Some(m) = &mut meta {
+                if m.canonical.metadata_table() != canonical.metadata_table() {
+                    return Err(unsupported("a scan that does not match its table", origin));
+                }
                 m.canonical = canonical.clone();
             }
             if let Some(m) = &meta

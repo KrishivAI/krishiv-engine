@@ -494,6 +494,8 @@ mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod changes_session_tests;
+#[cfg(test)]
 mod commit_events_tests;
 #[cfg(test)]
 mod compute_table_stats_tests;

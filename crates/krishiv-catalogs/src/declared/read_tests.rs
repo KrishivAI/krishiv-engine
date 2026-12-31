@@ -665,27 +665,26 @@ fn table_config_signer_and_refresh_urls_never_followed() {
     assert!(probe.seen().is_empty());
 }
 
-/// Review 58b2 F4 (§4.1): `lake.db.t.files` and the other Iceberg metadata tables of a declared
-/// table are refused when no table has the full name (Iceberg's order); a metadata table name
-/// under a prefix that is no table is an ordinary (here absent) name.
+/// `lake.db.t.files` and the other Iceberg metadata tables of a declared table are read, in any letter case, when no
+/// table has the full name (Iceberg's order); a metadata table name under a prefix that is no table is an ordinary
+/// (here absent) name.
 #[test]
-fn declared_metadata_tables_refused() {
+fn declared_metadata_tables_are_read() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let server = catalog(body(&table, "{}", ""));
     let s = session(&server, None);
-    for name in ["files", "SNAPSHOTS", "all_manifests", "position_deletes"] {
-        let e = run(&s, &format!("SELECT * FROM lake.db.t.{name}")).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivCatalogTableUnsupported,
-            "{e}"
-        );
-        assert!(e.to_string().contains("Iceberg metadata table"), "{e}");
-        assert!(
-            e.to_string().contains("catalog `lake` serves `db`.`t`"),
-            "{e}"
-        );
+    let snapshots = i64::try_from(table.snapshots.len()).unwrap();
+    for (query, want) in [
+        ("SELECT sum(record_count), 'x' FROM lake.db.t.files", 3),
+        (
+            "SELECT sum(added_rows_count), 'x' FROM lake.db.t.all_manifests",
+            3,
+        ),
+        ("SELECT count(*), 'x' FROM lake.db.t.SNAPSHOTS", snapshots),
+        ("SELECT count(*), 'x' FROM lake.db.t.position_deletes", 0),
+    ] {
+        assert_eq!(rows(&s, query), pairs(&[(want, "x")]), "{query}");
     }
     let e = run(&s, "SELECT * FROM lake.db.nope.files").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");

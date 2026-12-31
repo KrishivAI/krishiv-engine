@@ -43,11 +43,10 @@ impl IcebergTable {
         &self,
         layout: &Layout,
         entries: &[Entry],
+        schema: &Schema,
         pool: &Arc<dyn MemoryPool>,
     ) -> Result<RecordBatch, KrishivError> {
-        let metadata = self.table.metadata();
-        let v3 = metadata.format_version() >= FormatVersion::V3;
-        let schema = position_deletes_schema(metadata, layout, v3)?;
+        let v3 = self.table.metadata().format_version() >= FormatVersion::V3;
         let mem = ConsumerHandle::register(Arc::clone(pool), "iceberg deletes", None);
         let locate = locate_in(&self.registered);
         let reads: Vec<_> = entries
@@ -61,17 +60,16 @@ impl IcebergTable {
             .await?;
         // The reservations live until the batch is built.
         let (rows, _charges): (Vec<_>, Vec<_>) = files.into_iter().unzip();
-        record_batch(&schema, rows.into_iter().flatten().collect())
+        record_batch(schema, rows.into_iter().flatten().collect())
     }
 }
 
 /// Java's `PositionDeletesTable` schema: the reserved ids of the metadata
 /// columns, `row` as the table's current row, and `partition` only for a table
 /// that is or was partitioned.
-fn position_deletes_schema(
+pub(super) fn position_deletes_schema(
     metadata: &TableMetadata,
     layout: &Layout,
-    v3: bool,
 ) -> Result<Schema, KrishivError> {
     let row = Type::Struct(metadata.current_schema().as_struct().clone());
     let mut fields: Vec<NestedFieldRef> = vec![
@@ -96,7 +94,7 @@ fn position_deletes_schema(
         "delete_file_path",
         PrimitiveType::String,
     ));
-    if v3 {
+    if metadata.format_version() >= FormatVersion::V3 {
         fields.push(optional(
             2_147_483_641,
             "content_offset",

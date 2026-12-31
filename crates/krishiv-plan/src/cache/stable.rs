@@ -199,6 +199,11 @@ impl Encoder {
                 self.tag("snapshot");
                 self.inum(*id);
             }
+            Canonical::Metadata { table, of } => {
+                self.tag("metadata");
+                self.text(table);
+                self.canonical(of);
+            }
         }
     }
 

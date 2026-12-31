@@ -32,6 +32,7 @@ const CASES: &[&str] = &[
     "create_location_property",
     "create_star",
     "create_schema_binding",
+    "create_schema_binding_widened",
     "create_temp_view_reference",
     "create_global_temp_reference",
     "create_nested_types",
@@ -49,6 +50,9 @@ const CASES: &[&str] = &[
     "alter_properties",
     "alter_reserved",
     "alter_as",
+    "alter_as_missing",
+    "alter_schema_binding",
+    "alter_schema_binding_missing",
     "alter_missing",
     "alter_table_on_view",
     "rename",
@@ -111,6 +115,31 @@ const DEVIATIONS: &[(&str, &str, &str, &str)] = &[
         "ALTER VIEW cat.db.v AS SELECT 1 AS x",
         "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
         "Use CREATE OR REPLACE VIEW instead",
+    ),
+    // Spark has no plan for the statement and fails with an internal error.
+    (
+        "alter_schema_binding",
+        "ALTER VIEW cat.db.v WITH SCHEMA BINDING",
+        "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
+        "ALTER VIEW WITH SCHEMA is not supported",
+    ),
+    (
+        "alter_schema_binding",
+        "ALTER VIEW cat.db.v WITH SCHEMA COMPENSATION",
+        "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
+        "ALTER VIEW WITH SCHEMA is not supported",
+    ),
+    (
+        "alter_schema_binding",
+        "ALTER VIEW cat.db.v WITH SCHEMA TYPE EVOLUTION",
+        "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
+        "ALTER VIEW WITH SCHEMA is not supported",
+    ),
+    (
+        "alter_schema_binding",
+        "ALTER VIEW cat.db.v WITH SCHEMA EVOLUTION",
+        "KRISHIV_ICEBERG_VIEW_UNSUPPORTED",
+        "ALTER VIEW WITH SCHEMA is not supported",
     ),
 ];
 

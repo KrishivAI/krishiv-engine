@@ -13,6 +13,10 @@ pub(super) mod rows;
 #[cfg(test)]
 #[cfg(unix)]
 mod spark_tests;
+pub(super) mod table;
+#[cfg(test)]
+#[cfg(unix)]
+mod table_tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

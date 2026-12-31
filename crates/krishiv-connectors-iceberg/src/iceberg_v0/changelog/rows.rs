@@ -52,22 +52,40 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
     changes: &SnapshotChanges,
     config: &Config,
 ) -> krishiv_exec::Result<Arc<dyn Source>> {
-    Ok(Arc::new(source_of(table, changes, config).await?))
+    let read = table.snapshot(&VersionSpec::Current)?;
+    snapshot_source_as(table, changes, read, config).await
+}
+
+/// [`snapshot_source`] with the rows in the schema of `read`.
+///
+/// # Errors
+/// As [`snapshot_source`].
+pub(super) async fn snapshot_source_as(
+    table: &IcebergTable,
+    changes: &SnapshotChanges,
+    read: TableSnapshot,
+    config: &Config,
+) -> krishiv_exec::Result<Arc<dyn Source>> {
+    Ok(Arc::new(source_of(table, changes, read, config).await?))
+}
+
+/// Whether the rows of `change` are a data file's, with no delete applied.
+pub(super) fn is_bare(change: &FileChange) -> bool {
+    match change {
+        FileChange::Added { deletes, .. } | FileChange::Removed { deletes, .. } => {
+            deletes.is_empty()
+        }
+        FileChange::DeletesChanged { .. } => false,
+    }
 }
 
 async fn source_of(
     table: &IcebergTable,
     changes: &SnapshotChanges,
+    read: TableSnapshot,
     config: &Config,
 ) -> krishiv_exec::Result<ChangelogSource> {
-    let read = table.snapshot(&VersionSpec::Current)?;
-    let bare = |c: &FileChange| match c {
-        FileChange::Added { deletes, .. } | FileChange::Removed { deletes, .. } => {
-            deletes.is_empty()
-        }
-        FileChange::DeletesChanged { .. } => false,
-    };
-    if changes.changes.iter().all(bare) {
+    if changes.changes.iter().all(is_bare) {
         return whole_files(table, &changes.changes, read, config);
     }
     let parent = table

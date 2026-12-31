@@ -231,8 +231,24 @@ pub(in crate::iceberg_v0) async fn range_changes(
     table: &IcebergTable,
     options: &ChangelogOptions,
 ) -> Result<Vec<SnapshotChanges>, KrishivError> {
+    let head = table.table.metadata().current_snapshot_id();
+    range_changes_up_to(table, options, head).await
+}
+
+/// [`range_changes`] of the table when `head` was its current snapshot.
+///
+/// # Errors
+/// As [`range_changes`].
+pub(super) async fn range_changes_up_to(
+    table: &IcebergTable,
+    options: &ChangelogOptions,
+    head: Option<i64>,
+) -> Result<Vec<SnapshotChanges>, KrishivError> {
     let metadata = table.table.metadata();
-    let history = History::of(metadata);
+    let history = History {
+        current: head,
+        ..History::of(metadata)
+    };
     let Some(range) = history.resolve(options)? else {
         return Ok(Vec::new());
     };

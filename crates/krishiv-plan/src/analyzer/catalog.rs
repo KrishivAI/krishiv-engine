@@ -159,9 +159,10 @@ impl TableMeta {
     pub fn pin_key(&self) -> PinKey {
         PinKey {
             table: self.ident.clone(),
-            canonical: self.canonical.clone(),
+            // A table and what is derived from it (`t.files`) are read at one version.
+            canonical: self.canonical.version().clone(),
             // A snapshot read with the snapshot's own schema and one with another schema are two reads.
-            schema_id: match self.canonical {
+            schema_id: match self.canonical.version() {
                 Canonical::Snapshot(_) => self.pin.and_then(|pin| pin.schema_id),
                 _ => None,
             },

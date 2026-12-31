@@ -203,6 +203,15 @@ impl Session {
                 Source::Absent(absent) => ctx.with_absent_source(absent),
             };
         }
+        if loaded.name() == "create_changelog_view"
+            && let Some(id) = &named
+        {
+            // A temporary view of this session over `t.changes`: no table changes.
+            let batch = self
+                .run_create_changelog_view(&name_parts(id), loaded.as_ref(), &ctx, args)
+                .await?;
+            return self.script_result(batch.schema(), vec![batch]).await;
+        }
         // The table whose cached state the call makes stale.
         let target = named.filter(|_| loaded.modifies_table() || loaded.creates_table());
         if loaded.name() == "rewrite_position_delete_files"

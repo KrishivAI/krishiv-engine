@@ -27,6 +27,7 @@ use krishiv_io::ScalarValue;
 use krishiv_memory::MemoryPool;
 
 use super::data_file::java_human_string;
+use super::metadata_files::{Layout, all_manifests_schema};
 use super::scan::{read_manifest_files, snapshot_refs};
 use super::storage::from_iceberg;
 use super::table::IcebergTable;
@@ -764,6 +765,22 @@ pub(super) fn partition_summaries(
             ]))
         })
         .collect()
+}
+
+/// The Iceberg schema of the metadata table `kind`.
+pub(super) fn metadata_schema(
+    metadata: &TableMetadata,
+    kind: MetadataTableKind,
+) -> Result<Schema, KrishivError> {
+    match kind {
+        MetadataTableKind::Snapshots => snapshots_schema(),
+        MetadataTableKind::History => history_schema(),
+        MetadataTableKind::Refs => refs_schema(),
+        MetadataTableKind::MetadataLogEntries => metadata_log_schema(),
+        MetadataTableKind::Manifests => manifests_schema(),
+        MetadataTableKind::AllManifests => all_manifests_schema(),
+        other => Layout::new(metadata)?.schema_of(metadata, other),
+    }
 }
 
 impl IcebergTable {

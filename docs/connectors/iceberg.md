@@ -33,11 +33,12 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | `MERGE INTO` | yes, with `option.write = true`: copy-on-write, or merge-on-read (position delete files) where the table's `write.merge.mode` says so, and an append when it has only `WHEN NOT MATCHED` clauses; duplicate source rows are treated as Spark treats them (`MERGE_CARDINALITY_VIOLATION`). A format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, a `MERGE` with only `WHEN NOT MATCHED` clauses too, until `MERGE` writes row lineage |
 | `USE lake.ns` | yes: bare names then resolve in that namespace |
 | Time travel, branches and tags (read) | yes: `VERSION AS OF`, `TIMESTAMP AS OF`, `versionAsOf`, `timestampAsOf`, the `branch` read option and names such as `t.branch_b`; see [Reading an older version of an Iceberg table](../guides/lakehouse-tables.md#reading-an-older-version-of-an-iceberg-table) |
-| Metadata tables (`t.files`, `t.snapshots`, ...) | no: refused by name |
+| Metadata tables (`t.files`, `t.snapshots`, `t.history`, `t.refs`, ...) | yes, read-only: see "Metadata tables and changes" below |
+| Row changes between snapshots: `t.changes`, `CALL ... create_changelog_view` | yes, read-only: see "Metadata tables and changes" below |
 | Views the catalog stores: read, `SHOW VIEWS`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW TBLPROPERTIES` | yes, see "Views" below |
 | `DROP VIEW [IF EXISTS]` of a catalog view | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
 | `CREATE [OR REPLACE] VIEW`, `ALTER VIEW ... RENAME TO`, `ALTER VIEW ... SET` / `UNSET TBLPROPERTIES` in an Iceberg catalog | yes on a REST or SQL catalog declared with `option.write = true`; refused with `KRISHIV_UNSUPPORTED_FEATURE` otherwise |
-| `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no |
+| `ALTER VIEW ... AS`, `ALTER VIEW ... WITH SCHEMA` | no: Spark refuses both on an Iceberg catalog too |
 | Time travel on a view | no |
 | Streaming | no |
 
@@ -65,12 +66,31 @@ The query's columns are matched to the view's schema by position and cast to its
 
 With `option.write = true` a REST or SQL catalog also takes `CREATE VIEW`, `CREATE OR REPLACE VIEW`, `ALTER VIEW` (rename,
 set and unset properties) and `DROP VIEW`. The view is stored with its SQL text for the `spark` dialect, and a replace
-adds a version and keeps the older ones. Not supported: `ALTER VIEW ... AS` (use `CREATE OR REPLACE VIEW`),
-`WITH SCHEMA`, `SQL SECURITY DEFINER`, `DEFAULT COLLATION`, setting the reserved properties `provider` and `location`,
+adds a version and keeps the older ones. Not supported, as in Spark: `ALTER VIEW ... AS` (use `CREATE OR REPLACE VIEW`) and
+`ALTER VIEW ... WITH SCHEMA`. `CREATE VIEW ... WITH SCHEMA` is accepted with Spark 4.0 and later and has no effect. Also not supported: `SQL SECURITY DEFINER`, `DEFAULT COLLATION`, setting the reserved properties `provider` and `location`,
 renaming a view into another catalog, and a view that reads itself. A view Krishiv cannot store fails with
 `KRISHIV_ICEBERG_VIEW_UNSUPPORTED`. When another writer changed the view first, the statement fails with
 `KRISHIV_ICEBERG_VIEW_COMMIT_FAILED` and changed nothing. With `KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN` the catalog
 did not say whether the change was made: look at the view before running the statement again.
+
+**Metadata tables and changes.** `SELECT * FROM lake.db.t.files` reads one of Iceberg's metadata tables: `history`,
+`metadata_log_entries`, `snapshots`, `refs`, `manifests`, `files`, `data_files`, `delete_files`, `entries`, `partitions`,
+`position_deletes` and the `all_*` tables. A real table of that name is read first. `VERSION AS OF`, `TIMESTAMP AS OF` and
+`t.files.branch_b` read an older one where Iceberg allows it.
+
+`t.changes` gives the rows each snapshot inserted and deleted, with `_change_type`, `_change_ordinal` and
+`_commit_snapshot_id`. The options `start-snapshot-id` (exclusive), `end-snapshot-id` (inclusive), `start-timestamp` and
+`end-timestamp` choose the range. A row that was only copied to another file is in it twice, as a delete and an insert.
+`CALL lake.system.create_changelog_view(table => 'db.t', ...)` makes a temporary view without those pairs; with
+`identifier_columns` it also gives update images, and with `net_changes => true` only the net effect. The view keeps its
+range, not its rows: a view without an end shows later commits. A snapshot that has delete files is refused, as in
+Spark; the option `krishiv.read-delete-files` set to `true` reads it.
+
+- Reading either needs `SELECT` on the table. A table with a row filter or a column mask for you is refused.
+- On a server that confines catalog locations, the columns of a metadata table that hold file paths are refused.
+- Where Spark 4.1 with Iceberg 1.12 fails and Krishiv answers: a filter on `_change_ordinal`, and an identifier column
+  written in another letter case or in back quotes.
+- `t.changes` has no `_pos`, `_spec_id` or `_deleted` column.
 
 **Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE` or `UPDATE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule

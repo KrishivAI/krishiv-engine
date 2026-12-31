@@ -7,79 +7,132 @@
 //! prefix with the last part as a metadata table (any letter case), then as a selector (case-sensitive). The
 //! metadata a selector returns names the **base table**, so policies, masks and pins are the base table's.
 
-use krishiv_common::error::{KrishivCatalogTableUnsupported, KrishivError};
+use std::collections::BTreeMap;
+
+use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::plan::{
     ReadDialect, ReadRequest, RefOptions, Selector, VersionSpec,
 };
-use krishiv_connectors_iceberg::{IcebergMetadata, IcebergRead, WriteBranch, pinned_version};
+use krishiv_connectors_iceberg::{
+    CHANGES_TABLE, IcebergMetadata, IcebergRead, MetadataTableKind, WriteBranch, pinned_version,
+};
 use krishiv_plan::analyzer::{
     FileMetadata, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use krishiv_plan::{Canonical, TableRead, TableVersionSpec, WriteBranchRequest};
+use krishiv_types::StructType;
 
-use super::table::is_metadata_table;
-use super::{quoted, unsupported};
+use super::unsupported;
 
-/// What the last part of a name means when the whole name is no table and its prefix is one.
-pub(super) enum LastPart {
-    /// `t.files`: one of Iceberg's metadata tables.
-    MetadataTable,
-    /// `t.branch_x`, `t.tag_x`, `t.snapshot_id_<n>`, `t.at_timestamp_<millis>`.
-    Selector(Selector),
+/// A table Iceberg derives from another one and names after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Derived {
+    /// A metadata table: `t.files`.
+    Metadata(MetadataTableKind),
+    /// The changelog, `t.changes`: every row its snapshots inserted or deleted.
+    Changes,
 }
 
-impl LastPart {
-    /// `part` as a metadata table or a selector; `None` when it is neither.
-    pub(super) fn parse(part: &str) -> Option<Self> {
-        if is_metadata_table(part) {
-            return Some(Self::MetadataTable);
+impl Derived {
+    /// The derived table `name`, in any letter case.
+    fn parse(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case(CHANGES_TABLE) {
+            return Some(Self::Changes);
         }
-        Selector::parse(part).map(Self::Selector)
+        MetadataTableKind::parse(name).map(Self::Metadata)
     }
 }
 
-/// The table a name with a [`LastPart`] belongs to: the namespace's own prefix and the table. `None` when the name
-/// is too short to have one.
-pub(super) fn base_table(namespace: &[String]) -> Option<(&[String], &str)> {
-    match namespace {
-        [parent @ .., table] if !parent.is_empty() => Some((parent, table)),
-        _ => None,
-    }
+/// What the end of a name asks of the table before it: a derived table (`t.files`, `t.changes`), a version (`t.branch_x`,
+/// `t.tag_x`, `t.snapshot_id_<n>`, `t.at_timestamp_<millis>`), or a version of a metadata table (`t.files.branch_x`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Part {
+    derived: Option<Derived>,
+    selector: Option<Selector>,
 }
 
-/// `Catalog::base_table` of a catalog of Iceberg tables: the table of [`base_table`] when the last part of `id` may
-/// name a metadata table or a version.
+/// A table a name may be about once the whole name is known to be no table.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Candidate<'a> {
+    pub(super) namespace: &'a [String],
+    pub(super) table: &'a str,
+    pub(super) part: Part,
+}
+
+/// The tables `namespace.last` may be about, in the order they are tried: the first that exists is the one read.
+/// `db.t.files.branch_x` is a version of a table `db.t.files`, and without one a version of the metadata table of
+/// `db.t`. Empty when the last part is no metadata table and no selector, or the name is too short.
+pub(super) fn candidates<'a>(namespace: &'a [String], last: &str) -> Vec<Candidate<'a>> {
+    let [parent @ .., table] = namespace else {
+        return Vec::new();
+    };
+    if parent.is_empty() {
+        return Vec::new();
+    }
+    let candidate = |part| Candidate {
+        namespace: parent,
+        table: table.as_str(),
+        part,
+    };
+    if let Some(derived) = Derived::parse(last) {
+        return vec![candidate(Part {
+            derived: Some(derived),
+            selector: None,
+        })];
+    }
+    let Some(selector) = Selector::parse(last) else {
+        return Vec::new();
+    };
+    let mut found = vec![candidate(Part {
+        derived: None,
+        selector: Some(selector.clone()),
+    })];
+    if let (Some(kind), [parent @ .., base]) = (MetadataTableKind::parse(table), parent)
+        && !parent.is_empty()
+    {
+        found.push(Candidate {
+            namespace: parent,
+            table: base,
+            part: Part {
+                derived: Some(Derived::Metadata(kind)),
+                selector: Some(selector),
+            },
+        });
+    }
+    found
+}
+
+/// `Catalog::base_table` of a catalog of Iceberg tables: the table a name with a metadata table or a version at its
+/// end belongs to. For `db.t.files.branch_x` that is `db.t`, although a table `db.t.files` comes first when there
+/// is one: the caller asks the policy about the table the catalog found again.
 pub(super) fn base_ident(id: &TableIdent) -> Option<TableIdent> {
-    LastPart::parse(&id.name)?;
-    let (parent, table) = base_table(&id.namespace)?;
+    let base = candidates(&id.namespace, &id.name).pop()?;
     Some(TableIdent {
         catalog: id.catalog.clone(),
-        namespace: parent.to_vec(),
-        name: table.to_owned(),
+        namespace: base.namespace.to_vec(),
+        name: base.table.to_owned(),
     })
 }
 
-/// The refusal of the metadata table `name` of the table `namespace` spells (design P3-T067 §4.1): its bounds would
-/// show values a masked column hides.
-pub(super) fn metadata_table_refused(
-    catalog: &str,
-    parent: &[String],
-    table: &str,
-    name: &str,
-) -> KrishivError {
-    let relation = parent
-        .iter()
-        .map(String::as_str)
-        .chain([table])
-        .map(quoted)
-        .collect::<Vec<_>>()
-        .join(".");
-    KrishivCatalogTableUnsupported {
-        catalog: quoted(catalog),
-        relation_name: relation,
-        feature: format!("the Iceberg metadata table {}", quoted(name)),
-    }
-    .into()
+/// A derived table as a declared table opens it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DerivedRead {
+    Metadata {
+        kind: MetadataTableKind,
+        snapshot: Option<i64>,
+    },
+    /// The changes of the version of the table the scan opens.
+    /// Under the read rules of the session's Spark version.
+    Changes(ReadDialect),
+}
+
+/// What [`describe`] says of a read.
+pub(super) struct Described {
+    pub(super) meta: TableMeta,
+    /// The version of the table the scan opens.
+    pub(super) spec: VersionSpec,
+    /// The derived table the scan reads in the table's place.
+    pub(super) derived: Option<DerivedRead>,
 }
 
 /// Whether a write can start from the state `meta` was loaded in through `read`: the table as it is now or the head
@@ -149,9 +202,9 @@ pub(super) fn describe(
     name: &str,
     metadata: &IcebergMetadata,
     profile: SparkProfile,
-    selector: Option<Selector>,
+    part: Part,
     read: &TableRead,
-) -> Result<Option<(TableMeta, VersionSpec)>, KrishivError> {
+) -> Result<Option<Described>, KrishivError> {
     let (clause, options) = match read {
         // The name alone chooses here; `write_read` weighs it against the request.
         TableRead::Current
@@ -175,7 +228,50 @@ pub(super) fn describe(
             )));
         }
     };
-    let named = selector.is_some();
+    let ident = TableIdent {
+        catalog: catalog.to_owned(),
+        namespace: namespace.to_vec(),
+        name: name.to_owned(),
+    };
+    let request = ReadRequest {
+        selector: part.selector,
+        clause,
+        options,
+    };
+    if let Some(derived) = part.derived {
+        // The session's branch does not reach here: Iceberg's metadata tables and changelogs have no properties, so
+        // none has `write.wap.enabled`.
+        let (dialect, pin) = (dialect(profile), read.pin());
+        let found = match derived {
+            Derived::Metadata(kind) => {
+                metadata.read_metadata_table(kind, dialect, &request, pin)?
+            }
+            Derived::Changes => Some(metadata.read_changes(dialect, &request, pin)?),
+        };
+        return Ok(found.map(|found| {
+            let (columns, column_comments) = columns(&found.columns);
+            Described {
+                meta: TableMeta {
+                    ident,
+                    columns,
+                    pin: found.pin,
+                    canonical: found.canonical,
+                    kind: TableKind::Table,
+                    file_metadata: FileMetadata::None,
+                    column_comments,
+                },
+                spec: pin.map_or(VersionSpec::Current, pinned_version),
+                derived: Some(match derived {
+                    Derived::Metadata(kind) => DerivedRead::Metadata {
+                        kind,
+                        snapshot: found.snapshot,
+                    },
+                    Derived::Changes => DerivedRead::Changes(dialect),
+                }),
+            }
+        }));
+    }
+    let named = request.selector.is_some();
     let version = match read.pin() {
         // The pin already says what the name and clause chose.
         Some(pin) => pinned_version(pin),
@@ -183,17 +279,10 @@ pub(super) fn describe(
             TableRead::SessionBranch(branch) => metadata.session_branch_version(branch)?,
             _ => VersionSpec::Current,
         },
-        None => {
-            let request = ReadRequest {
-                selector,
-                clause,
-                options,
-            };
-            match metadata.read_version(dialect(profile), &request)? {
-                Some(version) => version,
-                None => return Ok(None),
-            }
-        }
+        None => match metadata.read_version(dialect(profile), &request)? {
+            Some(version) => version,
+            None => return Ok(None),
+        },
     };
     let resolved = metadata.resolve_read(&version)?;
     let read = match read {
@@ -202,25 +291,10 @@ pub(super) fn describe(
         }
         _ => resolved,
     };
-    let mut columns = Vec::new();
-    let mut column_comments = std::collections::BTreeMap::new();
-    for f in read.snapshot.schema.fields() {
-        columns.push(TableColumn::new(
-            f.name(),
-            f.data_type().clone(),
-            f.nullable(),
-        ));
-        if let Some(c) = f.metadata().comment() {
-            column_comments.insert(f.name().to_owned(), c.to_owned());
-        }
-    }
+    let (columns, column_comments) = columns(&read.snapshot.schema);
     let scan = read.version();
     let meta = TableMeta {
-        ident: TableIdent {
-            catalog: catalog.to_owned(),
-            namespace: namespace.to_vec(),
-            name: name.to_owned(),
-        },
+        ident,
         columns,
         pin: read.pin,
         canonical: read.canonical,
@@ -228,7 +302,28 @@ pub(super) fn describe(
         file_metadata: FileMetadata::None,
         column_comments,
     };
-    Ok(Some((meta, scan)))
+    Ok(Some(Described {
+        meta,
+        spec: scan,
+        derived: None,
+    }))
+}
+
+/// The fields of `schema` as a table's columns, and the comments of those that have one.
+fn columns(schema: &StructType) -> (Vec<TableColumn>, BTreeMap<String, String>) {
+    let mut columns = Vec::new();
+    let mut comments = BTreeMap::new();
+    for f in schema.fields() {
+        columns.push(TableColumn::new(
+            f.name(),
+            f.data_type().clone(),
+            f.nullable(),
+        ));
+        if let Some(c) = f.metadata().comment() {
+            comments.insert(f.name().to_owned(), c.to_owned());
+        }
+    }
+    (columns, comments)
 }
 
 #[cfg(test)]
@@ -249,6 +344,66 @@ mod tests {
             file_metadata: FileMetadata::None,
             column_comments: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// The candidates of the name `parts` as `namespace.table metadata selector?`.
+    fn tried(parts: &[&str]) -> Vec<String> {
+        let mut namespace: Vec<String> = parts.iter().map(|&p| p.to_owned()).collect();
+        let last = namespace.pop().unwrap();
+        candidates(&namespace, &last)
+            .iter()
+            .map(|c| {
+                let kind = match c.part.derived {
+                    None => "-",
+                    Some(Derived::Metadata(kind)) => kind.name(),
+                    Some(Derived::Changes) => "changes",
+                };
+                let version = c.part.selector.is_some();
+                format!("{}.{} {kind} {version}", c.namespace.join("."), c.table)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_name_that_is_no_table_is_tried_in_icebergs_order() {
+        assert_eq!(tried(&["db", "t", "FILES"]), ["db.t files false"]);
+        assert_eq!(tried(&["db", "t", "Changes"]), ["db.t changes false"]);
+        assert_eq!(tried(&["db", "t", "branch_x"]), ["db.t - true"]);
+        // Iceberg has no branch of a changelog.
+        assert_eq!(
+            tried(&["db", "t", "changes", "branch_x"]),
+            ["db.t.changes - true"]
+        );
+        assert_eq!(
+            tried(&["db", "t", "files", "branch_x"]),
+            ["db.t.files - true", "db.t files true"]
+        );
+        // A table called `files`, a metadata table after a selector, and names that mean nothing.
+        assert_eq!(tried(&["db", "files", "branch_x"]), ["db.files - true"]);
+        assert_eq!(
+            tried(&["db", "t", "branch_x", "files"]),
+            ["db.t.branch_x files false"]
+        );
+        for none in [&["db", "files"][..], &["db", "t", "other"], &["files"]] {
+            assert!(tried(none).is_empty(), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_base_of_a_version_of_a_metadata_table_is_the_table() {
+        let base = |namespace: &[&str], name: &str| {
+            base_ident(&TableIdent {
+                catalog: "lake".to_owned(),
+                namespace: namespace.iter().map(|&p| p.to_owned()).collect(),
+                name: name.to_owned(),
+            })
+            .map(|b| (b.namespace.join("."), b.name))
+        };
+        let t = Some(("db".to_owned(), "t".to_owned()));
+        assert_eq!(base(&["db", "t"], "files"), t);
+        assert_eq!(base(&["db", "t"], "branch_x"), t);
+        assert_eq!(base(&["db", "t", "files"], "branch_x"), t);
+        assert_eq!(base(&["db"], "files"), None);
     }
 
     #[test]
