@@ -35,7 +35,7 @@
 //! - **Refusals**, each before any commit: CHECK/generated/identity metadata and their features
 //!   (`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`, §3.3); a feature Krishiv's writer does not honour
 //!   (the same class); `variant` columns (the same class); enabling In-Commit Timestamps on an
-//!   existing table (`KRISHIV_UNSUPPORTED_FEATURE`), except where [`OnIct::Enable`] allows it; a
+//!   existing table (`KRISHIV_UNSUPPORTED_FEATURE`), except where `OnIct::Enable` allows it; a
 //!   replace with files changing
 //!   partitioning, the mapping mode or a partition column's physical name or type
 //!   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
