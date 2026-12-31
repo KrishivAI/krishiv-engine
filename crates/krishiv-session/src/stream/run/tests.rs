@@ -76,7 +76,7 @@ fn lowered(source: Arc<MemorySource>) -> LoweredQuery {
         env,
     );
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
-    lower(&plan, &worker, OutputMode::Append, |_| {
+    lower(&plan, &worker, OutputMode::Append, move |_| {
         Ok(SourceBinding {
             source: Arc::<MemorySource>::clone(&source),
             columns: vec![0],

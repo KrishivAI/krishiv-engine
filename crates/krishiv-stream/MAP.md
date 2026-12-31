@@ -186,6 +186,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
   code. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
+- `lower/join.rs` (S13): `lower_join`, the join of two streams at the end of a query. Both inputs are lowered as fragments
+  (`Feed`) whose rows reach the join's one task over an exchange edge each; the edge has the number of the fragment that
+  writes it, so a fragment's own edges move up when it is added. Two watermarks with one id are an error. The descriptor
+  names both row states and `join_meta`, because a restart restores declared states only.
+- `definition/join.rs` (+ `definition/join/tests.rs`, S13): `Definition::join`. The inputs and the keys are the lineage; the
+  join type, the bound, the one-sided conditions and the residual are the detail. The values are stored and pinned by a test.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before

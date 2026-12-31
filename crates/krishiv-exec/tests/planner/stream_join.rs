@@ -137,7 +137,7 @@ fn an_event_time_in_the_keys_bounds_the_state_and_the_rest_is_residual() {
     let join = join("INNER", "lk = rk AND l.ts = r.ts AND l.ts <= r.ts");
     assert_eq!(join.bound, StreamJoinBound::Key(1));
     assert_eq!(join.keys.len(), 2);
-    let time = |side: &krishiv_exec::physical::StreamJoinSide| side.time.clone().unwrap();
+    let time = |side: &krishiv_exec::physical::StreamJoinSide| side.time.unwrap();
     assert_eq!(time(&join.left).column, join.keys[1].left.column);
     assert_eq!(time(&join.right).column, join.keys[1].right.column);
     assert!(time(&join.left).late && time(&join.right).late);

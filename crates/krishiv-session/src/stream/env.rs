@@ -49,17 +49,22 @@ impl Reported {
 
 impl Env {
     /// Reports one epoch, or with no duration and no rows, one check that found nothing.
-    fn report(&self, batch_id: u64, at_ms: i64, duration_ms: Option<i64>, rows: Option<EpochRows>) {
+    fn report(
+        &self,
+        batch_id: u64,
+        at_ms: i64,
+        duration_ms: Option<i64>,
+        rows: Option<&EpochRows>,
+    ) {
         let reported = &self.reported;
         let previous = reported.previous_ms.swap(at_ms, Ordering::Relaxed);
         let written = rows
-            .as_ref()
             .filter(|_| reported.sink_counts)
             .map_or(-1, |rows| i64::try_from(rows.rows_out).unwrap_or(i64::MAX));
         let sources = (reported.sources.iter())
             .map(|(id, description)| SourceProgress {
                 description: description.clone(),
-                num_input_rows: (rows.as_ref())
+                num_input_rows: rows
                     .and_then(|rows| rows.by_source.get(id))
                     .map_or(0, |n| *n),
             })
@@ -120,7 +125,7 @@ impl DriverEnv for Env {
                 epoch.0,
                 started_ms,
                 Some(ended_ms.saturating_sub(started_ms)),
-                Some(rows),
+                Some(&rows),
             ),
             Progress::Idle { pending, at_ms } => self.report(pending.0, at_ms, None, None),
         }

@@ -139,7 +139,7 @@ pub(crate) fn lowered_over(
 ) -> Result<LoweredQuery, KrishivError> {
     let mut sources = sources.into_iter();
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
+    lower(&plan(root), &worker, OutputMode::Append, move |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding {
             source: sources.next().expect("a source for each leaf"),

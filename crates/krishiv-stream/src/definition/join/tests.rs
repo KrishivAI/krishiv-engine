@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Which edits of a join change its hashes, and pinned values.
 
+use arrow_schema::{DataType as ArrowType, Field, Schema};
 use krishiv_exec::physical::{
     OperatorId, StreamJoinEnd, StreamJoinKey, StreamJoinSide, StreamJoinTime,
 };
 use krishiv_plan::AttrId;
 use krishiv_types::DataType;
+use krishiv_types::stream::SourceId;
 
 use super::super::tests::{greater, source};
 use super::*;
 use crate::lower::tests::leaf;
+
+/// What an edit changes, and the edit.
+type Edit = (&'static str, fn(&mut StreamSymmetricJoinPlan));
 
 const fn column(column: usize) -> StreamJoinColumn {
     StreamJoinColumn {
@@ -86,7 +91,7 @@ fn residual(than: i64) -> Option<Residual> {
 #[test]
 fn another_type_or_range_or_condition_changes_the_detail_alone() {
     let first = hashes(|_| ());
-    let edits: [(&str, fn(&mut StreamSymmetricJoinPlan)); 7] = [
+    let edits: [Edit; 7] = [
         ("outer", |p| p.join_type = StreamJoinType::LeftOuter),
         ("semi", |p| p.join_type = StreamJoinType::LeftSemi),
         ("range", |p| {
@@ -122,7 +127,7 @@ fn another_type_or_range_or_condition_changes_the_detail_alone() {
 #[test]
 fn another_key_or_side_changes_the_lineage() {
     let first = hashes(|_| ());
-    let edits: [(&str, fn(&mut StreamSymmetricJoinPlan)); 4] = [
+    let edits: [Edit; 4] = [
         ("column", |p| p.keys = vec![key(0, 1)]),
         ("more keys", |p| p.keys.push(key(1, 1))),
         ("null safe", |p| p.keys[0].null_safe = true),
@@ -131,9 +136,13 @@ fn another_key_or_side_changes_the_lineage() {
     for (what, edit) in edits {
         assert_ne!(hashes(edit).0, first.0, "{what}");
     }
-    let (left, right) = (source(&["a", "b"], false), source(&["a", "c"], false));
+    // Two sources: the sides of a join of one source on one column are the same rows and keys, turned or not.
+    let left = source(&["a", "b"], false);
+    let fields = ["a", "c"].map(|name| Field::new(name, ArrowType::Int64, false));
+    let right = Definition::source(SourceId(1), &Schema::new(fields.to_vec())).unwrap();
+    let straight = Definition::join(&left, &right, &plan()).unwrap().0;
     let turned = Definition::join(&right, &left, &plan()).unwrap().0;
-    assert_ne!(turned.lineage, first.0, "the sides");
+    assert_ne!(turned.lineage, straight.lineage, "the sides");
 }
 
 #[test]
@@ -163,5 +172,11 @@ fn the_stored_values_of_a_join_never_change() {
         }),
     ]
     .map(|(lineage, detail, _)| (lineage, detail));
-    assert_eq!(stored, [(0, 0), (0, 0)]);
+    assert_eq!(
+        stored,
+        [
+            (12_740_055_064_925_751_889, 7_735_893_240_642_268_414),
+            (12_740_055_064_925_751_889, 9_944_321_348_688_627_888),
+        ]
+    );
 }

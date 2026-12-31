@@ -35,6 +35,9 @@ const MICROS_PER_DAY: i64 = 86_400_000_000;
 /// The field of a window that is its event time.
 const WINDOW_END: usize = 1;
 
+/// The two expressions of an equality, left and right, and whether it is null-safe.
+type KeyExprs = (Arc<Expr>, Arc<Expr>, bool);
+
 /// The column of a side that carries its watermark.
 #[derive(Clone, Copy)]
 struct Marked {
@@ -99,7 +102,7 @@ impl Planner<'_> {
         }
 
         let marks = (marked(logical.0, &left)?, marked(logical.1, &right)?);
-        let exprs = |side: fn(&(Arc<Expr>, Arc<Expr>, bool)) -> &Arc<Expr>| -> Vec<Arc<Expr>> {
+        let exprs = |side: fn(&KeyExprs) -> &Arc<Expr>| -> Vec<Arc<Expr>> {
             keys.iter().map(|key| Arc::clone(side(key))).collect()
         };
         let (left_exprs, right_exprs) = (exprs(|k| &k.0), exprs(|k| &k.1));
@@ -365,7 +368,7 @@ fn key_parts(
     let mut timed = None;
     for pair in pairs {
         let of = |planned: &Planned, column: usize| -> Result<DataType> {
-            Ok(DataType::from_arrow_field(planned.schema.field(column))?)
+            DataType::from_arrow_field(planned.schema.field(column))
         };
         let data_type = of(left, pair.left)?;
         let is = |mark: Option<Marked>, column| mark.is_some_and(|m| m.column == column);
@@ -476,15 +479,18 @@ fn compared(like: &Expr, op: Builtin, a: &Arc<Expr>, b: &Arc<Expr>) -> Arc<Expr>
 /// The microseconds of a constant interval without months and days.
 fn micros(e: &Expr) -> Option<i64> {
     match &e.node {
-        ExprNode::Literal(Literal::DayTimeInterval { micros, .. }) => Some(*micros),
-        ExprNode::Literal(Literal::CalendarInterval {
-            months: 0,
-            days: 0,
-            micros,
-        }) => Some(*micros),
+        ExprNode::Literal(
+            Literal::DayTimeInterval { micros, .. }
+            | Literal::CalendarInterval {
+                months: 0,
+                days: 0,
+                micros,
+            },
+        ) => Some(*micros),
         _ => match builtin(e)? {
-            (Builtin::Negative, [of]) => micros(of)?.checked_neg(),
-            (Builtin::CalendarNegate, [of, ..]) => micros(of)?.checked_neg(),
+            (Builtin::Negative, [of]) | (Builtin::CalendarNegate, [of, ..]) => {
+                micros(of)?.checked_neg()
+            }
             _ => None,
         },
     }
