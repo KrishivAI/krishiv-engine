@@ -531,7 +531,7 @@ pub(crate) struct Stored {
     /// The records from the open group on, oldest first, with their file bytes.
     records: Vec<(EpochRecord, Vec<u8>)>,
     /// The newest closed group.
-    committed: Option<EpochId>,
+    pub(crate) committed: Option<EpochId>,
     /// The groups above it whose marker file is damaged: committed again, their files left as they are.
     damaged: Vec<EpochId>,
 }
@@ -736,7 +736,7 @@ pub(crate) fn watermarks(
     Ok(tracker)
 }
 
-fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
+pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
     settings
         .get("spark.sql.streaming.noDataMicroBatches.enabled")
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))

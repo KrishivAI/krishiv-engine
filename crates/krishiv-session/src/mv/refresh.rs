@@ -22,6 +22,8 @@ use krishiv_exec::mv_table::{
 };
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::Privilege;
+#[cfg(feature = "streaming-state")]
+use krishiv_plan::ivm::reason::IncrementalMode;
 use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan::{FINGERPRINT_VERSION, plan_fingerprint};
 use krishiv_sql::StatementClass;
@@ -53,7 +55,10 @@ const TABLE_PROPERTIES: [(&str, &str); 4] = [
 
 /// How long the table keeps the sink's mark (design §2.4).
 // `pending::REMEMBER_US` is the same time.
-const RETENTION: &str = "interval 14 days";
+pub(super) const RETENTION: &str = "interval 14 days";
+
+/// The sink's part of the mark of a view's commits: a refresh has one sink.
+pub(super) const SINK: &str = "0";
 
 /// How one successful refresh ended.
 pub(super) enum Refreshed {
@@ -268,9 +273,14 @@ impl Session {
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
         let (df, analysis) = self.view_query(&entry.definition.query).await?;
         let inputs = inputs_of(&analysis).await?;
+        #[cfg(feature = "streaming-state")]
+        self.settle_pending(&mut entry, &mut revision, mode, &inputs.plan_fp, &location)
+            .await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
         // Without a recorded version the table was not looked at.
         if entry.state.table_version.is_some() {
+            #[cfg(feature = "streaming-state")]
+            crate::mv::maintain::delete_old_roots(&location, &entry.state, now_us());
             entry.state.forget_old_roots(now_us());
         }
         let found = Found {
@@ -280,8 +290,15 @@ impl Session {
             sources_unchanged: unchanged(&entry, &inputs).is_some(),
             sink,
         };
+        #[cfg(feature = "streaming-state")]
+        let mut delta = None;
         let choice = choose(&found, || {
-            self.plan_reasons(&analysis, &entry.definition.primary_key)
+            let plan = self.plan_reasons(&analysis, &entry.definition.primary_key)?;
+            #[cfg(feature = "streaming-state")]
+            {
+                delta = plan.delta;
+            }
+            Ok(plan.reasons)
         })?;
         *reasons = match choice {
             Choice::Skip => {
@@ -297,9 +314,30 @@ impl Session {
                 });
             }
             Choice::Full(reasons) => reasons,
-            // No build runs a delta plan yet, so state that a later build saved is of no use to this one.
-            Choice::Incremental => RefreshReasons::new([RefreshReason::MissingOperatorState]),
+            Choice::Incremental => RefreshReasons::default(),
         };
+        #[cfg(feature = "streaming-state")]
+        if mode_of(&entry.definition) != IncrementalMode::Never
+            && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
+            && let Some(maintained) = self.maintained(&analysis, delta, versions).await?
+        {
+            let schema = df.schema().await?;
+            let view = crate::mv::maintain::View {
+                analysis: &analysis,
+                maintained: &maintained,
+                location: &location,
+                schema: nullable_schema(&schema),
+                plan_fp: &inputs.plan_fp,
+                before: &before,
+                sources: &inputs.sources,
+            };
+            // Boxed: most refreshes of most builds do not get here.
+            return Box::pin(self.refresh_maintained(&view, entry, revision, reasons)).await;
+        }
+        if reasons.is_empty() {
+            // This build cannot run the delta plan, so state that another build saved is of no use to it.
+            *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);
+        }
         if let Some(e) = reasons.mode_error(&quoted(&entry.name), mode_of(&entry.definition)) {
             return Err(e);
         }
@@ -311,24 +349,16 @@ impl Session {
 
         let source = crate::table_commands::delta_source(&location);
         let env = self.query_env();
-        let table_id = if let Some(id) = entry.table_id.clone() {
-            id
-        } else {
-            let new = new_view_table(&env.catalog.delta, &source, &schema)?;
-            crate::table_commands::create_local_root(&source).await?;
-            // Refused when a table is already there: the view takes no existing table over.
-            // The id of this CREATE, so a retry after a failed first refresh finds its own table.
-            new.create_empty(&entry.id, None).await?;
-            let id = env.catalog.delta.mv_table(&source)?.table_id().await?;
-            entry.table_id = Some(id.clone());
-            revision = self.save(entry.clone(), revision)?;
-            id
-        };
+        revision = self
+            .view_table(&mut entry, revision, &location, &schema)
+            .await?;
+        let table_id = (entry.table_id.clone())
+            .ok_or_else(|| internal("the materialized view has no table"))?;
 
         let writer = MvWriter::new(Arc::clone(&self.state.memory), RetryLimits::default())
             .with_retention(RETENTION);
         let table: DeltaMvTable = env.catalog.delta.mv_table(&source)?.with_writer(writer);
-        let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
+        let mark = SinkMark::new(entry.id.clone(), SINK.to_owned())?;
         let newest = table.newest_own_commit(&mark).await?;
         let epoch = newest
             .map_or(0, |c| c.epoch)
@@ -351,6 +381,7 @@ impl Session {
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
+        entry.state.row_sum = None;
         let query = entry.definition.query.clone();
         // Before `refreshed_def` changes: it says whether the last refresh ran this definition.
         before.record(&mut entry.state, &query, &inputs.sources);
@@ -370,6 +401,30 @@ impl Session {
             source_versions,
             data_time_us,
         })
+    }
+
+    /// Creates the view's table with the columns of `schema` when it has none, records its id in `entry`, and
+    /// returns the entry's new revision.
+    pub(super) async fn view_table(
+        &self,
+        entry: &mut MvEntry,
+        revision: u64,
+        location: &str,
+        schema: &SchemaRef,
+    ) -> Result<u64, KrishivError> {
+        if entry.table_id.is_some() {
+            return Ok(revision);
+        }
+        let source = crate::table_commands::delta_source(location);
+        let env = self.query_env();
+        let new = new_view_table(&env.catalog.delta, &source, schema)?;
+        crate::table_commands::create_local_root(&source).await?;
+        // Refused when a table is already there: the view takes no existing table over.
+        // The id of this CREATE, so a retry after a failed first refresh finds its own table.
+        new.create_empty(&entry.id, None).await?;
+        let id = env.catalog.delta.mv_table(&source)?.table_id().await?;
+        entry.table_id = Some(id);
+        self.save(entry.clone(), revision)
     }
 
     /// Refuses a session that cannot refresh `entry`, and returns the table's location.
@@ -448,7 +503,7 @@ impl Session {
     }
 
     /// Writes `entry` over `revision`, and returns the new revision.
-    fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
+    pub(super) fn save(&self, entry: MvEntry, revision: u64) -> Result<u64, KrishivError> {
         self.runtime()
             .mvs
             .store
@@ -520,7 +575,10 @@ async fn sink_state(
     let since = u64::try_from(since).map_err(|_| internal("a negative table version"))?;
     let source = crate::table_commands::delta_source(location);
     let table = tables.mv_table(&source)?;
-    let mark = SinkMark::new(entry.id.clone(), "0".to_owned())?;
+    // Saved state commits under its query's mark, a recompute without state under the view's.
+    let (writer, epoch) = (entry.state.root.as_ref())
+        .map_or((&entry.id, entry.state.epoch), |r| (&r.query_id, r.epoch));
+    let mark = SinkMark::new(writer.clone(), SINK.to_owned())?;
     let check = table
         .check(TableVersion::Delta { version: since }, &mark, table_id)
         .await?;
@@ -528,7 +586,7 @@ async fn sink_state(
         TableCheck::HistoryExpired { .. } => SinkState::HistoryExpired,
         TableCheck::Clean { .. } => {
             let newest = table.newest_own_commit(&mark).await?;
-            if newest.is_some_and(|c| c.epoch > entry.state.epoch) {
+            if newest.is_some_and(|c| c.epoch > epoch) {
                 SinkState::CommitNotRecorded
             } else {
                 SinkState::AsRecorded
@@ -550,7 +608,7 @@ fn unchanged(entry: &MvEntry, inputs: &Inputs) -> Option<BTreeMap<String, String
 }
 
 /// Recorded source versions, `<table id>@<version>` by root, as marks.
-fn source_marks(
+pub(super) fn source_marks(
     versions: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SourceMark>, KrishivError> {
     versions

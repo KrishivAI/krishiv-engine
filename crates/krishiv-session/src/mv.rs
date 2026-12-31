@@ -8,10 +8,12 @@ mod choose;
 pub(crate) mod create;
 #[cfg(feature = "delta")]
 mod data_time;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+mod maintain;
 #[cfg(feature = "delta")]
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no refresh saves its state yet")
+    not(any(test, feature = "streaming-state")),
+    expect(dead_code, reason = "only a build with durable state saves any")
 )]
 mod pending;
 #[cfg(feature = "delta")]

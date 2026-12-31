@@ -31,7 +31,8 @@ const GOLDEN: &str = concat!(
     r#""pending_root":{"location":"file:///state/b","query_id":"q-b","def_fp":"1:0f","#,
     r#""deployment_version":6,"reasons":["definition_changed"],"overwrite":true},"#,
     r#""abandoned_roots":[{"query_id":"q-0","abandoned_us":5}],"#,
-    r#""source_reads":{"file:///t":{"table_id":"t-1","version":7}}}}"#,
+    r#""source_reads":{"file:///t":{"table_id":"t-1","version":7}},"#,
+    r#""row_sum":"1:2:0000000000000000000000000000002a"}}"#,
 );
 
 /// [`entry`] with every field format 2 added.
@@ -59,6 +60,7 @@ fn entry_with_roots() -> MvEntry {
         version: 7,
     };
     e.state.source_reads = BTreeMap::from([("file:///t".to_owned(), mark)]);
+    e.state.row_sum = Some(format!("1:2:{:032x}", 42));
     e
 }
 

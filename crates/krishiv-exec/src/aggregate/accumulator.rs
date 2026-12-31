@@ -794,12 +794,13 @@ impl Accumulator {
 
     /// The accumulator of an aggregation, not of a window frame: Spark runs
     /// it in two phases, which decides its pick among the tied values of
-    /// `mode` and cuts a Tuple sketch to its nominal size; the other
-    /// aggregates ignore it.
+    /// `mode`, cuts a Tuple sketch to its nominal size and, before 4.3, keeps the moments of an
+    /// overflowing mean; the other aggregates ignore it.
     #[must_use]
     pub(crate) fn in_phases(mut self) -> Self {
         match &mut self.kind {
             Kind::Mode(m) => m.in_phases(),
+            Kind::Moments(m) => m.in_phases(),
             Kind::TupleSketch(t) => t.in_phases(),
             _ => {}
         }

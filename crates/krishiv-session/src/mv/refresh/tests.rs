@@ -421,7 +421,7 @@ fn a_refresh_and_explain_give_the_same_reasons_of_a_query() {
             session.plan_reasons(&analysis, &key)
         })
         .unwrap();
-        let reasons = RefreshReasons::new(reasons);
+        let reasons = RefreshReasons::new(reasons.reasons);
         let reasons: Vec<_> = reasons.as_slice().iter().map(ToString::to_string).collect();
         assert_eq!(reasons, shown, "{query}, key {key:?}: {text}");
     }
@@ -446,13 +446,16 @@ fn a_changed_definition_is_the_reason_of_the_refresh() {
     edit_definition(&session, |d| {
         d.query = format!("SELECT a + 1 AS a FROM {source}");
     });
+    edit_entry(&session, |e| e.state.row_sum = Some("old".to_owned()));
     assert_eq!(refresh_reasons(&session), ["definition_changed"]);
+    edit_entry(&session, |e| assert_eq!(e.state.row_sum, None));
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
 /// A recompute writes no state, so the state from before it is given up, and what it read is recorded.
 #[test]
-fn a_full_refresh_gives_up_the_saved_state_and_marks_its_sources() {
+fn a_recompute_gives_up_the_saved_state_and_marks_its_sources() {
+    const OLD: &str = "0a5a6b1e-6d0c-4f0e-9a51-0c5a3a1f7b11";
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
     let source = view_over_source(dir.path(), &session, "a");
@@ -464,16 +467,17 @@ fn a_full_refresh_gives_up_the_saved_state_and_marks_its_sources() {
     edit_state(&session, |state| {
         state.root = Some(crate::mv::store::RootRef {
             location: "file:///state".to_owned(),
-            query_id: "q".to_owned(),
+            query_id: OLD.to_owned(),
             epoch: 0,
         });
     });
+    edit_definition(&session, |d| d.incremental = "NEVER".to_owned());
     sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
+    assert_eq!(refresh_reasons(&session), ["incremental_never"]);
     let state = times(&session).0;
     assert_eq!(marked(&state), [2]);
     assert_eq!(state.root, None);
-    assert_eq!(state.abandoned_roots[0].query_id, "q");
+    assert_eq!(state.abandoned_roots.last().unwrap().query_id, OLD);
 }
 
 /// How many versions the Delta log of the table at `path` holds.

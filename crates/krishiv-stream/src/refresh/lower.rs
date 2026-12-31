@@ -14,8 +14,8 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::physical::{
-    OperatorId, PhysNode, PhysicalPlan, StreamDeltaScanPlan, StreamExchangePlan, WorkerContext,
-    stream_operators_over,
+    DeltaJoinInput, OperatorId, PhysNode, PhysicalPlan, StreamDeltaScanPlan, StreamExchangePlan,
+    WorkerContext, stream_operators_over,
 };
 use krishiv_exec::{Result, TaskContext};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
@@ -23,6 +23,7 @@ use krishiv_plan::TableVersion;
 use krishiv_state::{StateBackend, StateSnapshot};
 use krishiv_types::stream::{EdgeId, SourceId, TaskId};
 
+use super::state::{Input, Rows, describe};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::context::StreamTaskContext;
 use crate::delta_scan::delta_scan;
@@ -30,11 +31,12 @@ use crate::ivm::{IvmEnv, ivm_operator};
 use crate::ivm_state::internal;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
 use crate::lower::{Select, TaskRun, node_name, stage_contexts};
+use crate::plan_check::OperatorDescriptor;
 use crate::source::StreamSource;
 use crate::task::Stage;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The versions of a table one refresh reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,7 @@ pub struct LoweredRefresh {
     sources: Vec<Arc<dyn StreamSource>>,
     /// Numbered by their place: a fragment comes after the ones it reads, the root's is the last.
     fragments: Vec<Fragment>,
+    operators: Vec<(OperatorId, OperatorDescriptor)>,
     schema: SchemaRef,
 }
 
@@ -129,12 +132,17 @@ pub fn lower_refresh(
         bind,
         sources: Vec::new(),
         fragments: Vec::new(),
+        operators: Vec::new(),
         edges: 0,
     };
     let root = cut.fragment(plan.root())?;
     let schema = Arc::clone(&root.schema);
     cut.close(root, LocalOutput::Sink);
+    let operators = (cut.operators.into_iter())
+        .map(|operator| operator.ok_or_else(|| internal("a refresh's operator has no descriptor")))
+        .collect::<Result<_>>()?;
     Ok(LoweredRefresh {
+        operators,
         sources: cut.sources,
         fragments: cut.fragments,
         schema,
@@ -146,6 +154,7 @@ struct Open {
     input: LocalInput,
     stages: Vec<(&'static str, Stage)>,
     schema: SchemaRef,
+    rows: Rows,
 }
 
 struct Cut<'a, B> {
@@ -153,6 +162,8 @@ struct Cut<'a, B> {
     bind: B,
     sources: Vec<Arc<dyn StreamSource>>,
     fragments: Vec<Fragment>,
+    /// The stateful operators, each before those it reads: its place is taken before its inputs are lowered.
+    operators: Vec<Option<(OperatorId, OperatorDescriptor)>>,
     edges: u32,
 }
 
@@ -174,29 +185,25 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
             open.stages
                 .push((operator.name(), Stage::Stateless(operator)));
         }
+        open.rows = open.rows.above(node)?;
         Ok(open)
     }
 
     /// The fragment that starts with `node`.
     fn start(&mut self, node: &PhysNode) -> Result<Open> {
-        let inputs: Vec<(&PhysNode, &[usize])> = match node {
+        let (id, inputs): (OperatorId, Vec<(&PhysNode, &[usize])>) = match node {
             PhysNode::StreamDeltaScan(scan) => return self.scan(scan),
-            PhysNode::StreamDeltaJoin(join) => join
-                .inputs
-                .iter()
-                .map(|side| (&side.input, &side.keys[..]))
-                .collect(),
-            PhysNode::StreamMatchJoin(join) => join
-                .inputs
-                .iter()
-                .map(|side| (&side.input, &side.keys[..]))
-                .collect(),
+            PhysNode::StreamDeltaJoin(join) => (join.operator_id, sides(&join.inputs)),
+            PhysNode::StreamMatchJoin(join) => (join.operator_id, sides(&join.inputs)),
             PhysNode::StreamIncAggregate(plan) | PhysNode::StreamRecomputeGroups(plan) => {
-                vec![(&*plan.input, &plan.aggregate.group_by[..])]
+                let input = (&*plan.input, &plan.aggregate.group_by[..]);
+                (plan.operator_id, vec![input])
             }
             // The rows of one key are one group of a distinct aggregate, whose arguments follow its keys: a task
             // has all of them, as the aggregate above it needs.
-            PhysNode::StreamDistinct(plan) => vec![(&*plan.input, &plan.keys[..])],
+            PhysNode::StreamDistinct(plan) => {
+                (plan.operator_id, vec![(&*plan.input, &plan.keys[..])])
+            }
             other => {
                 return Err(unsupported(&format!(
                     "the operator {} in an incremental refresh",
@@ -204,7 +211,10 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
                 )));
             }
         };
+        let at = self.operators.len();
+        self.operators.push(None);
         let mut edges = Vec::with_capacity(inputs.len());
+        let mut read = Vec::with_capacity(inputs.len());
         let mut schemas = Vec::with_capacity(inputs.len());
         for (input, keys) in inputs {
             let open = self.fragment(input)?;
@@ -224,12 +234,21 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
                 keys: keys.to_vec(),
                 schema: Arc::clone(&schema),
             };
+            read.push(Input {
+                rows: open.rows.clone(),
+                schema: Arc::clone(&schema),
+            });
             self.close(open, LocalOutput::Exchange(Arc::new(exchange)));
             edges.push(edge);
             schemas.push(schema);
         }
         let operator = ivm_operator(node, schemas, &self.env)?;
+        let (descriptor, rows) = describe(node, &read, &operator.schema())?;
+        if let Some(place) = self.operators.get_mut(at) {
+            *place = Some((id, descriptor));
+        }
         Ok(Open {
+            rows,
             input: LocalInput::Edges(edges),
             schema: operator.schema(),
             stages: vec![(stage_name(node), Stage::Stateful(operator))],
@@ -249,6 +268,7 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
         let select = Select::new(&source.schema(), all)?;
         self.sources.push(Arc::clone(&source));
         Ok(Open {
+            rows: Rows::scan(&plan.scan, &source.schema())?,
             input: LocalInput::Source(id),
             schema: source.schema(),
             stages: vec![("StreamDeltaScan", Stage::Stateless(Arc::new(select)))],
@@ -262,6 +282,12 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
             stages: open.stages,
         });
     }
+}
+
+fn sides(inputs: &[DeltaJoinInput]) -> Vec<(&PhysNode, &[usize])> {
+    (inputs.iter())
+        .map(|side| (&side.input, &side.keys[..]))
+        .collect()
 }
 
 const fn stage_name(node: &PhysNode) -> &'static str {
@@ -279,6 +305,13 @@ impl LoweredRefresh {
     #[must_use]
     pub fn sources(&self) -> &[Arc<dyn StreamSource>] {
         &self.sources
+    }
+
+    /// The stateful operators with the ids they have in the plan, the one nearest the view first: what a
+    /// [`StatePlan`](crate::recovery::StatePlan) takes and a checkpoint keeps.
+    #[must_use]
+    pub fn operators(&self) -> &[(OperatorId, OperatorDescriptor)] {
+        &self.operators
     }
 
     /// The changed rows of the view.
@@ -348,7 +381,7 @@ impl Fragment {
     }
 }
 
-fn unsupported(feature: &str) -> KrishivError {
+pub(super) fn unsupported(feature: &str) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: feature.to_owned(),
     }

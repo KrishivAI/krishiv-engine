@@ -42,6 +42,7 @@ fn finished() -> Finished {
         epoch: 0,
         table_version: 6,
         source_reads: BTreeMap::from([("file:///s".to_owned(), mark)]),
+        row_sum: Some("1:1:0f".to_owned()),
     }
 }
 
@@ -52,10 +53,8 @@ fn abandoned(state: &MvState) -> Vec<(&str, i64)> {
         .collect()
 }
 
-async fn decide(state: &MvState, commit: Option<i64>, prepared: bool) -> Pending {
-    resolve(state, "p", async |_| Ok(commit), async |_| Ok(prepared))
-        .await
-        .unwrap()
+async fn decide(state: &MvState, commit: Option<i64>) -> Pending {
+    resolve(state, "p", async |_| Ok(commit)).await.unwrap()
 }
 
 #[tokio::test]
@@ -64,12 +63,7 @@ async fn a_view_without_a_pending_root_and_one_of_another_plan_look_nothing_up()
         (MvState::default(), "p", Pending::Nothing),
         (crashed(), "another", Pending::Abandon),
     ] {
-        let found = resolve(
-            &state,
-            plan,
-            async |_| panic!("the table was read"),
-            async |_| panic!("the root was read"),
-        );
+        let found = resolve(&state, plan, async |_| panic!("the table was read"));
         assert_eq!(found.await.unwrap(), expected);
     }
 }
@@ -77,9 +71,8 @@ async fn a_view_without_a_pending_root_and_one_of_another_plan_look_nothing_up()
 #[tokio::test]
 async fn a_commit_after_the_recorded_version_is_adopted() {
     let adopt = Pending::Adopt { table_version: 6 };
-    assert_eq!(decide(&crashed(), Some(6), true).await, adopt);
-    assert_eq!(decide(&crashed(), Some(6), false).await, adopt);
-    assert_eq!(decide(&crashed(), Some(5), true).await, Pending::Recover);
+    assert_eq!(decide(&crashed(), Some(6)).await, adopt);
+    assert_eq!(decide(&crashed(), Some(5)).await, Pending::TakeOver);
 }
 
 #[tokio::test]
@@ -89,29 +82,19 @@ async fn a_first_refresh_is_adopted_at_any_version() {
         ..crashed()
     };
     let adopt = Pending::Adopt { table_version: 0 };
-    assert_eq!(decide(&state, Some(0), false).await, adopt);
+    assert_eq!(decide(&state, Some(0)).await, adopt);
 }
 
 #[tokio::test]
-async fn without_a_commit_the_manifest_decides() {
-    assert_eq!(decide(&crashed(), None, true).await, Pending::Recover);
-    assert_eq!(decide(&crashed(), None, false).await, Pending::TakeOver);
+async fn without_a_commit_the_root_is_taken_over() {
+    assert_eq!(decide(&crashed(), None).await, Pending::TakeOver);
 }
 
 #[tokio::test]
 async fn a_failed_lookup_decides_nothing() {
-    let fail = || Err(internal("unreachable"));
     let state = crashed();
-    let table = resolve(&state, "p", async |_| fail(), async |_| Ok(false)).await;
-    assert!(table.is_err());
-    let root = resolve(
-        &state,
-        "p",
-        async |_| Ok(None),
-        async |_| Err(internal("x")),
-    )
-    .await;
-    assert!(root.is_err());
+    let found = resolve(&state, "p", async |_| Err(internal("unreachable")));
+    assert!(found.await.is_err());
 }
 
 #[test]
@@ -148,6 +131,7 @@ fn finishing_makes_the_pending_root_the_saved_state() {
     assert_eq!(state.table_version, Some(6));
     assert_eq!(state.source_versions["file:///s"], "t@9");
     assert_eq!(state.source_reads, finished().source_reads);
+    assert_eq!(state.row_sum, finished().row_sum);
     assert_eq!(state.data_time_us, Some(1));
     assert_eq!(abandoned(&state), [("old", 7)]);
 

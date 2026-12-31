@@ -227,8 +227,8 @@ operator and schema checks below apply to the stored state of an operator.
 | `DATA_SOURCE_STREAMING_WRITE_BUILD_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `EMITTING_ROWS_OLDER_THAN_WATERMARK_NOT_ALLOWED` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | never raised |  |
-| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | never raised |  |
+| `EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE` | 4.2.1, 4.3.0 | raised |  |
+| `EVENT_TIME_MUST_BE_TOP_LEVEL_COLUMN` | 4.2.1, 4.3.0 | raised |  |
 | `FLATMAPGROUPSWITHSTATE_USER_FUNCTION_ERROR` | 4.2.1, 4.3.0 | never raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.EMPTY_LIST_VALUE` | 4.2.1, 4.3.0 | raised |  |
 | `ILLEGAL_STATE_STORE_VALUE.NULL_VALUE` | 4.2.1, 4.3.0 | never raised |  |

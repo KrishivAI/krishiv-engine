@@ -164,6 +164,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_COORDINATOR_START_REFUSED" : {
+    "message" : [
+      "The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>"
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE" : {
     "message" : [
       "The remainder of <dividend> divided by <divisor> needs an integral quotient of more than 39 significant digits, so it cannot be computed (Spark raises `ArithmeticException: Division impossible` here in every mode)."
@@ -910,7 +916,7 @@
   },
   "KRISHIV_PIPELINE_TARGET_EXISTS" : {
     "message" : [
-      "The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name."
+      "The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name."
     ],
     "sqlState" : "42P07"
   },

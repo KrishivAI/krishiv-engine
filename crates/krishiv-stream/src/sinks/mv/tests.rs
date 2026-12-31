@@ -59,7 +59,7 @@ fn text(batches: &[RecordBatch]) -> Vec<String> {
             let k = if k.is_valid(i) {
                 k.value(i).to_string()
             } else {
-                "NULL".into()
+                "NULL".to_owned()
             };
             out.push(format!("{k}:{}", v.value(i)));
         }
