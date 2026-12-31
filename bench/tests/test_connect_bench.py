@@ -44,6 +44,10 @@ class Chain:
         return self.spark.failure
 
     @property
+    def id(self):
+        return "query" if self.spark.checkpoint else str(self.spark.started)
+
+    @property
     def lastProgress(self):
         # A batch that ends while the producer stops is in the progress only afterwards.
         return {"sources": [{"endOffset": "2" if self.spark.stops else "1"}]}
@@ -75,6 +79,7 @@ class Chain:
                 self.spark.options[args[0]] = args[1]
             if name == "start":
                 self.spark.running += 1
+                self.spark.started += 1
             if name == "awaitTermination":
                 assert args, "a wait without a limit"
             if name in ("stop", "awaitTermination"):
@@ -96,10 +101,23 @@ class Chain:
 class FakeSpark(Chain):
     """A topic of ``rows`` rows. The sink grows while a query runs, then holds ``rows - lost + again`` of them."""
 
-    def __init__(self, rows=20, lost=0, again=0, changed=0, altered=0, missing=0, dead=False, failure=None, ends=True):
+    def __init__(
+        self,
+        rows=20,
+        lost=0,
+        again=0,
+        changed=0,
+        altered=0,
+        missing=0,
+        dead=False,
+        failure=None,
+        ends=True,
+        checkpoint=True,
+    ):
         self.rows, self.lost, self.again, self.changed, self.altered = rows, lost, again, changed, altered
         self.dead, self.failure, self.ends = dead, failure, ends
         self.missing, self.bound = missing, 0
+        self.checkpoint, self.started = checkpoint, 0
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         super().__init__(self)
 
@@ -306,11 +324,12 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     spark = FakeSpark()
     session = SimpleNamespace(sql=lambda _: SimpleNamespace(collect=lambda: [[1]]))
     target = driver(spark=spark)
-    target.engine.remote = "sc://127.0.0.1:15999"
-    with pytest.raises(RuntimeError, match="does not serve"):
-        connect_bench.kill_and_restart(target)
-    assert [c[1] for c in calls[2:]] == ["port"]  # nothing was killed
-    del calls[2:]
+    for elsewhere in ("sc://127.0.0.1:15999", "sc://127.0.0.2:15002"):
+        target.engine.remote = elsewhere
+        with pytest.raises(RuntimeError, match="does not serve"):
+            connect_bench.kill_and_restart(target)
+        assert [c[1] for c in calls[2:]] == ["port"]  # nothing was killed
+        del calls[2:]
     target.engine.remote = "sc://127.0.0.1:15002"
     stopped = []
     monkeypatch.setattr(spark, "stop", lambda: stopped.append(True), raising=False)
@@ -401,3 +420,10 @@ def test_no_new_file_is_no_recovery_yet():
     spark = SimpleNamespace(read=SimpleNamespace(parquet=lambda _: sink))
     assert connect_bench.written_after(spark, "/x", 0.0) is None
     assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0) is None
+
+
+@pytest.mark.parametrize(("kept", "status"), [(True, "ok"), (False, "wrong")])
+def test_recovery_wants_the_queries_to_resume_from_their_checkpoints(servers, kept, status):
+    target = driver(spark=FakeSpark(checkpoint=kept))
+    sample = connect_bench.kafka_case(target, "recovery", 20, 10, 0.01, "tag")
+    assert sample["status"] == status

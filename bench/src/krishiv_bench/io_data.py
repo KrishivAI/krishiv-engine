@@ -45,9 +45,12 @@ SUMMARY_SQL = (
     # Which row holds which quantity: the total alone is the same after an update of the wrong rows.
     "sum(cast(id AS BIGINT) * cast(qty AS BIGINT))",
     "sum(cast(round(amount * 100) AS BIGINT))",
-    # Which row holds which amount and day. The id is cut so that the sums stay below 2^63.
-    "sum((cast(id AS BIGINT) % 10007) * cast(round(amount * 100) AS BIGINT))",
-    "sum((cast(id AS BIGINT) % 10007) * cast(replace(cast(day AS STRING), '-', '') AS BIGINT))",
+    # Which row holds which amount, day, note and category. Both factors are cut so that the sums stay below 2^63
+    # for some billions of rows: Spark fails and Polars wraps where DuckDB takes a wider integer.
+    "sum((cast(id AS BIGINT) % 1009 + 1) * cast(round(amount * 100) AS BIGINT))",
+    "sum((cast(id AS BIGINT) % 1009 + 1) * (cast(replace(cast(day AS STRING), '-', '') AS BIGINT) % 1000000))",
+    "sum((cast(id AS BIGINT) % 1009 + 1) * (cast(nullif(regexp_extract(note, '[0-9]+$', 0), '') AS BIGINT) % 1000003))",
+    "sum((cast(id AS BIGINT) % 1009 + 1) * cast(substr(category, 2) AS BIGINT))",
     "count(DISTINCT category)",
     "sum(length(note))",
     # The content of the strings, and which row holds it: counts and lengths stay when characters are replaced.
@@ -60,6 +63,8 @@ SUMMARY_SQL = (
 TEXT_SUMMARY_SQL = (
     "count(*)",
     "sum(length(value))",
+    # The number each line ends with: the same lengths and words may carry other numbers.
+    "sum(cast(nullif(regexp_extract(value, '[0-9]+$', 0), '') AS BIGINT))",
     "min(value)",
     "max(value)",
     *(f"count(CASE WHEN value LIKE '{w} %' THEN 1 END)" for w in WORDS),

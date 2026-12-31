@@ -803,3 +803,35 @@ def test_a_clickbench_conversion_error_does_not_end_the_run(monkeypatch, tmp_pat
     out = capsys.readouterr()
     assert "no ClickBench input: " in out.err
     assert "report: " in out.out
+
+
+@pytest.mark.parametrize(
+    ("fmt", "column", "change"),
+    [
+        ("parquet", "category", lambda values: [values[1], values[0], *values[2:]]),
+        ("parquet", "note", lambda values: [values[0][:-1] + "7", *values[1:]]),
+        ("text", "value", lambda values: [values[0][:-1] + "7", *values[1:]]),
+    ],
+)
+def test_a_summary_sees_other_digits_in_a_string(fmt, column, change):
+    table = io_data.make_table(20)
+    if fmt == "text":
+        table = pa.table({"value": table["note"]})
+    values = table[column].to_pylist()
+    assert change(values) != values
+    changed = table.set_column(table.schema.get_field_index(column), column, pa.array(change(values), pa.string()))
+    assert io_data.table_summary(fmt, changed) != io_data.table_summary(fmt, table)
+
+
+def test_a_setup_failure_ends_the_engine_s_session(monkeypatch, tmp_path):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    ended = []
+
+    def probe(_):
+        raise OSError("no docker")
+
+    engine = SimpleNamespace(setup=probe, teardown=lambda: ended.append(True))
+    monkeypatch.setattr(io_bench, "make_engine", lambda _: engine)
+    with pytest.raises(OSError, match="no docker"):
+        io_bench.Driver("krishiv-connect").setup(tmp_path)
+    assert ended == [True]

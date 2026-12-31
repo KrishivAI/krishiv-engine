@@ -66,6 +66,8 @@ class Driver:
         try:
             self.engine.setup(Dataset("io-bench", 0, root, []))
         except BaseException:
+            with contextlib.suppress(Exception):  # or the session it made stays PySpark's default
+                self.engine.teardown()
             shutil.rmtree(self.own, ignore_errors=True)
             raise
 
@@ -296,9 +298,11 @@ class PolarsDriver(Driver):
         import polars as pl
 
         day = pl.col("day").cast(pl.String)
-        key = pl.col("id").cast(pl.Int64) % 10007
+        key = pl.col("id").cast(pl.Int64) % 1009 + 1
         cents = (pl.col("amount") * 100).round().cast(pl.Int64)
-        day_number = day.str.replace_all("-", "").cast(pl.Int64)
+        day_number = day.str.replace_all("-", "").cast(pl.Int64) % 1000000
+        note_number = pl.col("note").str.extract(r"([0-9]+)$", 1).cast(pl.Int64) % 1000003
+        category_number = pl.col("category").str.slice(1).cast(pl.Int64)
         row = (
             frame.select(
                 pl.len().alias("rows"),
@@ -310,6 +314,8 @@ class PolarsDriver(Driver):
                 pl.when(pl.col("amount").count() > 0).then(cents.sum()).alias("cents"),
                 pl.when(pl.col("amount").count() > 0).then((key * cents).sum()).alias("key_cents"),
                 (key * day_number).sum().alias("key_days"),
+                (key * note_number).sum().alias("key_notes"),
+                (key * category_number).sum().alias("key_categories"),
                 pl.col("category").n_unique().alias("categories"),
                 pl.col("note").str.len_chars().sum().alias("chars"),
                 *(

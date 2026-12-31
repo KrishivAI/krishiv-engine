@@ -238,8 +238,10 @@ def check_owns(container: str, remote: str) -> None:
     """A ``RuntimeError`` unless ``container`` serves the port of ``remote``: the kill must hit that server."""
     command = ["docker", "port", container, "15002/tcp"]
     published = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
-    port = urlsplit(remote).port
-    if not any(address.rsplit(":", 1)[-1] == str(port) for address in published):
+    server = urlsplit(remote)
+    host = "127.0.0.1" if server.hostname == "localhost" else server.hostname
+    # A port published on 0.0.0.0 is reachable at every address of this host; another address is another server.
+    if not {f"{host}:{server.port}", f"0.0.0.0:{server.port}"} & set(published):
         raise RuntimeError(f"{container} does not serve {remote}: recovery would kill another server")
 
 
@@ -316,10 +318,13 @@ def stream_case(
     wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
     time.sleep(seconds)
     check_running(queries)
+    resumed = True
     if op == "recovery":
+        ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
         start()
+        resumed = [query.id for query in queries] == ids
 
         def new_file() -> bool:
             if at := written_after(driver.engine.spark, sink, killed):
@@ -341,7 +346,7 @@ def stream_case(
     # The producer may send a row again after a kill, and the query may write it again. Without a kill the sink has
     # as many records as the topic, and as many as different rows.
     once = op == "recovery" or answer[0] == want[0] == answer[1]
-    ok = want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
+    ok = resumed and want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
