@@ -224,8 +224,10 @@ async fn analyze(
             )?)?),
         }),
         Some(Analyze::SameSemantics(s)) => {
+            // Two statements: the operation id names the second.
+            let first = options.clone().without_operation_id();
             let target =
-                semantic_hash(frame(entry, options, s.target_plan.as_ref(), limits).await?).await?;
+                semantic_hash(frame(entry, &first, s.target_plan.as_ref(), limits).await?).await?;
             let other =
                 semantic_hash(frame(entry, options, s.other_plan.as_ref(), limits).await?).await?;
             res::Result::SameSemantics(res::SameSemantics {

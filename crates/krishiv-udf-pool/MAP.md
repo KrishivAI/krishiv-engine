@@ -107,9 +107,11 @@ Paths are relative to this crate.
   dropped when it stops waiting; no grant passes a waiter ahead of the same owner, or one waiting for room in
   all; with `maxTotal` 1 no task is granted while another owner's scalar call that arrived before it waits for the
   thread: tickets and queued calls share one arrival sequence, so neither kind starves the other).
-  A request from inside a `foreachBatch` callback passes the waiters ahead of it: they may wait for the
-  callback's own slot. The callback's slot itself is taken in arrival order, so they get their turn.
-  `try_take_now` is the no-wait form (no ticket, no waker)
+  While a `foreachBatch` callback of an owner runs, the owner's requests (any may come from inside it) pass the
+  other owners' waiters ahead: those may wait for the callback's own slot. Waiters of the same owner keep their
+  turn, so later requests never starve the callback's, except one that callbacks and streaming queries leave no
+  room for (`served_by_waiting`). The callback's slot itself is taken in arrival order, so the passed waiters get
+  their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
   (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`

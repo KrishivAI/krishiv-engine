@@ -572,6 +572,56 @@ async fn analyze_refusals() {
     );
 }
 
+/// Review of #1782: a caller of the public `analyze_plan` may give its options an operation id. The id names
+/// the request's own statement once, also where the request translates a relation or compares two plans.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_takes_its_operation_id_once() {
+    let run = start().await;
+    let entry = run.entry();
+    let requests = [
+        Analyze::Schema(Box::new(areq::Schema {
+            plan: Some(range(3)),
+        })),
+        Analyze::SameSemantics(Box::new(areq::SameSemantics {
+            target_plan: Some(range(3)),
+            other_plan: Some(range(3)),
+        })),
+        Analyze::GetStorageLevel(Box::new(areq::GetStorageLevel {
+            relation: Some(sql_relation("SELECT 1 AS a")),
+        })),
+    ];
+    for (i, analyze) in requests.into_iter().enumerate() {
+        let request = pb::AnalyzePlanRequest {
+            session_id: SESSION.to_owned(),
+            analyze: Some(analyze),
+            ..Default::default()
+        };
+        let options = krishiv_session::QueryOptions::new()
+            .operation_id(format!("00112233-4455-6677-8899-aabbccdd000{i}"));
+        let limits = krishiv_connect_server::ExecuteLimits::default();
+        krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+            .await
+            .unwrap_or_else(|e| panic!("request {i}: {e}"));
+        let again =
+            krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+                .await
+                .expect_err("the id was used");
+        assert_eq!(
+            again.error_class().name(),
+            "INVALID_HANDLE.OPERATION_ABANDONED",
+            "request {i}"
+        );
+    }
+}
+
+fn sql_relation(query: &str) -> pb::Relation {
+    let relation = match sql(query).op_type {
+        Some(PlanOp::Root(relation)) => Some(*relation),
+        _ => None,
+    };
+    relation.expect("a plan of one relation")
+}
+
 // ----------------------------------------------------------------- Config
 
 async fn config(run: &Running, op: OpType) -> Result<pb::ConfigResponse, tonic::Status> {
