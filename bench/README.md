@@ -1068,7 +1068,7 @@ A JDBC batch write into PostgreSQL and a Kafka stream into Parquet files on `kri
 each output compared with what the generated rows must give.
 
 ```bash
-export KRISHIV_BENCH_SERVER=<a build of krishiv from source with --features jdbc>
+export KRISHIV_BENCH_SERVER=<a build of krishiv from source with --features server,connect,jdbc>
 cd baselines
 docker compose -p krishiv-bench -f docker-compose.yml -f docker-compose.io-connect.yml --profile kafka up -d \
   spark kafka postgres    # recreates the bench Spark container with the Kafka and PostgreSQL packages
@@ -1078,6 +1078,8 @@ docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/doc
 ```
 
 - `jdbc write`: a new table, read back with `psql`.
+  On `krishiv-connect` this case fails at present: a `format("jdbc")` write sent to the Connect server returns
+  `Expected exactly one path to be specified`.
 - `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
   send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
   and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
