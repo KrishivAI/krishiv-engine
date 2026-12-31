@@ -154,7 +154,8 @@ impl std::fmt::Debug for LoadedSource {
 }
 
 /// Loads the source `read` names and puts its table in the session. The table lives as long as the
-/// returned guard. The caller has checked that the principal may run client code.
+/// returned guard, and with a plan id as long as the session keeps the load
+/// ([`SessionEntry::keep_source`]). The caller has checked that the principal may run client code.
 ///
 /// # Errors
 /// `DATA_SOURCE_NOT_FOUND` when nothing is registered under the name, the class's own failure
@@ -163,7 +164,7 @@ impl std::fmt::Debug for LoadedSource {
 pub(crate) async fn load(
     entry: &SessionEntry,
     read: &DataSourceRead,
-) -> Result<(String, SourceGuard), KrishivError> {
+) -> Result<(String, Arc<SourceGuard>), KrishivError> {
     static LOADS: AtomicU64 = AtomicU64::new(0);
     let session = entry.session();
     let mut options = Vec::with_capacity(read.options.len());
@@ -203,6 +204,10 @@ pub(crate) async fn load(
         loaded.source,
         loaded.planner,
     )?;
+    let guard = Arc::new(guard);
+    if read.plan_id.is_some() {
+        entry.keep_source(&name, &guard);
+    }
     Ok((name, guard))
 }
 
@@ -248,8 +253,8 @@ pub(crate) mod pool {
     use krishiv_connect::translate::parse_datatype_string;
     use krishiv_exec::SourceFilter;
     use krishiv_session::{
-        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, SourcePlanner,
-        SourceRead,
+        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, ReadStop,
+        SourcePlanner, SourceRead,
     };
     use krishiv_udf_pool::{SourceClass, SourceInstance, SourceReadLimits};
 
@@ -339,6 +344,15 @@ pub(crate) mod pool {
         fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
             let batches = self.read.open(partition, self.limits.clone())?;
             Ok(Box::new(block_on_stream(batches)))
+        }
+
+        fn open_stoppable(
+            &self,
+            partition: usize,
+        ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
+            let batches = self.read.open(partition, self.limits.clone())?;
+            let stop = batches.canceller().map(|c| Box::new(c) as ReadStop);
+            Ok((Box::new(block_on_stream(batches)), stop))
         }
     }
 }
