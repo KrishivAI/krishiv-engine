@@ -34,6 +34,17 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
   `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+- `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
+  that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
+  yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not
+  counted. A row is late by its **own** window, before the merge, also beside an open session; complete mode drops and
+  evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
+  `layout.rs`: the stored form, version 1, which is fixed: `session` holds `[group][key][start]` -> header, end, partial
+  row; `session_expiry_index` holds `[group][end][key][start]`. A session that grows deletes its old index entry, and its
+  old session entry when the start moved, also when they are only in the overlay. The mode and the gap are not in the
+  state, so both may change at a restart. `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against
+  a reference model, restores, two tasks from one, a full pool, the stored bytes; `tests/goldens.rs` replays Spark 4.2.0's
+  session runs of `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
