@@ -36,6 +36,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `sample.rs`
 - `union.rs`
 - `spilled_scan.rs` `SpilledScan`, one driver streaming a spill file a batch at a time under its own consumer
+- `partitioned_scan.rs` `PartitionedScan`, a source's partitions read in parallel
 - `expr.rs` the `Predicate`/`ScalarExpr` evaluator interface the physical planner plugs in
 - `select.rs` `Selection` and `RowSelect`
 - `hash.rs` shared hash-table blocks
@@ -72,7 +73,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/physical/mod.rs` `PhysNode` and `PhysicalPlan` as serializable data
 - `src/physical/stream.rs` the incremental-view stream nodes and the streaming source as plan data
 - `src/physical/instantiate/stream_ops.rs` a streaming plan's filters and projections as operators, compiled again per epoch
-- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13)
+- `src/physical/instantiate/stream_join.rs` `stream_join_predicates`: the compiled one-sided conditions and residual of a `StreamSymmetricJoinPlan` (S13); `delta_join_residual`: the compiled residual of a delta join (0.4 M1)
 - `src/physical/stream.rs` `StreamDedupPlan`: a stream's `dropDuplicates` / `dropDuplicatesWithinWatermark` as plan data (P4-T032)
 - `src/physical/stream.rs` `StreamLimitPlan`, `StreamTopNPlan`, `StreamWindowPlan`: a stream's LIMIT, per-partition top-N and window functions as plan data (P4-T034)
 - `src/planner/mod.rs` physical planner; `src/planner/runtime_filter.rs` runtime-filter sites
@@ -87,6 +88,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/agg_state.rs` the invertible aggregate state `IncAggregateOp` wraps
 - `src/ivm/weighted.rs` the weighted multiset under the per-row IVM states
 - `src/ivm/arrangement.rs` the join arrangement `DeltaJoinOp` wraps
+- `src/ivm/match_count.rs` the matches of a preserved row (outer, semi, anti, existence joins; `StreamMatchJoin` wraps it)
 - `src/ivm/recompute.rs` `RecomputeGroupsOp`'s state
 - `src/ivm/partitions.rs` `RecomputePartitions`: the same recompute with several output rows per key (windows)
 - `src/ivm/ordered.rs` the ordered states: `TopN` (`ORDER BY` under a `LIMIT`), `AsOf` (as-of joins) and `ThetaJoin` (joins with no equality), over one key layout in sort order
@@ -99,6 +101,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/operators/file_scan.rs` and `file_write.rs` file scan and write operators over `krishiv-io`
 - `src/planner/write.rs` `WriteMode`, `WriteRequest` and `TableCapabilities`
 - `src/python_udtf.rs` the UDTF call data a relation call carries and the `analyze` seam
+- `src/python_eval.rs` the UDF seam for Python and WebAssembly: `UdfRuntime::prepare`, `PreparedUdf` `start`/`call`/`finish`
+- `src/result_ipc.rs` checked reading of an Arrow IPC result untrusted code wrote
 - `src/python_relation.rs` the Python relation seam
 - `src/planner/row_level.rs` the row-level interface
 - `src/physical/mod.rs` `PhysNode::TableWrite`: the rows of its input written into a table provider's sink

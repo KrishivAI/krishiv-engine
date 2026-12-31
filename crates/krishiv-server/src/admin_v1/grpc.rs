@@ -19,18 +19,21 @@ use super::{
     DrainResponse, ErrorKind, GetCapabilitiesRequest, GetCapabilitiesResponse, GetConfigRequest,
     GetConfigResponse, GetDiagnosticBundleRequest, GetDiagnosticBundleResponse,
     GetDrainStatusRequest, GetDrainStatusResponse, GetLoadRequest, GetLoadResponse,
+    GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
     GetReadinessRequest, GetReadinessResponse, GetResourceGroupConfigRequest,
     GetResourceGroupConfigResponse, GetVersionRequest, GetVersionResponse, KillSessionRequest,
-    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListQueriesRequest,
+    KillSessionResponse, LiftRevocationRequest, LiftRevocationResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, ListQueriesRequest,
     ListQueriesResponse, ListResourceGroupsRequest, ListResourceGroupsResponse,
     ListRevocationsRequest, ListRevocationsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PipelineStateResponse,
+    ListStreamsRequest, ListStreamsResponse, PausePipelineRequest, PausePipelineResponse,
     RefreshPipelineRequest, RefreshPipelineResponse, ReloadResourceGroupConfigRequest,
     ReloadResourceGroupConfigResponse, ReplaceResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumeServingRequest,
-    ResumeServingResponse, RevokeCredentialsRequest, RevokeCredentialsResponse,
-    SetConfigDefaultsRequest, SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse,
-    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    ReplaceResourceGroupConfigResponse, ResumePipelineRequest, ResumePipelineResponse,
+    ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
+    RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
+    SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
+    StopPipelineResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -109,20 +112,6 @@ impl AdminService for Service {
         request: tonic::Request<ListQueriesRequest>,
     ) -> Result<tonic::Response<ListQueriesResponse>, Status> {
         self.run("ListQueries", request).await
-    }
-
-    async fn pause_pipeline(
-        &self,
-        request: tonic::Request<PausePipelineRequest>,
-    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
-        self.run("PausePipeline", request).await
-    }
-
-    async fn resume_pipeline(
-        &self,
-        request: tonic::Request<ResumePipelineRequest>,
-    ) -> Result<tonic::Response<PipelineStateResponse>, Status> {
-        self.run("ResumePipeline", request).await
     }
 
     async fn refresh_pipeline(
@@ -270,6 +259,62 @@ impl AdminService for Service {
         request: tonic::Request<ListStreamsRequest>,
     ) -> Result<tonic::Response<ListStreamsResponse>, Status> {
         self.run("ListStreams", request).await
+    }
+
+    async fn list_pipelines(
+        &self,
+        request: tonic::Request<ListPipelinesRequest>,
+    ) -> Result<tonic::Response<ListPipelinesResponse>, Status> {
+        self.run("ListPipelines", request).await
+    }
+
+    async fn get_pipeline(
+        &self,
+        request: tonic::Request<GetPipelineRequest>,
+    ) -> Result<tonic::Response<GetPipelineResponse>, Status> {
+        self.run("GetPipeline", request).await
+    }
+
+    async fn list_pipeline_runs(
+        &self,
+        request: tonic::Request<ListPipelineRunsRequest>,
+    ) -> Result<tonic::Response<ListPipelineRunsResponse>, Status> {
+        self.run("ListPipelineRuns", request).await
+    }
+
+    async fn get_pipeline_run(
+        &self,
+        request: tonic::Request<GetPipelineRunRequest>,
+    ) -> Result<tonic::Response<GetPipelineRunResponse>, Status> {
+        self.run("GetPipelineRun", request).await
+    }
+
+    async fn run_pipeline(
+        &self,
+        request: tonic::Request<RunPipelineRequest>,
+    ) -> Result<tonic::Response<RunPipelineResponse>, Status> {
+        self.run("RunPipeline", request).await
+    }
+
+    async fn stop_pipeline(
+        &self,
+        request: tonic::Request<StopPipelineRequest>,
+    ) -> Result<tonic::Response<StopPipelineResponse>, Status> {
+        self.run("StopPipeline", request).await
+    }
+
+    async fn pause_pipeline(
+        &self,
+        request: tonic::Request<PausePipelineRequest>,
+    ) -> Result<tonic::Response<PausePipelineResponse>, Status> {
+        self.run("PausePipeline", request).await
+    }
+
+    async fn resume_pipeline(
+        &self,
+        request: tonic::Request<ResumePipelineRequest>,
+    ) -> Result<tonic::Response<ResumePipelineResponse>, Status> {
+        self.run("ResumePipeline", request).await
     }
 }
 

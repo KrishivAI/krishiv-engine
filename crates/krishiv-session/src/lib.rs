@@ -84,6 +84,8 @@ mod introspection_functions;
 mod jdbc_read;
 #[cfg(feature = "jdbc")]
 mod jdbc_write;
+#[cfg(feature = "extensions-js")]
+mod js_udfs;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -102,6 +104,12 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+mod partitioned_source;
+/// How the server compares a folder of its own with the paths that queries may reach.
+#[doc(hidden)]
+pub mod places {
+    pub use crate::access::{allowed_roots, overlap, resolve_links};
+}
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]
@@ -165,6 +173,7 @@ mod variables;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
+mod wasm_udfs;
 mod window;
 mod work_clock;
 
@@ -220,6 +229,7 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
+pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]

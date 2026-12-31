@@ -1,0 +1,1452 @@
+{
+ "spark": "3.5.9",
+ "setup": [
+  "CREATE TABLE t (id INT, items ARRAY<STRUCT<price: INT, Name: STRING, d: STRUCT<x: INT>, tags: ARRAY<STRUCT<k: INT>>, m: MAP<STRING, INT>>>, o STRUCT<items: ARRAY<STRUCT<price: INT, Name: STRING, d: STRUCT<x: INT>, tags: ARRAY<STRUCT<k: INT>>, m: MAP<STRING, INT>>>>, nn ARRAY<INT>, n2 ARRAY<ARRAY<STRUCT<a: INT>>>, ms MAP<STRING, ARRAY<STRUCT<a: INT>>>) USING json",
+  "INSERT INTO t SELECT 1, v, named_struct('items', v), array(1), array(array(named_struct('a', 7))), map('k', array(named_struct('a', 8))) FROM (SELECT array(named_struct('price', 5, 'Name', 'p', 'd', named_struct('x', 1), 'tags', array(named_struct('k', 9)), 'm', map('z', 3)), named_struct('price', CAST(NULL AS INT), 'Name', 'q', 'd', CAST(NULL AS STRUCT<x: INT>), 'tags', NULL, 'm', NULL), NULL) AS v)",
+  "INSERT INTO t (id) VALUES (2)",
+  "INSERT INTO t (id, items) VALUES (3, array())",
+  "CREATE TEMP VIEW v AS SELECT array(named_struct('price', 1, 'n', named_struct('x', 2))) AS items",
+  "CREATE TEMP VIEW w AS SELECT array(named_struct('a', 1, 'A', 2)) AS dup"
+ ],
+ "cases": [
+  {
+   "sql": "SELECT items.price FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.items.price FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT spark_catalog.default.t.items.price FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.PRICE, ITEMS.name FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "PRICE",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "name",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "string",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]",
+     "['p', 'q', None]"
+    ],
+    [
+     null,
+     null
+    ],
+    [
+     "[]",
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.price AS p FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "p",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.price[0], items[0].price FROM t WHERE id = 1",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "items.price[0]",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "items[0].price",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "5",
+     "5"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items['price'] FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "items.price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT o.items.price, t.o.items.Name FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "Name",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "string",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]",
+     "['p', 'q', None]"
+    ],
+    [
+     null,
+     null
+    ],
+    [
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT o.items['price'] FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "o.items.price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.d FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "d",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "x",
+         "nullable": true,
+         "type": "integer"
+        }
+       ],
+       "type": "struct"
+      },
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[Row(x=1), None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.d.x FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "x",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.d['x'] FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "items.d.x",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.tags FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "tags",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": {
+       "containsNull": true,
+       "elementType": {
+        "fields": [
+         {
+          "metadata": {},
+          "name": "k",
+          "nullable": true,
+          "type": "integer"
+         }
+        ],
+        "type": "struct"
+       },
+       "type": "array"
+      },
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[[Row(k=9)], None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.tags.k FROM t ORDER BY id",
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sqlstate": "42K09",
+   "parameters": {
+    "sqlExpr": "\"items.tags[k]\"",
+    "paramIndex": "2",
+    "inputSql": "\"k\"",
+    "inputType": "\"STRING\"",
+    "requiredType": "\"INTEGRAL\""
+   }
+  },
+  {
+   "sql": "SELECT items.m FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "m",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": {
+       "keyType": "string",
+       "type": "map",
+       "valueContainsNull": true,
+       "valueType": "integer"
+      },
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[{'z': 3}, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.m.z FROM t ORDER BY id",
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sqlstate": "42K09",
+   "parameters": {
+    "sqlExpr": "\"items.m[z]\"",
+    "paramIndex": "2",
+    "inputSql": "\"z\"",
+    "inputType": "\"STRING\"",
+    "requiredType": "\"INTEGRAL\""
+   }
+  },
+  {
+   "sql": "SELECT items.zz FROM t",
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`zz`",
+    "fields": "`price`, `Name`, `d`, `tags`, `m`"
+   }
+  },
+  {
+   "sql": "SELECT o.items.zz FROM t",
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`zz`",
+    "fields": "`price`, `Name`, `d`, `tags`, `m`"
+   }
+  },
+  {
+   "sql": "SELECT items['zz'] FROM t",
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`zz`",
+    "fields": "`price`, `Name`, `d`, `tags`, `m`"
+   }
+  },
+  {
+   "sql": "SELECT items.price.zz FROM t",
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sqlstate": "42K09",
+   "parameters": {
+    "sqlExpr": "\"items.price[zz]\"",
+    "paramIndex": "2",
+    "inputSql": "\"zz\"",
+    "inputType": "\"STRING\"",
+    "requiredType": "\"INTEGRAL\""
+   }
+  },
+  {
+   "sql": "SELECT nn.a FROM t",
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sqlstate": "42K09",
+   "parameters": {
+    "sqlExpr": "\"nn[a]\"",
+    "paramIndex": "2",
+    "inputSql": "\"a\"",
+    "inputType": "\"STRING\"",
+    "requiredType": "\"INTEGRAL\""
+   }
+  },
+  {
+   "sql": "SELECT n2.a FROM t",
+   "error_class": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sqlstate": "42K09",
+   "parameters": {
+    "sqlExpr": "\"n2[a]\"",
+    "paramIndex": "2",
+    "inputSql": "\"a\"",
+    "inputType": "\"STRING\"",
+    "requiredType": "\"INTEGRAL\""
+   }
+  },
+  {
+   "sql": "SELECT n2[0].a FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "n2[0].a",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[7]"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT ms.k.a FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "a",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[8]"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT dup.a FROM w",
+   "error_class": "AMBIGUOUS_REFERENCE_TO_FIELDS",
+   "sqlstate": "42000",
+   "parameters": {
+    "field": "`a`",
+    "count": "2"
+   }
+  },
+  {
+   "sql": "SELECT dup.b FROM w",
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`b`",
+    "fields": "`a`, `A`"
+   }
+  },
+  {
+   "sql": "SELECT array_contains(items.price, 5) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "array_contains(items.price, 5)",
+     "nullable": true,
+     "type": "boolean"
+    }
+   ],
+   "rows": [
+    [
+     "True"
+    ],
+    [
+     null
+    ],
+    [
+     "False"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT size(items.price), items.price IS NULL FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "size(items.price)",
+     "nullable": false,
+     "type": "integer"
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "(items.price IS NULL)",
+     "nullable": false,
+     "type": "boolean"
+    }
+   ],
+   "rows": [
+    [
+     "3",
+     "False"
+    ],
+    [
+     "-1",
+     "True"
+    ],
+    [
+     "0",
+     "False"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT concat_ws(',', items.Name) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "concat_ws(,, items.Name)",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "rows": [
+    [
+     "p,q"
+    ],
+    [
+     ""
+    ],
+    [
+     ""
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id FROM t WHERE array_contains(items.price, 5)",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id FROM t WHERE items.price[0] = 5",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT explode(items.price) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "col",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "5"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id, p FROM t LATERAL VIEW explode(items.price) x AS p ORDER BY id, p",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "p",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     "1",
+     null
+    ],
+    [
+     "1",
+     "5"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT transform(items.price, x -> x + 1) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "transform(items.price, lambdafunction((namedlambdavariable() + 1), namedlambdavariable()))",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[6, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT transform(array(items), x -> x.price) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "transform(array(items), lambdafunction(lambda x#263.price, namedlambdavariable()))",
+     "nullable": false,
+     "type": {
+      "containsNull": true,
+      "elementType": {
+       "containsNull": true,
+       "elementType": "integer",
+       "type": "array"
+      },
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[[5, None, None]]"
+    ],
+    [
+     "[None]"
+    ],
+    [
+     "[[]]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.price, count(*) FROM t WHERE id < 3 GROUP BY items.price ORDER BY count(*), items.price",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "count(1)",
+     "nullable": false,
+     "type": "long"
+    }
+   ],
+   "rows": [
+    [
+     null,
+     "1"
+    ],
+    [
+     "[5, None, None]",
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT count(items.price) FROM t",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "count(items.price)",
+     "nullable": false,
+     "type": "long"
+    }
+   ],
+   "rows": [
+    [
+     "2"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT a.items.price FROM t a JOIN t b ON a.items.price = b.items.price",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id FROM t ORDER BY items.price, id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "2"
+    ],
+    [
+     "3"
+    ],
+    [
+     "1"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id) FROM t x WHERE x.items.price = t.items.price) FROM t ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "spark_catalog.default.t.items",
+    "dataType": "array"
+   }
+  },
+  {
+   "sql": "SELECT price FROM (SELECT items.price FROM t WHERE id = 1)",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.price, price[0] FROM t WHERE id = 1",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "lateralAliasReference(price)[0]",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]",
+     "5"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.price, items.n, items.n.x FROM v",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "n",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": {
+       "fields": [
+        {
+         "metadata": {},
+         "name": "x",
+         "nullable": false,
+         "type": "integer"
+        }
+       ],
+       "type": "struct"
+      },
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "x",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1]",
+     "[Row(x=2)]",
+     "[2]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT v.items.price FROM v",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.* FROM v",
+   "error_class": "_LEGACY_ERROR_TEMP_1050",
+   "sqlstate": null,
+   "parameters": {
+    "attributes": "ArrayBuffer(items)"
+   }
+  },
+  {
+   "sql": "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id FROM t WHERE id IN (SELECT x.id FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     "3"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT id FROM t WHERE EXISTS (SELECT max(x.id) FROM t x WHERE x.items.price = t.items.price) ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.CORRELATED_COLUMN_IS_NOT_ALLOWED_IN_PREDICATE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "treeNode": "(items#388.price = outer(items#129).price)\nFilter (items#388.price = outer(items#129).price)\n+- SubqueryAlias x\n   +- SubqueryAlias spark_catalog.default.t\n      +- Relation spark_catalog.default.t[id#387,items#388,o#389,nn#390,n2#391,ms#392] json\n"
+   }
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id) FROM t x WHERE x.ms['k'] = t.ms['k']) FROM t ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "spark_catalog.default.t.ms",
+    "dataType": "map"
+   }
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id) FROM t x WHERE x.id = t.id AND size(t.items) > 0) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "scalarsubquery(id, items)",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id + size(t.items)) FROM t x WHERE x.id = t.id) FROM t ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.AGGREGATE_FUNCTION_MIXED_OUTER_LOCAL_REFERENCES",
+   "sqlstate": "0A000",
+   "parameters": {
+    "function": "max((x.id + size(outer(spark_catalog.default.t.items))))"
+   }
+  },
+  {
+   "sql": "SELECT (SELECT size(t.items)) FROM t ORDER BY id",
+   "schema": [
+    {
+     "metadata": {
+      "__autoGeneratedAlias": "true"
+     },
+     "name": "scalarsubquery(items)",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "3"
+    ],
+    [
+     "-1"
+    ],
+    [
+     "0"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id, s.n FROM t, LATERAL (SELECT size(t.items) AS n) s ORDER BY t.id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "n",
+     "nullable": false,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1",
+     "3"
+    ],
+    [
+     "2",
+     "-1"
+    ],
+    [
+     "3",
+     "0"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id, s.i FROM t, LATERAL (SELECT x.id AS i FROM t x WHERE x.items.price = t.items.price) s ORDER BY t.id",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "id",
+     "nullable": true,
+     "type": "integer"
+    },
+    {
+     "metadata": {},
+     "name": "i",
+     "nullable": true,
+     "type": "integer"
+    }
+   ],
+   "rows": [
+    [
+     "1",
+     "1"
+    ],
+    [
+     "3",
+     "3"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT t.id, s.i FROM t, LATERAL (SELECT max(x.id) AS i FROM t x WHERE x.items.price = t.items.price) s ORDER BY 1",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "spark_catalog.default.t.items",
+    "dataType": "array"
+   }
+  },
+  {
+   "sql": "SELECT t.id, s.n FROM t, LATERAL (SELECT count(*) AS n FROM explode(t.items)) s ORDER BY t.id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "spark_catalog.default.t.items",
+    "dataType": "array"
+   }
+  },
+  {
+   "sql": "SELECT t.id, s.n FROM t, LATERAL (SELECT size(t.items) + x.id AS n FROM t x WHERE x.id = 1) s ORDER BY t.id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "spark_catalog.default.t.items",
+    "dataType": "array"
+   }
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id) FROM t x WHERE x.items.price = a.items.price) FROM t a ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "a.items",
+    "dataType": "array"
+   }
+  },
+  {
+   "sql": "SELECT (SELECT max(x.id) FROM t x WHERE x.items.price = q.i.price) FROM (SELECT id, items AS i FROM t) q ORDER BY id",
+   "error_class": "UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE",
+   "sqlstate": "0A000",
+   "parameters": {
+    "expr": "q.i",
+    "dataType": "array"
+   }
+  },
+  {
+   "select": "items.price",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "select": "t.items.price",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "select": "items.d.x",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "x",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "select": "`items`.`price`",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     "[]"
+    ]
+   ]
+  },
+  {
+   "select": "`items.price`",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlstate": "42703",
+   "parameters": {
+    "objectName": "`items.price`",
+    "proposal": "`items`, `ms`, `id`, `n2`, `nn`"
+   }
+  },
+  {
+   "select": "o.items.price",
+   "schema": [
+    {
+     "metadata": {},
+     "name": "price",
+     "nullable": true,
+     "type": {
+      "containsNull": true,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[5, None, None]"
+    ],
+    [
+     null
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "select": "items.zz",
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`zz`",
+    "fields": "`price`, `Name`, `d`, `tags`, `m`"
+   }
+  },
+  {
+   "sql": "SELECT dup.a, dup.A FROM w",
+   "case_sensitive": true,
+   "schema": [
+    {
+     "metadata": {},
+     "name": "a",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": "integer",
+      "type": "array"
+     }
+    },
+    {
+     "metadata": {},
+     "name": "A",
+     "nullable": false,
+     "type": {
+      "containsNull": false,
+      "elementType": "integer",
+      "type": "array"
+     }
+    }
+   ],
+   "rows": [
+    [
+     "[1]",
+     "[2]"
+    ]
+   ]
+  },
+  {
+   "sql": "SELECT items.PRICE FROM t",
+   "case_sensitive": true,
+   "error_class": "FIELD_NOT_FOUND",
+   "sqlstate": "42704",
+   "parameters": {
+    "fieldName": "`PRICE`",
+    "fields": "`price`, `Name`, `d`, `tags`, `m`"
+   }
+  }
+ ]
+}
