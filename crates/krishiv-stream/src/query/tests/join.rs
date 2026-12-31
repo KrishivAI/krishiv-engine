@@ -153,7 +153,7 @@ impl Joined {
             Arc::<MemorySource>::clone(&self.query.source),
             Arc::<MemorySource>::clone(&self.right),
         ];
-        let root = PhysNode::StreamSymmetricJoin(plan);
+        let root = PhysNode::StreamSymmetricJoin(Box::new(plan));
         run.lowered = lowered_over(root, sources, vec![0, 1, 2])?;
         run.sources = vec![memory_facts(0), memory_facts(1)];
         run.start.sources = PlanSources::Unnamed(2);

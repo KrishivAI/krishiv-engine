@@ -549,6 +549,18 @@ async fn a_watermarked_key_is_evicted_at_the_watermark() {
     }
 }
 
+/// Spark's `shouldRunAnotherBatch`: only a watermark that expires rows is worth an epoch of its own.
+#[test]
+fn a_watermark_that_expires_rows_gets_an_epoch_without_data() {
+    let backend = Arc::new(MemoryBackend::new());
+    let asked = |spec| SymmetricJoin::new(spec).unwrap().no_data_epoch();
+    assert_eq!(asked(interval(&backend)), NoDataEpoch::OnWatermarkAdvance);
+    assert_eq!(
+        asked(time_key(&backend, true)),
+        NoDataEpoch::OnWatermarkAdvance
+    );
+}
+
 /// Spark evicts row by row; a bucket wider than the step of the watermark still holds rows that are evicted.
 #[tokio::test]
 async fn an_old_row_of_a_side_without_a_watermark_finds_no_evicted_row() {

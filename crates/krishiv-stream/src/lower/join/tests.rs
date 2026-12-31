@@ -36,7 +36,7 @@ fn join(left: PhysNode, right: PhysNode) -> PhysNode {
         column: 0,
         field: None,
     };
-    PhysNode::StreamSymmetricJoin(StreamSymmetricJoinPlan {
+    PhysNode::StreamSymmetricJoin(Box::new(StreamSymmetricJoinPlan {
         operator_id: OperatorId(0),
         join_type: StreamJoinType::Inner,
         left: side(left),
@@ -49,7 +49,7 @@ fn join(left: PhysNode, right: PhysNode) -> PhysNode {
         }],
         bound: StreamJoinBound::Key(0),
         residual: None,
-    })
+    }))
 }
 
 fn edges(input: &LocalInput) -> Vec<u32> {

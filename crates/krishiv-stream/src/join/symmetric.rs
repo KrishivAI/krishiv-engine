@@ -28,7 +28,7 @@ use krishiv_state::{
     KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
 };
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, WatermarkView};
 
 use super::bounds::{JoinSide, JoinStateBounds, SideBound, state_watermark};
 use super::layout::{
@@ -1083,6 +1083,19 @@ impl StreamStateOp for SymmetricJoin {
             }
             Ok(EmitStep::Done(None))
         })
+    }
+
+    /// As in Spark, a watermark that moved gets an epoch of its own when it expires rows of either side: outer joins
+    /// return their unmatched rows then.
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        let expires = [JoinSide::Left, JoinSide::Right]
+            .into_iter()
+            .any(|side| state_watermark(&self.spec.bounds, side, 0).is_some());
+        if expires {
+            NoDataEpoch::OnWatermarkAdvance
+        } else {
+            NoDataEpoch::Never
+        }
     }
 
     /// Frees nothing: rows wait in memory for the next checkpoint, which empties the overlays.

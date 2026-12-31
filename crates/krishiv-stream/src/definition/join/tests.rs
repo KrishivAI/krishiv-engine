@@ -150,3 +150,18 @@ fn a_key_that_is_not_there_is_an_error() {
     let rows = source(&["a"], false);
     Definition::join(&rows, &rows, &plan()).unwrap_err();
 }
+
+/// Checkpoints store these hashes: a value that changes makes every join in them another operator.
+#[test]
+fn the_stored_values_of_a_join_never_change() {
+    let stored = [
+        hashes(|_| ()),
+        hashes(|p| {
+            p.join_type = StreamJoinType::LeftOuter;
+            p.bound = StreamJoinBound::Key(0);
+            p.residual = residual(1);
+        }),
+    ]
+    .map(|(lineage, detail, _)| (lineage, detail));
+    assert_eq!(stored, [(0, 0), (0, 0)]);
+}

@@ -250,6 +250,16 @@ impl Replay {
         })
     }
 
+    /// Gives every row so far once more. Spark's file source knows its files by path, so an input that takes the
+    /// other one's place in the query is read from its start; the offset of the source here is a count.
+    fn read_again(&self) {
+        for input in &self.inputs {
+            let mut batches = input.batches.lock().unwrap();
+            let again = batches.clone();
+            batches.extend(again);
+        }
+    }
+
     /// Adds the step's rows and runs `definition` over everything new, from the same checkpoint, as the goldens were
     /// recorded.
     fn step(
@@ -278,6 +288,12 @@ impl Replay {
         block_on(async { writer.start().await?.await_termination().await })?;
         Ok(std::mem::take(&mut self.told.lock().unwrap()))
     }
+}
+
+/// The error class with which Spark stopped a step; a query's failure wraps the one of its cause.
+fn spark_class(step: &Value) -> Option<&str> {
+    let cause = step["error"]["parameters"]["message"].as_str()?;
+    Some(cause.strip_prefix('[')?.split_once(']')?.0)
 }
 
 /// A golden's cell as a cast to a string writes it. The generator wrote a time with Python's `isoformat`, which keeps the
@@ -418,6 +434,7 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
         let id = case["id"].as_str().unwrap();
         let observed = &case["observed"];
         let replay = Replay::new(&Value::Null);
+        let mut swapped = false;
         for (n, step) in observed["steps"].as_array().unwrap().iter().enumerate() {
             let definition = &observed[step["definition"].as_str().unwrap()];
             let cond = definition["cond"].as_str().unwrap();
@@ -426,12 +443,25 @@ fn a_join_restarted_with_another_definition_does_what_spark_did() {
                 .copied()
                 .or_else(|| joins["conditions"][cond].as_str())
                 .unwrap();
+            let swap = definition["swap"].as_bool().unwrap_or(false);
+            if swap != swapped {
+                replay.read_again();
+                swapped = swap;
+            }
             match replay.step(&inputs[n], definition, on) {
+                Err(error) if step.get("error").is_some() => {
+                    // The one step that fails for its rows does so in the generator's own sink.
+                    let spark = spark_class(step).filter(|c| c.starts_with("STATE_STORE_"));
+                    let ours = error.error_class().name();
+                    if spark.is_some_and(|spark| spark != ours) {
+                        wrong.push(format!("{id}, step {n}: Spark {spark:?}, here: {error}"));
+                    }
+                }
                 Err(error) if UNBOUNDED.contains(&cond) => {
                     assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
                     break;
                 }
-                Err(error) if step.get("error").is_none() => {
+                Err(error) => {
                     wrong.push(format!("{id}, step {n}: Spark goes on, here: {error}"));
                     break;
                 }
