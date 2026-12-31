@@ -51,8 +51,8 @@ class Chain:
     @property
     def lastProgress(self):
         # A batch that ends while the producer stops is in the progress only afterwards.
-        # One batch ends between the first look at the progress and the next one.
-        moved = self.spark.looks > 0
+        # A batch ends between one look at the progress and the next one.
+        moved = self.spark.looks
         self.spark.looks += 1
         return {"sources": [{"endOffset": str(moved + self.spark.killed + self.spark.ended)}]}
 
@@ -133,9 +133,7 @@ class FakeSpark(Chain):
     def answer(self, sql, source, unique):
         if "percentile" in sql:
             return [[[1_000_000, 3_000_000]]]
-        if "max(id)" in sql:
-            return [[7]]
-        if "min(CASE" in sql:
+        if "min(at)" in sql:
             return [[int((time.time() + 1) * 1e6)]]
         found = connect_bench.expected(self.rows - (self.lost if source == "sink" else 0))
         if source == "sink" and not unique:
@@ -215,7 +213,9 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers, mon
     assert "Kafka is read from Rust only" in text
 
 
-@pytest.mark.parametrize(("offsets", "status"), [((1, 1), "wrong"), ((1, 3), "ok")])
+@pytest.mark.parametrize(
+    ("offsets", "status"), [((1, 1, 3), "wrong"), ((1, 3, 3), "ok")]
+)  # first one stalls for the window
 def test_a_producer_that_stalls_after_its_first_batch_is_not_a_delay(servers, monkeypatch, offsets, status):
     read = iter(offsets)
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
@@ -237,7 +237,8 @@ def test_a_consumer_that_stalls_after_its_first_batch_is_not_a_delay(servers, mo
 
 @pytest.mark.parametrize(("acked", "end", "status"), [(3, 4, "wrong"), (3, 6, "ok"), (1, 6, "wrong")])
 def test_a_stall_before_or_after_the_restart_is_not_a_recovery(servers, monkeypatch, acked, end, status):
-    read = iter((1, acked, 4, 4, end))  # first output, before the kill, recovered, after that, at the stop
+    # both ends of the first window, the kill, recovered, both ends of the second window, the stop
+    read = iter((1, acked, acked, 4, 4, end, end))
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))
@@ -482,8 +483,8 @@ def test_no_new_file_is_no_recovery_yet():
     none = SimpleNamespace(collect=lambda: [[None]])
     sink = SimpleNamespace(selectExpr=lambda _: none)
     spark = SimpleNamespace(read=SimpleNamespace(parquet=lambda _: sink))
-    assert connect_bench.written_after(spark, "/x", 0.0, -1) is None
-    assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0, -1) is None
+    assert connect_bench.written_after(spark, "/x", 0.0) is None
+    assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0) is None
 
 
 @pytest.mark.parametrize(("kept", "status"), [(True, "ok"), (False, "wrong")])
@@ -521,10 +522,10 @@ def test_the_krishiv_jdbc_write_goes_to_the_published_port_with_an_empty_path(se
     assert saved == [("",)]
 
 
-def test_only_rows_above_those_before_the_kill_are_new_output():
+def test_only_rows_absent_before_the_kill_are_new_output():
     spark = FakeSpark()
-    connect_bench.written_after(spark, "/x", 1.0, connect_bench.highest_id(spark, "/x"))
-    assert "AND id > 7 THEN" in spark.selected[-1]
+    connect_bench.written_after(spark, "/x", 1.0)
+    assert [w for w in spark.selected if w.startswith("at ")] == ["at > 1000000", "at <= 1000000"]
 
 
 def test_a_query_that_fails_before_it_is_stopped_fails_the_case(servers, monkeypatch):
@@ -543,7 +544,7 @@ def test_a_query_that_fails_before_it_is_stopped_fails_the_case(servers, monkeyp
 
 @pytest.mark.parametrize(("end", "status"), [(3, "wrong"), (4, "ok")])
 def test_half_of_an_odd_window_is_rounded_up(servers, monkeypatch, end, status):
-    read = iter((1, end))  # first output, at the stop
+    read = iter((1, end, end))  # both ends of the window, the stop
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))

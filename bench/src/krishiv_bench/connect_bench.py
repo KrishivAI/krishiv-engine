@@ -259,10 +259,6 @@ def committed(spark: Any, sink: str) -> int:
     return spark.read.parquet(f"{sink}/out").select("id").distinct().count()
 
 
-def highest_id(spark: Any, sink: str) -> int:
-    return spark.read.parquet(f"{sink}/out").selectExpr("max(id) AS m").collect()[0][0]
-
-
 def has_output(spark: Any, sink: str) -> bool:
     try:
         return committed(spark, sink) > 0
@@ -275,15 +271,16 @@ def stop(query: Any) -> None:
     wait_for(lambda: query.stop() or True, 60, "the query did not stop")
 
 
-def written_after(spark: Any, sink: str, since: float, above: int) -> float | None:
-    """When the first file of the sink written after ``since`` that holds an id above ``above`` was modified; None
-    while there is none. A file of rows sent again is not new output."""
+def written_after(spark: Any, sink: str, since: float) -> float | None:
+    """When the first file of the sink written after ``since`` that holds a new row was modified; None while there is
+    none. A file of rows sent again is not new output. Ids are compared as a set: the partitions of the topic have no
+    order among them."""
     at = "unix_micros(_metadata.file_modification_time)"
+    us = int(since * 1e6)
     try:
-        rows = spark.read.parquet(f"{sink}/out")
-        first = rows.selectExpr(
-            f"min(CASE WHEN {at} > {int(since * 1e6)} AND id > {above} THEN {at} END) AS m"
-        ).collect()[0][0]
+        rows = spark.read.parquet(f"{sink}/out").selectExpr("id", f"{at} AS at")
+        new = rows.where(f"at > {us}").join(rows.where(f"at <= {us}").select("id"), "id", "left_anti")
+        first = new.selectExpr("min(at) AS m").collect()[0][0]
     except Exception:  # the new server does not read the sink yet
         return None
     return None if first is None else first / 1e6
@@ -359,17 +356,21 @@ def stream_case(
     start()
     extra: dict[str, Any] = {}
     began = time.monotonic()
+
+    def window() -> tuple[int, int]:
+        """The rows the producer and the consumer moved in ``seconds``."""
+        early = committed(driver.engine.spark, sink)
+        first = produced(queries[0], rate)  # next to the sleep: a batch that ends during a count is not in the window
+        time.sleep(seconds)
+        sent = produced(queries[0], rate) - first
+        check_running(queries)
+        return sent, committed(driver.engine.spark, sink) - early  # before the drain, which writes what was left
+
     wait_for(lambda: has_output(driver.engine.spark, sink), 120, "no output")
-    first, early = produced(queries[0], rate), committed(driver.engine.spark, sink)
-    time.sleep(seconds)
-    check_running(queries)
-    late = committed(driver.engine.spark, sink)  # before the drain, which writes what a stalled consumer left
+    moved = [window()]
     resumed = True
-    moved = []  # rows the producer and the consumer moved in each window before the last one
     if op == "recovery":
         acked = produced(queries[0], rate)
-        moved = [acked - first, late - early]
-        seen = highest_id(driver.engine.spark, sink)
         ids = [query.id for query in queries]  # kept in the checkpoint: a query that starts anew has another one
         killed = kill_and_restart(driver)
         queries.clear()
@@ -377,16 +378,13 @@ def stream_case(
         resumed = [query.id for query in queries] == ids
 
         def recovered() -> bool:
-            if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed, seen)):
+            if "recovery_s" not in extra and (at := written_after(driver.engine.spark, sink, killed)):
                 extra["recovery_s"] = at - killed
             # past the batch that is only sent again: the producer has new rows of its own
             return "recovery_s" in extra and produced(queries[0], rate) > acked
 
         wait_for(recovered, 600, "no new output")
-        first, early = produced(queries[0], rate), committed(driver.engine.spark, sink)
-        time.sleep(seconds)
-        check_running(queries)
-        late = committed(driver.engine.spark, sink)
+        moved.append(window())
     stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
     stop(queries[1])
@@ -404,7 +402,7 @@ def stream_case(
     # Sink and topic alike lack a row the producer lost, so the topic must hold every id of its completed batches.
     # A query that stalls stays active: both must move rows for half the window at least, after a kill too.
     least = max(1, math.ceil(seconds / 2)) * rate
-    ok = ok and min(*moved, completed - first, late - early) >= least
+    ok = ok and min(min(pair) for pair in moved) >= least
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":

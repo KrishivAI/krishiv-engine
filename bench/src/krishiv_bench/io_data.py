@@ -244,7 +244,10 @@ def _read_one(fmt: str, path: Path) -> pa.Table:
             with path.open(encoding="utf-8") as f:
                 records = [json.loads(line) for line in f if line.strip()]
         else:
-            records = [{c.tag: c.text for c in row} for row in ET.parse(path).getroot()]
+            root = ET.parse(path).getroot()
+            if len(root.findall("ROW")) != len(root):  # the reader's rowTag would not find them
+                raise ValueError(f"{path.name} has elements other than ROW under its root")
+            records = [{c.tag: c.text for c in row} for row in root]
         types = {f.name: pa.string() if fmt == "xml" or f.name == "day" else f.type for f in schema}
         return pa.table({c: pa.array([r.get(c) for r in records], types[c]) for c in COLUMNS}).cast(schema)
     raise ValueError(f"unknown format {fmt!r}")

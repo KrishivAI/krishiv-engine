@@ -1026,6 +1026,7 @@ docker compose -f baselines/docker-compose.yml stop spark
   Peak memory of DuckDB and Polars is that of the harness process, which hosts them; Krishiv's is its server's.
 
 **Object storage** (`--object-files N`): each engine scans `N` Parquet files under a prefix of the compose MinIO.
+Krishiv needs a build with the features `server,connect,cloud`; without `cloud` it rejects the S3 URLs.
 `scan-cold` is the first read of a new prefix and `scan-warm` the next read of the same prefix; each iteration uploads
 its own prefix and removes it afterwards. Spark's scan needs the S3A packages of `docker-compose.io-files.yml`, so run
 it apart from the table formats and ClickBench, whose Spark server does not have them.

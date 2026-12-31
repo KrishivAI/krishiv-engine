@@ -134,7 +134,10 @@ def run_step(spark: Any, fmt: str, step: str, source: str, table: str) -> None:
         ).collect()
     elif step == "compaction":
         if fmt == "delta":
-            rewritten = spark.sql(f"OPTIMIZE {name}").collect()[0]["metrics"]["numFilesRemoved"]
+            metrics = spark.sql(f"OPTIMIZE {name}").collect()[0]["metrics"]
+            rewritten = metrics["numFilesRemoved"]
+            if skipped := metrics["totalFilesSkipped"]:  # the rows per second count every row of the table
+                raise RuntimeError(f"compaction skipped {skipped} files: the time does not cover the whole table")
         else:
             _, namespace, leaf = table.split(".")
             # Without rewrite-all, a group of fewer than five files is left alone and the call does nothing.

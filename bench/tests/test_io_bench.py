@@ -304,13 +304,15 @@ class FakeSpark:
 
     read = write = property(lambda self: self)
 
+    skipped = 0
+
     def sql(self, text):
         self.statements.append(text)
         result = [self.answer()]
         if text.startswith("SELECT count"):
             result = [(self.rows,)]
         elif text.startswith("OPTIMIZE"):
-            result = [{"metrics": {"numFilesRemoved": 1}}]
+            result = [{"metrics": {"numFilesRemoved": 1, "totalFilesSkipped": self.skipped}}]
         elif text.startswith("CALL"):
             result = [{"rewritten_data_files_count": 1}]
         return SimpleNamespace(collect=lambda: result, toArrow=lambda: self.arrow(text))
@@ -975,3 +977,23 @@ def test_every_sheet_of_a_workbook_is_read_and_its_header_checked(tmp_path):
     assert found.column("note").to_pylist() == ["a", "b", "c"]
     with pytest.raises(ValueError, match="header"):
         io_formats.read_xlsx(path, pa.schema([("day", pa.string())]))
+
+
+@pytest.mark.parametrize("tag", ["ROW", "row"])
+def test_xml_rows_need_the_readers_tag(tmp_path, tag):
+    path = tmp_path / "a.xml"
+    values = {"category": "c001", "day": "2020-01-01", "note": "a 1"}
+    cells = "".join(f"<{c}>{values.get(c, 1)}</{c}>" for c in io_data.COLUMNS)
+    path.write_text(f"<ROWS><{tag}>{cells}</{tag}></ROWS>")
+    if tag == "ROW":
+        assert io_data.neutral_summary("xml", path)[0] == 1
+    else:
+        with pytest.raises(ValueError, match="other than ROW"):
+            io_data.neutral_summary("xml", path)
+
+
+def test_a_compaction_that_skips_files_is_not_timed():
+    metrics = {"numFilesRemoved": 2, "totalFilesSkipped": 1}
+    spark = SimpleNamespace(sql=lambda text: SimpleNamespace(collect=lambda: [{"metrics": metrics}]))
+    with pytest.raises(RuntimeError, match="skipped 1 files"):
+        io_tables.run_step(spark, "delta", "compaction", "src", "/t")
