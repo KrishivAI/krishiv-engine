@@ -498,9 +498,13 @@ def _failed(e: Exception) -> dict[str, Any]:
 
 
 def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: int, warmup: int = 0) -> list[dict]:
-    parts = io_objects.split(rows, files)
-    size = sum(p.stat().st_size for p in parts)
-    want = io_data.neutral_summary("parquet", io_data.input_path(rows, "parquet"))
+    try:
+        parts = io_objects.split(rows, files)
+        size = sum(p.stat().st_size for p in parts)
+        want = io_data.neutral_summary("parquet", io_data.input_path(rows, "parquet"))
+    except Exception as e:  # a stale or missing input: the cases measured before are still reported
+        case = {"format": f"{files} objects", **_failed(e)}
+        return [case | {"op": step, "engine": d.name} for step in io_objects.STEPS for d in drivers]
     samples: dict[str, dict[str, list[dict]]] = {d.name: {s: [] for s in io_objects.STEPS} for d in drivers}
     for i in range(warmup + iterations):
         for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:

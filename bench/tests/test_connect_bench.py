@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -32,8 +33,8 @@ def no_docker(monkeypatch):
 class Chain:
     """Any DataFrame, reader, writer or query: every call returns it again. ``source`` says what was read."""
 
-    def __init__(self, spark, sql="", source=None):
-        self.spark, self.sql, self.source = spark, sql, source
+    def __init__(self, spark, sql="", source=None, unique=False):
+        self.spark, self.sql, self.source, self.unique = spark, sql, source, unique
 
     @property
     def isActive(self):
@@ -52,7 +53,12 @@ class Chain:
         def call(*args, **kwargs):
             if name == "selectExpr":
                 self.spark.selected.append(" ".join(args))
-                return Chain(self.spark, " ".join(args), self.source)
+                return Chain(self.spark, " ".join(args), self.source, self.unique)
+            if name == "distinct":
+                return Chain(self.spark, self.sql, self.source, unique=True)
+            if name == "where":
+                self.spark.selected.append(args[0])
+                return Chain(self.spark, source="altered")
             if name == "parquet":
                 return Chain(self.spark, source="sink")
             if name == "format" and args == ("kafka",):
@@ -61,15 +67,19 @@ class Chain:
                 self.spark.options[args[0]] = args[1]
             if name == "start":
                 self.spark.running += 1
+            if name == "awaitTermination":
+                assert args, "a wait without a limit"
             if name in ("stop", "awaitTermination"):
                 self.spark.running = max(0, self.spark.running - 1)
                 self.spark.stops += 1
+            if name == "awaitTermination":
+                return self.spark.ends
             return self
 
         return call
 
     def collect(self):
-        return self.spark.answer(self.sql, self.source)
+        return self.spark.answer(self.sql, self.source, self.unique)
 
     def count(self):
         return self.spark.records(self.source)
@@ -78,18 +88,25 @@ class Chain:
 class FakeSpark(Chain):
     """A topic of ``rows`` rows. The sink grows while a query runs, then holds ``rows - lost + again`` of them."""
 
-    def __init__(self, rows=20, lost=0, again=0, changed=0, dead=False, failure=None):
-        self.rows, self.lost, self.again, self.changed = rows, lost, again, changed
-        self.dead, self.failure = dead, failure
+    def __init__(self, rows=20, lost=0, again=0, changed=0, altered=0, dead=False, failure=None, ends=True):
+        self.rows, self.lost, self.again, self.changed, self.altered = rows, lost, again, changed, altered
+        self.dead, self.failure, self.ends = dead, failure, ends
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         super().__init__(self)
 
-    def answer(self, sql, source):
+    def answer(self, sql, source, unique):
         if "percentile" in sql:
             return [[[1_000_000, 3_000_000]]]
-        return [connect_bench.expected(self.rows - (self.lost if source == "sink" else 0))]
+        if "min(CASE" in sql:
+            return [[int((time.time() + 1) * 1e6)]]
+        found = connect_bench.expected(self.rows - (self.lost if source == "sink" else 0))
+        if source == "sink" and not unique:
+            found[0] += self.again
+        return [found]
 
     def records(self, source):
+        if source == "altered":
+            return self.altered
         if source == "topic":
             return self.rows
         if not self.running:
@@ -125,7 +142,7 @@ def servers(monkeypatch):
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
     monkeypatch.setattr(connect_bench, "drop_topic", lambda t: statements.append(f"drop {t}"))
     monkeypatch.setattr(connect_bench, "remove", lambda c, path: statements.append(f"remove {path}"))
-    monkeypatch.setattr(connect_bench, "kill_and_restart", lambda d: None)
+    monkeypatch.setattr(connect_bench, "kill_and_restart", lambda d: time.time())
     return statements
 
 
@@ -155,9 +172,10 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
     ("spark", "status"),
     [
         (FakeSpark, ["ok", "ok", "ok"]),
-        (lambda: FakeSpark(again=5), ["ok", "wrong", "ok"]),  # a row twice: only a kill allows it
+        (lambda: FakeSpark(again=5), ["wrong", "wrong", "ok"]),  # a row twice: only a kill allows it
         (lambda: FakeSpark(lost=1), ["wrong", "wrong", "wrong"]),
         (lambda: FakeSpark(changed=2), ["wrong", "wrong", "wrong"]),  # the same aggregates, other rows
+        (lambda: FakeSpark(altered=1), ["ok", "wrong", "wrong"]),  # both sides alike, neither what was to be sent
     ],
 )
 def test_a_stream_is_compared_with_its_topic(servers, spark, status):
@@ -166,7 +184,7 @@ def test_a_stream_is_compared_with_its_topic(servers, spark, status):
     for op in connect_bench.OPS["kafka"]:
         fake.polls = 0
         cases.append(connect_bench.kafka_case(driver(spark=fake), op, 20, 10, 0.01, op))
-    # the drain has no topic read of its own: its rows are the generated ones
+    # the drain has no topic read of its own: its rows are compared with the generated ones
     assert [c["status"] for c in cases] == status
     assert any("timestamp AS sent" in sql for sql in fake.selected)
 
@@ -284,7 +302,8 @@ def test_the_servers_are_driven_with_docker(monkeypatch, tmp_path):
     target.engine._session = connect
     checked = []
     target.engine._p = SimpleNamespace(check=lambda: checked.append(True))
-    connect_bench.kill_and_restart(target)
+    began = time.time()
+    assert began <= connect_bench.kill_and_restart(target) <= time.time()
     assert [c[1] for c in calls[2:]] == ["kill", "start"]
     assert target.engine.spark is session
     assert checked == [True]
@@ -348,3 +367,16 @@ def test_a_sink_row_with_another_send_time_is_compared(servers):
         m.setattr(connect_bench, "stamped", lambda rows: compared.append("sent"))
         connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
     assert compared == ["sent", "sent", True]
+
+
+def test_a_query_that_does_not_end_fails_the_case(servers):
+    with pytest.raises(TimeoutError, match="did not end"):
+        connect_bench.kafka_case(driver(spark=FakeSpark(ends=False)), "drain", 20, 10, 0.01, "t")
+
+
+def test_no_new_file_is_no_recovery_yet():
+    none = SimpleNamespace(collect=lambda: [[None]])
+    sink = SimpleNamespace(selectExpr=lambda _: none)
+    spark = SimpleNamespace(read=SimpleNamespace(parquet=lambda _: sink))
+    assert connect_bench.written_after(spark, "/x", 0.0) is None
+    assert connect_bench.written_after(SimpleNamespace(read=None), "/x", 0.0) is None

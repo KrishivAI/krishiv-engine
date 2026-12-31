@@ -10,7 +10,8 @@ connector an engine cannot reach from a Spark Connect session is ``not measured`
 reads while rows arrive at a fixed rate and takes, per row, the time from its send (the Kafka record's timestamp) to
 the modification of the file that holds it; ``recovery`` kills the server during such a stream, restarts the query
 from its checkpoint and takes the time from the kill to the first new file. The files of a stream are compared with
-what the topic holds: ``delay`` wants each row once, ``recovery`` allows a row twice and none lost or changed.
+what the topic holds, whose rows must be what their ids give: ``delay`` wants each row once, ``recovery`` allows a
+row twice and none lost or changed.
 """
 
 from __future__ import annotations
@@ -169,6 +170,18 @@ def in_topic(spark: Any, topic: str) -> Any:
     return records(rows.option("subscribe", topic).option("startingOffsets", "earliest").load())
 
 
+def altered(rows: Any) -> int:
+    """The sent rows that do not hold what the producer makes from their id."""
+    name, amount = "name IS DISTINCT FROM concat('name-', id)", "amount IS DISTINCT FROM id % 1000"
+    return rows.where(f"id IS NULL OR id < 0 OR {name} OR {amount}").count()
+
+
+def finish(query: Any, seconds: float = 600) -> None:
+    """Waits for a query that ends on its own."""
+    if not query.awaitTermination(seconds):
+        raise TimeoutError(f"the stream did not end after {seconds:.0f} s")
+
+
 def check_running(queries: list) -> None:
     """Fails the case when a stream ended on its own: the final drain would hide it."""
     for name, query in zip(("producer", "consumer"), queries, strict=True):
@@ -202,10 +215,22 @@ def committed(spark: Any, sink: str) -> int:
         return 0
 
 
-def kill_and_restart(driver: SparkDriver) -> None:
-    """Kills the engine's container, starts it again and opens a new session."""
+def written_after(spark: Any, sink: str, since: float) -> float | None:
+    """When the first file of the sink written after ``since`` was modified; None while there is none."""
+    at = "unix_micros(_metadata.file_modification_time)"
+    try:
+        rows = spark.read.parquet(f"{sink}/out")
+        first = rows.selectExpr(f"min(CASE WHEN {at} > {int(since * 1e6)} THEN {at} END) AS m").collect()[0][0]
+    except Exception:  # the new server does not read the sink yet
+        return None
+    return None if first is None else first / 1e6
+
+
+def kill_and_restart(driver: SparkDriver) -> float:
+    """Kills the engine's container, starts it again and opens a new session. Returns when the kill was done."""
     name = driver.engine.container
     subprocess.run(["docker", "kill", "--signal", "KILL", name], check=True, capture_output=True)
+    killed = time.time()  # the clock of the files' modification times
     subprocess.run(["docker", "start", name], check=True, capture_output=True)
     driver.engine.spark = None
 
@@ -219,6 +244,7 @@ def kill_and_restart(driver: SparkDriver) -> None:
     wait_for(up, 600, "the server did not come back", pause=1)
     if proc := getattr(driver.engine, "_p", None):
         proc.check()  # the restarted server is another process: measure that one
+    return killed
 
 
 def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: float, tag: str) -> dict[str, Any]:
@@ -247,7 +273,7 @@ def drain_case(driver: SparkDriver, rows: int, topic: str, sink: str, queries: l
 
     def drain() -> None:
         queries.append(consumer(spark, topic, sink, availableNow=True))
-        queries[-1].awaitTermination()
+        finish(queries[-1])
 
     _, sample = _timed(driver, drain)
     answer = summary(spark, sink)
@@ -271,28 +297,31 @@ def stream_case(
     time.sleep(seconds)
     check_running(queries)
     if op == "recovery":
-        killed = time.monotonic()
-        kill_and_restart(driver)
-        # No query runs yet, so what is there now was written before the kill.
-        before = driver.engine.spark.read.parquet(f"{sink}/out").count()
+        killed = kill_and_restart(driver)
         queries.clear()
         start()
-        wait_for(lambda: committed(driver.engine.spark, sink) > before, 600, "no new output")
-        extra["recovery_s"] = time.monotonic() - killed
+
+        def new_file() -> bool:
+            if at := written_after(driver.engine.spark, sink, killed):
+                extra["recovery_s"] = at - killed
+            return "recovery_s" in extra
+
+        wait_for(new_file, 600, "no new output")
         time.sleep(seconds)
         check_running(queries)
     for query in queries:
         query.stop()
     spark = driver.engine.spark
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
-    queries[-1].awaitTermination()
+    finish(queries[-1])
     taken = time.monotonic() - began
     sent, got = in_topic(spark, topic), spark.read.parquet(f"{sink}/out")
     want, answer = distinct(sent), distinct(got)
     # The producer may send a row again after a kill, and the query may write it again. Without a kill the sink has
     # as many records as the topic, and as many as different rows.
     once = op == "recovery" or answer[0] == want[0] == answer[1]
-    ok = want[0] > 0 and answer[1:] == want[1:] and once and not differing(stamped(got), stamped(sent))
+    ok = want[0] > 0 and answer[1:] == want[1:] and once and not altered(sent)
+    ok = ok and not differing(stamped(got), stamped(sent))
     if op == "delay":
         extra |= delays(spark, sink)
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}

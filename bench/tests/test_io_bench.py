@@ -741,3 +741,14 @@ def test_a_format_that_cannot_be_written_does_not_stop_the_run(monkeypatch, caps
     assert "no csv input: OSError: offline" in capsys.readouterr().err
     assert next(io_bench.results_dir().glob("*.json")).exists()
     assert not held
+
+
+def test_objects_that_cannot_be_prepared_fail_their_cases_only(monkeypatch):
+    def stale(*_):
+        raise ValueError("another count of files")
+
+    monkeypatch.setattr(io_objects, "split", stale)
+    drivers: list = [SimpleNamespace(name="duckdb")]
+    cases = io_bench.run_object_cases(drivers, 10, 2, 1)
+    assert [c["op"] for c in cases] == list(io_objects.STEPS)
+    assert {(c["status"], c["engine"], c["format"]) for c in cases} == {("failed", "duckdb", "2 objects")}
