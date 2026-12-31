@@ -18,7 +18,7 @@ fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]))
 }
 
-fn env() -> ExprEnv {
+pub(crate) fn env() -> ExprEnv {
     ExprEnv {
         ansi: true,
         legacy_statistical_aggregate: false,

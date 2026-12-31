@@ -44,6 +44,7 @@
 //!   is lowered into the operators around it ([`instantiate`]).
 
 mod children;
+mod column_types;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
@@ -234,10 +235,10 @@ pub enum Partitioning {
     Single,
     /// Every partition receives every row.
     Broadcast,
-    /// Rows dealt to partitions in turn. Each producer starts at an offset
-    /// derived from its partition index, never from its attempt, and deals
-    /// its rows in input order (I10: a retried task writes the same rows to
-    /// the same partitions).
+    /// Rows spread by the routing hash of all their columns it covers
+    /// ([`HashScheme::routes`]), so a task run again sends each row to the
+    /// same partition (I10). Rows without such a column are spread by their
+    /// place in the batch, which another order of the rows changes.
     RoundRobin,
     /// By ranges of the sort keys, partition `i` before partition `i + 1`
     /// in key order. Bounds are sampled when the exchange runs.

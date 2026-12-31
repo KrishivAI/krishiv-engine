@@ -245,6 +245,14 @@ fn the_split_runs_the_join_on_every_probe_task_and_its_build_rows_once() {
         let broadcast = ExchangeId(2);
         assert!(rest.inputs.iter().any(|i| i.exchange == broadcast));
         assert!(local.inputs.iter().any(|i| i.exchange == broadcast));
+        // The bitmaps name a build row by its place in the broadcast: a
+        // second run of the stage that writes it may order the rows anew.
+        let build = stages
+            .iter()
+            .find(|s| s.output.as_ref().is_some_and(|(e, _)| *e == broadcast))
+            .unwrap();
+        let reason = build.indeterminate.map(|r| r.to_string());
+        assert_eq!(reason.as_deref(), Some("a consumer numbers its rows"));
         // The broadcast is cut once.
         assert_eq!(
             stages

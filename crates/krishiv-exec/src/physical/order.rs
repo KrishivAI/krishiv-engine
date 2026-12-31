@@ -7,6 +7,7 @@
 //! decision before it compiles.
 
 use arrow_schema::{Field, Schema};
+use krishiv_common::stack::on_big_stack;
 use krishiv_functions::registry::{OrderRule, equal_is_identical};
 use krishiv_plan::{Expr, GeneratorKind, order_insensitive};
 use krishiv_types::DataType as SparkType;
@@ -28,8 +29,8 @@ impl PhysNode {
     /// as the same when the phase that merges them gives the same rows.
     ///
     /// `ansi` is the plan's ANSI mode. `input` is the schema of the node's first input, which an
-    /// aggregate reads the types of its grouping keys from; without it a grouped aggregate is
-    /// `false`.
+    /// aggregate reads the types of its grouping keys from. Without it the types come from the
+    /// plan below the node; a key whose type the plan does not say makes the aggregate `false`.
     #[must_use]
     pub fn order_insensitive(&self, ansi: bool, input: Option<&Schema>) -> bool {
         let expr = |e: &Expr| order_insensitive(e, ansi);
@@ -69,7 +70,10 @@ impl PhysNode {
                 j.marks.is_none() && residual_holds(j.residual.as_ref(), ansi)
             }
 
-            Self::Aggregate { aggregate, .. } => aggregate_holds(aggregate, ansi, input),
+            Self::Aggregate {
+                input: below,
+                aggregate,
+            } => aggregate_holds(aggregate, ansi, input, below),
             Self::Window { window, .. } => {
                 window.functions.iter().all(|f| window_function_holds(f, ansi))
             }
@@ -124,9 +128,11 @@ impl Partitioning {
     #[must_use]
     pub fn order_insensitive(&self) -> bool {
         match self {
-            Self::Hash { .. } | Self::Single | Self::Broadcast => true,
-            // Round-robin counts the rows. The bounds of a range are sampled from the rows, and
-            // the plan does not save them.
+            // The partition of a kept row is the number of the task that wrote it.
+            Self::Hash { .. } | Self::Single | Self::Broadcast | Self::Kept { .. } => true,
+            // Round-robin spreads rows without a column the routing hash covers by their place in
+            // the batch; only a caller that knows the columns can tell. The bounds of a range are
+            // sampled from the rows, and the plan does not save them.
             Self::RoundRobin | Self::Range { .. } => false,
         }
     }
@@ -155,13 +161,26 @@ fn generator_holds(kind: GeneratorKind) -> bool {
 }
 
 /// A group is output under the key values of its first row, so equal keys must be the same bytes.
-fn aggregate_holds(a: &AggregatePlan, ansi: bool, input: Option<&Schema>) -> bool {
-    a.group_by.iter().all(|&k| {
-        input
-            .and_then(|s| s.fields().get(k))
-            .and_then(|f| SparkType::from_arrow_field(f).ok())
-            .is_some_and(|t| equal_is_identical(&t))
-    }) && a.aggregates.iter().all(|x| x.order_insensitive(ansi))
+fn aggregate_holds(
+    a: &AggregatePlan,
+    ansi: bool,
+    input: Option<&Schema>,
+    below: &PhysNode,
+) -> bool {
+    let keys_hold = || match input {
+        Some(schema) => a.group_by.iter().all(|&k| {
+            let field = schema.fields().get(k);
+            field
+                .and_then(|f| SparkType::from_arrow_field(f).ok())
+                .is_some_and(|t| equal_is_identical(&t))
+        }),
+        None => on_big_stack(|| below.column_types()).is_some_and(|t| {
+            a.group_by
+                .iter()
+                .all(|&k| t.get(k).is_some_and(equal_is_identical))
+        }),
+    };
+    a.aggregates.iter().all(|x| x.order_insensitive(ansi)) && (a.group_by.is_empty() || keys_hold())
 }
 
 fn group_limit_holds(limit: &GroupLimitPlan) -> bool {

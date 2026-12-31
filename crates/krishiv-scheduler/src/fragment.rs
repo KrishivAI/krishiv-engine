@@ -39,6 +39,10 @@ use krishiv_io::FilterId;
 
 use crate::split::next_exchange;
 
+mod indeterminate;
+
+use indeterminate::Reason;
+
 /// A stage's read of an exchange another stage writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageInput {
@@ -78,6 +82,10 @@ pub struct Stage {
     /// pipeline ([`streaming_scans`]). Every other scan is read whole by
     /// every task.
     pub dealable: BTreeSet<ScanId>,
+    /// Why a second run of one of its tasks may give other rows; `None`
+    /// when it gives the same ones. A lost output of a marked stage that a
+    /// task has read makes the whole stage run again.
+    pub indeterminate: Option<Reason>,
 }
 
 /// The scans of the streaming pipeline of the tree at `n`, in plan order:
@@ -370,8 +378,10 @@ impl Cutter<'_> {
                 holds.single |= streaming > 0 && streaming < all;
             }
         }
+        let indeterminate = indeterminate::reason(&fragment, fragment.schema());
         self.stages.push(Stage {
             id,
+            indeterminate,
             output: output.map(|e| (e.id, e.partitioning.clone())),
             inputs: holds.inputs,
             dealable: streaming_scans(fragment.root())
@@ -554,6 +564,10 @@ impl Cutter<'_> {
                         ),
                     })
                 })?;
+                // Its bitmaps name a build row by its place in the exchange.
+                if let Some(build) = self.stages.get_mut(stage) {
+                    build.indeterminate.get_or_insert(Reason::NumberedRows);
+                }
                 holds.inputs.push(StageInput {
                     exchange: u.exchange,
                     stage,

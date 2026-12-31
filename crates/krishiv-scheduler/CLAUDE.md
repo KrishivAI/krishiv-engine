@@ -19,6 +19,10 @@ Paths are relative to this crate.
   (`HashScheme::routes`: nested, 256-bit decimal, time of day, day-time and month-day-nano intervals; checked when
   the plan is cut, so no map task fails on it). `Stage::dealable` lists the scans its tasks may split (`streaming_scans`: probe sides only);
   `stage_tasks` refuses splits dealt for any other scan, and a task without an entry for one of these.
+- `src/fragment/indeterminate.rs` `Reason`: why a second run of a stage's task may give other rows (`Stage::indeterminate`).
+  A stage is marked unless every node, scan and its exchange are known to repeat, so a missing rule costs a larger rerun,
+  never wrong rows. Judged from the plan when it is cut; the coordinator may still set the mark before the stage's first
+  task is sent (a connector that decides when the query runs). Nothing reads the mark yet.
 - `src/split.rs` `split_nested_loops` (design P2-T052b, 2026-11-06): before fragmenting, a nested-loop join returning
   build rows over a broadcast becomes `Union[Exchange(RoundRobin)(NLJ{marks}), Exchange(RoundRobin)(UnmatchedBuild)]`;
   its local stage runs N tasks, each publishing a build-match bitmap; the runner ORs them (`merge_partials`, a missing one

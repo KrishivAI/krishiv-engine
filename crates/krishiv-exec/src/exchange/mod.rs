@@ -159,7 +159,8 @@ pub trait ExchangeReader: Send {
 /// A kept exchange of fewer partitions than map partitions;
 /// An exchange without a routing function ([`HashScheme::Unpinned`]); a
 /// key type the routing hash does not cover. Round-robin hashes only the
-/// row's columns of types it covers (rows with none go to partition 0).
+/// row's columns of types it covers (rows with none are spread by their
+/// place in the batch).
 pub fn route(
     partitioning: &Partitioning,
     batch: &RecordBatch,

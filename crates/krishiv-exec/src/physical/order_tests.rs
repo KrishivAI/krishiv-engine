@@ -88,6 +88,7 @@ fn an_exchange_holds_when_a_row_alone_picks_its_partition() {
     assert!(hash.order_insensitive());
     assert!(Partitioning::Single.order_insensitive());
     assert!(Partitioning::Broadcast.order_insensitive());
+    assert!(Partitioning::Kept { ordered: false }.order_insensitive());
     assert!(!Partitioning::RoundRobin.order_insensitive());
     let range = Partitioning::Range {
         keys: vec![SortKey::asc(0)],

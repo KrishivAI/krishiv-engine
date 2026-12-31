@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::{
-    PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
+    PhysNode, PhysicalPlan, ScanId, ScanSplits, SpillScopes, SplitFileRef, WorkerContext,
 };
 use krishiv_exec::planner::{
     DefaultPlanner, FileTable, MemoryTables, PhysicalPlanner, PlanningContext, ProviderStatistics,
@@ -624,9 +624,7 @@ fn a_filter_merged_from_every_build_task_crosses_stages() {
     let stages = fragment(&plan, &schemas).unwrap();
     let collecting: Vec<usize> = stages
         .iter()
-        .filter(|s| {
-            matches!(s.plan.root(), krishiv_exec::physical::PhysNode::Exchange(e) if !e.filters.is_empty())
-        })
+        .filter(|s| matches!(s.plan.root(), PhysNode::Exchange(e) if !e.filters.is_empty()))
         .map(|s| s.id)
         .collect();
     assert!(!collecting.is_empty(), "no filter crosses stages:\n{plan}");
@@ -657,7 +655,6 @@ fn a_filter_merged_from_every_build_task_crosses_stages() {
 /// The fixed Bloom sizes (`bloom_spill_bytes`) of the join filters and the
 /// exchange-collected filters under `node`.
 fn fixed_blooms(node: &krishiv_exec::physical::PhysNode, out: &mut Vec<Option<u32>>) {
-    use krishiv_exec::physical::PhysNode;
     match node {
         PhysNode::HashJoin(j) => out.extend(
             j.runtime_filters
@@ -1181,7 +1178,7 @@ fn a_residual_bound_crossing_stages_bounds_its_own_column() {
     let bounds: usize = stages
         .iter()
         .map(|s| match s.plan.root() {
-            krishiv_exec::physical::PhysNode::Exchange(e) => e
+            PhysNode::Exchange(e) => e
                 .filters
                 .iter()
                 .filter(|f| f.options.side != krishiv_io::RangeSide::Both)
@@ -1402,6 +1399,76 @@ fn the_planners_exchange_schemas_are_the_instantiated_ones() {
             }
         }
     }
+}
+
+/// A fragment takes the type of a grouping key from the plan. Where that says equal values are the
+/// same bytes, the exchange's own schema says it too.
+#[test]
+fn the_types_read_from_a_plan_are_the_exchanges_own() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let mut compared = 0;
+    for q in 1..=22 {
+        let plan = tpch.plan(q).unwrap();
+        let schemas = krishiv_scheduler::plan_data_schemas(&plan)
+            .unwrap()
+            .exchanges;
+        let mut stack: Vec<_> = plan.roots().collect();
+        while let Some(n) = stack.pop() {
+            stack.extend(n.children());
+            let PhysNode::Exchange(e) = n else { continue };
+            let fields = schemas[&e.id].fields();
+            let known = e.input.known_types();
+            assert!(known.len() <= fields.len(), "q{q:02} exchange {}", e.id.0);
+            for (t, field) in known.iter().zip(fields) {
+                let Some(t) = t else { continue };
+                let own = krishiv_types::DataType::from_arrow_field(field).unwrap();
+                assert_eq!(*t, own, "q{q:02} exchange {}: {}", e.id.0, field.name());
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 100, "only {compared} columns had a known type");
+}
+
+/// The stage that merges the groups reads its key from an exchange: the collation must be in the
+/// exchange's schema, or the stage would pass for one that repeats.
+#[test]
+fn a_collated_key_marks_the_stage_that_merges_its_groups() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let merging = |key: &str| {
+        let sql = format!("SELECT {key} AS k, count(*) AS n FROM orders GROUP BY 1");
+        let plan = tpch.plan_sql(&sql, Arc::clone(&tpch.config)).unwrap();
+        let schemas = krishiv_scheduler::plan_data_schemas(&plan)
+            .unwrap()
+            .exchanges;
+        let stages = fragment(&plan, &schemas).unwrap();
+        let merges = |s: &&krishiv_scheduler::Stage| {
+            let mut stack: Vec<_> = s.plan.roots().collect();
+            let (mut groups, mut reads) = (false, false);
+            while let Some(n) = stack.pop() {
+                groups |= matches!(n, PhysNode::Aggregate { .. });
+                reads |= matches!(n, PhysNode::ExchangeSource { .. });
+                stack.extend(n.children());
+            }
+            groups && reads
+        };
+        let found: Vec<_> = stages.iter().filter(merges).collect();
+        assert_eq!(found.len(), 1, "{plan}");
+        found[0].indeterminate.map(|r| r.to_string())
+    };
+    assert_eq!(merging("o_orderpriority"), None);
+    assert_eq!(
+        merging("collate(o_orderpriority, 'UTF8_LCASE')").as_deref(),
+        Some("Aggregate may give other rows in a second run")
+    );
 }
 
 /// A full outer join on an inequality plans a nested loop over a broadcast

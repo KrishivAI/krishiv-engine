@@ -114,6 +114,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - New operator: follow skill `krishiv-operator`; stateless ones go in `src/operators/`, stateful ones next to aggregate or join.
 - New plan node: a `PhysNode` variant in `src/physical/mod.rs` with its builder in `src/physical/instantiate.rs`; the planner validates it with the same builder.
 - `src/physical/order.rs` `PhysNode::order_insensitive`: may one lost task of a stage run again alone. Its matches name every operator, aggregate and window function, so a new one needs a decision; when in doubt, `false`.
+- `src/physical/column_types.rs` `PhysNode::known_types`: the Spark types of a node's output columns read from the plan alone; `None` where the plan does not say, nothing after an unknown number of columns. `order.rs` takes a grouping key's type from it.
 
 ## Invariants
 - All memory through krishiv-memory reservations; every spill path tested with tiny-memory tests.
