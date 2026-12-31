@@ -55,6 +55,7 @@ pub(crate) mod sink;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
+pub(crate) mod stream_sink;
 pub(crate) mod stream_source;
 #[cfg(test)]
 #[cfg(unix)]

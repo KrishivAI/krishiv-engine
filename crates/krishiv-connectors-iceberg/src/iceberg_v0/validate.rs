@@ -1215,7 +1215,7 @@ pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredW
 }
 
 /// The MV mark and epoch a snapshot summary carries.
-fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
+pub(crate) fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }
 
@@ -1234,7 +1234,7 @@ pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
 }
 
 /// [`ref_ancestry`], newest first.
-fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
+pub(crate) fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
     let head = snapshot_refs(m)
         .ok()
         .and_then(|refs| match refs.get(branch) {

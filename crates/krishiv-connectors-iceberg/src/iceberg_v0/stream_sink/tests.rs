@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The sink against a catalog that applies each request: epochs commit once and read back, a crash
+//! at each step between prepare and commit neither loses nor doubles rows, a replaced run is
+//! refused, and a restart deletes only what no checkpoint names.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use iceberg::spec::{NestedField, PrimitiveType, TableMetadata, Type};
+use iceberg::{TableRequirement, TableUpdate};
+use krishiv_common::error::ErrorClass;
+use krishiv_exec::testing::standalone_task_context;
+use krishiv_stream::{ReleasedThrough, WriterId};
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::{EpochId, TaskId};
+
+use super::super::commit::{CommitOutcome, CommitTable};
+use super::super::provider_tests::{Env, env, ixn_schema};
+use super::super::sink_tests::{Catalog, create, expected, parquet_files, range, read_back};
+use super::*;
+
+const QUERY: QueryId = QueryId(7);
+
+/// A catalog whose next answer is lost after the request was applied.
+struct Lossy {
+    inner: Arc<Catalog>,
+    lose: AtomicBool,
+}
+
+#[async_trait]
+impl CommitTable for Lossy {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        let outcome = self.inner.commit(requirements, updates).await;
+        if self.lose.swap(false, Ordering::SeqCst) {
+            return CommitOutcome::Unknown("the answer was lost".to_owned());
+        }
+        outcome
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        self.inner.load(all_snapshots).await
+    }
+}
+
+struct Fixture {
+    env: Env,
+    catalog: Arc<Catalog>,
+    lossy: Arc<Lossy>,
+}
+
+fn options() -> StreamSinkOptions {
+    StreamSinkOptions::new(QUERY, SinkId::default_single())
+}
+
+impl Fixture {
+    fn new(partitioned: bool) -> Self {
+        let env = env();
+        let catalog = Catalog::new(&create(&env, ixn_schema(), partitioned, &[]));
+        let lossy = Arc::new(Lossy {
+            inner: Arc::clone(&catalog),
+            lose: AtomicBool::new(false),
+        });
+        Self {
+            env,
+            catalog,
+            lossy,
+        }
+    }
+
+    fn table(&self) -> IcebergTable {
+        self.env
+            .rt
+            .block_on(IcebergTable::load(
+                &self.env.reg,
+                &self.catalog.location(),
+                "db",
+                "t",
+            ))
+            .unwrap()
+    }
+
+    /// The sink as a start of the query opens it.
+    fn sink(&self, options: StreamSinkOptions) -> IcebergStreamSink {
+        self.table()
+            .with_committer(Arc::clone(&self.lossy) as Arc<dyn CommitTable>)
+            .stream_sink(options)
+            .unwrap()
+    }
+
+    /// One task of run `generation` writes `from..to` and prepares `epoch`.
+    fn prepare(
+        &self,
+        sink: &IcebergStreamSink,
+        generation: u32,
+        epoch: u64,
+        (from, to): (i64, i64),
+    ) -> PreparedTxn {
+        let mut writer = sink.writer(&context(generation)).unwrap();
+        self.env.rt.block_on(async {
+            if from < to {
+                writer.write(&Batch::from(range(from, to))).await.unwrap();
+            }
+            writer.prepare(EpochId(epoch)).await.unwrap()
+        })
+    }
+
+    fn commit(
+        &self,
+        sink: &IcebergStreamSink,
+        epoch: u64,
+        recovered: bool,
+        txns: &[PreparedTxn],
+    ) -> Result<StreamCommitOutcome, KrishivError> {
+        let key = StreamCommit {
+            query_id: QUERY,
+            sink_id: SinkId::default_single(),
+            c: EpochId(epoch),
+            committed_through: epoch.checked_sub(1).map(EpochId),
+            recovered,
+            recovered_set_has_files: recovered && txns.iter().any(|t| t.has_file_actions),
+        };
+        self.env.rt.block_on(sink.commit(key, txns.to_vec()))
+    }
+
+    /// The restart of run `generation` deletes what older runs left, but not `keep`.
+    fn recover(
+        &self,
+        sink: &IcebergStreamSink,
+        generation: u32,
+        committed_through: Option<u64>,
+        keep: &[PreparedTxn],
+    ) -> LeftStaged {
+        let writers = BTreeSet::from([WRITER]);
+        let sink_id = SinkId::default_single();
+        let cleanup = StagedCleanup {
+            generation,
+            committed_through: committed_through.map(EpochId),
+            floor: None,
+            keep,
+            writers: &writers,
+        };
+        self.env
+            .rt
+            .block_on(sink.recover(QUERY, &sink_id, cleanup))
+            .unwrap()
+    }
+
+    fn rows(&self) -> Vec<String> {
+        read_back(&self.env, &self.catalog)
+    }
+
+    fn files(&self) -> usize {
+        parquet_files(&self.env, false).len()
+    }
+
+    fn snapshots(&self) -> usize {
+        self.catalog.metadata().snapshots().len()
+    }
+}
+
+const WRITER: WriterId = WriterId([1; 16]);
+
+fn context(generation: u32) -> StreamTaskContext {
+    StreamTaskContext {
+        query: QUERY,
+        task: TaskId {
+            fragment: 0,
+            partition: 0,
+        },
+        generation,
+        conf: Arc::default(),
+        key_groups: 0..1,
+        released: ReleasedThrough::default(),
+        writer: WRITER,
+        exec: standalone_task_context().unwrap(),
+    }
+}
+
+#[test]
+fn epochs_append_and_read_back() {
+    for partitioned in [false, true] {
+        let f = Fixture::new(partitioned);
+        let sink = f.sink(options());
+        for (epoch, rows) in [(0, (0, 10)), (1, (10, 25))] {
+            let txn = f.prepare(&sink, 1, epoch, rows);
+            assert!(txn.has_file_actions);
+            let done = f.commit(&sink, epoch, false, &[txn]).unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed);
+        }
+        assert_eq!(f.rows(), expected(0..25));
+        assert_eq!(f.snapshots(), 2);
+    }
+}
+
+#[test]
+fn prepared_rows_are_invisible_until_the_epoch_commits() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    assert_eq!((f.files(), f.snapshots()), (1, 0));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    assert_eq!(f.rows(), expected(0..10));
+}
+
+#[test]
+fn a_crash_between_prepare_and_commit_loses_and_doubles_nothing() {
+    let f = Fixture::new(true);
+    let first = f.sink(options());
+    let done = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[done]).unwrap();
+    // The checkpoint of epoch 1 is durable; the run dies before its commit.
+    let pending = f.prepare(&first, 1, 1, (10, 20));
+    drop(first);
+
+    let second = f.sink(options());
+    let left = f.recover(&second, 2, Some(0), std::slice::from_ref(&pending));
+    assert_eq!(left, LeftStaged::default());
+    let done = f.commit(&second, 1, true, std::slice::from_ref(&pending));
+    assert_eq!(done.unwrap(), StreamCommitOutcome::Committed);
+    assert_eq!(f.rows(), expected(0..20));
+
+    // A second restart from the same checkpoint finds the epoch in the table.
+    let third = f.sink(options());
+    f.recover(&third, 3, Some(0), std::slice::from_ref(&pending));
+    let again = f.commit(&third, 1, true, &[pending]).unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    let next = f.prepare(&third, 3, 2, (20, 30));
+    f.commit(&third, 2, false, &[next]).unwrap();
+    assert_eq!(f.rows(), expected(0..30));
+}
+
+#[test]
+fn a_crash_before_the_checkpoint_deletes_the_files_and_the_epoch_runs_again() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let done = f.prepare(&first, 1, 0, (0, 10));
+    f.commit(&first, 0, false, &[done]).unwrap();
+    // The files of epoch 1 were written by a task that knows epoch 0 is released.
+    let ctx = context(1);
+    ctx.released.raise(EpochId(0));
+    let mut writer = first.writer(&ctx).unwrap();
+    f.env.rt.block_on(async {
+        writer.write(&Batch::from(range(10, 20))).await.unwrap();
+        writer.prepare(EpochId(1)).await.unwrap()
+    });
+    assert_eq!(f.files(), 2);
+
+    let second = f.sink(options());
+    assert_eq!(f.recover(&second, 2, Some(0), &[]), LeftStaged::default());
+    assert_eq!(f.files(), 1);
+    let again = f.prepare(&second, 2, 1, (10, 20));
+    f.commit(&second, 1, false, &[again]).unwrap();
+    assert_eq!(f.rows(), expected(0..20));
+}
+
+#[test]
+fn a_lost_answer_commits_the_epoch_once() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    f.lossy.lose.store(true, Ordering::SeqCst);
+    f.commit(&sink, 0, false, std::slice::from_ref(&txn))
+        .unwrap();
+    assert!(!f.lossy.lose.load(Ordering::SeqCst));
+    let again = f.commit(&sink, 0, true, &[txn]).unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    assert_eq!((f.rows(), f.snapshots()), (expected(0..10), 1));
+}
+
+#[test]
+fn an_epoch_without_rows_makes_no_snapshot() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 0));
+    assert!(!txn.has_file_actions);
+    let done = f.commit(&sink, 0, false, &[txn]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::SkippedEmpty);
+    assert_eq!((f.files(), f.snapshots()), (0, 0));
+}
+
+#[test]
+fn an_aborted_epoch_deletes_its_files() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    let sink_id = SinkId::default_single();
+    let done = f.env.rt.block_on(sink.abort(QUERY, &sink_id, vec![txn]));
+    done.unwrap();
+    assert_eq!(f.files(), 0);
+}
+
+#[test]
+fn a_replaced_run_is_refused_and_its_files_stay_out() {
+    let f = Fixture::new(false);
+    let run = |token: u64| {
+        let mut o = options();
+        o.scope = Some("p".to_owned());
+        o.token = Some(token);
+        f.sink(o)
+    };
+    let (old, new) = (run(1), run(2));
+    let txn = f.prepare(&new, 2, 0, (0, 10));
+    f.commit(&new, 0, false, &[txn]).unwrap();
+    let late = f.prepare(&old, 1, 1, (10, 20));
+    let error = f.commit(&old, 1, false, &[late]).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+    assert_eq!(f.rows(), expected(0..10));
+}
+
+#[test]
+fn a_run_without_a_token_is_refused_once_the_next_one_committed() {
+    let f = Fixture::new(false);
+    let (old, new) = (f.sink(options()), f.sink(options()));
+    let first = f.prepare(&old, 1, 0, (0, 10));
+    // The next start commits what the old run prepared, then its own epoch.
+    f.commit(&new, 0, true, std::slice::from_ref(&first))
+        .unwrap();
+    f.recover(&new, 2, Some(0), &[]);
+    let second = f.prepare(&new, 2, 1, (10, 20));
+    f.commit(&new, 1, false, &[second]).unwrap();
+    let late = f.prepare(&old, 1, 2, (20, 30));
+    let error = f.commit(&old, 2, false, &[late]).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+    assert_eq!(f.rows(), expected(0..20));
+}
+
+#[test]
+fn a_recovered_group_without_transactions_is_checked_by_its_token_only() {
+    let f = Fixture::new(false);
+    let run = |token: u64| {
+        let mut o = options();
+        o.token = Some(token);
+        f.sink(o)
+    };
+    let writer = run(2);
+    let txn = f.prepare(&writer, 5, 0, (0, 10));
+    f.commit(&writer, 0, false, &[txn]).unwrap();
+    f.commit(&run(2), 1, true, &[]).unwrap();
+    let error = f.commit(&run(1), 1, true, &[]).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+}
+
+#[test]
+fn a_recovered_file_that_is_gone_stops_the_query() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    let sink_id = SinkId::default_single();
+    let gone = f
+        .env
+        .rt
+        .block_on(sink.abort(QUERY, &sink_id, vec![txn.clone()]));
+    gone.unwrap();
+    let error = f.commit(&sink, 0, true, &[txn]).unwrap_err();
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivStreamStagedFileMissing
+    );
+    assert_eq!(f.snapshots(), 0);
+}
+
+#[test]
+fn a_read_only_table_and_another_query_are_refused() {
+    let f = Fixture::new(false);
+    let error = f.table().stream_sink(options()).unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let mut ctx = context(1);
+    ctx.query = QueryId(8);
+    assert!(f.sink(options()).writer(&ctx).is_err());
+}
+
+#[test]
+fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
+    let base = Fixture::new(false).catalog.metadata();
+    let schema_id = base.current_schema_id();
+    let spec_id = base.default_partition_spec_id();
+    let with = |field: NestedField| {
+        let fields = base.current_schema().as_struct().fields().iter().cloned();
+        let schema = iceberg::spec::Schema::builder()
+            .with_fields(fields.chain([Arc::new(field)]))
+            .build()
+            .unwrap();
+        base.clone()
+            .into_builder(None)
+            .add_current_schema(schema)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata
+    };
+    let int = Type::Primitive(PrimitiveType::Int);
+    assert_eq!(compat::incompatible(&base, schema_id, spec_id), None);
+    let optional = with(NestedField::optional(99, "extra", int.clone()));
+    assert_eq!(compat::incompatible(&optional, schema_id, spec_id), None);
+    let required = with(NestedField::required(99, "extra", int));
+    let reason = compat::incompatible(&required, schema_id, spec_id).unwrap();
+    assert!(reason.contains("extra"), "{reason}");
+}

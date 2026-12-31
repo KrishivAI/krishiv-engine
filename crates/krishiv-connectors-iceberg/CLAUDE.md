@@ -69,6 +69,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `strict.rs` the overwrite row filter: `Pred`, `RowFilter::rows_must_match`/`rows_might_match` on the residual after the partition
 - `prune.rs` `Pruner`, the might-match evaluator over summaries, partition tuples and metrics
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
+- `iceberg_v0/stream_sink/` the streaming sink of one table: append mode, exactly once, tests in `stream_sink/tests.rs`
 - `iceberg_v0/stream_source.rs` the Iceberg streaming source, tests in `stream_source_tests.rs`
 - `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes; `changelog/range.rs`: the options and range of a `t.changes` read
 
