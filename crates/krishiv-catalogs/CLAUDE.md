@@ -30,6 +30,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/declared/hive_commit.rs` `HmsPointerStore`, the connector's `PointerStore` over `HiveCatalog`'s pool
 - `src/declared/glue_commit.rs` `GluePointerStore`, the connector's `PointerStore` over `GlueCatalog`'s client
 - `src/declared/hive.rs` / `glue.rs` `HiveFactory` and `GlueFactory`
+- `src/declared/postgres.rs` `PostgresFactory`: PostgreSQL tables read in place, one grant of the platform per database session; `src/iceberg_rest/foreign.rs` the requests for it
 - `src/declared/unity_iceberg.rs` the `ICEBERG` tables of a declared `unity` catalog
 - `declared/unity.rs` DDL: with `option.write = true` the built catalog has a write half
 - Not here yet: scans of declared Unity CSV and partitioned Parquet tables, distributed reads of declared tables, a fuzz target for the Unity Catalog response parsers (only the Iceberg REST one exists: `fuzz/fuzz_targets/iceberg_rest_response.rs`)

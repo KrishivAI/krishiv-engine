@@ -144,3 +144,5 @@ tempfile.workspace = true
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
 arrow-array = { workspace = true }
 arrow-schema = { workspace = true }
+# The live `postgres` test reads the log.
+tracing-subscriber = { workspace = true, features = ["fmt"] }

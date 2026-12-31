@@ -582,4 +582,4 @@ impl Rows {
 
 #[cfg(test)]
 #[path = "read_tests.rs"]
-mod tests;
+pub(crate) mod tests;

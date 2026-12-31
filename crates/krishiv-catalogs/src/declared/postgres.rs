@@ -584,14 +584,17 @@ impl PostgresDeclared {
         + 'static,
     ) -> Result<Option<Vec<String>>, KrishivError> {
         let (client, caller) = (Arc::clone(&self.client), rest_caller(caller));
-        runtime(None)?
-            .spawn_blocking(move || match call(&client, &caller) {
-                Ok(names) => Ok(Some(names)),
-                Err(ForeignError::NotFound) => Ok(None),
-                Err(error) => Err(about.error(&client, &caller, error)),
-            })
-            .await
-            .map_err(|_| self.about(&[]).failure("the call did not finish"))?
+        let failed = self.about(&[]).failure("the call did not finish");
+        let work = move || match call(&client, &caller) {
+            Ok(names) => Ok(Some(names)),
+            Err(ForeignError::NotFound) => Ok(None),
+            Err(error) => Err(about.error(&client, &caller, error)),
+        };
+        match Handle::try_current() {
+            Ok(runtime) => runtime.spawn_blocking(work).await.map_err(|_| failed)?,
+            // Outside a runtime the caller's thread is a blocking one already.
+            Err(_) => work(),
+        }
     }
 
     /// Asks the database for the table's columns, under a grant of its own.

@@ -27,19 +27,22 @@ impl Memory for Free {
 }
 
 const INT4: u32 = 23;
+const TEXT: u32 = 25;
+/// What the server says it expects of every statement.
+const PLAN: &[u8] = b"Seq Scan on \"x rows=9 y\"  (cost=0.00..1.05 rows=5 width=4)";
 const CANCEL: u32 = 80_877_102;
 
 /// What the server answers a `COPY` with.
 #[derive(Clone, Copy)]
-struct Script {
-    rows: i32,
+pub(crate) struct Script {
+    pub(crate) rows: i32,
     /// Whether the `COPY` ends; without it the server stays busy.
-    ends: bool,
+    pub(crate) ends: bool,
 }
 
 /// What the server saw.
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
+pub(crate) enum Seen {
     Simple(String),
     Parsed(String),
     Cancel,
@@ -74,7 +77,7 @@ fn copy_data(script: Script, out: &mut Vec<u8>) {
     }
 }
 
-/// One column `n` of `int4`, for every statement that returns rows.
+/// One column `n` of `int4` for every statement that returns rows, of `text` for a plan.
 fn description(query: &str, out: &mut Vec<u8>) {
     frame(out, b't', &0_i16.to_be_bytes());
     if query.contains("TO PROGRAM") {
@@ -83,8 +86,13 @@ fn description(query: &str, out: &mut Vec<u8>) {
     let mut body = 1_i16.to_be_bytes().to_vec();
     body.extend_from_slice(b"n\0");
     body.extend_from_slice(&[0; 6]);
-    body.extend_from_slice(&INT4.to_be_bytes());
-    body.extend_from_slice(&4_i16.to_be_bytes());
+    let (oid, width) = if query.starts_with("EXPLAIN") {
+        (TEXT, -1_i16)
+    } else {
+        (INT4, 4)
+    };
+    body.extend_from_slice(&oid.to_be_bytes());
+    body.extend_from_slice(&width.to_be_bytes());
     body.extend_from_slice(&(-1_i32).to_be_bytes());
     body.extend_from_slice(&1_i16.to_be_bytes());
     frame(out, b'T', &body);
@@ -129,6 +137,13 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
                 copying = true;
                 copy_data(script, &mut out);
             }
+            b'E' if query.starts_with("EXPLAIN") => {
+                let mut row = 1_i16.to_be_bytes().to_vec();
+                row.extend_from_slice(&i32::try_from(PLAN.len()).unwrap().to_be_bytes());
+                row.extend_from_slice(PLAN);
+                frame(&mut out, b'D', &row);
+                frame(&mut out, b'C', b"EXPLAIN\0");
+            }
             b'E' => frame(&mut out, b'C', b"OK\0"),
             b'C' => frame(&mut out, b'3', &[]),
             b'S' => {
@@ -151,7 +166,7 @@ async fn session(mut stream: TcpStream, script: Script, seen: mpsc::UnboundedSen
     }
 }
 
-async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
+pub(crate) async fn server(script: Script) -> (Target, mpsc::UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (seen, received) = mpsc::unbounded_channel();
@@ -299,4 +314,167 @@ async fn text_that_returns_no_rows_and_a_negative_fetch_size_are_refused() {
         .await
         .unwrap_err();
     assert!(matches!(error, ReadError::FetchSize(-1)), "{error}");
+}
+
+/// A read of `t` under `guard`, with nothing asked before it.
+async fn guarded(target: &Target, guard: Guard) -> Result<Rows, ReadError> {
+    let reader = Reader::open_with(target, |_| true, Free, guard).await?;
+    let options = options(&[]);
+    let read = ReadAs {
+        decoder: Decoder::of(INT4, -1, false),
+        dimensions: 0,
+    };
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int32, true)]));
+    let statement = Statement::rows(&options, &[Select::Column("n")], &[]);
+    reader
+        .rows(&options, &statement, schema, &[read], 2, 1 << 20)
+        .await
+}
+
+fn all(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {
+    std::iter::from_fn(|| seen.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn a_guarded_read_tells_the_server_its_limits_before_it_reads() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let guard = Guard {
+        read_only: true,
+        statement_timeout: Some(Duration::from_millis(1500)),
+        max_estimated_rows: Some(5),
+        until: None,
+    };
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = guarded(&target, guard).await.unwrap();
+    assert_eq!(
+        values(&rows.next_batch(&clock).await.unwrap().unwrap()),
+        [0]
+    );
+    let select = "SELECT \"n\" FROM t".to_owned();
+    let mut got = all(&mut seen);
+    got.truncate(4);
+    assert_eq!(
+        got,
+        [
+            Seen::Simple("BEGIN READ ONLY; SET LOCAL statement_timeout = 1500".to_owned()),
+            Seen::Parsed(select.clone()),
+            Seen::Parsed(format!("EXPLAIN {select}")),
+            Seen::Parsed(format!("COPY (\n{select}\n) TO STDOUT (FORMAT binary)")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_read_the_server_expects_too_many_rows_of_never_starts() {
+    let (target, mut seen) = server(Script {
+        rows: 1,
+        ends: true,
+    })
+    .await;
+    let guard = Guard {
+        max_estimated_rows: Some(4),
+        ..Guard::default()
+    };
+    let error = guarded(&target, guard).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ReadError::TooManyRows {
+                estimated: 5,
+                limit: 4
+            }
+        ),
+        "{error}"
+    );
+    let copies = |event: &Seen| matches!(event, Seen::Parsed(text) if text.starts_with("COPY"));
+    assert!(!all(&mut seen).iter().any(copies));
+}
+
+#[tokio::test]
+async fn a_session_ends_when_its_time_is_over() {
+    let (target, mut seen) = server(Script {
+        rows: 0,
+        ends: false,
+    })
+    .await;
+    let guard = Guard {
+        until: Some(Instant::now() + Duration::from_millis(500)),
+        ..Guard::default()
+    };
+    let zone = utc();
+    let clock = Clock::new(&zone, SparkLine::V4);
+    let mut rows = guarded(&target, guard).await.unwrap();
+    let error = rows.next_batch(&clock).await.unwrap_err();
+    assert!(matches!(error, ReadError::Expired), "{error}");
+    cancelled(&mut seen).await;
+    // Too late even to connect.
+    let error = guarded(&target, guard).await.unwrap_err();
+    assert!(matches!(error, ReadError::Expired), "{error}");
+}
+
+#[test]
+fn the_estimate_is_the_last_number_of_rows_a_plan_line_names() {
+    let line = std::str::from_utf8(PLAN).unwrap();
+    assert_eq!(planned_rows(line), Some(5));
+    assert_eq!(planned_rows(""), None);
+    assert_eq!(
+        planned_rows("Result  (cost=0.00..0.01 rows=x width=0)"),
+        None
+    );
+}
+
+/// A server that answers the sign-in with an error of this SQLSTATE.
+async fn refusing(state: &'static str) -> Target {
+    let (target, _seen) = server(Script {
+        rows: 0,
+        ends: true,
+    })
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let length = stream.read_u32().await.unwrap();
+        let mut startup = vec![0; length as usize - 4];
+        stream.read_exact(&mut startup).await.unwrap();
+        let mut out = Vec::new();
+        let body = format!("SFATAL\0VFATAL\0C{state}\0Mrole reader is not welcome\0\0");
+        frame(&mut out, b'E', body.as_bytes());
+        stream.write_all(&out).await.unwrap();
+    });
+    Target { port, ..target }
+}
+
+#[tokio::test]
+async fn a_failure_has_one_fixed_word_and_the_servers_sqlstate() {
+    for (state, reason) in [
+        ("28P01", "auth_failed"),
+        ("28000", "auth_failed"),
+        ("3D000", "database_missing"),
+        ("42501", "permission_denied"),
+        ("53300", "server_error"),
+    ] {
+        let target = refusing(state).await;
+        let error = guarded(&target, Guard::default()).await.unwrap_err();
+        assert_eq!(
+            (error.reason(), error.sqlstate()),
+            (reason, Some(state)),
+            "{error}"
+        );
+    }
+    let target = refusing("53300").await;
+    let error = Reader::open(&target, |_| false, Free).await.unwrap_err();
+    assert_eq!((error.reason(), error.sqlstate()), ("egress_refused", None));
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let closed = Target { port, ..target };
+    let error = guarded(&closed, Guard::default()).await.unwrap_err();
+    assert_eq!((error.reason(), error.sqlstate()), ("tcp_refused", None));
+    assert_eq!(ReadError::NotRows.reason(), "server_error");
 }

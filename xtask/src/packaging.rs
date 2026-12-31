@@ -179,6 +179,8 @@ const WHEEL_VORTEX: &str = "no published wheel enables `vortex` yet; on Linux it
 
 /// Why no wheel has PostgreSQL.
 const WHEEL_POSTGRES: &str = "no published wheel enables `postgres` yet";
+const WHEEL_POSTGRES_CATALOG: &str = "the Python package has no `postgres` catalog yet";
+const CRATE_POSTGRES_CATALOG: &str = "the facade does not build it; depend on `krishiv-catalogs` with feature `postgres-session` and register `PostgresFactory`";
 
 const ROWS: &[Row] = &[
     Row {
@@ -288,6 +290,23 @@ const ROWS: &[Row] = &[
                 "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`",
             ),
             ("crate", "opt-in feature `unity`"),
+            ("npm", "the addon has no catalog support yet"),
+        ],
+    },
+    Row {
+        key: "postgres-catalog",
+        name: "PostgreSQL databases through declared `postgres` catalogs (read only)",
+        source: Source::Feature("krishiv-catalogs", "postgres-session"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", WHEEL_POSTGRES_CATALOG),
+            ("wheel-cp314t", WHEEL_POSTGRES_CATALOG),
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-postgres`; `cargo install krishiv-cli --features catalog-postgres`",
+            ),
+            ("crate", CRATE_POSTGRES_CATALOG),
+            ("crate-full", CRATE_POSTGRES_CATALOG),
             ("npm", "the addon has no catalog support yet"),
         ],
     },

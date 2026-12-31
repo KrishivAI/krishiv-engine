@@ -4341,6 +4341,7 @@ dependencies = [
  "thrift 0.25.0",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
 ]
 

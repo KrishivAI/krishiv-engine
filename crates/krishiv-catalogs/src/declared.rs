@@ -520,6 +520,8 @@ mod metric_views_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(all(test, feature = "postgres-session"))]
+mod postgres_live_tests;
+#[cfg(all(test, feature = "postgres-session"))]
 mod postgres_tests;
 #[cfg(test)]
 mod read_tests;

@@ -100,7 +100,8 @@ krishiv.catalog.default            = lake
 
 The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
 file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
-with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
+with the `catalog-iceberg-rest` feature has both). The release binaries and the image also serve `postgres`, the tables of a
+[PostgreSQL database](../connectors/postgresql-catalog.md). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
 in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
 and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
 for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writer's append) and a
