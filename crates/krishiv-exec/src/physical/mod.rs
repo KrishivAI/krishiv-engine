@@ -48,6 +48,7 @@ mod children;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
+mod order;
 pub mod splits;
 mod stream;
 

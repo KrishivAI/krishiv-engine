@@ -1695,6 +1695,11 @@ Krishiv raises.
 | [`DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED`](delta.md#delta_alter_table_cluster_by_on_partitioned_table_not_allowed) | `42000` |
 | [`DELTA_CANNOT_MODIFY_APPEND_ONLY`](delta.md#delta_cannot_modify_append_only) | `42809` |
 | [`DELTA_CANNOT_VACUUM_LITE`](delta.md#delta_cannot_vacuum_lite) | `55000` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA`](delta.md#delta_cannot_write_empty_schema) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_ALL_VOID_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_all_void_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_NO_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_no_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_all_void_columns) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_NO_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_no_columns) | `428GU` |
 | [`DELTA_CANNOT_WRITE_INTO_VIEW`](delta.md#delta_cannot_write_into_view) | `0A000` |
 | [`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`](delta.md#delta_cast_overflow_in_table_write) | `22003` |
 | [`DELTA_CDC_READ_NULL_RANGE_BOUNDARY`](delta.md#delta_cdc_read_null_range_boundary) | `22004` |
@@ -1813,6 +1818,9 @@ Krishiv raises.
 | [`KRISHIV_AI_FUNCTION_CALL_FAILED`](krishiv.md#krishiv_ai_function_call_failed) | `38000` |
 | [`KRISHIV_AI_PROVIDER_UNAVAILABLE`](krishiv.md#krishiv_ai_provider_unavailable) | `08001` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
+| [`KRISHIV_ASSISTANT_FAILED`](krishiv.md#krishiv_assistant_failed) | `58000` |
+| [`KRISHIV_ASSISTANT_SESSION_STORE`](krishiv.md#krishiv_assistant_session_store) | `58030` |
+| [`KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED`](krishiv.md#krishiv_assistant_table_not_allowed) | `42501` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
 | [`KRISHIV_BAD_RECORDS_LIMIT`](krishiv.md#krishiv_bad_records_limit) | `54000` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |

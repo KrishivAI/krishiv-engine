@@ -64,7 +64,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 | L3 | `krishiv-sql`, `krishiv-plan`, `krishiv-optimizer` |
 | L4 | `krishiv-ai` (the declared models and providers of the AI functions), `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream`, `krishiv-sql-wasm` (the parser as a WebAssembly module, for checking SQL in a page) |
 | L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-ext-wasm` (the sandboxed WebAssembly host for functions), `krishiv-metadata` (the coordinator's folder and its log), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,kinesis,pulsar,nats,redis,iceberg,delta,cdc}` |
-| L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
+| L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-assistant`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
 | L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
 `krishiv-workspace-hack` has no layer: cargo-hakari generates it, and it is a dev-dependency of every crate, so that
@@ -74,7 +74,7 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 `krishiv-shuffle`'s local shuffle (P2-T176 unit 1); the session still runs every query on one worker.
 
 Several crates are placeholders with a short `lib.rs` and no implementation yet: `krishiv-state`, `krishiv-stream`, `krishiv-connector-sdk`,
-`krishiv-connectors-kafka` and `krishiv-connectors-cdc`. `krishiv-connectors-delta` and `krishiv-connectors-iceberg` are implemented. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
+`krishiv-connectors-kafka` and `krishiv-connectors-cdc`. `krishiv-assistant` has the data assistant's read tools and their adapter to the agent harness (Sarathi), and no agent yet. `krishiv-connectors-delta` and `krishiv-connectors-iceberg` are implemented. `krishiv-flight-sql` (Arrow Flight SQL on the Connect port) and `krishiv-mcp` are implemented.
 
 ## Where does X live
 
