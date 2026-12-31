@@ -1,0 +1,15 @@
+---
+source: crates/krishiv-exec/tests/planner/hits_shapes.rs
+expression: physical.to_string()
+---
+Limit 15 offset 30
++- TopN 45, [n#19 DESC NULLS LAST]
+   +- Exchange SinglePartition
+      +- LocalTopN 45, [n#19 DESC NULLS LAST]
+         +- Project [CASE WHEN (CAST(SearchEngineID#12 AS INT) == 0) THEN Referer#8 ELSE '' END#4611686018427387918 AS src#18, URL#7, count(1)#4611686018427387917 AS n#19]
+            +- HashAggregate keys=[CASE WHEN (CAST(SearchEngineID#12 AS INT) == 0) THEN Referer#8 ELSE '' END, URL#7], functions=[count(1)]
+               +- Exchange hashpartitioning(_key3#4611686018427387918, URL#7)
+                  +- PartialHashAggregate keys=[CASE WHEN (CAST(SearchEngineID#12 AS INT) == 0) THEN Referer#8 ELSE '' END, URL#7], functions=[count(1)]
+                     +- Project [CASE WHEN (CAST(SearchEngineID#12 AS INT) == 0) THEN Referer#8 ELSE '' END, URL#7]
+                        +- Project [URL#7, Referer#8, SearchEngineID#12]
+                           +- Scan spark_catalog.default.hits [EventDate#3, CounterID#4, URL#7, Referer#8, SearchEngineID#12], PushedFilters: [((CounterID#4 == 4242) and (EventDate#3 >= 20000))]

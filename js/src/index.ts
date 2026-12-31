@@ -11,6 +11,8 @@ export type {
 export { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
 export type { SaveMode } from "./writer.js";
 export type { OptionValue } from "./options.js";
+export { UdfRegistration } from "./udf.js";
+export type { RegisteredUdf, UdfOptions, UdfSourceOptions } from "./udf.js";
 export { KrishivError } from "./errors.js";
 export type { Backend, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";

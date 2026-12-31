@@ -1,0 +1,28 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Project [total_sum#85, i_category#88, i_class#89, lochierarchy#86, rank_within_parent#87]
++- TopN 100, [lochierarchy#86 DESC NULLS FIRST, CASE WHEN (CAST((CAST(((grouping__id#84 div 2L) % 2L) AS TINYINT) + CAST((grouping__id#84 % 2L) AS TINYINT)) AS INT) == 0) THEN i_category#88 END ASC NULLS FIRST, rank_within_parent#87 ASC NULLS FIRST]
+   +- Exchange SinglePartition
+      +- LocalTopN 100, [lochierarchy#86 DESC NULLS FIRST, CASE WHEN (CAST((CAST(((grouping__id#84 div 2L) % 2L) AS TINYINT) + CAST((grouping__id#84 % 2L) AS TINYINT)) AS INT) == 0) THEN i_category#88 END ASC NULLS FIRST, rank_within_parent#87 ASC NULLS FIRST]
+         +- Project [lochierarchy#86, CASE WHEN (CAST((CAST(((grouping__id#84 div 2L) % 2L) AS TINYINT) + CAST((grouping__id#84 % 2L) AS TINYINT)) AS INT) == 0) THEN i_category#88 END, rank_within_parent#87]
+            +- Project [total_sum#85, i_category#88, i_class#89, lochierarchy#86, _we0#95 AS rank_within_parent#87, grouping__id#84]
+               +- Window [_we0], partition=[_w0#93, _w1#94], order=[total_sum#85 DESC NULLS LAST]
+                  +- Sort [_w0#93 ASC NULLS FIRST, _w1#94 ASC NULLS FIRST, total_sum#85 DESC NULLS LAST]
+                     +- Exchange hashpartitioning(_w0#93, _w1#94)
+                        +- Project [sum(state(sum#sum#96, sum#nonempty#97))#4611686018427387980 AS total_sum#85, i_category#88, i_class#89, (CAST(((grouping__id#84 div 2L) % 2L) AS TINYINT) + CAST((grouping__id#84 % 2L) AS TINYINT)) AS lochierarchy#86, grouping__id#84, (CAST(((grouping__id#84 div 2L) % 2L) AS TINYINT) + CAST((grouping__id#84 % 2L) AS TINYINT)) AS _w0#93, CASE WHEN (CAST(CAST((grouping__id#84 % 2L) AS TINYINT) AS INT) == 0) THEN i_category#88 END AS _w1#94]
+                           +- HashAggregate keys=[i_category#88, i_class#89, spark_grouping_id#84], functions=[sum(state(sum#sum#96, sum#nonempty#97))]
+                              +- Exchange hashpartitioning(i_category#88, i_class#89, spark_grouping_id#84)
+                                 +- PartialHashAggregate keys=[i_category#88, i_class#89, spark_grouping_id#84], functions=[sum(state(sum#sum#96, sum#nonempty#97))]
+                                    +- Expand 3 projections [i_category, i_class, spark_grouping_id, sum#sum, sum#nonempty]
+                                       +- PartialHashAggregate keys=[i_class#72, i_category#74], functions=[sum(ws_net_paid#29)]
+                                          +- HashJoin Inner, [i_item_sk#62] = [ws_item_sk#3], RuntimeFilter #2: i_item_sk#62 -> spark_catalog.default.item.i_item_sk
+                                             :- Scan spark_catalog.default.item [i_item_sk#62, i_class#72, i_category#74], PushedFilters: [isnotnull(i_item_sk#62)]
+                                             +- BroadcastExchange
+                                                +- Project [ws_item_sk#3, ws_net_paid#29]
+                                                   +- HashJoin Inner, [ws_sold_date_sk#0] = [d_date_sk#34], RuntimeFilter #1: ws_sold_date_sk#0 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                                      :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_net_paid#29], PushedFilters: [(isnotnull(ws_item_sk#3) and isnotnull(ws_sold_date_sk#0))]
+                                                      +- BroadcastExchange
+                                                         +- Project [d_date_sk#34]
+                                                            +- Scan spark_catalog.default.date_dim [d_date_sk#34, d_month_seq#37], PushedFilters: [((isnotnull(d_date_sk#34) and (d_month_seq#37 <= 1211)) and (d_month_seq#37 >= 1200))]

@@ -62,6 +62,13 @@ columns only, and its vectorized reader refuses the shredded files it writes. Re
 `tests/scripts/gen_iceberg_variant_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
 `variant/wh/`.
 
+`file-formats/` (I8): tables whose data and position delete files are Avro and ORC, and two that mix them with Parquet
+(`file-formats/wh/EXPECTED.json`: every row as Spark's own `CAST(c AS STRING)`, the files' formats, and the steps Spark
+refuses). Two of Spark's own limits show in it: ORC writes `1969-12-31 23:59:59.999999` and reads it back one second
+later, and ORC cannot read a column with an `initial-default`. Regenerate with
+`tests/scripts/gen_iceberg_file_format_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
+`file-formats/wh/`.
+
 `alter-spark-<version>.json` (ALTER TABLE): 137 cases of `ALTER TABLE` and `COMMENT ON TABLE` as Spark 3.5.9, 4.0.0 and
 4.1.0 with Iceberg 1.12.0 run them. Per statement: the result or the error (Java class, message, condition, SQLSTATE),
 whether it committed, and the table's metadata after it (schemas, partition specs, sort orders, properties). Table state

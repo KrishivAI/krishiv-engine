@@ -1,0 +1,48 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [am_pm_ratio#130 ASC NULLS FIRST]
++- Project [CASE WHEN (pmc#129 == 0L) THEN CAST(NULL AS DECIMAL(35,20)) ELSE (CAST(amc#63 AS DECIMAL(15,4)) / CAST(pmc#129 AS DECIMAL(15,4))) END AS am_pm_ratio#130]
+   +- NestedLoopJoin Inner
+      :- Project [count(1)#4611686018427387958 AS amc#63]
+      :  +- HashAggregate keys=[], functions=[count(1)]
+      :     +- Exchange SinglePartition
+      :        +- PartialHashAggregate keys=[], functions=[count(1)]
+      :           +- Project [hd_demo_sk#34]
+      :              +- HashJoin Inner, [hd_demo_sk#34] = [ws_ship_hdemo_sk#10], RuntimeFilter #3: hd_demo_sk#34 -> spark_catalog.default.household_demographics.hd_demo_sk
+      :                 :- Project [hd_demo_sk#34]
+      :                 :  +- Scan spark_catalog.default.household_demographics [hd_demo_sk#34, hd_dep_count#37], PushedFilters: [((hd_dep_count#37 == 6) and isnotnull(hd_demo_sk#34))]
+      :                 +- BroadcastExchange
+      :                    +- Project [ws_ship_hdemo_sk#10]
+      :                       +- HashJoin Inner, [t_time_sk#39] = [ws_sold_time_sk#1], RuntimeFilter #2: t_time_sk#39 -> spark_catalog.default.time_dim.t_time_sk
+      :                          :- Project [t_time_sk#39]
+      :                          :  +- Scan spark_catalog.default.time_dim [t_time_sk#39, t_hour#42], PushedFilters: [(((t_hour#42 >= 8) and (t_hour#42 <= 9)) and isnotnull(t_time_sk#39))]
+      :                          +- BroadcastExchange
+      :                             +- Project [ws_sold_time_sk#1, ws_ship_hdemo_sk#10]
+      :                                +- HashJoin Inner, [ws_web_page_sk#12] = [wp_web_page_sk#49], RuntimeFilter #1: ws_web_page_sk#12 -> spark_catalog.default.web_sales.ws_web_page_sk (bloom)
+      :                                   :- Scan spark_catalog.default.web_sales [ws_sold_time_sk#1, ws_ship_hdemo_sk#10, ws_web_page_sk#12], PushedFilters: [((isnotnull(ws_ship_hdemo_sk#10) and isnotnull(ws_sold_time_sk#1)) and isnotnull(ws_web_page_sk#12))]
+      :                                   +- BroadcastExchange
+      :                                      +- Project [wp_web_page_sk#49]
+      :                                         +- Scan spark_catalog.default.web_page [wp_web_page_sk#49, wp_char_count#59], PushedFilters: [(((wp_char_count#59 >= 5000) and (wp_char_count#59 <= 5200)) and isnotnull(wp_web_page_sk#49))]
+      +- BroadcastExchange
+         +- Project [count(1)#4611686018427388014 AS pmc#64] (ids +65)
+            +- HashAggregate keys=[], functions=[count(1)]
+               +- Exchange SinglePartition
+                  +- PartialHashAggregate keys=[], functions=[count(1)]
+                     +- Project [hd_demo_sk#34]
+                        +- HashJoin Inner, [hd_demo_sk#34] = [ws_ship_hdemo_sk#10], RuntimeFilter #6: hd_demo_sk#34 -> spark_catalog.default.household_demographics.hd_demo_sk
+                           :- Project [hd_demo_sk#34]
+                           :  +- Scan spark_catalog.default.household_demographics [hd_demo_sk#34, hd_dep_count#37], PushedFilters: [((hd_dep_count#37 == 6) and isnotnull(hd_demo_sk#34))]
+                           +- BroadcastExchange
+                              +- Project [ws_ship_hdemo_sk#10]
+                                 +- HashJoin Inner, [t_time_sk#39] = [ws_sold_time_sk#1], RuntimeFilter #5: t_time_sk#39 -> spark_catalog.default.time_dim.t_time_sk
+                                    :- Project [t_time_sk#39]
+                                    :  +- Scan spark_catalog.default.time_dim [t_time_sk#39, t_hour#42], PushedFilters: [(((t_hour#42 >= 19) and (t_hour#42 <= 20)) and isnotnull(t_time_sk#39))]
+                                    +- BroadcastExchange
+                                       +- Project [ws_sold_time_sk#1, ws_ship_hdemo_sk#10]
+                                          +- HashJoin Inner, [ws_web_page_sk#12] = [wp_web_page_sk#49], RuntimeFilter #4: ws_web_page_sk#12 -> spark_catalog.default.web_sales.ws_web_page_sk (bloom)
+                                             :- Scan spark_catalog.default.web_sales [ws_sold_time_sk#1, ws_ship_hdemo_sk#10, ws_web_page_sk#12], PushedFilters: [((isnotnull(ws_ship_hdemo_sk#10) and isnotnull(ws_sold_time_sk#1)) and isnotnull(ws_web_page_sk#12))]
+                                             +- BroadcastExchange
+                                                +- Project [wp_web_page_sk#49]
+                                                   +- Scan spark_catalog.default.web_page [wp_web_page_sk#49, wp_char_count#59], PushedFilters: [(((wp_char_count#59 >= 5000) and (wp_char_count#59 <= 5200)) and isnotnull(wp_web_page_sk#49))]

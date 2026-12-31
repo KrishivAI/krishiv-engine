@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::analyzer::views::ViewExpansion;
+use krishiv_plan::analyzer::views::{MetricSource, ViewExpansion};
 use krishiv_plan::analyzer::{SparkProfile, SqlFunction};
 use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode};
 
@@ -46,6 +46,7 @@ struct Core {
     plan: Option<Arc<LogicalPlan>>,
     record: Option<BodyReads>,
     views: Vec<ViewExpansion>,
+    metrics: Vec<MetricSource>,
     keeps: Vec<Keep>,
 }
 
@@ -95,6 +96,7 @@ impl QueryFunctions {
         };
         lock(&self.bodies.reads).extend(core.record);
         lock(&self.bodies.views_read).extend(core.views);
+        lock(&self.bodies.metrics_read).extend(core.metrics);
         lock(&self.bodies.keeps_read).extend(core.keeps);
         let out = self.built(def, core.plan.as_ref(), profile);
         cache.insert(key, Arc::clone(&out));
@@ -325,6 +327,7 @@ impl QueryFunctions {
                     plan: Some(expansion.plan),
                     record: Some(record),
                     views: expansion.views,
+                    metrics: expansion.metrics,
                     keeps: expansion.keeps,
                 };
                 (core, expansion.stored_reads)

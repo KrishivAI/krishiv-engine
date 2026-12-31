@@ -32,9 +32,9 @@ use crate::{
     BoundColumn, Canonical, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId,
     SqlArgs, TableRead, TimeTravel,
 };
+pub(super) use authorize::securable_ident;
 use authorize::{
     asked_privilege, authorize, authorize_as, authorize_usage, fold, reads, reads_table,
-    securable_ident,
 };
 
 /// A table name as written in the plan, resolved.
@@ -852,7 +852,9 @@ fn check_function(
         Some(FunctionLookup::Found(entry))
             if matches!(
                 entry.id,
-                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+                crate::FunctionId::Udf { .. }
+                    | crate::FunctionId::PythonUdf { .. }
+                    | crate::FunctionId::WasmUdf { .. }
             )
     ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
     let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);
