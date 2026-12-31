@@ -7,7 +7,8 @@ use super::DataFrame;
 
 impl DataFrame {
     /// This frame, owning `resources` too: they live as long as it, the frames derived from it and
-    /// its running queries do (a Python data source's [`SourceGuard`](crate::SourceGuard)).
+    /// its running queries do (a Python data source's [`SourceGuard`](crate::SourceGuard)), and so does a
+    /// subquery column made of it (the bindings' temporary tables).
     #[must_use]
     pub fn keeping(
         mut self,

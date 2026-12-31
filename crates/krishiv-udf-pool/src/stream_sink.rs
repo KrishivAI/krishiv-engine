@@ -7,9 +7,9 @@
 //!
 //! **At least once per batch**, as in Spark: a commit that failed, or whose epoch did not become durable, comes again
 //! with the same batch id and rows, and only the user's writer can tell by that id that it is done. Each task's commit
-//! message is in its [`PreparedTxn`], so the epoch's manifest holds them: a query restarted after that manifest and
-//! before the commit commits the epoch with a new writer. The messages are the user's pickles, so whoever writes the
-//! checkpoint location runs code in the Python workers.
+//! message is in its [`PreparedTxn`], so a manifest that holds them lets a restarted query commit the epoch with a new
+//! writer. An epoch that a commit's transactions leave out is committed from the messages the sink holds. The messages
+//! are the user's pickles, so whoever writes the checkpoint location runs code in the Python workers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +30,7 @@ use crate::sources::{SourceInstance, SourceReadLimits, internal};
 use crate::stream_writes::{StreamCommitMessage, StreamWriteRows, StreamWriter};
 
 /// The version of a [`TxnPayload::Inline`] of this sink: the task's partition as 4 bytes, little endian, then its
-/// commit message.
+/// commit message. A task that ran no `write` for the epoch has [`TxnPayload::None`].
 const PAYLOAD_VERSION: u8 = 1;
 
 /// A Python data source's streaming writer as a sink of a query.
@@ -50,7 +50,9 @@ struct Inner {
 struct State {
     /// The partitions that have a writer.
     tasks: BTreeSet<u32>,
-    /// The epochs written and not yet committed; an epoch of a declined checkpoint stays until a later commit.
+    /// Per epoch, the tasks without an input partition and without rows: they ran no `write` and have no message.
+    skipped: BTreeMap<EpochId, BTreeSet<u32>>,
+    /// The epochs written and not yet committed.
     epochs: BTreeMap<EpochId, Epoch>,
 }
 
@@ -58,6 +60,17 @@ struct State {
 type Opening = Shared<BoxFuture<'static, Result<StreamWriter>>>;
 
 type Aborting = Shared<BoxFuture<'static, Result<()>>>;
+
+impl State {
+    /// The tasks that write `epoch`, or already did.
+    fn writing(&self, epoch: EpochId) -> impl Iterator<Item = u32> {
+        let skipped = self.skipped.get(&epoch);
+        self.tasks
+            .iter()
+            .copied()
+            .filter(move |t| skipped.is_none_or(|skipped| !skipped.contains(t)))
+    }
+}
 
 #[derive(Debug)]
 struct Epoch {
@@ -129,12 +142,24 @@ impl Inner {
         })
     }
 
+    /// `partition` runs no `write` for `epoch`. An epoch no task writes has no writer and no commit, as Spark runs no
+    /// task for it.
+    fn skip(&self, partition: u32, epoch: EpochId) {
+        self.state(|s| s.skipped.entry(epoch).or_default().insert(partition));
+    }
+
     async fn write(
         &self,
         partition: u32,
         epoch: EpochId,
         rows: StreamWriteRows,
     ) -> Result<StreamCommitMessage> {
+        // It may have skipped an earlier attempt of the epoch; an abort names every task that began a write.
+        self.state(|s| {
+            if let Some(skipped) = s.skipped.get_mut(&epoch) {
+                skipped.remove(&partition);
+            }
+        });
         // Without a writer there is nothing to abort, as in Spark.
         let writer = self.opening(epoch).await?;
         if self.state(|s| s.epochs.get(&epoch).is_none_or(|e| e.aborting.is_some())) {
@@ -154,9 +179,9 @@ impl Inner {
     /// Aborts `epoch` with its messages by partition, `None` for one that has none; once, whoever asks.
     async fn abort(&self, epoch: EpochId, writer: &StreamWriter) -> Result<()> {
         let aborting = self.state(|s| {
+            let mut partitions: BTreeSet<u32> = s.writing(epoch).collect();
             let e = s.epochs.get_mut(&epoch)?;
             if e.aborting.is_none() {
-                let mut partitions = s.tasks.clone();
                 partitions.extend(e.messages.keys());
                 let messages: Messages = partitions.iter().map(|t| e.messages.remove(t)).collect();
                 e.aborting = Some(writer.abort(epoch.0, &messages).shared());
@@ -189,17 +214,24 @@ impl Inner {
         }
     }
 
-    /// Commits the epochs of `txns`, oldest first, and forgets what is left up to `through`.
+    /// Commits the epochs of `txns` and those this run wrote up to `through`, oldest first. One that `txns` does not
+    /// hold is committed from the messages kept here, never dropped.
     async fn commit(
         &self,
         through: EpochId,
         txns: Vec<PreparedTxn>,
     ) -> Result<StreamCommitOutcome> {
-        for (epoch, by_partition) in prepared(txns)? {
-            // An epoch this run wrote needs a transaction of every task.
+        let mut epochs = prepared(txns)?;
+        self.state(|s| {
+            for (epoch, e) in s.epochs.range(..=through) {
+                epochs.entry(*epoch).or_insert_with(|| e.messages.clone());
+            }
+        });
+        for (epoch, by_partition) in epochs {
+            // An epoch this run wrote needs a message of every task that did not skip it.
             let partial = self.state(|s| {
                 s.epochs.get(&epoch).is_some_and(|e| e.aborting.is_none())
-                    && s.tasks.iter().any(|t| !by_partition.contains_key(t))
+                    && s.writing(epoch).any(|t| !by_partition.contains_key(&t))
             });
             if partial {
                 return Err(internal(&format!(
@@ -226,16 +258,21 @@ impl Inner {
             }
             self.state(|s| s.epochs.remove(&epoch));
         }
-        self.state(|s| s.epochs.retain(|epoch, _| *epoch > through));
+        self.state(|s| {
+            s.epochs.retain(|epoch, _| *epoch > through);
+            s.skipped.retain(|epoch, _| *epoch > through);
+        });
         Ok(StreamCommitOutcome::Committed)
     }
 }
 
+/// The messages in `txns`; an epoch that every task skipped is not in it.
 fn prepared(txns: Vec<PreparedTxn>) -> Result<Prepared> {
     let mut epochs = Prepared::new();
     for txn in txns {
         let payload = match &txn.payload {
             TxnPayload::Inline(bytes) if txn.format_version == PAYLOAD_VERSION => bytes,
+            TxnPayload::None if txn.format_version == PAYLOAD_VERSION => continue,
             _ => {
                 return Err(internal(&format!(
                     "a transaction of batch {} that a Python data source sink of this version did not prepare",
@@ -274,13 +311,15 @@ impl StreamSink for PythonStreamSink {
         Box::pin(self.0.commit(key.c, txns))
     }
 
-    /// Nothing: the sink stages no objects, and an earlier run's epochs are committed from their transactions.
+    /// Forgets the epochs of an earlier run, which are committed from their transactions or written again; the sink
+    /// stages no objects.
     fn recover<'a>(
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
         _cleanup: StagedCleanup<'a>,
     ) -> BoxFuture<'a, Result<LeftStaged>> {
+        self.0.state(|s| *s = State::default());
         Box::pin(ready(Ok(LeftStaged::default())))
     }
 
@@ -293,13 +332,22 @@ impl StreamSink for PythonStreamSink {
         Box::pin(async move {
             let epochs: BTreeSet<EpochId> = txns.iter().map(|t| t.epoch).collect();
             for epoch in epochs {
-                let Some(writer) = self
+                let opening = self
                     .0
-                    .state(|s| s.epochs.get(&epoch).map(|e| e.writer.clone()))
-                else {
-                    continue;
+                    .state(|s| s.epochs.get(&epoch).map(|e| e.writer.clone()));
+                let aborted = match opening {
+                    Some(writer) => match writer.await {
+                        Ok(writer) => self.0.abort(epoch, &writer).await,
+                        Err(e) => Err(e),
+                    },
+                    None => Ok(()),
                 };
-                self.0.abort(epoch, &writer.await?).await?;
+                // The query goes on after a declined checkpoint: this attempt of the epoch is never committed.
+                self.0.state(|s| {
+                    s.epochs.remove(&epoch);
+                    s.skipped.remove(&epoch);
+                });
+                aborted?;
             }
             Ok(())
         })
@@ -317,6 +365,19 @@ struct Task {
     rows: StreamWriteRows,
 }
 
+impl Task {
+    fn txn(&self, epoch: EpochId, payload: TxnPayload) -> PreparedTxn {
+        PreparedTxn {
+            sink_id: self.sink.id.clone(),
+            epoch,
+            generation: self.generation,
+            format_version: PAYLOAD_VERSION,
+            has_file_actions: false,
+            payload,
+        }
+    }
+}
+
 impl StreamSinkWriter for Task {
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>> {
         Box::pin(ready(self.rows.push(batch.data())))
@@ -328,14 +389,15 @@ impl StreamSinkWriter for Task {
             let message = self.sink.write(self.partition, epoch, rows).await?;
             let mut payload = self.partition.to_le_bytes().to_vec();
             payload.extend_from_slice(message.as_bytes());
-            Ok(PreparedTxn {
-                sink_id: self.sink.id.clone(),
-                epoch,
-                generation: self.generation,
-                format_version: PAYLOAD_VERSION,
-                has_file_actions: false,
-                payload: TxnPayload::Inline(payload.into()),
-            })
+            Ok(self.txn(epoch, TxnPayload::Inline(payload.into())))
         })
+    }
+
+    fn prepare_unassigned(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<PreparedTxn>> {
+        if !self.rows.is_empty() {
+            return self.prepare(epoch);
+        }
+        self.sink.skip(self.partition, epoch);
+        Box::pin(ready(Ok(self.txn(epoch, TxnPayload::None))))
     }
 }
