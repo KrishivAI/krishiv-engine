@@ -31,6 +31,9 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
   (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else
   `KRISHIV_STATE_INSTANCE_LIMIT` (54000).
+- `cache.rs`: `StateCache`, the block cache one engine runtime makes and every query's backend shares
+  (`SlateDbBackend::with_cache`); `claim()` per query: the first reserves the whole size from the runtime's pool (at most
+  a quarter of its limit), the last gives it back and empties the cache. `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
 - `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):

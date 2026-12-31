@@ -32,7 +32,6 @@ mod verify;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,7 +40,6 @@ use ::slatedb::config::{
     CheckpointOptions, CheckpointScope, FlushOptions, FlushType, ScanOptions, Settings,
 };
 use ::slatedb::db_cache::DbCache;
-use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
 use ::slatedb::{
     CloneSourceSpec, CloseReason, CompactorBuilder, Db, DbIterator, DbSnapshot, ErrorKind,
     WriteBatch,
@@ -65,6 +63,7 @@ pub use self::handle_bytes::SLATEDB_FORMAT_VERSION;
 use self::handle_bytes::SlateHandle;
 pub use self::store::StateStore;
 use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, SweepReport, internal};
+use crate::cache::StateCache;
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot, check_sources, overlap};
 use crate::verify::{VerifyDepth, VerifyError};
@@ -134,7 +133,8 @@ const L0_FILE_BYTES: u64 = 4 << 20;
 /// Settings of a [`SlateDbBackend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlateDbOptions {
-    /// Bytes of the block cache all instances of the backend share (`krishiv.state.blockCacheBytes`).
+    /// Bytes of the backend's own block cache (`krishiv.state.blockCacheBytes`). Not used by a backend that shares a
+    /// cache ([`SlateDbBackend::with_cache`]), as every backend of an engine must.
     pub block_cache_bytes: u64,
     /// Bytes one instance may hold that are not yet in the object store; past it, writes wait. The start of a
     /// query reserves this much per instance from the memory pool. Must be over [`Self::MIN_UNFLUSHED_BYTES`]
@@ -173,8 +173,7 @@ type InstanceIds = Arc<dyn Fn() -> u128 + Send + Sync>;
 pub struct SlateDbBackend {
     store: Arc<dyn ObjectStore>,
     root: Path,
-    cache: Arc<dyn DbCache>,
-    next_cache_id: Arc<AtomicU64>,
+    cache: Arc<StateCache>,
     max_unflushed_bytes: u64,
     /// Where the unique part of an instance's path comes from.
     instance_ids: InstanceIds,
@@ -202,19 +201,13 @@ impl SlateDbBackend {
     /// A backend keeping its instances under `root` in `store`.
     #[must_use]
     pub fn new(store: StateStore, root: Path, options: &SlateDbOptions) -> Self {
-        let cache = MokaCache::new_with_opts(MokaCacheOptions {
-            max_capacity: options.block_cache_bytes,
-            time_to_live: None,
-            time_to_idle: None,
-        });
         let max_unflushed_bytes = options
             .max_unflushed_bytes
             .max(SlateDbOptions::MIN_UNFLUSHED_BYTES);
         Self {
             store: store.into_inner(),
             root,
-            cache: Arc::new(cache),
-            next_cache_id: Arc::new(AtomicU64::new(1)),
+            cache: StateCache::new(options.block_cache_bytes, None),
             max_unflushed_bytes,
             instance_ids: Arc::new(|| Uuid::new_v4().as_u128()),
             tune: None,
@@ -223,6 +216,19 @@ impl SlateDbBackend {
             simulation: None,
             passes: Arc::default(),
         }
+    }
+
+    /// The backend with its blocks in `cache`, which other backends may share. Call it before the first instance opens.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<StateCache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// The cache its instances read through.
+    #[must_use]
+    pub fn cache(&self) -> &Arc<StateCache> {
+        &self.cache
     }
 
     /// The backend with the ids of its new instances taken from `ids` instead of at random, so
@@ -321,8 +327,8 @@ impl SlateDbBackend {
         let mut builder = Db::builder(self.full(rel), Arc::clone(&self.store))
             .with_settings(settings)
             .with_db_cache(
-                Arc::clone(&self.cache),
-                self.next_cache_id.fetch_add(1, Ordering::Relaxed),
+                Arc::clone(&self.cache) as Arc<dyn DbCache>,
+                self.cache.next_scope(),
             );
         #[cfg(feature = "test-store")]
         if let Some(sim) = &self.simulation {

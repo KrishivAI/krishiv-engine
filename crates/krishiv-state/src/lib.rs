@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod cache;
 pub mod instances;
 pub mod key;
 pub mod memory;
@@ -18,6 +19,7 @@ pub mod verify;
 pub mod wide;
 
 pub use backend::{StateBackend, StateHandle, SweepReport};
+pub use cache::{StateCache, StateCacheClaim, StateCacheStats};
 pub use instances::{InstanceBudget, InstanceReservation};
 pub use key::{KeyRef, MAX_KEY_BYTES};
 pub use memory::MemoryBackend;
