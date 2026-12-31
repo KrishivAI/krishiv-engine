@@ -382,15 +382,23 @@ fn overlap_with(a: &Path, b: &Path, ignores_case: impl Fn(&Path) -> bool) -> boo
     })
 }
 
-/// Whether names in `dir` that differ only in the case of their letters are one name. A directory that is
-/// missing or has no name to try is taken to be like the one above it.
+/// Whether names in `dir` that differ only in the case of their letters are one name, or may be.
+///
+/// A missing directory will be made like the one above it. One that is there can differ from the one above
+/// (a volume mounted on it, a directory with a case-folding flag), so when it has no name to try, or cannot
+/// be listed, the answer is the careful one: they may be.
 fn ignores_case(dir: &Path) -> bool {
+    /// `None` for a missing directory.
     fn tried(dir: &Path) -> Option<bool> {
-        let names: std::collections::HashSet<_> = std::fs::read_dir(dir)
-            .ok()?
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if absent(&e) => return None,
+            Err(_) => return Some(true),
+        };
+        let names: std::collections::HashSet<_> = entries
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
-        names.iter().find_map(|name| {
+        let found = names.iter().find_map(|name| {
             let other: String = name
                 .chars()
                 .map(|c| {
@@ -406,11 +414,10 @@ fn ignores_case(dir: &Path) -> bool {
             }
             // Both are listed: they are two names.
             Some(!names.contains(&other) && std::fs::symlink_metadata(dir.join(other)).is_ok())
-        })
+        });
+        Some(found.unwrap_or(true))
     }
-    dir.ancestors()
-        .find_map(tried)
-        .unwrap_or(cfg!(any(windows, target_os = "macos")))
+    dir.ancestors().find_map(tried).unwrap_or(true)
 }
 
 /// Whether `e` says the entry is not there: missing, or below a file.
@@ -592,6 +599,24 @@ mod tests {
             ignores
         );
         assert!(!overlap(&base.join("new/a"), &base.join("new/b")));
+    }
+
+    /// An empty directory can be a volume of its own, unlike the directory above it.
+    #[test]
+    fn a_directory_with_no_name_to_try_may_ignore_case() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let base = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let volume = base.join("volume");
+        std::fs::create_dir(&volume).expect("directory");
+        let overlaps = || overlap(&volume.join("State"), &volume.join("state/raft/events"));
+        assert!(overlaps());
+        // A name without letters tells nothing.
+        std::fs::write(volume.join("1"), "").expect("file");
+        assert!(overlaps());
+        assert!(!overlap(&volume.join("a"), &volume.join("b")));
+        // A name with letters does.
+        std::fs::write(volume.join("probe"), "").expect("file");
+        assert_eq!(overlaps(), volume.join("PROBE").exists());
     }
 
     /// A canonical path is the same place as the path it came from, so the directory checks hold where

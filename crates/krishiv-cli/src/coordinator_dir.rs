@@ -84,7 +84,8 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
     // The spill folder has a default, which counts too.
     let spill = krishiv_memory::SpillConfig::from_config(config).dir;
     // Their users take these as paths and know no scheme: `file:/a` is the
-    // folder `file:` in the working directory.
+    // folder `file:` in the working directory. Only the OpenLineage sink
+    // leaves out the spaces around its path.
     let paths = [
         &IO_CACHE_PATH,
         &STATEMENT_RESULT_DIR,
@@ -94,7 +95,14 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
         &CHECKPOINT_DIR,
     ]
     .into_iter()
-    .filter_map(|entry| Some((entry.key, PathBuf::from(setting(config, entry)?))));
+    .filter_map(|entry| {
+        let text = setting(config, entry)?;
+        let trimmed = entry.key == OPENLINEAGE_FILE_PATH.key;
+        Some((
+            entry.key,
+            PathBuf::from(if trimmed { text.trim() } else { text }),
+        ))
+    });
     for (key, other) in std::iter::once((SPILL_DIR.key, spill))
         .chain(paths)
         .chain(warehouses(config, catalogs))
@@ -281,6 +289,24 @@ mod tests {
                 assert!(e.contains(key), "{key}: {e}");
             }
         }
+    }
+
+    /// The OpenLineage sink leaves out the spaces around its path; the event
+    /// file keeps them, so there ` /a` is a folder in the working directory.
+    #[test]
+    fn spaces_around_a_path_count_as_its_user_counts_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let dir = base.join("state");
+        let spaced = format!(" {} ", dir.join("raft/events").display());
+        let key = "krishiv.openlineage.file.path";
+        let e = check(&config(&base, &[(key, Path::new(&spaced))]), &dir).unwrap_err();
+        assert!(e.contains(key), "{e}");
+        let key = "krishiv.events.file.path";
+        let c = config(&base, &[(key, Path::new(&spaced))]);
+        assert!(check(&c, &dir).is_ok());
+        let e = check(&c, &std::path::absolute(&spaced).unwrap()).unwrap_err();
+        assert!(e.contains(key), "{e}");
     }
 
     /// The settings go through the server's own reading of `--conf`, which keeps
