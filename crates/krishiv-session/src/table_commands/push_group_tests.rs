@@ -227,6 +227,36 @@ mod handed_in {
     }
 
     #[test]
+    fn a_drain_takes_no_new_stream_or_group_and_commits_the_one_it_has() {
+        block_on(async {
+            let (s, _dir) = table().await;
+            let (mut a, mut b) = (open(&s, "a").await, open(&s, "b").await);
+            let _clocks = (a.join(LONG, u64::MAX), b.join(LONG, u64::MAX));
+            let draining = ErrorClass::KrishivServerDraining;
+            let (landed, ()) = futures::join!(append(&mut a, 1), async {
+                window_with_a_group(&s).await;
+                s.state.runtime.set_draining(true);
+                let refused = append(&mut b, 2).await.unwrap_err();
+                assert_eq!(refused.error_class(), draining);
+                let target = PushTarget {
+                    catalog: None,
+                    schema: None,
+                    table: "t".to_owned(),
+                    stream: "c".to_owned(),
+                };
+                let refused = s.open_push(target, rows(), PushStart::New).await;
+                assert_eq!(refused.unwrap_err().error_class(), draining);
+                // The commit waits for `b` no longer.
+                drop(b);
+            });
+            assert_eq!(landed.unwrap(), 1);
+            assert_eq!(append(&mut a, 3).await.unwrap_err().error_class(), draining);
+            s.state.runtime.set_draining(false);
+            assert_eq!(ids(&s).await, [1]);
+        });
+    }
+
+    #[test]
     fn an_idempotency_key_set_after_the_check_does_not_reach_the_write() {
         block_on(async {
             let (s, _dir) = table().await;

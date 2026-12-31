@@ -580,6 +580,14 @@ SQLSTATE `HY008`.
 No record batch came on the ingest stream <streamId> for <timeout>; the call was ended. Every row up to the last answered offset is in the table. Open the stream again when there is more to send.
 ~~~
 
+## KRISHIV_INGEST_INVALID_MESSAGE
+
+SQLSTATE `22023`.
+
+~~~text
+The ingest stream <streamId> was ended by a message the server cannot take: <reason>. Every row up to the last answered offset is in the table. Correct the client, then open the stream again.
+~~~
+
 ## KRISHIV_INGEST_LIMIT
 
 SQLSTATE `53400`.

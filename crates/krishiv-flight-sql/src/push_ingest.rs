@@ -23,8 +23,8 @@ use futures::future::{Either, select};
 use futures::stream::{self, Peekable, Stream};
 use futures::{StreamExt as _, TryStreamExt as _};
 use krishiv_common::error::{
-    KrishivError, KrishivIngestIdle, KrishivIngestLimit, KrishivIngestOffset,
-    KrishivServerDraining, OperationCanceled,
+    KrishivError, KrishivIngestIdle, KrishivIngestInvalidMessage, KrishivIngestLimit,
+    KrishivIngestOffset, KrishivServerDraining, OperationCanceled,
 };
 use krishiv_connect_server::{Operation, SessionEntry, SessionOwner};
 use krishiv_session::auth::Authenticated;
@@ -33,7 +33,7 @@ use prost::Message as _;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::time::Instant;
 use tonic::metadata::MetadataMap;
-use tonic::{Response, Status, Streaming};
+use tonic::{Code, Response, Status, Streaming};
 
 use crate::call::{CallSession, draining};
 use crate::cookies::{SessionCookie, session_cookie};
@@ -273,6 +273,22 @@ impl Source {
         status
     }
 
+    /// `status` ends the stream because of what the client sent; its message goes to
+    /// `system.ingest_streams` too.
+    fn invalid(&mut self, status: Status) -> Status {
+        // A client that went away has cancelled the call.
+        if status.code() != Code::Cancelled {
+            self.cause = Some(
+                KrishivIngestInvalidMessage {
+                    stream_id: self.offsets.stream.clone(),
+                    reason: status.message().to_owned(),
+                }
+                .into(),
+            );
+        }
+        status
+    }
+
     /// The error that ended the stream, for its entry in `system.ingest_streams`.
     fn cause(&mut self) -> KrishivError {
         self.cause
@@ -304,7 +320,9 @@ impl Source {
     async fn read(&mut self, until: Instant) -> Result<Read, Status> {
         while self.ended.is_none() {
             let message = match self.wake(until).await {
-                Wake::Message(Some(message)) => message.map_err(broken_stream)?,
+                Wake::Message(Some(message)) => {
+                    message.map_err(|e| self.invalid(broken_stream(e)))?
+                }
                 Wake::Message(None) => {
                     self.ended = Some(End::Closed);
                     break;
@@ -319,17 +337,17 @@ impl Source {
             let batch = match message.payload {
                 DecodedPayload::None => continue,
                 DecodedPayload::Schema(_) => {
-                    return Err(Status::invalid_argument(
+                    return Err(self.invalid(Status::invalid_argument(
                         "the stream sent a second Arrow schema; open another stream for it",
-                    ));
+                    )));
                 }
                 DecodedPayload::RecordBatch(batch) => batch,
             };
             // No bytes are a valid message too: `last` 0 without `prev`.
             let offsets = BatchOffsets::decode(message.inner.app_metadata).map_err(|e| {
-                Status::invalid_argument(format!(
+                self.invalid(Status::invalid_argument(format!(
                     "the app_metadata of a record batch is no krishiv.ingest.v1.BatchOffsets ({e})"
-                ))
+                )))
             })?;
             if !self.offsets.accept(offsets).map_err(|e| {
                 let status = flight_status(&e);

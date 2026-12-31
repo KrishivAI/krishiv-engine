@@ -520,7 +520,7 @@ fn a_missing_directory_fails_the_call_and_the_next_call_tries_again() {
 }
 
 #[test]
-fn push_ingest_commits_twice_into_a_table_of_the_file() {
+fn push_ingest_is_refused_for_a_table_of_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let _file = catalog_file(dir.path(), &table.metadata_location);
@@ -533,37 +533,17 @@ fn push_ingest_commits_twice_into_a_table_of_the_file() {
         ],
         &[],
     );
-    let batch = |id: i64, name: &str| {
-        let ids: arrow_array::ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![id]));
-        let names: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec![name]));
-        arrow_array::RecordBatch::try_from_iter([("id", ids), ("name", names)]).unwrap()
-    };
-    let target = || PushTarget {
+    let schema = Arc::new(arrow_schema::Schema::new(vec![
+        arrow_schema::Field::new("id", arrow_schema::DataType::Int64, true),
+        arrow_schema::Field::new("name", arrow_schema::DataType::Utf8, true),
+    ]));
+    let target = PushTarget {
         catalog: Some("lake".to_owned()),
         schema: Some("db".to_owned()),
         table: "t".to_owned(),
         stream: "a".to_owned(),
     };
-    block_on(async {
-        let schema = batch(0, "").schema();
-        let mut push = s
-            .open_push(target(), Arc::clone(&schema), PushStart::New)
-            .await
-            .unwrap();
-        // The second commit is against the version the first one left in the catalog.
-        for (offset, id, name) in [(1, 4, "d"), (2, 5, "e")] {
-            let group = futures::stream::iter([Ok((batch(id, name), offset))]);
-            assert_eq!(push.append(group).await.unwrap(), 1);
-        }
-        drop(push);
-        let again = s
-            .open_push(target(), schema, PushStart::Resume)
-            .await
-            .unwrap();
-        assert_eq!(again.committed(), Some(2));
-    });
-    assert_eq!(
-        rows(&s, "SELECT id, name FROM lake.db.t WHERE id > 3"),
-        pairs(&[(4, "d"), (5, "e")])
-    );
+    // The catalog only reads: its tables have no way to commit.
+    let e = block_on(s.open_push(target, schema, PushStart::New)).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_INGEST_UNSUPPORTED_TABLE", "{e}");
 }

@@ -17,6 +17,20 @@ use crate::system::{Kind, Sources, long, now_ms, text};
 /// Calls the registry remembers; past it the oldest ended one goes. Open calls are never dropped.
 const MAX_CALLS: usize = 1000;
 
+/// Bytes kept of a table name and of an error message. A refused call is listed under the name its
+/// client sent, which can be as long as a message of the client may be.
+const MAX_TEXT: usize = 2048;
+
+/// `text`, cut to [`MAX_TEXT`] bytes and an ellipsis.
+fn bounded(text: String) -> String {
+    if text.len() <= MAX_TEXT {
+        return text;
+    }
+    let cut = text.get(..text.floor_char_boundary(MAX_TEXT));
+    // A new string: the long one's memory is released.
+    format!("{}...", cut.unwrap_or_default())
+}
+
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -94,7 +108,7 @@ impl Record {
         let mut f = locked(&self.figures);
         if f.error.is_none() {
             // The stream's owner reads this: no more than a client is told.
-            let told = error.for_client().error().to_string();
+            let told = bounded(error.for_client().error().to_string());
             f.error = Some((error.error_class().name(), told));
         }
         f.ended_ms.get_or_insert_with(now_ms);
@@ -127,7 +141,7 @@ impl IngestStreams {
     /// Lists a new call of `principal` for `table` (its quoted name).
     pub(crate) fn open(&self, principal: &Principal, table: String, stream: &str) -> Listed {
         let record = Arc::new(Record {
-            table,
+            table: bounded(table),
             stream: stream.to_owned(),
             principal: principal.name.clone(),
             owner: owner_key(principal),
@@ -224,6 +238,26 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_or_message_is_cut() {
+        let (calls, me) = (IngestStreams::default(), Principal::local_user());
+        // Three bytes each: the limit falls inside one.
+        let long = "\u{20ac}".repeat(100_000);
+        let call = calls.open(&me, long.clone(), "s");
+        let refused = krishiv_common::error::KrishivIngestInvalidMessage {
+            stream_id: "s".to_owned(),
+            reason: long,
+        };
+        call.record().failed(&refused.into());
+        let kept = calls.snapshot().pop().unwrap();
+        let (_, message) = locked(&kept.figures).error.clone().unwrap();
+        for text in [&kept.table, &message] {
+            assert!(text.len() <= MAX_TEXT + 3, "{}", text.len());
+            assert!(text.ends_with("..."));
+        }
+        assert_eq!(calls.open(&me, "t".to_owned(), "s").record().table, "t");
+    }
 
     #[test]
     fn only_ended_calls_are_forgotten() {

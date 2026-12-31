@@ -1875,6 +1875,7 @@ Krishiv raises.
 | [`KRISHIV_INGEST_FENCED`](krishiv.md#krishiv_ingest_fenced) | `55000` |
 | [`KRISHIV_INGEST_HISTORY_GAP`](krishiv.md#krishiv_ingest_history_gap) | `55000` |
 | [`KRISHIV_INGEST_IDLE`](krishiv.md#krishiv_ingest_idle) | `HY008` |
+| [`KRISHIV_INGEST_INVALID_MESSAGE`](krishiv.md#krishiv_ingest_invalid_message) | `22023` |
 | [`KRISHIV_INGEST_LIMIT`](krishiv.md#krishiv_ingest_limit) | `53400` |
 | [`KRISHIV_INGEST_MARK_LOST`](krishiv.md#krishiv_ingest_mark_lost) | `55000` |
 | [`KRISHIV_INGEST_OFFSET`](krishiv.md#krishiv_ingest_offset) | `22023` |

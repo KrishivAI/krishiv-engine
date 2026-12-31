@@ -18,7 +18,7 @@ use futures::future::{Either, select};
 use futures::{Stream, StreamExt as _};
 use krishiv_common::error::{
     KrishivError, KrishivIngestMarkLost, KrishivIngestOffset, KrishivIngestUnsupportedTable,
-    KrishivUnsupportedFeature,
+    KrishivServerDraining, KrishivUnsupportedFeature,
 };
 use krishiv_exec::planner::check_stream_id;
 use krishiv_plan::analyzer::TableColumn;
@@ -132,7 +132,8 @@ impl PushIngest {
     /// The stream's first error; `KRISHIV_INGEST_OFFSET` for a negative offset;
     /// `KRISHIV_INGEST_FENCED` when another call moved the mark or, in this runtime, opened the
     /// stream; `KRISHIV_INGEST_TABLE_CHANGED` when the table's columns are no longer those the
-    /// stream was opened on; the access and write errors of an `INSERT`.
+    /// stream was opened on; `KRISHIV_SERVER_DRAINING` for a group begun while the server drains;
+    /// the access and write errors of an `INSERT`.
     pub async fn append(
         &mut self,
         batches: impl Stream<Item = Result<(RecordBatch, i64), KrishivError>> + Send + 'static,
@@ -142,6 +143,9 @@ impl PushIngest {
                 "a group for a push ingest stream that has ended".to_owned(),
             ));
         }
+        self.session
+            .refuse_push_while_draining()
+            .inspect_err(|e| self.listed.record().failed(e))?;
         let group = Group {
             session: self.session.clone(),
             target: self.target.clone(),
@@ -285,7 +289,7 @@ impl Session {
     /// (access first, so a refusal tells nothing of the table); `TABLE_OR_VIEW_NOT_FOUND`;
     /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for a table of another format;
     /// `KRISHIV_INGEST_MARK_LOST` for [`PushStart::Resume`] on a table without the stream's mark;
-    /// a column type that is not supported.
+    /// `KRISHIV_SERVER_DRAINING` while the server drains; a column type that is not supported.
     pub async fn open_push(
         &self,
         target: PushTarget,
@@ -295,6 +299,7 @@ impl Session {
         if self.state.mode.reads_only() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Write));
         }
+        self.refuse_push_while_draining()?;
         check_stream_id(&target.stream)?;
         let stream = target.stream;
         let target = IngestTarget {
@@ -365,6 +370,15 @@ impl Session {
             })
         })
         .await
+    }
+
+    /// A drain takes no new stream and no new group; a group begun before it is still committed
+    /// (`push_group`'s `write`).
+    fn refuse_push_while_draining(&self) -> Result<(), KrishivError> {
+        if self.state.runtime.is_draining() {
+            return Err(KrishivServerDraining {}.into());
+        }
+        Ok(())
     }
 
     /// The target's columns and mark now, after the access check of an `INSERT` into it.

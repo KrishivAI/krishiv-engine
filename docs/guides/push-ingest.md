@@ -88,7 +88,7 @@ the error class:
 |---|---|
 | `KRISHIV_INGEST_FENCED` | Another program uses the stream id. |
 | `KRISHIV_INGEST_MARK_LOST` | `resume=True`, but the table has no offset of the stream. |
-| `KRISHIV_INGEST_UNSUPPORTED_TABLE` | The table is a view or has a format other than Delta or Iceberg. |
+| `KRISHIV_INGEST_UNSUPPORTED_TABLE` | The table is a view, is in a catalog that only reads, or has a format other than Delta or Iceberg. |
 | `KRISHIV_INGEST_STREAM_ID` | The stream id is not valid. |
 | `KRISHIV_INGEST_LIMIT` | A limit stayed reached for `retry_timeout`: 16 streams a session, 256 a server, or 1,000 stream ids in an Iceberg table. |
 | `None` | The server could not be reached. |

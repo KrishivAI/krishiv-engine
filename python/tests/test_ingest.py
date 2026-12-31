@@ -182,6 +182,39 @@ def test_a_restarted_producer_goes_on_after_the_committed_offset(table: Table) -
     assert table.ids == [7, 8, 9]
 
 
+def test_a_silent_server_after_an_idle_end_gets_one_retry_time(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
+    ended, answer = threading.Event(), threading.Event()
+    can_try_again = ingest._can_try_again
+
+    def seen(error: BaseException) -> bool:
+        ended.set()
+        return can_try_again(error)
+
+    monkeypatch.setattr(ingest, "_can_try_again", seen)
+    stream = connect(table, retry_timeout=1.0)
+    times: list[float] = []
+    open_call = stream._open
+
+    def timed(start: int, timeout: float) -> Any:
+        times.append(timeout)
+        return open_call(start, timeout)
+
+    stream._open = timed  # ty: ignore[invalid-assignment]
+    table.after_answer.append(fail("[KRISHIV_INGEST_IDLE] No batch. SQLSTATE: HY008"))
+    stream.append(rows(1), 1)
+    stream.flush(20)
+    assert ended.wait(20)
+    table.at_open += [lambda: answer.wait(60)] * 5
+    stream.append(rows(2), 2)
+    try:
+        with pytest.raises(Exception, match="did not answer"):
+            stream.flush(20)
+    finally:
+        answer.set()
+    assert sum(times) < 1.5
+    assert table.ids == [1]
+
+
 def test_an_idle_call_is_opened_again_only_for_new_rows(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
     ended = threading.Event()
     waiting = threading.Event()

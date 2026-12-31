@@ -575,7 +575,8 @@ class IngestStream:
                         self._changed.wait_for(lambda: self._pending or self._closing)
                         if not self._pending:
                             return
-                        failed_at, pause = None, _FIRST_PAUSE
+                        # The retry timeout covers this first call too, and the idle end is no failure to report.
+                        failed_at, pause, previous = time.monotonic(), _FIRST_PAUSE, None
                         continue
                     now = time.monotonic()
                     failed_at = failed_at or now

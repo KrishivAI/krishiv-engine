@@ -350,6 +350,37 @@ async fn a_stream_without_batches_is_ended() {
     assert_eq!(class(&e), Some("KRISHIV_INGEST_IDLE"), "{e:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_server_cannot_take_is_named_in_the_listing() {
+    let (mut h, cookie, _dir) = with_table(PushLimits::default()).await;
+    // At the start of a group, then within one.
+    for staged in [false, true] {
+        for second_schema in [false, true] {
+            let mut push = Push::open(&mut h, Some(&cookie), NEW, Some(60_000))
+                .await
+                .expect("open");
+            if staged {
+                push.send(None, 2, 1).await;
+            }
+            let mut messages = encode(Vec::new(), 1).await;
+            let mut bad = messages.pop().expect("batch");
+            bad.app_metadata = vec![0xff].into();
+            if second_schema {
+                bad = messages.pop().expect("schema");
+            }
+            let data = push.data.as_ref().expect("open");
+            data.unbounded_send(bad).expect("send");
+            let e = push.committed().await.expect_err("a bad message");
+            assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+        }
+    }
+    let named = "SELECT count(*) FROM system.ingest_streams \
+                 WHERE error_class = 'KRISHIV_INGEST_INVALID_MESSAGE' \
+                 AND (error_message LIKE '%BatchOffsets%' OR error_message LIKE '%second Arrow schema%')";
+    assert_eq!(values(&mut h, &cookie, named).await, [4]);
+    assert_eq!(count(&mut h, &cookie).await, 0);
+}
+
 /// Both drain flags are set, as `krishiv server` does. Whether the batch was read before the drain
 /// is a matter of time, so the test compares the answers with the table.
 #[tokio::test(flavor = "multi_thread")]
