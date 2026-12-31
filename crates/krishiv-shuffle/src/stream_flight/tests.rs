@@ -9,6 +9,7 @@ use arrow_flight::Ticket;
 use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::join;
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::{
     BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannel, StreamChannelConfig,
@@ -17,9 +18,9 @@ use krishiv_exec::exchange::stream::{
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EdgeId, EpochContext, EpochId, QueryId, WatermarkView};
-use tokio::net::TcpListener;
-use tonic::transport::server::TcpIncoming;
-use tonic::transport::{Channel, Endpoint, Server};
+use tonic::transport::Channel;
+
+use crate::node_http::{HttpProfile, bind};
 
 use super::{Result, StreamExchangeService, StreamInputKey, StreamInputs, connect};
 
@@ -103,15 +104,19 @@ async fn drain_sized(
 
 /// Serves `inputs` on a loopback port; a channel to it.
 async fn serve(inputs: &StreamInputs) -> Channel {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let config = Config::new();
+    let profile = HttpProfile::from_config(&config).unwrap();
+    let incoming = bind("127.0.0.1:0".parse().unwrap(), &config).await.unwrap();
+    let addr = incoming.local_addr().unwrap();
     let svc = StreamExchangeService::new(inputs.clone()).into_server();
     tokio::spawn(
-        Server::builder()
+        profile
+            .server()
             .add_service(svc)
-            .serve_with_incoming(TcpIncoming::from(listener)),
+            .serve_with_incoming(incoming),
     );
-    Endpoint::from_shared(format!("http://{addr}"))
+    profile
+        .endpoint(&addr.to_string())
         .unwrap()
         .connect()
         .await

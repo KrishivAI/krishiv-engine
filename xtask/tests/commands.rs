@@ -227,6 +227,28 @@ fn source_guard_confines_kernel_unsafe() {
 }
 
 #[test]
+fn source_guard_confines_http_between_nodes() {
+    let dir = tmp("guard-node-http");
+    let bare = "fn f() { Server::builder(); }\nfn g() { Endpoint::from_shared(a); }\n";
+    // The node HTTP module itself and the crates of the client ports.
+    write(&dir, "crates/krishiv-shuffle/src/node_http.rs", bare);
+    write(&dir, "crates/krishiv-shuffle/src/node_http/tests.rs", bare);
+    write(&dir, "crates/krishiv-connect-server/src/server.rs", bare);
+    let ok = xtask(&["source-guard", dir.to_str().unwrap()]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    write(&dir, "crates/krishiv-scheduler/src/tests.rs", bare);
+    let out = xtask(&["source-guard", dir.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("tests.rs:1"), "{stderr}");
+    assert!(stderr.contains("tests.rs:2"), "{stderr}");
+}
+
+#[test]
 fn repo_sources_pass_the_source_guard() {
     assert!(xtask(&["source-guard"]).status.success());
 }

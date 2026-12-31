@@ -1818,6 +1818,7 @@ Krishiv raises.
 | [`KRISHIV_CATALOG_LOCATION_REFUSED`](krishiv.md#krishiv_catalog_location_refused) | `58030` |
 | [`KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`](krishiv.md#krishiv_catalog_soft_delete_unsupported) | `0A000` |
 | [`KRISHIV_CATALOG_TABLE_UNSUPPORTED`](krishiv.md#krishiv_catalog_table_unsupported) | `0A000` |
+| [`KRISHIV_CLUSTER_INSECURE`](krishiv.md#krishiv_cluster_insecure) | `28000` |
 | [`KRISHIV_COMMITTED_FILE_MISSING`](krishiv.md#krishiv_committed_file_missing) | `58030` |
 | [`KRISHIV_COMMIT_LOG_CORRUPT`](krishiv.md#krishiv_commit_log_corrupt) | `58030` |
 | [`KRISHIV_COMPRESSED_CHUNK_TOO_LARGE`](krishiv.md#krishiv_compressed_chunk_too_large) | `54000` |

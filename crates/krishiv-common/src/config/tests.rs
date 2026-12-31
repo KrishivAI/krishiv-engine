@@ -352,6 +352,50 @@ fn spill_entries_parse_and_default() {
 }
 
 #[test]
+fn cluster_entries_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        (
+            c.get(&CLUSTER_ALLOW_INSECURE)
+                .and_then(ConfigValue::as_bool),
+            c.get(&CLUSTER_CONNECTIONS_PER_PEER)
+                .and_then(ConfigValue::as_int),
+            c.get(&CLUSTER_CONNECTIONS_IDLE_TIMEOUT)
+                .and_then(ConfigValue::as_duration),
+            c.get(&CLUSTER_HTTP2_STREAM_WINDOW)
+                .and_then(ConfigValue::as_size),
+        )
+    };
+    assert_eq!(
+        get(&c),
+        (
+            Some(false),
+            Some(1),
+            Some(Duration::from_mins(1)),
+            Some(8 << 20)
+        )
+    );
+    c.set("krishiv.cluster.allowInsecure", "true").unwrap();
+    c.set("krishiv.cluster.connections.perPeer", "2").unwrap();
+    c.set("krishiv.cluster.connections.idleTimeout", "5s")
+        .unwrap();
+    c.set("krishiv.cluster.http2.streamWindow", "1m").unwrap();
+    assert_eq!(
+        get(&c),
+        (
+            Some(true),
+            Some(2),
+            Some(Duration::from_secs(5)),
+            Some(1 << 20)
+        )
+    );
+    assert!(c.set("krishiv.cluster.connections.perPeer", "0").is_err());
+    assert!(c.set("krishiv.cluster.http2.streamWindow", "wide").is_err());
+    assert!(c.set("krishiv.cluster.allowInsecure", "maybe").is_err());
+}
+
+#[test]
 fn ndv_sampling_entries_parse_and_default() {
     let mut c = Config::new();
     let get = |c: &Config| {

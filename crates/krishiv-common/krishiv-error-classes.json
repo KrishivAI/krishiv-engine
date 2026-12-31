@@ -89,6 +89,13 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_CLUSTER_INSECURE" : {
+    "message" : [
+      "A node port cannot listen on <address>: nodes cannot prove who they are yet, and whoever reaches the port could run plans with this node's credentials. Use a loopback address, or set \"krishiv.cluster.allowInsecure\" to true if the network is closed to everyone else."
+    ],
+    "sqlState" : "28000",
+    "audience" : "operator"
+  },
   "KRISHIV_COMMITTED_FILE_MISSING" : {
     "message" : [
       "<root> was not read, because <count> data file(s) that its commit log lists are not there; the first is <path>. Another tool may have deleted or moved them. Put the files back from a copy, or write the directory again with mode overwrite; if Krishiv was overwriting it at that moment, run the read again."

@@ -319,7 +319,8 @@ fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
 /// `disallowed-methods` list denied at that crate's root), and requires every
-/// `[patch]` entry to be listed with its upstream change and end date ([`crate::patches`]).
+/// `[patch]` entry to be listed with its upstream change and end date ([`crate::patches`]),
+/// and lets only `krishiv-shuffle`'s `node_http` make servers and clients between nodes.
 ///
 /// # Errors
 /// Returns each banned use with its location.
@@ -370,6 +371,11 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
         for (line, ident) in lint::confined_idents_in(&rel, &text) {
             hits.push(format!(
                 "{rel}:{line}: `{ident}` is for the SQL token redactor only (ADR 0038): use `krishiv_sql::redact_sql`"
+            ));
+        }
+        for (line, pattern) in lint::bare_node_http_in(&rel, &text) {
+            hits.push(format!(
+                "{rel}:{line}: `{pattern}` between nodes: use `krishiv_shuffle::node_http::HttpProfile`, which sets every HTTP/2 value"
             ));
         }
         for (line, marker) in lint::plan_handles_in(&rel, &text) {

@@ -9,6 +9,7 @@ use super::ConfigEntry;
 
 mod access;
 mod advisor;
+mod cluster;
 mod connect_client;
 mod exec;
 mod experimental;
@@ -39,6 +40,7 @@ mod ui_embed;
 
 pub use access::*;
 pub use advisor::*;
+pub use cluster::*;
 pub use connect_client::*;
 pub use exec::*;
 pub use experimental::*;
@@ -72,6 +74,7 @@ const MIB: u64 = 1024 * 1024;
 const TOPICS: &[&[&ConfigEntry]] = &[
     access::ENTRIES,
     advisor::ENTRIES,
+    cluster::ENTRIES,
     connect_client::ENTRIES,
     exec::ENTRIES,
     experimental::ENTRIES,

@@ -31,6 +31,17 @@ Paths are relative to this crate.
   `BridgedInput` in `StreamInputs` and serves `StreamExchangeService` (`DoExchange` only); the bridge is polled by
   the call's response stream, so a cancelled call drops the input. `connect` gives the sending task its
   `RemoteSender`. Decoded message size is uncapped (credit bounds all but an oversized row).
+- `src/node_http.rs` (+ `node_http/tests.rs`, real servers on loopback) HTTP/2 between nodes, the only place that makes
+  a server or client for a node port (`cargo xtask source-guard`): `HttpProfile` sets every value from
+  `krishiv.cluster.http2.*`, `bind` opens the listener (TCP keepalive; loopback only unless
+  `krishiv.cluster.allowInsecure`).
+  - `node_http/pool.rs` `ConnectionPool`: at most `per_peer` connections per peer and `limit` in all (`socket_share`); a
+    stream waits for a full pool and never fails; a connection with an open stream is never closed. The limit must be at
+    least the number of peers one task reads at once.
+  - `node_http/stream.rs` `ExchangeStream`, the reader's end: dropping it sends a stop message, never a reset, and keeps
+    the connection's place and the reservation until the stream has ended (5 s, then reset and counted).
+  - `node_http/serve.rs` `serve_stream`, the holder's end: reads the reader's messages on a task of its own, also while the
+    answers are blocked; on a stop it drops the answers and ends the stream normally.
 - `src/tests.rs` format and commit tests.
 
 ## Invariants

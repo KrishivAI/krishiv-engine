@@ -261,6 +261,38 @@ pub fn confined_idents_in(rel_path: &str, text: &str) -> Vec<(usize, &'static st
     out
 }
 
+/// Crates that talk between the nodes of a cluster.
+const NODE_CRATES: &[&str] = &[
+    "crates/krishiv-metadata/",
+    "crates/krishiv-scheduler/",
+    "crates/krishiv-shuffle/",
+];
+
+/// Servers and clients made outside the node HTTP module in a crate that
+/// talks between nodes, tests included, as `(line, pattern)`: only that
+/// module sets every HTTP/2 value.
+#[must_use]
+pub fn bare_node_http_in(rel_path: &str, text: &str) -> Vec<(usize, &'static str)> {
+    let rel_path = rel_path.replace('\\', "/");
+    let exempt = rel_path == "crates/krishiv-shuffle/src/node_http.rs"
+        || rel_path.starts_with("crates/krishiv-shuffle/src/node_http/");
+    if exempt || !NODE_CRATES.iter().any(|c| rel_path.starts_with(c)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for pattern in ["Server::builder(", "Endpoint::"] {
+            if line.contains(pattern) {
+                out.push((n + 1, pattern));
+            }
+        }
+    }
+    out
+}
+
 /// Live-handle markers a physical-plan file must not use in code (design
 /// P2-T171 invariant I1; the `PlanData` marker is the compile-time check,
 /// this is the backstop).

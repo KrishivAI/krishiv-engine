@@ -121,6 +121,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLUSTER_INSECURE
+
+SQLSTATE `28000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+A node port cannot listen on <address>: nodes cannot prove who they are yet, and whoever reaches the port could run plans with this node's credentials. Use a loopback address, or set "krishiv.cluster.allowInsecure" to true if the network is closed to everyone else.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
