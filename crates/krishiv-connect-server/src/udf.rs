@@ -44,6 +44,7 @@ use krishiv_connect::translate::{
 use krishiv_exec::python_eval::UdfRuntime;
 use krishiv_plan::PythonUdfRef;
 use krishiv_session::{ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdtfDef, Session};
+use krishiv_sql::ParserOptions;
 use krishiv_types::DataType;
 
 use crate::artifacts::SessionArtifacts;
@@ -158,7 +159,11 @@ impl UdfHost for krishiv_udf_pool::Pool {
                     capped: authenticated,
                 },
             )
-            .with_conf_source(conf),
+            .with_conf_source(conf)
+            // PySpark sends the schema of a state variable as DDL.
+            .with_schema_parser(Arc::new(|ddl: &str| {
+                krishiv_session::pipeline_graph::parse_schema(ddl, &ParserOptions::default())
+            })),
         )
     }
 }

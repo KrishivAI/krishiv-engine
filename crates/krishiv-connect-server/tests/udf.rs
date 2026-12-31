@@ -1281,6 +1281,104 @@ async fn admin_runs_each_cogrouped_map_kind() {
     }
 }
 
+/// A processor that adds each key's values to a state of its own, as PySpark's client wraps it: `rows_sum` sums the
+/// input's rows of a key.
+fn summing_processor(function: &str, first: &str, rows_sum: &str, output: &str) -> String {
+    format!(
+        "import pandas as pd\nfrom pyspark.sql import Row\n\
+         from pyspark.sql.streaming.stateful_processor import StatefulProcessor\n\
+         from pyspark.sql.streaming.stateful_processor_util import TransformWithStateInPandasUdfUtils\n\
+         class P(StatefulProcessor):\n\
+         \x20   def init(self, handle):\n\
+         \x20       self.state = handle.getValueState('s', 'n LONG')\n\
+         \x20   def handleInitialState(self, key, first, times):\n\
+         \x20       self.state.update((int({first}),))\n\
+         \x20   def handleInputRows(self, key, rows, times):\n\
+         \x20       n = self.state.get()[0] if self.state.exists() else 0\n\
+         \x20       self.state.update((n + int({rows_sum}),))\n\
+         \x20       yield {output}\n\
+         \x20   def close(self):\n\x20       pass\n\
+         f = TransformWithStateInPandasUdfUtils(P(), 'None').{function}"
+    )
+}
+
+/// `transformWithState` and `applyInPandasWithState` of a batch query, as PySpark's Connect client sends them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_runs_each_stateful_kind_of_a_batch_query() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let pandas = (
+        "first['w'].sum()",
+        "sum(p['v'].sum() for p in rows)",
+        "pd.DataFrame({'k': [key[0]], 's': [self.state.get()[0]]})",
+    );
+    let row = (
+        "first.w",
+        "sum(r.v for r in rows)",
+        "Row(k=key[0], s=self.state.get()[0])",
+    );
+    let alone = "transformWithStateUDF";
+    let with_initial = "transformWithStateWithInitStateUDF";
+    // One first row for each key: 0 has w = 0, 1 has w = 100.
+    let initial = "SELECT id % 2 AS k, id * 100 AS w FROM range(2)";
+    for (eval_type, function, (first, sum, output), expected) in [
+        (211, alone, pandas, [(0, 6), (1, 9)]),
+        (212, with_initial, pandas, [(0, 6), (1, 109)]),
+        (213, alone, row, [(0, 6), (1, 9)]),
+        (214, with_initial, row, [(0, 6), (1, 109)]),
+    ] {
+        let body = summing_processor(function, first, sum, output);
+        let f = relation_udf(&py, &body, eval_type, &["k", "s"], vec![col("k"), col("v")]);
+        let Some(Function::PythonUdf(declared)) = &f.function else {
+            unreachable!("a Python function")
+        };
+        let output_schema = declared.output_type.clone();
+        let has_first = function == with_initial;
+        let plan = root(relation(RelType::GroupMap(Box::new(pb::GroupMap {
+            input: Some(Box::new(sql_relation(LEFT))),
+            grouping_expressions: vec![col("k")],
+            func: Some(f),
+            output_mode: Some("Update".to_owned()),
+            transform_with_state_info: Some(pb::TransformWithStateInfo {
+                time_mode: "None".to_owned(),
+                event_time_column_name: Some(String::new()),
+                output_schema,
+            }),
+            initial_input: has_first.then(|| Box::new(sql_relation(initial))),
+            initial_grouping_expressions: if has_first { vec![col("k")] } else { vec![] },
+            ..Default::default()
+        }))));
+        let responses = execute(&run.channel, plan, ADMIN)
+            .await
+            .unwrap_or_else(|s| panic!("{eval_type} runs on the session's workers: {s:?}"));
+        assert_eq!(long_pairs(&responses), expected, "{eval_type}");
+    }
+
+    // Spark runs applyInPandasWithState over a stream only.
+    let f = relation_udf(
+        &py,
+        "def f(key, rows, state):\n    yield from rows",
+        208,
+        &["k", "s"],
+        vec![col("k"), col("v")],
+    );
+    let plan = root(relation(RelType::ApplyInPandasWithState(Box::new(
+        pb::ApplyInPandasWithState {
+            input: Some(Box::new(sql_relation(LEFT))),
+            grouping_expressions: vec![col("k")],
+            func: Some(f),
+            output_schema: "k long, s long".to_owned(),
+            state_schema: "n long".to_owned(),
+            output_mode: "Update".to_owned(),
+            timeout_conf: "NoTimeout".to_owned(),
+        },
+    ))));
+    let status = execute(&run.channel, plan, ADMIN)
+        .await
+        .expect_err("a batch input");
+    assert_eq!(error_class(&status), "_LEGACY_ERROR_TEMP_3176");
+}
+
 /// `f` as [`udf`] makes it, called as `eval_type`.
 fn udf_of_type(
     python: &Path,
