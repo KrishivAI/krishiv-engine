@@ -7,7 +7,8 @@
 //!
 //! A batch emits nothing. The barrier does: in update mode the groups the epoch touched, whether or not their result
 //! changed, in complete mode every group. An aggregate without grouping keys has its one group, on the task that owns
-//! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`).
+//! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`). Every epoch touches it,
+//! also one without rows.
 //!
 //! # Event time
 //! When a grouping key is an event time or a window over one ([`StreamAggregateTime`]), the state key starts with that
@@ -152,8 +153,6 @@ struct Task {
     deleted_us: i64,
     /// The late rows dropped since the driver last took them.
     late: Vec<LateRows>,
-    /// Whether the group of an aggregate without grouping keys is known to exist.
-    seeded: bool,
     emission: Option<Emission>,
 }
 
@@ -368,7 +367,6 @@ impl StreamAggregate {
             emitted_us: i64::MIN,
             deleted_us: i64::MIN,
             late: Vec::new(),
-            seeded: false,
             emission: None,
         })
     }
@@ -661,39 +659,41 @@ impl StreamAggregate {
         Ok(output.map(Batch::new))
     }
 
-    /// Makes the group of an aggregate without grouping keys when no state row of it exists; returns the bytes that are
-    /// missing when memory is short.
-    async fn seed(&self, task: &mut Task) -> Result<Option<usize>> {
-        if task.seeded || !self.spec.key_types.is_empty() || !task.owns_empty_key() {
+    /// Touches the group of an aggregate without grouping keys in an epoch that brought it no batch, as Spark's partial
+    /// aggregate does with its one row of no input; returns the bytes that are missing when memory is short.
+    async fn touch_global(&self, task: &mut Task) -> Result<Option<usize>> {
+        if !self.spec.key_types.is_empty() || !task.owns_empty_key() {
             return Ok(None);
         }
         let key = (self.state_keys(&[], 1, &task.groups)?.pop())
             .ok_or_else(|| internal("the empty key has no state key"))?;
-        if task.overlay.get(&key).is_none() {
-            let found = read(task.handle.as_mut(), BTreeSet::from([key])).await?;
-            if found.values().all(Option::is_none) {
-                let input = Arc::clone(&self.spec.aggregate.input);
-                let empty = Batch::new(RecordBatch::new_empty(input));
-                task.cursor = Some(Cursor {
-                    num_rows: 0,
-                    split: None,
-                    start: 0,
-                    end: 0,
-                    bytes: 0,
-                    found,
-                });
-                let folded = self.fold(&empty, task);
-                let held = task.scratch.memory.size();
-                task.scratch.release();
-                task.cursor = None;
-                if let OperatorOutput::NeedMemory { bytes } = folded? {
-                    // The retry asks again for what was released here.
-                    return Ok(Some(held + bytes));
-                }
-            }
+        if task.touched.contains(&key) {
+            return Ok(None);
         }
-        task.seeded = true;
-        Ok(None)
+        let found = if task.overlay.get(&key).is_none() {
+            read(task.handle.as_mut(), BTreeSet::from([key])).await?
+        } else {
+            BTreeMap::new()
+        };
+        let input = Arc::clone(&self.spec.aggregate.input);
+        let empty = Batch::new(RecordBatch::new_empty(input));
+        task.cursor = Some(Cursor {
+            num_rows: 0,
+            split: None,
+            start: 0,
+            end: 0,
+            bytes: 0,
+            found,
+        });
+        let folded = self.fold(&empty, task);
+        let held = task.scratch.memory.size();
+        task.scratch.release();
+        task.cursor = None;
+        Ok(match folded? {
+            // The retry asks again for what was released here.
+            OperatorOutput::NeedMemory { bytes } => Some(held + bytes),
+            _ => None,
+        })
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut Task) -> Result<EmitStep> {
@@ -709,7 +709,7 @@ impl StreamAggregate {
                     frame.epoch.0, task.epoch
                 )));
             }
-            if let Some(bytes) = self.seed(task).await? {
+            if let Some(bytes) = self.touch_global(task).await? {
                 return Ok(EmitStep::NeedMemory { bytes });
             }
             // Also at a watermark that did not move: groups of this epoch may have been closed as they came.
