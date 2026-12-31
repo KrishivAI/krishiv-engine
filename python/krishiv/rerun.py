@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import importlib
 import os
-import shutil
+import stat
+import sys
 import tempfile
 from typing import Any
 
@@ -51,6 +52,9 @@ def to_rrd(
     ``orientation`` as ``Transform3D``, a struct of ``format`` and ``data`` as ``EncodedImage``, a struct of
     ``latitude`` and ``longitude`` as ``GeoPoints``. The other fields of a struct are logged below it in the
     same way, and any other type as ``AnyValues``. A null is not logged.
+
+    An existing file at ``path`` is replaced once the export succeeds, keeping its permissions and group; if
+    the group cannot be kept, the group permissions are dropped. ``path`` must not be a symbolic link.
     """
     rr = _require("rerun", "rerun-sdk")
     pa = _require("pyarrow", "pyarrow")
@@ -66,11 +70,16 @@ def to_rrd(
             raise ValueError(f"to_rrd: {argument} names no column {column!r}; the columns are {', '.join(names)}")
 
     writer = _Writer(rr, pa, _parts(entity))
-    # Links are followed first, as a plain write would: `link/../out.rrd` is beside what `link` points to.
-    target = os.path.realpath(os.fspath(path))
+    given = os.fspath(path)
+    # A link is not followed: in a shared folder another user could aim it at any file of the exporter's.
+    if os.path.islink(given):
+        raise ValueError(f"to_rrd does not write through a symbolic link: {given}")
+    # Links among the folders are followed, as a plain write would: `link/../x` is beside what `link` points to.
+    folder = os.path.realpath(os.path.dirname(given) or ".")
+    target = os.path.join(folder, os.path.basename(given))
     rows = 0
     # Written beside the target and renamed: a failed export leaves an existing recording as it was.
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".to_rrd-") as scratch:
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".to_rrd-") as scratch:
         written = os.path.join(scratch, "recording.rrd")
         recording = rr.RecordingStream(application_id)
         recording.save(written)
@@ -87,10 +96,26 @@ def to_rrd(
             recording.flush()
         finally:
             recording.disconnect()
-        if os.path.exists(target):
-            shutil.copymode(target, written)
+        _keep_access(target, written)
         os.replace(written, target)
     return rows
+
+
+def _keep_access(old: str, new: str) -> None:
+    """Give ``new`` the permissions and group of ``old``, if there is one, and never more access than that."""
+    try:
+        found = os.lstat(old)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(found.st_mode):
+        return
+    mode = found.st_mode & 0o777
+    if sys.platform != "win32":
+        try:
+            os.chown(new, -1, found.st_gid)
+        except OSError:
+            mode &= ~0o070
+    os.chmod(new, mode)
 
 
 def _parts(path: str) -> list[str]:

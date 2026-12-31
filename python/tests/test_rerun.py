@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -163,6 +164,30 @@ def test_replaces_the_file_a_plain_write_would_keeping_its_permissions(tmp_path:
     assert unrelated.read_bytes() == b"unrelated"
     assert target.stat().st_mode & 0o777 == 0o600
     assert list(_chunks(target)) == ["/v"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+def test_refuses_to_write_through_a_symbolic_link(tmp_path: Path) -> None:
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"not a recording")
+    (tmp_path / "out.rrd").symlink_to(victim)
+    with pytest.raises(ValueError, match="symbolic link"):
+        to_rrd(pa.table({"v": [1]}), tmp_path / "out.rrd")
+    assert victim.read_bytes() == b"not a recording"
+    assert (tmp_path / "out.rrd").is_symlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX groups")
+def test_drops_group_permissions_when_the_group_cannot_be_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: object) -> None:
+        raise PermissionError("not a member of the group")
+
+    out = tmp_path / "out.rrd"
+    out.write_bytes(b"older")
+    out.chmod(0o640)
+    monkeypatch.setattr(os, "chown", refuse)
+    to_rrd(pa.table({"v": [1]}), out)
+    assert out.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize(

@@ -35,3 +35,6 @@ strings as `TextLog`, a struct of `x, y, z` as `Points3D`, a struct of `position
 `orientation` as `Transform3D`, a struct of `format` and `data` as `EncodedImage`, a struct of
 `latitude` and `longitude` as `GeoPoints`. The other fields of a struct are logged below it in the
 same way, and any other type as `AnyValues`. A null is not logged.
+
+An existing file at `path` is replaced once the export succeeds, keeping its permissions and group; if
+the group cannot be kept, the group permissions are dropped. `path` must not be a symbolic link.
