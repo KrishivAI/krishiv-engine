@@ -72,11 +72,11 @@ pub enum ModeAction {
 pub enum NonIncrementalOp {
     /// A filter on the current time (`ts > now() - INTERVAL ..`) outside a declared retention.
     TemporalFilter,
-    /// `LEFT`/`RIGHT`/`FULL OUTER JOIN`.
+    /// A correlated scalar subquery that raises on a second row (`JoinKind::Single`).
     OuterJoin,
-    /// `LEFT SEMI JOIN`, `IN`/`EXISTS` subqueries.
+    /// An `IN`/`EXISTS` subquery left in an expression.
     SemiJoin,
-    /// `LEFT ANTI JOIN`, `NOT IN`/`NOT EXISTS` subqueries.
+    /// A `NOT IN`/`NOT EXISTS` subquery left in an expression.
     AntiJoin,
     /// A join with no equality key.
     NonEquiJoin,

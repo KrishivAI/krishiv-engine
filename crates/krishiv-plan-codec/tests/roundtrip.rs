@@ -77,6 +77,7 @@ variants!(
     TableWrite,
     StreamDeltaScan,
     StreamDeltaJoin,
+    StreamMatchJoin,
     StreamSymmetricJoin,
     StreamDedup,
     StreamLimit,
@@ -85,6 +86,7 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    StreamLookupJoin,
     StreamSource,
     UnmatchedBuild,
 );
@@ -132,6 +134,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TableWrite { .. } => Variant::TableWrite,
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamMatchJoin(_) => Variant::StreamMatchJoin,
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamDedup(_) => Variant::StreamDedup,
         PhysNode::StreamLimit(_) => Variant::StreamLimit,
@@ -140,6 +143,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::StreamLookupJoin(_) => Variant::StreamLookupJoin,
         PhysNode::StreamSource(_) => Variant::StreamSource,
     }
 }
@@ -820,7 +824,11 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
+            | "ivm_match_join"
             | "ivm_distinct"
+            | "lookup_join_ordered_cached"
+            | "lookup_join_left_unordered"
+            | "lookup_join_uncached"
             | "stream_source_format"
             | "stream_source_table"
             | "aggregate_collects"
@@ -1589,10 +1597,10 @@ fn limits_bound_size_and_depth() {
         max_depth: 2000,
         ..Limits::default()
     };
-    assert_eq!(
-        decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap(),
-        deep
-    );
+    let read = decode_with(&bytes, &roomy, &ReaderFeatures::all()).unwrap();
+    // Compared as bytes: the derived `==` of a plan this deep does not fit
+    // the test thread's stack in a debug build.
+    assert!(encode(&read).unwrap() == bytes);
 }
 
 #[test]

@@ -9,7 +9,6 @@ use crate::error::ErrorClass;
 mod ai;
 mod groups;
 mod handled_booleans;
-mod mcp;
 mod readiness;
 mod spark_value_errors;
 mod state;
@@ -264,6 +263,20 @@ fn bloom_memory_tier_defaults_on_and_parses() {
         c.set("krishiv.runtimeFilter.bloom.atScaleRatio", "8")
             .is_err()
     );
+}
+
+#[test]
+fn the_coordinator_folder_has_no_default_and_only_the_start_can_set_it() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&COORDINATOR_DIR), None);
+    c.set("krishiv.coordinator.dir", "/var/lib/krishiv/coordinator")
+        .unwrap();
+    assert_eq!(
+        c.get(&COORDINATOR_DIR).and_then(ConfigValue::as_str),
+        Some("/var/lib/krishiv/coordinator")
+    );
+    assert_eq!(COORDINATOR_DIR.settable_by, SettableBy::Startup);
+    assert_eq!(COORDINATOR_DIR.scope, Scope::Cluster);
 }
 
 #[test]
@@ -1876,20 +1889,4 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
-
-#[test]
-fn the_progress_interval_defaults_to_ten_seconds() {
-    let entry = &EVENTS_PROGRESS_INTERVAL;
-    let config = Config::default();
-    assert_eq!(
-        config.get(entry).and_then(ConfigValue::as_duration),
-        Some(std::time::Duration::from_secs(10))
-    );
-    for (raw, secs) in [("0", 0), ("1s", 1), ("2m", 120)] {
-        assert_eq!(
-            entry.parse(entry.key, raw).unwrap().as_duration(),
-            Some(std::time::Duration::from_secs(secs))
-        );
-    }
-    assert!(entry.parse(entry.key, "often").is_err());
-}
+mod stream_and_mcp;

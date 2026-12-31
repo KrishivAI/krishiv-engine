@@ -155,6 +155,7 @@ registry! {
     (hll_sketch_aggregates, HllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches HLL aggregates (`hll_sketch_agg` with its folded lgConfigK, `hll_union_agg` with its folded allowDifferentLgConfigK): a sketch per group."),
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
+    (ivm_match_join_v1, IvmMatchJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's outer, semi, anti or existence join: two change streams, the join type and the condition that decides a match, with its stable operator id."),
     (ivm_v1, IvmV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream nodes of an incremental refresh (0.4 M1): a source's change feed between two table versions, the n-way delta join, the incremental and recompute-per-group aggregates and the distinct weight counter, each stateful one with its stable operator id."),
     (join_build_preserved, JoinBuildPreserved, POST_MIGRATION_READER_VERSION, Optimization, "Joins that build their preserved side (`RightSemi`, `RightAnti`, `RightOuter`); without it the planner builds the other side (`LeftSemi`, `LeftAnti`, `LeftOuter`)."),
     (join_filter_bound, JoinFilterBound, POST_MIGRATION_READER_VERSION, Optimization, "A hash join's runtime filter collected from a build column as a one-sided range (`JoinFilter.bound_column`, `KeyFilterOptions.side`; design P3-0.3.1 D2): the bound of a comparison conjunct of the residual, `p < b` publishing `p <= max(b)`; without it the planner publishes no such filter, which never changes rows."),
@@ -171,6 +172,7 @@ registry! {
     (legacy_time_parser_files, LegacyTimeParserFiles, POST_MIGRATION_READER_VERSION, Semantic, "A scan of JSON or CSV files or of a catalog table, or a write of JSON or CSV files or into a table, under `spark.sql.legacy.timeParserPolicy = LEGACY`: dates and timestamps read and write with `FastDateFormat` patterns and the lenient fallback. The policy travels as a scan or write option, which a reader without the feature (0.3.0) ignores, reading and writing as `CORRECTED`."),
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
+    (lookup_join_v1, LookupJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLookupJoin` node: a stream plan's processing-time join with a lookup source, with its calls, retries and cache (0.4 S18 part B)."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
     (mode_built_values, ModeBuiltValues, POST_MIGRATION_READER_VERSION, Semantic, "`mode` of a struct or an array that the call itself makes (`mode(struct(a, b))`), with how it is made: Spark hashes it otherwise than one it reads, so another of the most frequent values can win a tie."),
     (mode_regr_bit_listagg_aggs, ModeRegrBitListaggAggs, POST_MIGRATION_READER_VERSION, Semantic, "The `mode`, regression (`regr_*`), bitwise (`bit_and`, `bit_or`, `bit_xor`), `listagg`/`string_agg` and `try_sum`/`try_avg` aggregates."),
@@ -634,11 +636,13 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamIncAggregate(_)
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
+            PhysNode::StreamMatchJoin(_) => Some(Feature::IvmMatchJoinV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
             PhysNode::StreamSource(_) => Some(Feature::StreamSource),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
             PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
+            PhysNode::StreamLookupJoin(_) => Some(Feature::LookupJoinV1),
             PhysNode::StreamWindow(_) => Some(Feature::StreamWindowV1),
             PhysNode::CollectMetrics { .. } => Some(Feature::Observe),
             PhysNode::PythonAggregate {
@@ -1075,7 +1079,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .iter()
                 .for_each(|field| visit_arrow_field(field, f));
         }
-        // A stream exchange writes its schema, as an exchange source does.
+        // A stream exchange writes its schema, as an exchange source does; a lookup join its source's.
         PhysNode::StreamExchange(x) => {
             f(Construct::StreamRouting(x.scheme()));
             x.schema
@@ -1084,6 +1088,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .for_each(|field| visit_arrow_field(field, f));
         }
         PhysNode::StreamExchangeSource { schema, .. } => schema
+            .fields()
+            .iter()
+            .for_each(|field| visit_arrow_field(field, f)),
+        PhysNode::StreamLookupJoin(j) => j
+            .source_schema
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
@@ -1109,6 +1118,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::PythonAggregate { .. }
         | PhysNode::Union { .. }
         | PhysNode::StreamDeltaJoin(_)
+        | PhysNode::StreamMatchJoin(_)
         | PhysNode::StreamSymmetricJoin(_)
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
@@ -1352,6 +1362,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         }
         PhysNode::StreamDeltaScan(s) => roots.extend(s.scan.filter.iter().map(|f| &f.predicate)),
         PhysNode::StreamDeltaJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
+        PhysNode::StreamMatchJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
         PhysNode::StreamSymmetricJoin(j) => roots.extend(
             [&j.left.predicate, &j.right.predicate, &j.residual]
                 .into_iter()
@@ -1442,7 +1453,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamTopN(_)
         | PhysNode::StreamWindow(_)
         | PhysNode::StreamSource(_)
-        | PhysNode::StreamRecomputeGroups(_) => {}
+        | PhysNode::StreamRecomputeGroups(_)
+        | PhysNode::StreamLookupJoin(_) => {}
     }
     // Expressions share subtrees: each is visited once.
     let mut seen = std::collections::HashSet::new();

@@ -479,6 +479,7 @@ fn common_all(args: &[Arg<'_>], rules: Rules) -> Option<Option<DataType>> {
 
 mod entry;
 mod legacy;
+mod structs;
 pub(super) use entry::{common_type, wider_type, wider_type_without_string_promotion};
 use legacy::{
     boolean_equality, comparison_type, legacy_string_beside, legacy_string_type, legacy_strings,
@@ -730,14 +731,15 @@ pub(super) fn orderable(t: &DataType) -> bool {
 
 /// `concat`: strings (anything atomic becomes one), binaries (when every
 /// argument is one), or arrays (meeting at their common type). Any other
-/// nested argument is refused, as is a mix of arrays and other types.
+/// nested argument is refused, as is a mix of arrays and other types. A
+/// calendar interval becomes a string under ANSI only.
 fn concat(args: &[Arg<'_>], rules: Rules) -> Result<Typed, Mismatch> {
     const TAKES: &str = r#"("STRING" or "BINARY" or "ARRAY")"#;
-    if let Some((i, a)) = args
-        .iter()
-        .enumerate()
-        .find(|(_, a)| matches!(a.ty, Some(DataType::Map(_) | DataType::Struct(_))))
-    {
+    if let Some((i, a)) = args.iter().enumerate().find(|(_, a)| match a.ty {
+        Some(DataType::Map(_) | DataType::Struct(_)) => true,
+        Some(DataType::CalendarInterval) => !rules.ansi,
+        _ => false,
+    }) {
         return Err(unexpected(i, i, a.ty, TAKES));
     }
     let typed = || args.iter().filter_map(|a| a.ty);
@@ -1305,11 +1307,11 @@ fn array_item_casts(args: &[Arg<'_>], rules: Rules) -> Vec<Option<DataType>> {
     }
     // Spark takes the tightest common type here whatever ANSI says, so an
     // `INT` array and a `FLOAT` item meet at `FLOAT`.
-    let rules = Rules {
+    let tight = Rules {
         ansi: false,
         ..rules
     };
-    let Some(Some(meet)) = tightest(a.element_type(), item_ty, rules) else {
+    let Some(Some(meet)) = tightest(a.element_type(), item_ty, tight) else {
         return none;
     };
     let array: DataType = ArrayType::new(meet.clone(), a.contains_null()).into();
@@ -1321,7 +1323,7 @@ fn array_item_casts(args: &[Arg<'_>], rules: Rules) -> Vec<Option<DataType>> {
         casts.push(widens.then_some(DataType::Integer));
     }
     casts.push(cast_to(item.ty, Some(&meet)));
-    casts
+    structs::implicit_only(args, casts, rules)
 }
 
 /// `array_contains(arr, value)`: the value and the element type meet at
@@ -1366,7 +1368,8 @@ fn array_pair_casts(args: &[Arg<'_>], rules: Rules) -> Vec<Option<DataType>> {
         return none;
     };
     let array: DataType = ArrayType::new(meet, l.contains_null() || r.contains_null()).into();
-    vec![cast_to(x.ty, Some(&array)), cast_to(y.ty, Some(&array))]
+    let casts = vec![cast_to(x.ty, Some(&array)), cast_to(y.ty, Some(&array))];
+    structs::implicit_only(args, casts, rules)
 }
 
 /// The literal `0` of `zeroifnull` and `nullifzero`.

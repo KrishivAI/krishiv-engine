@@ -2006,11 +2006,12 @@ fn release_publishing_is_manual_and_gated() {
     // adds krishiv-jose (krishiv-session's token verifier depends on it); the connector SDK goes out
     // as experimental, 0.0.x with no semver promise (owner 2026-12-21). krishiv-state and
     // krishiv-stream are listed because krishiv-connectors-iceberg depends on krishiv-stream (#1555),
-    // which depends on krishiv-state. krishiv-connectors-jdbc and krishiv-format-vortex are listed
+    // which depends on krishiv-state. krishiv-metadata is listed because krishiv-cli depends on it
+    // (release 0.4, `raft-log-one`). krishiv-connectors-jdbc and krishiv-format-vortex are listed
     // because krishiv-session depends on them (#1630, V5). krishiv-connectors-kafka is listed because the
     // krishiv crate depends on it (owner 2026-12-30). I13 adds krishiv-ai-sdk (krishiv-exec's AI
     // operator depends on it) and krishiv-ai (krishiv-session's AI functions depend on it).
-    assert_eq!(listed.len(), 39, "the release publishes 39 crates");
+    assert_eq!(listed.len(), 40, "the release publishes 40 crates");
     let mut manifests = vec![root().join("xtask/Cargo.toml")];
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         manifests.push(entry.unwrap().path().join("Cargo.toml"));

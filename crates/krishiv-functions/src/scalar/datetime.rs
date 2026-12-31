@@ -264,16 +264,21 @@ fn reserve<T>(len: usize) -> Result<Vec<T>, KrishivError> {
     Ok(out)
 }
 
-/// The zone of each row of a zone column; a NULL is `None`. Each distinct
+/// The zone of each row of a zone column; a NULL is `None`, and so is a row
+/// that `read` says has a NULL in another argument, whose name is never
+/// resolved. Each distinct
 /// name resolves once per column, so its rows share one zone (and one offset
 /// table) even when more names alternate than the per-thread zone cache holds.
 /// A row with the previous row's name reuses its zone without hashing.
-fn column_zones(names: &StringArray) -> Result<Vec<Option<ZoneRef>>, KrishivError> {
+fn column_zones(
+    names: &StringArray,
+    read: impl Fn(usize) -> bool,
+) -> Result<Vec<Option<ZoneRef>>, KrishivError> {
     let mut out = reserve(names.len())?;
     let mut seen: std::collections::HashMap<&str, ZoneRef> = std::collections::HashMap::new();
     let mut last: Option<(&str, ZoneRef)> = None;
-    for name in names.iter() {
-        out.push(match name {
+    for (i, name) in names.iter().enumerate() {
+        out.push(match name.filter(|_| read(i)) {
             None => None,
             Some(n) => Some(match &last {
                 Some((prev, zone)) if *prev == n => zone.clone(),
@@ -1122,7 +1127,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
                         Some(ZoneArg::Column) => {
-                            names = column_zones(&x.strings(2)?)?;
+                            names = column_zones(&x.strings(2)?, |_| true)?;
                             Some(Zones::PerRow(&names))
                         }
                     };
@@ -1180,7 +1185,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
                         Some(ZoneArg::Column) => {
-                            names = column_zones(&x.strings(6)?)?;
+                            names = column_zones(&x.strings(6)?, |_| true)?;
                             Some(Zones::PerRow(&names))
                         }
                     };

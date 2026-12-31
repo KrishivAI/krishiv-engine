@@ -241,6 +241,14 @@ SQLSTATE `0A000`.
 The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
 ~~~
 
+## KRISHIV_COORDINATOR_START_REFUSED
+
+SQLSTATE `55000`.
+
+~~~text
+The server cannot use its cluster record (`krishiv.coordinator.dir`): <reason>
+~~~
+
 ## KRISHIV_DECIMAL_REMAINDER_IMPOSSIBLE
 
 SQLSTATE `22003`.
@@ -796,6 +804,22 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The Spark Connect listener failed while trying to <operation>: <reason>. Check that the address is free and that the process may use it.
 ~~~
 
+## KRISHIV_LOOKUP_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The lookup join could not read <relation> after <attempts> attempt(s) within the timeout <timeout>: <cause>. The query stops rather than emit rows without their lookup values; check the source, or raise the hint's 'timeout' or 'retry'.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout.
+~~~
+
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
 
 SQLSTATE `0A000`.
@@ -818,6 +842,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The LOOKUP hint on the join with <relation> cannot be a lookup join: the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.OUTPUT_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the 'unordered' output mode needs an upsert key on an input that updates or deletes rows, and this input has none. Use 'ordered', or give the input a primary key.
 ~~~
 
 ## KRISHIV_MALFORMED_JSON
@@ -1193,7 +1225,7 @@ A pipeline that stores datasets needs a storage location. Set "storage" in the p
 SQLSTATE `42P07`.
 
 ~~~text
-The dataset <member> cannot be created: a table or view with this name exists and does not belong to this pipeline. Nothing was changed. Drop it or give the dataset another name.
+The dataset <member> cannot be created: a view, or a table of another pipeline, has this name. Nothing was changed. Drop it or give the dataset another name.
 ~~~
 
 ## KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER
