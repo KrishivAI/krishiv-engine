@@ -436,3 +436,34 @@ async fn hot_and_wide_keys_are_those_of_their_epoch() {
         vec![(0, vec![twice(100)]), (1, vec![twice(3)]), (2, vec![])]
     );
 }
+
+/// The state one task reports, `bytes` in storage.
+fn state(epoch: u64, bytes: u64) -> krishiv_state::StateSnapshot {
+    let namespace = krishiv_state::StateNamespace {
+        query: krishiv_types::stream::QueryId(7),
+        operator: krishiv_state::StateOperatorId(1),
+    };
+    krishiv_state::StateSnapshot::new(namespace, 0..16, EpochId(epoch), "test", 1, b"h")
+        .with_stored_bytes(bytes)
+}
+
+#[tokio::test]
+async fn the_state_size_is_the_sum_over_the_tasks_of_the_epoch() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_state_size_warning(Some(200));
+    ran(&mut run, 10, 0).await;
+    assert_eq!(run.take_state_size(), None, "no state");
+    io.end.store(6, Ordering::SeqCst);
+    *io.state.lock().unwrap() = vec![state(1, 60)];
+    ran(&mut run, 20, 1).await;
+    let size = run.take_state_size().unwrap();
+    assert_eq!((size.bytes, size.warning), (120, None), "two tasks");
+    assert_eq!(run.take_state_size(), None, "once per checkpoint");
+    io.end.store(7, Ordering::SeqCst);
+    *io.state.lock().unwrap() = vec![state(2, 100)];
+    ran(&mut run, 30, 2).await;
+    let size = run.take_state_size().unwrap();
+    assert_eq!(size.bytes, 200);
+    assert!(size.warning.is_some(), "at the limit");
+}

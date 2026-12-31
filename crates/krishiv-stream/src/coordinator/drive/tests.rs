@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! S4 §10 T1-T7: the epoch-batched and triggered drivers on a fake clock and a scripted loop.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +24,8 @@ struct Env {
     progress: Mutex<Vec<Progress>>,
     warns: Mutex<Vec<String>>,
     infos: Mutex<Vec<String>>,
+    /// Every state size, with how many progress facts came before it.
+    sizes: Mutex<Vec<(u64, usize)>>,
     /// The first epoch, counted from 1, that is refused.
     refuse_from: Option<u32>,
     asked: AtomicU32,
@@ -61,6 +64,13 @@ impl DriverEnv for Env {
     fn progress(&self, progress: Progress) {
         if let Ok(mut p) = self.progress.lock() {
             p.push(progress);
+        }
+    }
+
+    fn state_size(&self, bytes: u64) {
+        let before = self.progress().len();
+        if let Ok(mut s) = self.sizes.lock() {
+            s.push((bytes, before));
         }
     }
 
@@ -125,6 +135,8 @@ struct Script {
     waits: usize,
     /// The run is recovering from a fall-back until this many steps have run.
     recovering_for: usize,
+    /// The state sizes the loop hands out, one per epoch that ran.
+    sizes: VecDeque<StateSize>,
 }
 
 impl Script {
@@ -144,6 +156,7 @@ impl Script {
             cut_wait: None,
             waits: 0,
             recovering_for: 0,
+            sizes: VecDeque::new(),
         }
     }
 }
@@ -197,6 +210,10 @@ impl EpochRunner for Script {
             rows_in: 2,
             rows_out: 1,
         }
+    }
+
+    fn take_state_size(&mut self) -> Option<StateSize> {
+        self.sizes.pop_front()
     }
 
     fn next_epoch(&self) -> EpochId {
@@ -275,6 +292,39 @@ fn t1_epochs_start_on_the_wall_clock_grid() {
     assert_eq!(end, Some(DriveEnd::Cancelled));
     assert_eq!(script.starts_ms, [3_000, 10_000, 20_000]);
     assert!(env.warns().is_empty());
+}
+
+/// The size of the state comes before the progress of its epoch; a tick without data asks for none.
+#[test]
+fn the_state_size_is_told_before_the_progress_of_its_epoch() {
+    let env = Env::at(0);
+    let mut script = Script::new(
+        &env,
+        vec![Step::Ran(0), Step::NoData, Step::Ran(0), Step::Ran(0)],
+    );
+    let size = |bytes, warning: Option<&str>| StateSize {
+        bytes,
+        warning: warning.map(str::to_owned),
+    };
+    script.sizes = VecDeque::from([size(10, None), size(90, Some("large state"))]);
+    run(every(0), DriverConf::default(), &[], &mut script, &env);
+    let sizes = env.sizes.lock().map(|s| s.clone()).unwrap_or_default();
+    let ran = |n: usize| {
+        let epochs = env.progress().into_iter().take(n);
+        epochs
+            .filter(|p| matches!(p, Progress::Epoch { .. }))
+            .count()
+    };
+    let told: Vec<_> = sizes
+        .iter()
+        .map(|(bytes, before)| (*bytes, ran(*before)))
+        .collect();
+    assert_eq!(
+        told,
+        [(10, 0), (90, 1)],
+        "the third epoch has no known size"
+    );
+    assert_eq!(env.warns(), ["large state"]);
 }
 
 /// A clock that crosses a grid point while the epoch starts gives no grid interval two epochs: the

@@ -810,6 +810,7 @@ mod wire {
                 format_version: self.format_version,
                 handle: unhex(&self.handle)?,
                 checksum: self.checksum,
+                stored_bytes: None,
             })
         }
     }

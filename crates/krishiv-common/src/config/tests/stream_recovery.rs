@@ -160,3 +160,17 @@ fn state_ttl_is_off_and_on_the_event_clock_by_default() {
     );
     assert!(c.set("krishiv.stream.stateTtl.clock", "ingest").is_err());
 }
+
+#[test]
+fn the_state_size_warning_is_off_by_default() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_STATE_SIZE_WARN_BYTES), None);
+    let key = "krishiv.stream.stateSize.warnBytes";
+    c.set(key, "50g").unwrap();
+    assert_eq!(
+        c.get(&STREAM_STATE_SIZE_WARN_BYTES)
+            .and_then(ConfigValue::as_size),
+        Some(50 << 30)
+    );
+    assert!(c.set(key, "large").is_err());
+}
