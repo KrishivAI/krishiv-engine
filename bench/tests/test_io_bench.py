@@ -13,6 +13,7 @@ import pytest
 
 from krishiv_bench import io_bench, io_clickbench, io_data, io_formats, io_objects, io_tables
 from krishiv_bench.adapters.proc_mem import LocalProc
+from krishiv_bench.adapters.spark_connect import SparkConnectEngine
 
 
 @pytest.fixture(autouse=True)
@@ -556,3 +557,59 @@ def test_an_empty_run_is_an_argument_error(args):
     with pytest.raises(SystemExit) as e:
         io_bench.main(args)
     assert e.value.code == 2
+
+
+@pytest.mark.parametrize(("remote", "how"), [("local[*]", "getOrCreate"), ("sc://127.0.0.1:1", "create")])
+def test_a_local_master_keeps_working(monkeypatch, remote, how):
+    from pyspark.sql import SparkSession
+
+    used = []
+
+    class Builder:
+        def remote(self, address):
+            return self
+
+        def create(self):
+            used.append("create")
+
+        def getOrCreate(self):
+            used.append("getOrCreate")
+
+    monkeypatch.setattr(SparkSession, "builder", Builder())
+    SparkConnectEngine(remote=remote)._session()
+    assert used == [how]
+
+
+@pytest.mark.parametrize("sql", ["SELECT s FROM hits;", "SELECT s FROM hits ORDER BY s LIMIT 1;"])
+def test_a_trailing_space_of_clickbench_text_counts(sql):
+    assert not io_clickbench.check([("term",)], [("term ",)], sql, lambda: [("term ",)])[0]
+    assert io_clickbench.check([("term ",)], [("term ",)], sql, lambda: [("term ",)])[0]
+
+
+def test_cached_objects_of_another_count_are_refused():
+    io_data.generate(20, ["parquet"])
+    parts = io_objects.split(20, 2)
+    papq.write_table(io_data.make_table(20), parts[0])
+    parts[1].unlink()
+    with pytest.raises(ValueError, match="holds 1 files of 20 rows, not 2 of 20"):
+        io_objects.split(20, 2)
+
+
+def test_an_input_published_by_another_run_is_kept(monkeypatch):
+    write = io_data._write
+    published = io_data.input_path(20, "csv")
+
+    def also_elsewhere(table, fmt, path):
+        write(table, fmt, path)
+        if fmt == "csv":  # another run publishes first, while this one is writing
+            published.write_text("theirs")
+
+    monkeypatch.setattr(io_data, "_write", also_elsewhere)
+    io_data.generate(20, ["csv"])
+    assert published.read_text() == "theirs"
+
+
+def test_a_backtick_in_the_data_path_is_escaped():
+    spark = FakeSpark()
+    io_tables.run_step(spark, "delta", "merge", "/a`b/input.parquet", "/t")
+    assert "parquet.`/a``b/input.parquet`" in spark.statements[0]

@@ -46,8 +46,10 @@ class SparkConnectEngine(Engine):
         if self.spark is None:
             from pyspark.sql import SparkSession
 
-            # create, not getOrCreate: that hands a second engine the first one's session
-            self.spark = SparkSession.builder.remote(self.remote).create()
+            builder = SparkSession.builder.remote(self.remote)
+            # create, not getOrCreate, which hands a second engine the first one's session. Only getOrCreate starts
+            # the server of a local master, and create refuses one.
+            self.spark = builder.getOrCreate() if self.remote.startswith("local") else builder.create()
         return self.spark
 
     def version(self) -> str:

@@ -97,14 +97,21 @@ def uncut_rows(path: Path, sql: str) -> Iterable[tuple]:
             yield from batch
 
 
+def _exact(row: tuple) -> tuple:
+    """``row`` with its text marked at the end: the comparison drops trailing spaces, which pad a CHAR column, and
+    ClickBench has none."""
+    return tuple(v + "\0" if isinstance(v, str) else v for v in row)
+
+
 def check(rows: list[tuple], want: list[tuple], sql: str, uncut: Callable[[], Iterable[tuple]]) -> tuple[bool, str]:
-    """Whether ``rows`` answer ``sql`` as ``want`` does. Rows that differ in the tie group a ``LIMIT`` or ``OFFSET``
-    cut are right only if the answer without the cut (``uncut``) holds them."""
-    result = compare.compare_rows(rows, want, compare.has_top_level_order_by(sql), sql=sql)
+    """Whether ``rows`` answer ``sql`` as ``want`` does, text to the last space. Rows that differ in the tie group a
+    ``LIMIT`` or ``OFFSET`` cut are right only if the answer without the cut (``uncut``) holds them."""
+    rows = [_exact(r) for r in rows]
+    result = compare.compare_rows(rows, [_exact(r) for r in want], compare.has_top_level_order_by(sql), sql=sql)
     if result.status != "tie-at-limit":
         return result.ok, result.message
     missing = list(rows)
-    for row in uncut():
+    for row in map(_exact, uncut()):
         for i, candidate in enumerate(missing):
             if compare.row_equal(candidate, row):
                 del missing[i]

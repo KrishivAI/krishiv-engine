@@ -124,8 +124,9 @@ def run_step(spark: Any, fmt: str, step: str, source: str, table: str) -> None:
     elif step == "delete":
         spark.sql(f"DELETE FROM {name} WHERE id % 10 = 0").collect()
     elif step == "merge":
+        quoted = source.replace("`", "``")
         spark.sql(
-            f"MERGE INTO {name} t USING (SELECT * FROM parquet.`{source}` WHERE id % 7 = 0) u ON t.id = u.id "
+            f"MERGE INTO {name} t USING (SELECT * FROM parquet.`{quoted}` WHERE id % 7 = 0) u ON t.id = u.id "
             "WHEN MATCHED THEN UPDATE SET qty = u.qty + 1 WHEN NOT MATCHED THEN INSERT *"
         ).collect()
     elif step == "compaction":

@@ -40,7 +40,11 @@ def split(rows: int, files: int) -> list[Path]:
                     raise
         finally:
             shutil.rmtree(tmp, ignore_errors=True)  # already gone if it was renamed
-    return sorted(out.glob("*.parquet"))
+    parts = sorted(out.glob("*.parquet"))
+    held = sum(papq.read_metadata(p).num_rows for p in parts)
+    if len(parts) != files or held != rows:  # the report names the number of files
+        raise ValueError(f"{out} holds {len(parts)} files of {held} rows, not {files} of {rows}: remove it")
+    return parts
 
 
 def filesystem():

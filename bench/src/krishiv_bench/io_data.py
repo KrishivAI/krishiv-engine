@@ -7,8 +7,10 @@ where one exists (pyarrow, DuckDB, Polars, the standard library), so every engin
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
+import os
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -149,7 +151,9 @@ def generate(rows: int, formats: tuple[str, ...] | list[str] = FORMATS) -> Path:
         for fmt in wanted:
             path = input_path(rows, fmt)
             _write(table, fmt, tmp / path.name)
-            (tmp / path.name).replace(path)
+            # A link never replaces: of two runs that write one input, both use the first one published.
+            with contextlib.suppress(FileExistsError):
+                os.link(tmp / path.name, path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return out
