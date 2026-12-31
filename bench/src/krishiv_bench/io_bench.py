@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
-from . import io_data
+from . import io_data, io_tables
 from .adapters import Dataset, make_engine
 from .paths import data_root, results_dir
 
@@ -300,6 +300,33 @@ def run_cases(
     return out
 
 
+def run_table_cases(
+    drivers: list[Driver], rows: int, tables: list[str], iterations: int, warmup: int = 0
+) -> list[dict[str, Any]]:
+    """The table steps, on the engines that run Spark SQL; the others are ``unsupported``."""
+    out = []
+    source = io_data.input_path(rows, "parquet")
+    for table in tables:
+        want = io_tables.expected(source)
+        samples: dict[str, dict[str, list[dict]]] = {d.name: {s: [] for s in io_tables.STEPS} for d in drivers}
+        for i in range(warmup + iterations):
+            for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:
+                if not isinstance(driver, SparkDriver):
+                    for done in samples[driver.name].values():
+                        done.append({"status": "unsupported"})
+                    continue
+                target, _ = driver.target(table)
+                life = io_tables.lifecycle(driver, driver.source(source), target, rows, want)
+                for step, sample in life.items():
+                    samples[driver.name][step].append(sample)
+        for step in io_tables.STEPS:
+            for driver in drivers:
+                result = combine(samples[driver.name][step], rows, want[step], warmup)
+                out.append({"format": table, "op": step, "engine": driver.name, **result})
+                print(f"{table:8} {step:10} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
+    return out
+
+
 def markdown(cases: list[dict[str, Any]], rows: int) -> str:
     def cell(value, scale=1.0, digits=2) -> str:
         return "-" if value is None else f"{value / scale:.{digits}f}"
@@ -335,6 +362,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--engines", type=lambda t: _list(t, ENGINES), default=list(ENGINES))
     ap.add_argument("--formats", type=lambda t: _list(t, io_data.FORMATS), default=list(io_data.FORMATS))
     ap.add_argument("--ops", type=lambda t: _list(t, OPS), default=list(OPS))
+    ap.add_argument(
+        "--tables",
+        type=lambda t: _list(t, io_tables.TABLES),
+        default=[],
+        help="table formats to run; Spark needs their packages (docker-compose.io-tables.yml)",
+    )
     ap.add_argument("--rows", type=int, default=1_000_000)
     ap.add_argument("--iterations", type=int, default=3)
     ap.add_argument("--warmup", type=int, default=1, help="untimed runs of each case before the timed ones")
@@ -351,6 +384,7 @@ def main(argv: list[str] | None = None) -> None:
             drivers.append(driver)
             started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
         cases = run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
+        cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
     finally:
         for driver in drivers:
             with contextlib.suppress(Exception):

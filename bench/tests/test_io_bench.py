@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from krishiv_bench import io_bench, io_data
+from krishiv_bench import io_bench, io_data, io_tables
 
 
 @pytest.fixture(autouse=True)
@@ -53,3 +53,24 @@ def test_a_wrong_answer_has_no_time():
 def test_unknown_engine_is_an_argument_error():
     with pytest.raises(SystemExit):
         io_bench.main(["--engines", "nope"])
+
+
+def test_table_states_follow_the_steps():
+    data = 200
+    io_data.generate(data)
+    want = io_tables.expected(io_data.input_path(data, "parquet"))
+    rows = {step: want[step][0] for step in io_tables.STEPS}
+    deleted = 2 * data - 2 * len(range(0, data, 10))
+    assert rows["write"] == data
+    assert rows["append"] == 2 * data
+    assert rows["delete"] == rows["scan"] == deleted
+    assert rows["merge"] == rows["compaction"] == deleted + len(range(0, data, 70))
+    assert want["merge"] != want["delete"]
+
+
+def test_an_engine_without_spark_sql_has_no_table_cases():
+    data = 200
+    io_data.generate(data)
+    cases = io_bench.run_table_cases([io_bench.make_driver("duckdb")], data, ["delta"], 1)
+    assert [c["op"] for c in cases] == list(io_tables.STEPS)
+    assert {c["status"] for c in cases} == {"unsupported"}

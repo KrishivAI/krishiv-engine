@@ -1007,4 +1007,14 @@ docker compose -f baselines/docker-compose.yml stop spark
 - **Recorded:** `$KRISHIV_DATA/results/<time>_io_<rows>.json` and `.md`: median seconds, rows and MB per second,
   CPU-seconds, peak memory, engine configs and the load average. Engines take turns, in an order rotated by iteration.
 
-Not covered yet: Excel, protobuf, Vortex, table formats, object storage and ClickBench on Iceberg.
+Not covered yet: Excel, protobuf, Vortex, Iceberg and Hudi tables, object storage and ClickBench on Iceberg.
+
+**Delta tables** (`--tables delta`): each engine builds its own table from the same Parquet input and runs `write`,
+`append`, `delete` (deletion vectors), `scan`, `merge` and `compaction` in order. After each step the engine reads the
+table back and the answer is compared with the one DuckDB computes from the source. A failed or wrong step fails the
+steps after it. Spark needs the Delta package, and Krishiv a build with the `delta` feature:
+
+```bash
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-tables.yml up -d spark
+uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables delta
+```
