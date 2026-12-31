@@ -1452,15 +1452,7 @@ fn order_and_restrict(
         // The filters of the joins ordering and restriction formed: ordering
         // keys its canonical input order on them, so they are part of the
         // loop.
-        let inferred = if options.inferred_join_filters {
-            infer_join_filters(&rewritten)?
-        } else {
-            Arc::clone(&rewritten)
-        };
-        // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
-        // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
-        // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
-        let inferred = dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))?;
+        let inferred = add_join_filters(&rewritten, options)?;
         t.step(
             "JoinOrder",
             round,
@@ -1490,12 +1482,17 @@ fn order_and_restrict(
         // where it is estimated by what it then reads (`c1 = c2` over a computed `c2` becomes
         // `a = a + 1`) and a second optimization would order the join the other way. So the last
         // round looks ahead: when ordering the tidied plan would move a join, it goes on from
-        // there; otherwise the plan stays as it is.
+        // there; otherwise the plan stays as it is. It also goes on when the tidied plan's joins get
+        // a filter: that filter can become a new `=` key of a join below it (`x.c0 = x.c1` over a
+        // derived table `x` that joins the two), whose `isnotnull` only a second optimization
+        // would add (seed 311549028983545650).
         if done && !handed_back && !Arc::ptr_eq(&root, &unordered) {
             let tidied = batch(Arc::clone(&root), "Tidy", &mut Trace::off())?;
             if !same_plan(&tidied, &root) && !same_plan(&tidied, &input) {
                 let (again, _) = join_order::reorder(&tidied, stats, propagate, joins, &mut memo);
-                if !same_plan(&again, &tidied) {
+                if !same_plan(&again, &tidied)
+                    || !Arc::ptr_eq(&add_join_filters(&tidied, options)?, &tidied)
+                {
                     t.step("JoinOrder", round, "Tidy", &root, &tidied);
                     done = false;
                     root = tidied;
@@ -1522,6 +1519,23 @@ fn order_and_restrict(
     }
     t.notes("JoinOrder", &root, notes);
     Ok(root)
+}
+
+/// The filters a round of [`order_and_restrict`] adds below the joins of `root`; `root` itself when
+/// there are none.
+fn add_join_filters(
+    root: &Arc<LogicalPlan>,
+    options: &Options,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let inferred = if options.inferred_join_filters {
+        infer_join_filters(root)?
+    } else {
+        Arc::clone(root)
+    };
+    // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
+    // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
+    // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
+    dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))
 }
 
 /// Whether two relations are structurally equal (their canonical encodings).
