@@ -339,6 +339,15 @@ def make_driver(name: str) -> Driver:
     raise SystemExit(f"unknown engine {name!r}; available: {', '.join(ENGINES)}")
 
 
+def can_scan(engine: str, fmt: str) -> bool:
+    """Whether ``engine`` has a reader of ``fmt``: only then is its input written."""
+    if engine == "duckdb":
+        return fmt in DuckDBDriver._READ
+    if engine == "polars":
+        return fmt in PolarsDriver._FORMATS
+    return fmt != "excel" or engine == "krishiv-connect"
+
+
 def run_once(driver: Driver, rows: int, fmt: str, op: str, expected: list) -> dict[str, Any]:
     """One measured run and its check. The check of a written output is after the clock."""
     host: Path | None = None
@@ -663,7 +672,8 @@ def main(argv: list[str] | None = None) -> None:
             io_clickbench.prepare(hits, a.clickbench_rows)  # before any engine runs
         except ValueError as e:
             ap.error(str(e))
-    root = io_data.generate(a.rows, a.formats if "scan" in a.ops else [])
+    scanned = [f for f in a.formats if any(can_scan(e, f) for e in a.engines)]
+    root = io_data.generate(a.rows, scanned if "scan" in a.ops else [])
     iceberg = "iceberg" in a.tables or a.clickbench_rows > 0
     if a.object_files or (iceberg and any(name in SPARK_ENGINES for name in a.engines)):
         io_tables.make_bucket()
@@ -671,21 +681,30 @@ def main(argv: list[str] | None = None) -> None:
     started: dict[str, Any] = {}
     try:
         for name in a.engines:
-            driver = make_driver(name)
-            if name == "krishiv-connect":  # read when setup starts the server
-                if iceberg:
-                    driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF
-                elif a.object_files:
-                    driver.engine.conf += io_tables.KRISHIV_STORAGE_CONF
-            driver.setup(root)
-            drivers.append(driver)
-            started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
-        cases = run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
-        cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
-        if a.object_files:
-            cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)
-        if a.clickbench_rows:
-            cases += run_clickbench_cases(drivers, hits, a.clickbench_rows, a.iterations, a.warmup)
+            try:
+                driver = make_driver(name)
+                if name == "krishiv-connect":  # read when setup starts the server
+                    if iceberg:
+                        driver.engine.conf += io_tables.KRISHIV_ICEBERG_CONF
+                    elif a.object_files:
+                        driver.engine.conf += io_tables.KRISHIV_STORAGE_CONF
+                driver.setup(root)
+                drivers.append(driver)
+                started[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
+            except Exception as e:  # the other engines still run, and the report says why this one did not
+                started[name] = _failed(e)
+                if drivers and drivers[-1].name == name:
+                    with contextlib.suppress(Exception):
+                        drivers.pop().teardown()
+                print(f"{name} did not start: {started[name]['error']}", file=sys.stderr, flush=True)
+        cases: list[dict[str, Any]] = []
+        if drivers:
+            cases += run_cases(drivers, a.rows, a.formats, a.ops, a.iterations, a.warmup)
+            cases += run_table_cases(drivers, a.rows, a.tables, a.iterations, a.warmup)
+            if a.object_files:
+                cases += run_object_cases(drivers, a.rows, a.object_files, a.iterations, a.warmup)
+            if a.clickbench_rows and any(isinstance(d, SparkDriver) for d in drivers):
+                cases += run_clickbench_cases(drivers, hits, a.clickbench_rows, a.iterations, a.warmup)
     finally:
         for driver in drivers:
             with contextlib.suppress(Exception):
@@ -704,10 +723,15 @@ def main(argv: list[str] | None = None) -> None:
         "cases": cases,
     }
     Path(f"{stem}.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
-    Path(f"{stem}.md").write_text(markdown(cases, a.rows, a.clickbench_rows))
+    text = markdown(cases, a.rows, a.clickbench_rows)
+    not_started = {name: s["error"] for name, s in started.items() if "error" in s}
+    if not_started:
+        text += "\n## Engines that did not start\n\n"
+        text += "".join(f"- {name}: {error.splitlines()[0]}\n" for name, error in not_started.items())
+    Path(f"{stem}.md").write_text(text)
     print(f"report: {stem}.md")
-    if any(c["status"] in ("wrong", "failed") for c in cases):
-        raise SystemExit("wrong or failed cases: see the report")
+    if not_started or any(c["status"] in ("wrong", "failed") for c in cases):
+        raise SystemExit("wrong or failed cases, or an engine did not start: see the report")
 
 
 if __name__ == "__main__":

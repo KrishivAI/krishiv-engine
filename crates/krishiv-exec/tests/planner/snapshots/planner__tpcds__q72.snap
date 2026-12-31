@@ -1,0 +1,59 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [total_cnt#220 DESC NULLS FIRST, i_item_desc#56 ASC NULLS FIRST, w_warehouse_name#40 ASC NULLS FIRST, d_week_seq#92 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [total_cnt#220 DESC NULLS FIRST, i_item_desc#56 ASC NULLS FIRST, w_warehouse_name#40 ASC NULLS FIRST, d_week_seq#92 ASC NULLS FIRST]
+      +- Project [i_item_desc#56, w_warehouse_name#40, d_week_seq#92, sum(CASE WHEN isnull(p_promo_sk#172) THEN 1 ELSE 0 END)#4611686018427388091 AS no_promo#218, sum(CASE WHEN isnotnull(p_promo_sk#172) THEN 1 ELSE 0 END)#4611686018427388092 AS promo#219, count(1)#4611686018427388093 AS total_cnt#220]
+         +- HashAggregate keys=[i_item_desc#56, w_warehouse_name#40, d_week_seq#92], functions=[sum(CASE WHEN isnull(p_promo_sk#172) THEN 1 ELSE 0 END), sum(CASE WHEN isnotnull(p_promo_sk#172) THEN 1 ELSE 0 END), count(1)]
+            +- Exchange hashpartitioning(i_item_desc#56, w_warehouse_name#40, d_week_seq#92)
+               +- PartialHashAggregate keys=[i_item_desc#56, w_warehouse_name#40, d_week_seq#92], functions=[sum(CASE WHEN isnull(p_promo_sk#172) THEN 1 ELSE 0 END), sum(CASE WHEN isnotnull(p_promo_sk#172) THEN 1 ELSE 0 END), count(1)]
+                  +- Project [i_item_desc#56, w_warehouse_name#40, d_week_seq#92, CASE WHEN isnull(p_promo_sk#172) THEN 1 ELSE 0 END, CASE WHEN isnotnull(p_promo_sk#172) THEN 1 ELSE 0 END]
+                     +- Project [w_warehouse_name#40, i_item_desc#56, d_week_seq#92, p_promo_sk#172]
+                        +- HashJoin RightOuter, [cr_item_sk#193, cr_order_number#207] = [cs_item_sk#15, cs_order_number#17], RuntimeFilter #11: cr_item_sk#193 -> spark_catalog.default.catalog_returns.cr_item_sk (bloom), RuntimeFilter #12: cr_order_number#207 -> spark_catalog.default.catalog_returns.cr_order_number (bloom), builds left (left: 1 rows / 0.0 MiB, statistics; right: 1439749 rows / 22.0 MiB, statistics)
+                           :- Exchange hashpartitioning(cr_item_sk#193, cr_order_number#207)
+                           :  +- Scan spark_catalog.default.catalog_returns [cr_item_sk#193, cr_order_number#207], PushedFilters: [(isnotnull(cr_item_sk#193) and isnotnull(cr_order_number#207))]
+                           +- Exchange hashpartitioning(cs_item_sk#15, cs_order_number#17)
+                              +- Project [w_warehouse_name#40, i_item_desc#56, d_week_seq#92, cs_item_sk#15, cs_order_number#17, p_promo_sk#172]
+                                 +- HashJoin LeftOuter, [cs_promo_sk#16] = [p_promo_sk#172]
+                                    :- Project [w_warehouse_name#40, i_item_desc#56, d_week_seq#92, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17]
+                                    :  +- HashJoin Inner, [w_warehouse_sk#38] = [inv_warehouse_sk#36], RuntimeFilter #10: w_warehouse_sk#38 -> spark_catalog.default.warehouse.w_warehouse_sk
+                                    :     :- Scan spark_catalog.default.warehouse [w_warehouse_sk#38, w_warehouse_name#40], PushedFilters: [isnotnull(w_warehouse_sk#38)]
+                                    :     +- BroadcastExchange
+                                    :        +- Project [i_item_desc#56, inv_warehouse_sk#36, d_week_seq#92, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17]
+                                    :           +- HashJoin Inner, [i_item_sk#52] = [cs_item_sk#15], RuntimeFilter #9: i_item_sk#52 -> spark_catalog.default.item.i_item_sk
+                                    :              :- Scan spark_catalog.default.item [i_item_sk#52, i_item_desc#56], PushedFilters: [isnotnull(i_item_sk#52)]
+                                    :              +- BroadcastExchange
+                                    :                 +- Project [inv_warehouse_sk#36, d_week_seq#92, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17]
+                                    :                    +- HashJoin Inner, [inv_date_sk#34, inv_item_sk#35] = [d_date_sk#116, cs_item_sk#15], residual: (inv_quantity_on_hand#37 < cs_quantity#18), RuntimeFilter #6: inv_date_sk#34 -> spark_catalog.default.inventory.inv_date_sk (bloom), RuntimeFilter #7: inv_item_sk#35 -> spark_catalog.default.inventory.inv_item_sk (bloom), RuntimeFilter #8: inv_quantity_on_hand#37 <= max(cs_quantity) -> spark_catalog.default.inventory.inv_quantity_on_hand
+                                    :                       :- Scan spark_catalog.default.inventory [inv_date_sk#34, inv_item_sk#35, inv_warehouse_sk#36, inv_quantity_on_hand#37], PushedFilters: [((isnotnull(inv_item_sk#35) and isnotnull(inv_warehouse_sk#36)) and isnotnull(inv_date_sk#34))]
+                                    :                       +- BroadcastExchange
+                                    :                          +- Project [d_date_sk#116, d_week_seq#92, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18]
+                                    :                             +- HashJoin Inner, [d_week_seq#120] = [d_week_seq#92], RuntimeFilter #5: d_week_seq#120 -> spark_catalog.default.date_dim.d_week_seq
+                                    :                                :- Project [d_date_sk#116, d_week_seq#120]
+                                    :                                :  +- Scan spark_catalog.default.date_dim [d_date_sk#88, d_week_seq#92], PushedFilters: [(isnotnull(d_date_sk#88) and isnotnull(d_week_seq#92))] (ids +28)
+                                    :                                +- BroadcastExchange
+                                    :                                   +- Project [d_week_seq#92, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18]
+                                    :                                      +- HashJoin Inner, [cd_demo_sk#74] = [cs_bill_cdemo_sk#4], RuntimeFilter #4: cd_demo_sk#74 -> spark_catalog.default.customer_demographics.cd_demo_sk
+                                    :                                         :- Project [cd_demo_sk#74]
+                                    :                                         :  +- Scan spark_catalog.default.customer_demographics [cd_demo_sk#74, cd_marital_status#76], PushedFilters: [((cd_marital_status#76 == 'D') and isnotnull(cd_demo_sk#74))]
+                                    :                                         +- BroadcastExchange
+                                    :                                            +- Project [d_week_seq#92, cs_bill_cdemo_sk#4, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18]
+                                    :                                               +- HashJoin Inner, [d_date_sk#144] = [cs_ship_date_sk#2], residual: (d_date#146 > date_add(d_date#90, 5)), RuntimeFilter #3: d_date_sk#144 -> spark_catalog.default.date_dim.d_date_sk
+                                    :                                                  :- Project [d_date_sk#144, d_date#146]
+                                    :                                                  :  +- Scan spark_catalog.default.date_dim [d_date_sk#88, d_date#90], PushedFilters: [isnotnull(d_date_sk#88)] (ids +56)
+                                    :                                                  +- BroadcastExchange
+                                    :                                                     +- Project [d_date#90, d_week_seq#92, cs_ship_date_sk#2, cs_bill_cdemo_sk#4, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18]
+                                    :                                                        +- HashJoin Inner, [d_date_sk#88] = [cs_sold_date_sk#0], RuntimeFilter #2: d_date_sk#88 -> spark_catalog.default.date_dim.d_date_sk
+                                    :                                                           :- Project [d_date_sk#88, d_date#90, d_week_seq#92]
+                                    :                                                           :  +- Scan spark_catalog.default.date_dim [d_date_sk#88, d_date#90, d_week_seq#92, d_year#94], PushedFilters: [(((d_year#94 == 1999) and isnotnull(d_date_sk#88)) and isnotnull(d_week_seq#92))]
+                                    :                                                           +- BroadcastExchange
+                                    :                                                              +- Project [cs_sold_date_sk#0, cs_ship_date_sk#2, cs_bill_cdemo_sk#4, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18]
+                                    :                                                                 +- HashJoin Inner, [cs_bill_hdemo_sk#5] = [hd_demo_sk#83], RuntimeFilter #1: cs_bill_hdemo_sk#5 -> spark_catalog.default.catalog_sales.cs_bill_hdemo_sk (bloom)
+                                    :                                                                    :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#0, cs_ship_date_sk#2, cs_bill_cdemo_sk#4, cs_bill_hdemo_sk#5, cs_item_sk#15, cs_promo_sk#16, cs_order_number#17, cs_quantity#18], PushedFilters: [((((isnotnull(cs_item_sk#15) and isnotnull(cs_bill_cdemo_sk#4)) and isnotnull(cs_bill_hdemo_sk#5)) and isnotnull(cs_sold_date_sk#0)) and isnotnull(cs_ship_date_sk#2))]
+                                    :                                                                    +- BroadcastExchange
+                                    :                                                                       +- Project [hd_demo_sk#83]
+                                    :                                                                          +- Scan spark_catalog.default.household_demographics [hd_demo_sk#83, hd_buy_potential#85], PushedFilters: [((hd_buy_potential#85 == '>10000') and isnotnull(hd_demo_sk#83))]
+                                    +- BroadcastExchange
+                                       +- Scan spark_catalog.default.promotion [p_promo_sk#172], PushedFilters: [isnotnull(p_promo_sk#172)]

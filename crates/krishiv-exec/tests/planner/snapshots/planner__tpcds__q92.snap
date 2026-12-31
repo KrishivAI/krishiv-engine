@@ -1,0 +1,33 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [Excess Discount Amount#147 ASC NULLS FIRST]
++- Project [sum(ws_ext_discount_amt#22)#4611686018427388041 AS Excess Discount Amount#147]
+   +- HashAggregate keys=[], functions=[sum(ws_ext_discount_amt#22)]
+      +- Exchange SinglePartition
+         +- PartialHashAggregate keys=[], functions=[sum(ws_ext_discount_amt#22)]
+            +- Project [ws_ext_discount_amt#22]
+               +- HashJoin Inner, [i_item_sk#34] = [ws_item_sk#3], RuntimeFilter #5: i_item_sk#34 -> spark_catalog.default.item.i_item_sk
+                  :- Project [i_item_sk#34]
+                  :  +- Scan spark_catalog.default.item [i_item_sk#34, i_manufact_id#47], PushedFilters: [((i_manufact_id#47 == 350) and isnotnull(i_item_sk#34))]
+                  +- BroadcastExchange
+                     +- Project [ws_item_sk#3, ws_ext_discount_amt#22]
+                        +- HashJoin Inner, [d_date_sk#56] = [ws_sold_date_sk#0], RuntimeFilter #4: d_date_sk#56 -> spark_catalog.default.date_dim.d_date_sk
+                           :- Project [d_date_sk#56]
+                           :  +- Scan spark_catalog.default.date_dim [d_date_sk#56, d_date#58], PushedFilters: [(((d_date#58 >= DATE '2000-01-27') and (d_date#58 <= DATE '2000-04-26')) and isnotnull(d_date_sk#56))]
+                           +- BroadcastExchange
+                              +- Project [ws_sold_date_sk#0, ws_item_sk#3, ws_ext_discount_amt#22]
+                                 +- HashJoin Inner, [ws_item_sk#3] = [ws_item_sk#87], residual: (CAST(ws_ext_discount_amt#22 AS DECIMAL(14,7)) > (1.3 * avg(ws_ext_discount_amt))#146), RuntimeFilter #2: ws_item_sk#3 -> spark_catalog.default.web_sales.ws_item_sk (bloom), RuntimeFilter #3: CAST(ws_ext_discount_amt#22 AS DECIMAL(14,7)) >= min((1.3 * avg(ws_ext_discount_amt))) -> spark_catalog.default.web_sales.ws_ext_discount_amt
+                                    :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_ext_discount_amt#22], PushedFilters: [(isnotnull(ws_item_sk#3) and isnotnull(ws_sold_date_sk#0))]
+                                    +- BroadcastExchange
+                                       +- Project [(1.3 * avg(ws_ext_discount_amt#106)#4611686018427388038) AS (1.3 * avg(ws_ext_discount_amt))#146, ws_item_sk#87]
+                                          +- HashAggregate keys=[ws_item_sk#87], functions=[avg(ws_ext_discount_amt#106)]
+                                             +- Exchange hashpartitioning(ws_item_sk#87)
+                                                +- PartialHashAggregate keys=[ws_item_sk#87], functions=[avg(ws_ext_discount_amt#106)]
+                                                   +- Project [ws_item_sk#87, ws_ext_discount_amt#106]
+                                                      +- HashJoin Inner, [ws_sold_date_sk#84] = [d_date_sk#118], RuntimeFilter #1: ws_sold_date_sk#84 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                                         :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#0, ws_item_sk#3, ws_ext_discount_amt#22], PushedFilters: [(isnotnull(ws_sold_date_sk#0) and isnotnull(ws_item_sk#3))] (ids +84)
+                                                         +- BroadcastExchange
+                                                            +- Project [d_date_sk#118]
+                                                               +- Scan spark_catalog.default.date_dim [d_date_sk#56, d_date#58], PushedFilters: [(((d_date#58 >= DATE '2000-01-27') and (d_date#58 <= DATE '2000-04-26')) and isnotnull(d_date_sk#56))] (ids +62)
