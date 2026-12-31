@@ -327,6 +327,19 @@ pub async fn execute_plan(
     budget: &ResponseBudget,
     inbound: &InboundTrace,
 ) -> Result<ResponseStream, KrishivError> {
+    let (responses, _) = Box::pin(start_plan(entry, request, limits, budget, inbound)).await?;
+    Ok(responses)
+}
+
+/// [`execute_plan`], with the operation if this call created it: `None` when it attached to a
+/// live one, which belongs to the caller that started it.
+pub(crate) async fn start_plan(
+    entry: &Arc<SessionEntry>,
+    request: &wire::Decoded<pb::ExecutePlanRequest>,
+    limits: &ExecuteLimits,
+    budget: &ResponseBudget,
+    inbound: &InboundTrace,
+) -> Result<(ResponseStream, Option<Arc<Operation>>), KrishivError> {
     let id = match &request.operation_id {
         Some(text) => krishiv_session::QueryId::parse(text)?,
         None => new_operation_id()?,
@@ -366,13 +379,8 @@ pub async fn execute_plan(
             return Err(InvalidCursorNotReattachable {}.into());
         }
         let caps = SenderCaps::of(&live, limits);
-        return Ok(sender::attach(
-            live,
-            operations,
-            Arc::clone(entry.errors()),
-            0,
-            caps,
-        ));
+        let errors = Arc::clone(entry.errors());
+        return Ok((sender::attach(live, operations, errors, 0, caps), None));
     }
     let registered = Registered {
         operations: Arc::clone(&operations),
@@ -620,7 +628,7 @@ pub async fn execute_plan(
     );
     registered.keep();
     tokio::spawn(encode(sender, work));
-    Ok(stream)
+    Ok((stream, Some(op)))
 }
 
 /// What a translated plan needs its session to hold: the ids of its cached remote relations, and

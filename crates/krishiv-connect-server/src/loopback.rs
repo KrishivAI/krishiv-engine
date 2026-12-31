@@ -6,6 +6,7 @@
 //! streaming query's own session, with the credential of the client that started the query.
 
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use futures::StreamExt;
 use krishiv_common::error::KrishivError;
@@ -17,7 +18,7 @@ use prost::Message;
 
 use crate::execute::{self, InboundTrace, ResponseBudget, ResponseStream};
 use crate::manager::SessionEntry;
-use crate::operation::ExecuteLimits;
+use crate::operation::{ExecuteLimits, Operation};
 
 /// gRPC status codes of the refusals made here.
 const INVALID_ARGUMENT: i32 = 3;
@@ -66,16 +67,23 @@ impl Loopback {
             "ExecutePlan" => {
                 let request: Decoded<pb::ExecutePlanRequest> = decode(&entry, bytes)?;
                 same_session(&entry, &request.session_id)?;
-                let responses = Box::pin(execute::execute_plan(
+                // A stream that reaches one of these limits ends without an error and without its
+                // last rows, for the client to reattach. Nothing can reattach to this answer.
+                let limits = ExecuteLimits {
+                    sender_max_stream_duration: Duration::ZERO,
+                    sender_max_stream_size: 0,
+                    ..self.limits.clone()
+                };
+                let (responses, created) = Box::pin(execute::start_plan(
                     &entry,
                     &request,
-                    &self.limits,
+                    &limits,
                     &self.budget,
                     &self.inbound,
                 ))
                 .await
                 .map_err(|e| failure(&entry, &e))?;
-                self.whole_answer(&entry, responses).await
+                self.whole_answer(&entry, responses, created).await
             }
             "AnalyzePlan" => {
                 let request: Decoded<pb::AnalyzePlanRequest> = decode(&entry, bytes)?;
@@ -112,23 +120,23 @@ impl Loopback {
     }
 
     /// Every response of an operation, encoded, within the call's share of the response budget. It
-    /// never waits for the budget: the operation holds a part of it until this returns.
+    /// never waits for the budget: the operation holds a part of it until this returns. `created` is
+    /// the operation if this call started it; one it only attached to is left to its owner.
     async fn whole_answer(
         &self,
         entry: &SessionEntry,
         mut responses: ResponseStream,
+        created: Option<Arc<Operation>>,
     ) -> Result<Vec<Vec<u8>>, RpcFailure> {
         let limit = self.budget.cap() / BUDGET_SHARE;
         let mut held = 0_usize;
         let mut out = Vec::new();
-        let mut operation = None;
         let answer = loop {
             let response = match responses.next().await {
                 None => break Ok(out),
                 Some(Err(status)) => break Err(status_failure(&status)),
                 Some(Ok(response)) => response,
             };
-            operation.get_or_insert_with(|| response.operation_id.clone());
             held = held.saturating_add(response.encoded_len());
             if held > limit {
                 break Err(refusal(
@@ -145,9 +153,8 @@ impl Loopback {
         // Nothing is kept for reattach, so a reattachable operation ends here too, and its query with
         // it. Dropping the stream ends any other.
         drop(responses);
-        let operations = entry.operations();
-        if let Some(op) = operation.and_then(|id| operations.get(&id)) {
-            operations.close_and_remove(&op);
+        if let Some(op) = created {
+            entry.operations().close_and_remove(&op);
         }
         answer
     }
@@ -195,8 +202,6 @@ fn refusal(code: i32, message: &str) -> RpcFailure {
     reason = "the tests block on their runtime"
 )]
 mod tests {
-    use std::time::Duration;
-
     use krishiv_common::principal::Principal;
     use krishiv_connect::proto::v4_3::execute_plan_request::RequestOption as ReqOpt;
     use krishiv_connect::proto::v4_3::execute_plan_request::request_option::RequestOption;
@@ -208,9 +213,12 @@ mod tests {
 
     const SESSION: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 
+    const OPERATION: &str = "2b1f6c0e-94d7-4c55-8a53-6f0d6e3c1a42";
+
     /// `spark.range(rows).collect()`.
-    fn range(rows: i64, reattachable: bool) -> Vec<u8> {
+    fn range(rows: i64, reattachable: bool, operation_id: Option<&str>) -> Vec<u8> {
         pb::ExecutePlanRequest {
+            operation_id: operation_id.map(str::to_owned),
             session_id: SESSION.to_owned(),
             plan: Some(pb::Plan {
                 op_type: Some(pb::plan::OpType::Root(Box::new(pb::Relation {
@@ -232,14 +240,86 @@ mod tests {
         .encode_to_vec()
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_answer_over_its_share_of_the_budget_is_refused_and_the_next_call_works() {
+    fn session() -> (SessionManager, Arc<SessionEntry>) {
         let manager =
             SessionManager::from_base(Session::new().expect("session"), SessionLimits::default());
         let caller = Authenticated::new(Principal::local_user(), None, Method::None);
         let entry = manager
             .get_or_create(&caller, SESSION, None, "u")
             .expect("session");
+        (manager, entry)
+    }
+
+    fn loopback(entry: &Arc<SessionEntry>, limits: ExecuteLimits) -> Loopback {
+        Loopback {
+            entry: Arc::downgrade(entry),
+            budget: ResponseBudget::new(limits.max_response_bytes),
+            limits,
+            inbound: InboundTrace::default(),
+            runtime: tokio::runtime::Handle::current(),
+            own: OwnThread::default(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stream_limits_of_a_reattachable_client_do_not_cut_an_answer_short() {
+        let (_manager, entry) = session();
+        // Either limit ends a client's stream at its first wait.
+        let loopback = loopback(
+            &entry,
+            ExecuteLimits {
+                sender_max_stream_duration: Duration::from_nanos(1),
+                sender_max_stream_size: 1,
+                ..ExecuteLimits::default()
+            },
+        );
+        let answer = loopback
+            .serve("ExecutePlan", &range(100_000, true, None))
+            .await
+            .expect("a whole answer");
+        let last = answer.last().expect("a response").as_slice();
+        let last = pb::ExecutePlanResponse::decode(last).expect("a response");
+        assert!(
+            matches!(
+                last.response_type,
+                Some(pb::execute_plan_response::ResponseType::ResultComplete(_))
+            ),
+            "the answer ends before its result is complete"
+        );
+        assert!(entry.operations().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_operation_another_caller_started_is_not_closed() {
+        let (_manager, entry) = session();
+        let loopback = loopback(&entry, ExecuteLimits::default());
+        let bytes = range(10, true, Some(OPERATION));
+        let request: Decoded<pb::ExecutePlanRequest> =
+            decode(&entry, &bytes).unwrap_or_else(|e| panic!("{}", e.message));
+        let _theirs = execute::execute_plan(
+            &entry,
+            &request,
+            &loopback.limits,
+            &loopback.budget,
+            &loopback.inbound,
+        )
+        .await
+        .expect("the other caller's query");
+        let theirs = entry.operations().get(OPERATION).expect("live");
+
+        let answer = loopback
+            .serve("ExecutePlan", &bytes)
+            .await
+            .expect("the same query's answer");
+        assert!(!answer.is_empty());
+        let still = entry.operations().get(OPERATION).expect("still live");
+        assert!(Arc::ptr_eq(&theirs, &still));
+        assert!(!still.is_cancelled());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_over_its_share_of_the_budget_is_refused_and_the_next_call_works() {
+        let (_manager, entry) = session();
         let limits = ExecuteLimits {
             ahead_bytes: 64 * 1024,
             retry_buffer_size: 64 * 1024,
@@ -247,19 +327,12 @@ mod tests {
             max_response_bytes: 256 * 1024,
             ..ExecuteLimits::default()
         };
-        let budget = ResponseBudget::new(limits.max_response_bytes);
-        let loopback = Loopback {
-            entry: Arc::downgrade(&entry),
-            limits,
-            budget: budget.clone(),
-            inbound: InboundTrace::default(),
-            runtime: tokio::runtime::Handle::current(),
-            own: OwnThread::default(),
-        };
+        let loopback = loopback(&entry, limits);
+        let budget = loopback.budget.clone();
         for reattachable in [false, true] {
             // 8 MB of rows: far over the 64 KiB the call may take, and over the whole budget.
             let refused = loopback
-                .serve("ExecutePlan", &range(1_000_000, reattachable))
+                .serve("ExecutePlan", &range(1_000_000, reattachable, None))
                 .await
                 .expect_err("over the limit");
             assert_eq!(refused.code, RESOURCE_EXHAUSTED, "{}", refused.message);
@@ -271,7 +344,7 @@ mod tests {
             assert!(entry.operations().is_empty(), "the operation is stopped");
 
             let answer = loopback
-                .serve("ExecutePlan", &range(10, reattachable))
+                .serve("ExecutePlan", &range(10, reattachable, None))
                 .await
                 .expect("a small answer after a refused one");
             assert!(!answer.is_empty());
