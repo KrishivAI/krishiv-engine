@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -28,12 +29,15 @@ from pathlib import Path
 from typing import Any
 
 from . import io_data
+from .abba import bench_lock
 from .io_bench import SparkDriver, _failed, _list, _timed, combine, make_driver
 from .paths import data_root, results_dir
 
 ENGINES = ("krishiv-connect", "spark-connect")
 OPS = {"jdbc": ("write",), "kafka": ("drain", "delay", "recovery")}
 NOT_MEASURED = {
+    ("krishiv-connect", "jdbc"): 'a format("jdbc") write sent to the Connect server is refused (`Expected exactly \
+one path to be specified`), and the server by default denies a PostgreSQL server on a loopback address',
     ("krishiv-connect", "kafka"): "no streaming over Spark Connect (#1782); Kafka is read from Rust only (#1777)",
 }
 UNMERGED = "Kinesis, Pulsar, NATS and Redis Streams (no session reaches them), Fluss (#1764), change data capture \
@@ -42,11 +46,9 @@ UNMERGED = "Kinesis, Pulsar, NATS and Redis Streams (no session reaches them), F
 RUN = uuid.uuid4().hex[:12]
 POSTGRES = os.environ.get("BENCH_POSTGRES_CONTAINER") or "krishiv-bench-postgres"
 KAFKA = os.environ.get("BENCH_KAFKA_CONTAINER") or "krishiv-bench-kafka"
-_PG_PORT = os.environ.get("POSTGRES_PORT") or "19432"
 PG_LOGIN = {"user": "krishiv", "password": "krishiv-bench-secret"}  # the compose file's development ones
 # As the Spark container reaches the servers, on the compose network.
 SPARK_PG = "jdbc:postgresql://postgres:5432/bench"
-HOST_PG = f"jdbc:postgresql://127.0.0.1:{_PG_PORT}/bench?sslmode=disable"
 SPARK_KAFKA = "kafka:29092"
 SINK = "/tmp/spark/connect-bench"  # in the compose volume, so it survives a kill of the container
 
@@ -66,21 +68,22 @@ def psql(sql: str) -> str:
 
 
 def jdbc_write(driver: SparkDriver, rows: int, table: str) -> dict[str, Any]:
-    url = SPARK_PG if driver.engine.container else HOST_PG
     writer = frame(driver.engine.spark, rows).write.format("jdbc").mode("error")
-    options = {"url": url, "dbtable": table, **PG_LOGIN}
-    if driver.name == "spark-connect":  # a driver jar loaded with --packages is not found without its class name
-        options["driver"] = "org.postgresql.Driver"
+    # a driver jar loaded with --packages is not found without its class name
+    options = {"url": SPARK_PG, "dbtable": table, "driver": "org.postgresql.Driver", **PG_LOGIN}
     for key, value in options.items():
         writer = writer.option(key, value)
     try:
         _, sample = _timed(driver, writer.save)
-        query = f'SELECT count(*), count(DISTINCT id), sum(id), sum(amount), count(DISTINCT name) FROM "{table}"'
+        changed = "name IS DISTINCT FROM 'name-' || id OR amount IS DISTINCT FROM id % 1000"
+        query = "SELECT count(*), count(DISTINCT id), sum(id), sum(amount), count(DISTINCT name), "
+        query += f'count(*) FILTER (WHERE {changed}) FROM "{table}"'
         answer = [int(v) for v in psql(query).split(",")]
     finally:
         psql(f'DROP TABLE IF EXISTS "{table}"')
-    status = "ok" if answer == expected(rows) else "wrong"
-    return sample | {"status": status, "answer": answer, "want": expected(rows), "bytes": None, "rows": rows}
+    want = [*expected(rows), 0]  # no row whose name or amount is another than its id gives
+    status = "ok" if answer == want else "wrong"
+    return sample | {"status": status, "answer": answer, "want": want, "bytes": None, "rows": rows}
 
 
 def topics(*args: str) -> None:
@@ -142,14 +145,31 @@ def summary(spark: Any, sink: str) -> list:
     return aggregates(spark.read.parquet(f"{sink}/out"))
 
 
+def values(rows: Any) -> Any:
+    return rows.select("id", "name", "amount").distinct()
+
+
+def differing(a: Any, b: Any) -> int:
+    """The rows that one side holds and the other does not. Aggregates alone miss values that changed places."""
+    return a.exceptAll(b).count() + b.exceptAll(a).count()
+
+
 def distinct(rows: Any) -> list:
     """The number of records, then the summary of the different rows among them."""
-    return [rows.count(), *aggregates(rows.select("id", "name", "amount").distinct())]
+    return [rows.count(), *aggregates(values(rows))]
 
 
-def in_topic(spark: Any, topic: str) -> list:
+def in_topic(spark: Any, topic: str) -> Any:
     rows = spark.read.format("kafka").option("kafka.bootstrap.servers", SPARK_KAFKA)
-    return distinct(records(rows.option("subscribe", topic).option("startingOffsets", "earliest").load()))
+    return records(rows.option("subscribe", topic).option("startingOffsets", "earliest").load())
+
+
+def check_running(queries: list) -> None:
+    """Fails the case when a stream ended on its own: the final drain would hide it."""
+    for name, query in zip(("producer", "consumer"), queries, strict=True):
+        error = query.exception()
+        if error is not None or not query.isActive:
+            raise RuntimeError(f"the {name} query stopped: {error}")
 
 
 def delays(spark: Any, sink: str) -> dict[str, float]:
@@ -224,7 +244,8 @@ def drain_case(driver: SparkDriver, rows: int, topic: str, sink: str, queries: l
 
     _, sample = _timed(driver, drain)
     answer = summary(spark, sink)
-    status = "ok" if answer == expected(rows) else "wrong"
+    differ = differing(values(spark.read.parquet(f"{sink}/out")), frame(spark, rows))
+    status = "ok" if answer == expected(rows) and not differ else "wrong"
     return sample | {"status": status, "answer": answer, "want": expected(rows), "bytes": None, "rows": rows}
 
 
@@ -241,6 +262,7 @@ def stream_case(
     began = time.monotonic()
     wait_for(lambda: committed(driver.engine.spark, sink) > 0, 120, "no output")
     time.sleep(seconds)
+    check_running(queries)
     if op == "recovery":
         killed = time.monotonic()
         kill_and_restart(driver)
@@ -251,15 +273,19 @@ def stream_case(
         wait_for(lambda: committed(driver.engine.spark, sink) > before, 600, "no new output")
         extra["recovery_s"] = time.monotonic() - killed
         time.sleep(seconds)
+        check_running(queries)
     for query in queries:
         query.stop()
     spark = driver.engine.spark
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     queries[-1].awaitTermination()
     taken = time.monotonic() - began
-    want, answer = in_topic(spark, topic), distinct(spark.read.parquet(f"{sink}/out"))
-    # The producer may send a row again after a kill, and the query may write it again.
-    ok = want[0] > 0 and answer[1:] == want[1:] and (op == "recovery" or answer[0] == want[0])
+    sent, got = in_topic(spark, topic), spark.read.parquet(f"{sink}/out")
+    want, answer = distinct(sent), distinct(got)
+    # The producer may send a row again after a kill, and the query may write it again. Without a kill the sink has
+    # as many records as the topic, and as many as different rows.
+    once = op == "recovery" or answer[0] == want[0] == answer[1]
+    ok = want[0] > 0 and answer[1:] == want[1:] and once and not differing(values(got), values(sent))
     if op == "delay":
         extra |= delays(spark, sink)
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
@@ -280,9 +306,9 @@ def result_of(samples: list[dict[str, Any]], warmup: int) -> dict[str, Any]:
     result = combine(samples, last.get("rows") or 0, want, warmup) if last["status"] != "not measured" else dict(last)
     timed = samples[warmup:]
     for key in ("delay_p50_s", "delay_p99_s", "recovery_s"):
-        values = sorted(s[key] for s in timed if key in s)
-        if result["status"] == "ok" and values:
-            result[key] = values[len(values) // 2]
+        found = [s[key] for s in timed if key in s]
+        if result["status"] == "ok" and found:
+            result[key] = statistics.median(found)
     return result
 
 
@@ -360,18 +386,20 @@ def main(argv: list[str] | None = None) -> None:
     root = io_data.generate(1, [])
     drivers: list[SparkDriver] = []
     versions: dict[str, Any] = {}
-    try:
-        for name in a.engines:
-            driver = make_driver(name)
-            assert isinstance(driver, SparkDriver)
-            driver.setup(root)
-            drivers.append(driver)
-            versions[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
-        cases = run_cases(drivers, a)
-    finally:
-        for driver in drivers:
-            with contextlib.suppress(Exception):
-                driver.teardown()
+    # The recovery case kills the shared Spark container: no other benchmark may hold a session on it then.
+    with bench_lock():
+        try:
+            for name in a.engines:
+                driver = make_driver(name)
+                assert isinstance(driver, SparkDriver)
+                driver.setup(root)
+                drivers.append(driver)
+                versions[name] = {"version": driver.engine.version(), "config": driver.engine.config()}
+            cases = run_cases(drivers, a)
+        finally:
+            for driver in drivers:
+                with contextlib.suppress(Exception):
+                    driver.teardown()
     results_dir().mkdir(parents=True, exist_ok=True)
     stem = results_dir() / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}_connect_{RUN}"
     load = Path("/proc/loadavg").read_text().strip()

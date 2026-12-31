@@ -2,6 +2,7 @@
 """``krishiv-connect-bench`` against a fake Spark session and fake servers."""
 
 import argparse
+import contextlib
 import subprocess
 from types import SimpleNamespace
 
@@ -33,6 +34,16 @@ class Chain:
 
     def __init__(self, spark, sql="", source=None):
         self.spark, self.sql, self.source = spark, sql, source
+
+    @property
+    def isActive(self):
+        return not self.spark.dead
+
+    def exception(self):
+        return self.spark.failure
+
+    def exceptAll(self, other):
+        return SimpleNamespace(count=lambda: self.spark.changed)
 
     def __getattr__(self, name):
         if name in ("read", "readStream", "write", "writeStream"):
@@ -67,8 +78,9 @@ class Chain:
 class FakeSpark(Chain):
     """A topic of ``rows`` rows. The sink grows while a query runs, then holds ``rows - lost + again`` of them."""
 
-    def __init__(self, rows=20, lost=0, again=0):
-        self.rows, self.lost, self.again = rows, lost, again
+    def __init__(self, rows=20, lost=0, again=0, changed=0, dead=False, failure=None):
+        self.rows, self.lost, self.again, self.changed = rows, lost, again, changed
+        self.dead, self.failure = dead, failure
         self.options, self.selected, self.polls, self.running, self.stops = {}, [], 0, 0, 0
         super().__init__(self)
 
@@ -107,7 +119,7 @@ def servers(monkeypatch):
 
     def psql(sql):
         statements.append(sql)
-        return ",".join(map(str, connect_bench.expected(20)))
+        return ",".join(map(str, [*connect_bench.expected(20), 0]))
 
     monkeypatch.setattr(connect_bench, "psql", psql)
     monkeypatch.setattr(connect_bench, "make_topic", statements.append)
@@ -120,7 +132,8 @@ def servers(monkeypatch):
 def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
     cases = connect_bench.run_cases([driver("krishiv-connect"), driver()], args())
     status = {(c["connector"], c["op"], c["engine"]): c["status"] for c in cases}
-    assert status["jdbc", "write", "krishiv-connect"] == "ok"
+    assert status["jdbc", "write", "krishiv-connect"] == "not measured"
+    assert status["jdbc", "write", "spark-connect"] == "ok"
     assert status["kafka", "drain", "krishiv-connect"] == "not measured"
     assert [status["kafka", op, "spark-connect"] for op in connect_bench.OPS["kafka"]] == ["ok"] * 3
     found = {(c["op"], c["engine"]): c for c in cases}
@@ -144,6 +157,7 @@ def test_the_cases_are_checked_and_krishiv_streams_are_not_measured(servers):
         (FakeSpark, ["ok", "ok", "ok"]),
         (lambda: FakeSpark(again=5), ["ok", "wrong", "ok"]),  # a row twice: only a kill allows it
         (lambda: FakeSpark(lost=1), ["wrong", "wrong", "wrong"]),
+        (lambda: FakeSpark(changed=2), ["wrong", "wrong", "wrong"]),  # the same aggregates, other rows
     ],
 )
 def test_a_stream_is_compared_with_its_topic(servers, spark, status):
@@ -177,15 +191,50 @@ def test_a_failed_stream_stops_its_queries_and_removes_what_it_made(servers, mon
     assert "left behind by u: broker gone" in capsys.readouterr().err
 
 
-def test_spark_names_the_jdbc_driver_and_the_host_url_is_for_a_local_server(servers):
+def test_spark_names_the_jdbc_driver(servers):
     spark = FakeSpark()
     connect_bench.jdbc_write(driver(spark=spark), 20, "t")
     assert spark.options["driver"] == "org.postgresql.Driver"
     assert spark.options["url"] == connect_bench.SPARK_PG
-    local = FakeSpark()
-    connect_bench.jdbc_write(driver("krishiv-connect", local, container=None), 20, "t")
-    assert "driver" not in local.options
-    assert local.options["url"] == connect_bench.HOST_PG
+    assert any("FILTER (WHERE name IS DISTINCT FROM" in s for s in servers)
+
+
+@pytest.mark.parametrize("over", [{"dead": True}, {"failure": "lost the broker"}])
+@pytest.mark.parametrize("op", ["delay", "recovery"])
+def test_a_stream_that_ended_on_its_own_fails_the_case(servers, op, over):
+    with pytest.raises(RuntimeError, match="the producer query stopped"):
+        connect_bench.kafka_case(driver(spark=FakeSpark(**over)), op, 20, 10, 0.01, "t")
+
+
+def test_delay_and_recovery_times_are_medians():
+    base = {"status": "ok", "seconds": 1.0, "rows": 1, "want": [1], "answer": [1]}
+    base |= {"bytes": None, "cpu_seconds": None, "peak_rss_bytes": None}
+    samples = [base | {"recovery_s": v} for v in (1.0, 4.0)]
+    assert connect_bench.result_of(samples, 0)["recovery_s"] == 2.5
+
+
+def test_the_run_holds_the_bench_lock(monkeypatch, servers):
+    held = []
+
+    @contextlib.contextmanager
+    def lock():
+        held.append(True)
+        yield 0.0
+        held.pop()
+
+    def cases(*_):
+        assert held
+        return []
+
+    monkeypatch.setattr(connect_bench, "bench_lock", lock)
+    monkeypatch.setattr(connect_bench, "run_cases", cases)
+    fake = driver()
+    fake.setup, fake.teardown = lambda root: None, lambda: None
+    fake.engine.version, fake.engine.config = lambda: "4.2.0", dict
+    monkeypatch.setattr(connect_bench, "make_driver", lambda _: fake)
+    monkeypatch.setattr(connect_bench, "SparkDriver", SimpleNamespace)
+    connect_bench.main(["--engines", "spark-connect"])
+    assert not held
 
 
 def test_a_wrong_answer_has_no_time(servers):

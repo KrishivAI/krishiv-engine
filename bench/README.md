@@ -1077,12 +1077,14 @@ docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/doc
   --profile kafka stop spark kafka postgres
 ```
 
-- `jdbc write`: a new table, read back with `psql`.
-  On `krishiv-connect` this case fails at present: a `format("jdbc")` write sent to the Connect server returns
-  `Expected exactly one path to be specified`.
+- `jdbc write`: a new table, read back with `psql`. Not measured on `krishiv-connect`: a `format("jdbc")` write
+  sent to the Connect server returns `Expected exactly one path to be specified`, and the server by default denies
+  a PostgreSQL server on a loopback address.
 - `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
   send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
   and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
   appear twice after the kill, so only the distinct rows are compared there.
-- Not measured, with the reason in the report: Kafka on `krishiv-connect` (no streaming over Spark Connect) and the
-  other connectors no Spark Connect session reaches.
+- Not measured, with the reason in the report: JDBC and Kafka (no streaming over Spark Connect) on
+  `krishiv-connect`, and the other connectors no Spark Connect session reaches.
+- The run holds `$KRISHIV_DATA/.bench.lock`, as the other benchmarks that use it do: `recovery` kills the shared
+  Spark container.

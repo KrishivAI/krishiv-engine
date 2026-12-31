@@ -39,6 +39,8 @@ SUMMARY_SQL = (
     *(f"count({c})" for c in COLUMNS),
     "sum(cast(id AS BIGINT))",
     "sum(cast(qty AS BIGINT))",
+    # Which row holds which quantity: the total alone is the same after an update of the wrong rows.
+    "sum(cast(id AS BIGINT) * cast(qty AS BIGINT))",
     "sum(cast(round(amount * 100) AS BIGINT))",
     "count(DISTINCT category)",
     "sum(length(note))",

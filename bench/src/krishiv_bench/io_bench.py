@@ -301,6 +301,7 @@ class PolarsDriver(Driver):
                 *(pl.col(c).count().alias(f"count_{c}") for c in io_data.COLUMNS),
                 pl.col("id").cast(pl.Int64).sum().alias("ids"),
                 pl.col("qty").cast(pl.Int64).sum().alias("qtys"),
+                (pl.col("id").cast(pl.Int64) * pl.col("qty").cast(pl.Int64)).sum().alias("id_qtys"),
                 # SQL's sum of no values is NULL; Polars gives 0.
                 pl.when(pl.col("amount").count() > 0)
                 .then((pl.col("amount") * 100).round().cast(pl.Int64).sum())
