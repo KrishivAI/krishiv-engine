@@ -22,8 +22,10 @@ krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-types = { path = "../krishiv-types" }
+lz4_flex = { workspace = true, features = ["checked-decode", "std"] }
 thiserror.workspace = true
 tonic = { workspace = true, features = ["channel", "codegen"] }
+zstd.workspace = true
 
 [dev-dependencies]
 futures = { workspace = true, features = ["executor", "std"] }

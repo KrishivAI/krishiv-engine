@@ -326,6 +326,33 @@ fn equal_one_process(cluster: &mut Cluster, queries: impl Iterator<Item = u32>) 
     );
 }
 
+/// E14: compressed frames over a limited link give the same rows, and the workers count what they saved.
+#[test]
+fn compressed_map_outputs_give_the_same_rows() {
+    for codec in ["lz4", "zstd:1"] {
+        let root = tempfile::tempdir().unwrap();
+        let (leader, address) = leader(root.path(), "leader", &[]);
+        let all = ["--shuffle-codec", codec, "--link-gbit", "1"];
+        let mut cluster = Cluster::with_leader(root, leader, address, 2, &[], &all);
+        for name in ["q03", "q18"] {
+            let one = cluster.submit(name, &tpch(name), true).unwrap();
+            assert_eq!(
+                cluster.submit(name, &tpch(name), false),
+                Ok(one),
+                "{codec} {name}"
+            );
+            let mut sizes = [0; 2];
+            for worker in &mut cluster.workers {
+                let released = worker.event("released");
+                for (size, field) in sizes.iter_mut().zip(["shuffle_raw", "shuffle_stored"]) {
+                    *size += released[field].as_u64().unwrap();
+                }
+            }
+            assert!(sizes[1] < sizes[0], "{codec} {name}: {sizes:?}");
+        }
+    }
+}
+
 /// The events of the leader of four workers after three queries with right rows; the first worker is slow.
 fn with_a_slow_worker(answers: &str, slowness: &str) -> Vec<serde_json::Value> {
     let root = tempfile::tempdir().unwrap();

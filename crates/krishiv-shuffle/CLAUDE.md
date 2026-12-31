@@ -11,6 +11,9 @@ Paths are relative to this crate.
 - `src/frame.rs` exchange frame format v1-unstable (design P2-T176 §2.4): 44-byte header (magic `KXFR`, version,
   kind, compression, exchange id, stage attempt, map, task attempt, sequence, reduce, body length, CRC32C), Arrow IPC
   body. No N/N−1 promise until P5 freezes it (owner, 2026-10-25).
+- `src/codec.rs` `Codec` (none, LZ4 block, zstd level) of a frame's body, for E14 on the prototype branch: the body starts
+  with its uncompressed length (checked before it is allocated), the checksum is over the compressed bytes, and a frame
+  that would save under 10% stays raw
 - `src/local.rs` `LocalShuffle`: `krishiv_exec::exchange::Exchange` for one process; frames in memory or one file per
   map output attempt in a spill scope; commit before read, first committed attempt per map partition wins, a dropped
   or losing writer's file is removed; every read checks checksum, version, header identity and the `End` frame.

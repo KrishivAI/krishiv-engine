@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The runs on larger data: PRE-5 step 4 and the experiments X4, X8, X12b and X14. All are ignored by default;
+//! The runs on larger data: PRE-5 step 4 and the experiments X4, X8, X12b, X14 and E14. All are ignored by default;
 //! `experiment.sh NAME` runs one of them. `EXPERIMENTS.md` has the pass line of each, written before its first run.
 //!
 //! An experiment writes `<KRISHIV_PROTO_RESULTS>/<name>.json`, one line per check, also when it panics. A run whose
@@ -9,6 +9,8 @@
 use std::io::Write as _;
 
 use super::*;
+
+mod e14;
 
 const WORKERS: usize = 4;
 

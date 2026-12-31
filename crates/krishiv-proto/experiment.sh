@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs one experiment of EXPERIMENTS.md: `KRISHIV_PROTO_DATA=<tpch folder> experiment.sh scale|x4|x8|x12b|x14 [OUT]`.
+# Runs one experiment of EXPERIMENTS.md: `KRISHIV_PROTO_DATA=<tpch folder> experiment.sh scale|x4|x8|x12b|x14|e14|e14-codecs [OUT]`.
 # OUT (default: target/experiments/<name>-<time>) gets the result, the log and what was run. Exit status 0: passed.
 set -euo pipefail
 
@@ -11,6 +11,8 @@ x4) test=exp_x4_slow_worker ;;
 x8) test=exp_x8_exchange_mode ;;
 x12b) test=exp_x12b_leader_loss ;;
 x14) test=exp_x14_mixed_versions ;;
+e14) test=e14::exp_e14_queries ;;
+e14-codecs) test=e14::exp_e14_codecs ;;
 *)
   sed -n 3,4p "$0" >&2
   exit 2

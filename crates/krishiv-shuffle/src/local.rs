@@ -38,6 +38,7 @@ use krishiv_exec::exchange::{
 use krishiv_exec::physical::ExchangeId;
 use krishiv_memory::SpillScope;
 
+use crate::codec::{self, Codec};
 use crate::frame::{self, FrameHeader, FrameKind, HEADER_BYTES};
 
 type Result<T> = std::result::Result<T, KrishivError>;
@@ -51,10 +52,34 @@ pub struct LocalShuffle {
 #[derive(Debug)]
 struct Inner {
     scope: Option<SpillScope>,
+    codec: Codec,
+    bytes: Arc<ShuffleBytes>,
     next_file: AtomicU64,
     /// Committed map outputs, by exchange and stage attempt, then map
     /// partition: the first commit of each.
     committed: Mutex<HashMap<(ExchangeId, u32), Committed>>,
+}
+
+/// The bytes of the rows written to a shuffle, over all attempts.
+#[derive(Debug, Default)]
+pub struct ShuffleBytes {
+    /// The frame bodies before compression.
+    pub raw: AtomicU64,
+    /// The frame bodies as they are kept.
+    pub stored: AtomicU64,
+    /// Frames with rows.
+    pub frames: AtomicU64,
+    /// Those of them that were kept without compression though a codec is set.
+    pub kept_raw: AtomicU64,
+}
+
+/// A frame as it is kept: its body may be compressed.
+#[derive(Debug)]
+pub struct RawFrame {
+    /// How the body is compressed, as in [`FrameHeader`].
+    pub compression: u8,
+    /// The whole frame; the body starts at [`HEADER_BYTES`].
+    pub bytes: Vec<u8>,
 }
 
 /// The committed outputs of one exchange at one stage attempt, by map
@@ -97,19 +122,28 @@ impl LocalShuffle {
     /// A shuffle keeping its frames in memory.
     #[must_use]
     pub fn in_memory() -> Self {
-        Self::with(None)
+        Self::with(None, Codec::None, Arc::default())
     }
 
     /// A shuffle writing its frames to files in `scope`'s directory.
     #[must_use]
     pub fn on_disk(scope: SpillScope) -> Self {
-        Self::with(Some(scope))
+        Self::with(Some(scope), Codec::None, Arc::default())
     }
 
-    fn with(scope: Option<SpillScope>) -> Self {
+    /// A shuffle writing its frames to files in `scope`'s directory, their bodies compressed with `codec`, and
+    /// counting them in `bytes`.
+    #[must_use]
+    pub fn on_disk_with(scope: SpillScope, codec: Codec, bytes: Arc<ShuffleBytes>) -> Self {
+        Self::with(Some(scope), codec, bytes)
+    }
+
+    fn with(scope: Option<SpillScope>, codec: Codec, bytes: Arc<ShuffleBytes>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 scope,
+                codec,
+                bytes,
                 next_file: AtomicU64::new(0),
                 committed: Mutex::default(),
             }),
@@ -128,6 +162,37 @@ impl LocalShuffle {
             .get(&(exchange, stage_attempt))
             .map(|maps| maps.iter().map(|(m, o)| (*m, o.id.attempt)).collect())
             .unwrap_or_default()
+    }
+
+    /// The frames of one reduce partition of a committed map output as they are kept, without the last (`End`) one.
+    ///
+    /// # Errors
+    /// As [`Exchange::reader`].
+    pub fn raw_reader(
+        &self,
+        exchange: ExchangeId,
+        stage_attempt: u32,
+        map: u32,
+        reduce: u32,
+    ) -> Result<RawReader> {
+        Ok(RawReader(self.open(
+            exchange,
+            stage_attempt,
+            map,
+            reduce,
+        )?))
+    }
+
+    /// The number of reduce partitions of a committed map output; none if there is no such output.
+    #[must_use]
+    pub fn partitions(&self, exchange: ExchangeId, stage_attempt: u32, map: u32) -> Option<u32> {
+        let committed = self
+            .inner
+            .committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let output = committed.get(&(exchange, stage_attempt))?.get(&map)?;
+        u32::try_from(output.frames.len()).ok()
     }
 }
 
@@ -208,6 +273,18 @@ impl Exchange for LocalShuffle {
         map: u32,
         reduce: u32,
     ) -> Result<Box<dyn ExchangeReader>> {
+        Ok(Box::new(self.open(exchange, stage_attempt, map, reduce)?))
+    }
+}
+
+impl LocalShuffle {
+    fn open(
+        &self,
+        exchange: ExchangeId,
+        stage_attempt: u32,
+        map: u32,
+        reduce: u32,
+    ) -> Result<LocalReader> {
         let output = self
             .inner
             .committed
@@ -232,12 +309,12 @@ impl Exchange for LocalShuffle {
             Some(f) => Some(File::open(&f.path).map_err(|e| io("open", &f.path, &e))?),
             None => None,
         };
-        Ok(Box::new(LocalReader {
+        Ok(LocalReader {
             output,
             file,
             reduce,
             next: 0,
-        }))
+        })
     }
 }
 
@@ -250,7 +327,7 @@ struct LocalWriter {
 }
 
 impl LocalWriter {
-    fn append(&mut self, reduce: u32, kind: FrameKind, body: &[u8]) -> Result<()> {
+    fn append(&mut self, reduce: u32, kind: FrameKind, compression: u8, body: &[u8]) -> Result<()> {
         let id = self.output.id;
         let frames = self
             .output
@@ -266,6 +343,7 @@ impl LocalWriter {
             sequence: u32::try_from(frames.len())
                 .map_err(|_| internal("too many frames in one partition".to_owned()))?,
             reduce,
+            compression,
         };
         match &mut self.output.file {
             None => frames.push(Location::Memory(
@@ -304,14 +382,26 @@ impl ExchangeWriter for LocalWriter {
             )));
         }
         let body = frame::batch_body(batch).map_err(|e| internal(e.to_string()))?;
-        self.append(reduce, FrameKind::Data, &body)
+        let packed =
+            codec::compress(self.shuffle.codec, &body).map_err(|e| internal(e.to_string()))?;
+        let (compression, kept) = match &packed {
+            Some(packed) => (self.shuffle.codec.code(), packed.as_slice()),
+            None => (codec::NONE, body.as_slice()),
+        };
+        let bytes = &self.shuffle.bytes;
+        let raw = packed.is_none() && self.shuffle.codec != Codec::None;
+        bytes.raw.fetch_add(body.len() as u64, Ordering::Relaxed);
+        bytes.stored.fetch_add(kept.len() as u64, Ordering::Relaxed);
+        bytes.frames.fetch_add(1, Ordering::Relaxed);
+        bytes.kept_raw.fetch_add(u64::from(raw), Ordering::Relaxed);
+        self.append(reduce, FrameKind::Data, compression, kept)
     }
 
     fn commit(mut self: Box<Self>) -> Result<()> {
         for reduce in 0..self.output.frames.len() {
             let reduce = u32::try_from(reduce)
                 .map_err(|_| internal(format!("reduce partition {reduce}")))?;
-            self.append(reduce, FrameKind::End, &[])?;
+            self.append(reduce, FrameKind::End, codec::NONE, &[])?;
         }
         let LocalWriter {
             shuffle,
@@ -347,7 +437,8 @@ struct LocalReader {
 }
 
 impl LocalReader {
-    fn frame(&mut self) -> Result<ExchangeFrame> {
+    /// The next frame with rows, checked but not decompressed; none at the end.
+    fn raw(&mut self) -> Result<Option<RawFrame>> {
         let o = &self.output;
         let frames = o
             .frames
@@ -361,9 +452,8 @@ impl LocalReader {
                 "the partition ended without its end frame".to_owned(),
             )
         })?;
-        let read;
-        let bytes: &[u8] = match location {
-            Location::Memory(b) => b,
+        let bytes = match location {
+            Location::Memory(b) => b.clone(),
             Location::File { offset, len } => {
                 let (Some(f), Some(file)) = (o.file.as_ref(), self.file.as_ref()) else {
                     return Err(internal("a frame on disk without its file".to_owned()));
@@ -374,8 +464,7 @@ impl LocalReader {
                         .map_err(|_| internal(format!("a frame of {len} bytes")))?
                 ];
                 read_exact_at(file, &mut buf, *offset).map_err(|e| io("read", &f.path, &e))?;
-                read = buf;
-                &read
+                buf
             }
         };
         if bytes.len() < HEADER_BYTES {
@@ -385,8 +474,8 @@ impl LocalReader {
                 format!("a frame of {} bytes", bytes.len()),
             ));
         }
-        let (header, body) =
-            frame::decode(bytes).map_err(|e| corrupt(o, self.reduce, e.to_string()))?;
+        let (header, _) =
+            frame::decode(&bytes).map_err(|e| corrupt(o, self.reduce, e.to_string()))?;
         let want = (
             o.id.exchange.0,
             o.id.stage_attempt,
@@ -412,12 +501,13 @@ impl LocalReader {
         }
         self.next += 1;
         match header.kind {
-            FrameKind::Data => Ok(ExchangeFrame::Data(
-                frame::body_batch(body).map_err(|e| corrupt(o, self.reduce, e.to_string()))?,
-            )),
+            FrameKind::Data => Ok(Some(RawFrame {
+                compression: header.compression,
+                bytes,
+            })),
             // The header is not under the checksum: an `End` must be the
             // partition's last frame, or a damaged kind would cut it short.
-            FrameKind::End if self.next == frames.len() => Ok(ExchangeFrame::End),
+            FrameKind::End if self.next == frames.len() => Ok(None),
             FrameKind::End => Err(corrupt(
                 o,
                 self.reduce,
@@ -429,6 +519,34 @@ impl LocalReader {
                 "a value frame among exchange rows".to_owned(),
             )),
         }
+    }
+
+    fn frame(&mut self) -> Result<ExchangeFrame> {
+        let Some(raw) = self.raw()? else {
+            return Ok(ExchangeFrame::End);
+        };
+        codec::rows(raw.compression, &raw.bytes[HEADER_BYTES..])
+            .map(ExchangeFrame::Data)
+            .map_err(|e| corrupt(&self.output, self.reduce, e.to_string()))
+    }
+}
+
+/// Reads one reduce partition of one map output without decompressing it.
+pub struct RawReader(LocalReader);
+
+impl std::fmt::Debug for RawReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawReader").finish_non_exhaustive()
+    }
+}
+
+impl RawReader {
+    /// The next frame with rows, its place and checksum checked; none at the end of the partition.
+    ///
+    /// # Errors
+    /// `KRISHIV_SPILL_FILE_CORRUPT` for damage, `KRISHIV_SPILL_IO_ERROR` when the file cannot be read.
+    pub fn next_frame(&mut self) -> Result<Option<RawFrame>> {
+        self.0.raw()
     }
 }
 

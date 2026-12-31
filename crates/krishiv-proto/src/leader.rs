@@ -41,6 +41,7 @@ use crate::messages::{
     LostOutput, MapLocation, Node, Peer, Register, Registered, ReleaseQuery, RunStage, RunTasks,
     StagePipes, Submit, Submitted, Task, TaskReport, TaskReports, call,
 };
+use crate::net::Net;
 use crate::sched::{
     Action, Event, Failure, Lost, MAX_BATCH, Made, Pipes, Read, Record, Sched, SlowPolicy,
     StageSpec, TaskKey,
@@ -246,9 +247,9 @@ pub async fn run(args: LeaderArgs, stop: impl Future<Output = ()>) -> Result<()>
         slow,
         node: args.node.clone().unwrap_or_else(|| address.to_string()),
         host,
+        peers: Arc::new(Peers::new(Handle::current()).with_net(Net::open(&args.host.net)?)),
         args: Arc::new(args),
         results: Arc::new(Results::default()),
-        peers: Arc::new(Peers::new(Handle::current())),
         seat: Arc::new(Seat::default()),
     };
     emit(

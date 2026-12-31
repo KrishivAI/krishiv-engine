@@ -10,8 +10,9 @@ use krishiv_exec::exchange::{Exchange, ExchangeFrame, MapOutputId};
 use krishiv_exec::physical::ExchangeId;
 use krishiv_memory::{SpillConfig, SpillManager};
 
-use crate::LocalShuffle;
+use crate::codec::{self, Codec};
 use crate::frame::{self, FrameError, FrameHeader, FrameKind, HEADER_BYTES};
+use crate::{LocalShuffle, ShuffleBytes};
 
 fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
@@ -66,6 +67,7 @@ fn header(kind: FrameKind) -> FrameHeader {
         attempt: 4,
         sequence: 5,
         reduce: 6,
+        compression: 0,
     }
 }
 
@@ -98,9 +100,9 @@ fn damaged_frames_are_refused() {
     let mut kind = good.clone();
     kind[6] = 4;
     assert_eq!(frame::decode(&kind), Err(FrameError::Kind(4)));
-    let mut lz4 = good.clone();
-    lz4[7] = 1;
-    assert_eq!(frame::decode(&lz4), Err(FrameError::Compression(1)));
+    let mut codec = good.clone();
+    codec[7] = 3;
+    assert_eq!(frame::decode(&codec), Err(FrameError::Compression(3)));
     assert_eq!(
         frame::decode(&good[..good.len() - 1]),
         Err(FrameError::Truncated(good.len() - 1))
@@ -325,4 +327,100 @@ fn committed_bytes_sum_the_first_committed_attempts() {
     drop(w);
     // Another stage attempt of the exchange is kept apart.
     assert_eq!(shuffle.committed_bytes(id, 1, 0), None);
+}
+
+const CODECS: [Codec; 2] = [Codec::Lz4, Codec::Zstd(1)];
+
+#[test]
+fn compressed_bodies_round_trip() {
+    let body = frame::batch_body(&batch(0, 5000)).unwrap();
+    for codec in CODECS {
+        for body in [&body[..], &[], &[7]] {
+            let packed = codec::pack(codec, body).unwrap().unwrap();
+            assert_eq!(codec::unpack(codec.code(), &packed).unwrap(), body);
+        }
+        let packed = codec::compress(codec, &body).unwrap().unwrap();
+        assert!(packed.len() < body.len() * 9 / 10, "{codec:?}");
+        assert_eq!(codec::rows(codec.code(), &packed).unwrap(), batch(0, 5000));
+    }
+    assert_eq!(codec::compress(Codec::None, &body), Ok(None));
+}
+
+/// Bytes without a pattern, from a linear congruential generator.
+fn noise(n: usize) -> Vec<u8> {
+    let mut state = 42_u64;
+    let next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        state.to_be_bytes()[0]
+    };
+    std::iter::repeat_with(next).take(n).collect()
+}
+
+#[test]
+fn a_body_that_does_not_shrink_is_kept() {
+    for codec in CODECS {
+        assert_eq!(codec::compress(codec, &noise(10_000)), Ok(None));
+        assert_eq!(codec::compress(codec, &[]), Ok(None));
+    }
+}
+
+#[test]
+fn damaged_compressed_bodies_are_refused() {
+    let body = frame::batch_body(&batch(0, 500)).unwrap();
+    for codec in CODECS {
+        let good = codec::pack(codec, &body).unwrap().unwrap();
+        let unpack = |bytes: &[u8]| codec::unpack(codec.code(), bytes);
+        assert_eq!(unpack(&good[..3]), Err(FrameError::Truncated(3)));
+        assert!(matches!(
+            unpack(&good[..good.len() / 2]),
+            Err(FrameError::Body(_))
+        ));
+        // The length it claims is wrong: one more, one less, and more than any body has.
+        let length = u32::try_from(body.len()).unwrap();
+        for claimed in [length + 1, length - 1, u32::MAX] {
+            let mut wrong = good.clone();
+            wrong[..4].copy_from_slice(&claimed.to_le_bytes());
+            assert!(
+                matches!(unpack(&wrong), Err(FrameError::Body(_))),
+                "{codec:?} {claimed}"
+            );
+        }
+    }
+    assert_eq!(codec::unpack(9, &[0; 8]), Err(FrameError::Compression(9)));
+}
+
+#[test]
+fn a_shuffle_with_a_codec_reads_back_its_rows_and_counts_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SpillManager::open(&SpillConfig {
+        dir: dir.path().join("spill"),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    for codec in CODECS {
+        let bytes = Arc::<ShuffleBytes>::default();
+        let shuffle =
+            LocalShuffle::on_disk_with(manager.scope().unwrap(), codec, Arc::clone(&bytes));
+        let mut writer = shuffle.writer(output(0, 0), 2, schema()).unwrap();
+        writer.write(0, &batch(0, 5000)).unwrap();
+        writer.write(1, &batch(5000, 5000)).unwrap();
+        writer.commit().unwrap();
+        assert_eq!(read(&shuffle, 0, 1).unwrap(), [batch(5000, 5000)]);
+        assert_eq!(shuffle.partitions(ExchangeId(7), 0, 0), Some(2));
+        let mut raw = shuffle.raw_reader(ExchangeId(7), 0, 0, 0).unwrap();
+        let kept = raw.next_frame().unwrap().unwrap();
+        assert_eq!(kept.compression, codec.code());
+        assert_eq!(
+            codec::rows(kept.compression, &kept.bytes[HEADER_BYTES..]).unwrap(),
+            batch(0, 5000)
+        );
+        assert!(raw.next_frame().unwrap().is_none());
+        let [raw, stored, frames, kept_raw] =
+            [&bytes.raw, &bytes.stored, &bytes.frames, &bytes.kept_raw]
+                .map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(stored < raw, "{codec:?}: {stored} of {raw}");
+        assert_eq!((frames, kept_raw), (2, 0));
+    }
 }

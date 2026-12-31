@@ -26,9 +26,9 @@ use krishiv_exec::exchange::{
     Exchange, ExchangeFrame, ExchangeReader, ExchangeWriter, MapOutputId,
 };
 use krishiv_exec::physical::ExchangeId;
-use krishiv_shuffle::LocalShuffle;
-use krishiv_shuffle::frame::{batch_body, body_batch};
+use krishiv_shuffle::frame::{self, HEADER_BYTES, batch_body};
 use krishiv_shuffle::stream_flight::{StreamExchangeService, StreamInputs};
+use krishiv_shuffle::{LocalShuffle, codec};
 use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -39,6 +39,7 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Code, Request, Response, Status, Streaming};
 
 use crate::messages::{self, LostOutput, MAX_MESSAGE, Node, NodeServer};
+use crate::net::{Net, Objects};
 use crate::{Result, internal, version};
 
 /// How many messages one `DoGet` holds before the reader takes them.
@@ -97,8 +98,22 @@ pub struct MapPart {
     pub attempt: u32,
 }
 
-/// What a message of a `DoGet` stream carries: rows of one map partition, or its end.
-#[derive(Clone, Copy, PartialEq, prost::Message)]
+/// Bytes of an object that hold whole frames of one map partition for one reduce partition.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Extent {
+    /// The object.
+    #[prost(string, tag = "1")]
+    pub key: String,
+    /// Its first byte in the object.
+    #[prost(uint64, tag = "2")]
+    pub offset: u64,
+    /// How many bytes.
+    #[prost(uint64, tag = "3")]
+    pub length: u64,
+}
+
+/// What a message of a `DoGet` stream carries: rows of one map partition, the place of its rows, or its end.
+#[derive(Clone, PartialEq, prost::Message)]
 struct FrameHead {
     #[prost(uint32, tag = "1")]
     map: u32,
@@ -107,6 +122,12 @@ struct FrameHead {
     /// Set by [`stamped`].
     #[prost(uint32, tag = "3")]
     version: u32,
+    /// How the body is compressed, as in a shuffle frame.
+    #[prost(uint32, tag = "4")]
+    compression: u32,
+    /// Where all rows of the partition are, instead of a body.
+    #[prost(message, optional, tag = "5")]
+    extent: Option<Extent>,
 }
 
 impl FrameHead {
@@ -115,6 +136,8 @@ impl FrameHead {
             map,
             end,
             version: 0,
+            compression: 0,
+            extent: None,
         }
     }
 }
@@ -168,9 +191,11 @@ fn map_status(code: Code, text: String, map: u32) -> Status {
     Status::with_details(code, text, Bytes::copy_from_slice(&map.to_le_bytes()))
 }
 
-/// Sends the map outputs `ticket` names from `shuffle`; waits for `delay` before each message, for tests.
+/// Sends the map outputs `ticket` names from `shuffle`, or where they are in `objects`; waits for `delay` before each message, for tests.
 pub async fn send_outputs(
     shuffle: &LocalShuffle,
+    objects: &Objects,
+    net: &Net,
     ticket: &RowTicket,
     tx: &RowSender,
     delay: Duration,
@@ -191,14 +216,55 @@ pub async fn send_outputs(
             let text = format!("map partition {}: {e}", part.map);
             map_status(Code::DataLoss, text, part.map)
         };
-        let mut reader = shuffle
-            .reader(exchange, ticket.stage_attempt, part.map, ticket.reduce)
-            .map_err(failed)?;
-        loop {
-            let message = match reader.next().await.map_err(failed)? {
-                ExchangeFrame::Data(batch) => rows_message(part.map, &batch)?,
-                ExchangeFrame::End => break,
+        let output = (
+            ticket.exchange,
+            ticket.stage_attempt,
+            part.map,
+            part.attempt,
+        );
+        if let Some(extent) = objects.extent(output, ticket.reduce) {
+            let head = FrameHead {
+                extent: (extent.length > 0).then_some(extent),
+                ..FrameHead::new(part.map, false)
             };
+            for message in [
+                head.extent.is_some().then(|| FlightData {
+                    app_metadata: head.encode_to_vec().into(),
+                    ..FlightData::default()
+                }),
+                Some(end_message(part.map)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if tx.send(Ok(message)).await.is_err() {
+                    return Ok(());
+                }
+            }
+            continue;
+        }
+        if net.stores() {
+            // An attempt that lost to another has no object; the experiments must not miss that.
+            crate::events::emit(
+                "read_without_object",
+                serde_json::json!({ "query": ticket.query, "map": part.map }),
+            );
+        }
+        let mut reader = shuffle
+            .raw_reader(exchange, ticket.stage_attempt, part.map, ticket.reduce)
+            .map_err(failed)?;
+        while let Some(frame) = reader.next_frame().map_err(failed)? {
+            let head = FrameHead {
+                compression: frame.compression.into(),
+                ..FrameHead::new(part.map, false)
+            };
+            // The body as it is kept: nothing is decoded or compressed again to send it.
+            let message = FlightData {
+                app_metadata: head.encode_to_vec().into(),
+                data_body: Bytes::from(frame.bytes).slice(HEADER_BYTES..),
+                ..FlightData::default()
+            };
+            net.send(message.data_body.len()).await;
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -352,6 +418,8 @@ pub struct Peers {
     channels: Mutex<HashMap<String, Channel>>,
     /// What was read from each worker, and how long the readers waited for it, since the last look.
     reads: Mutex<BTreeMap<u64, (u64, Duration)>>,
+    /// The network map outputs go over.
+    pub(crate) net: Net,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -366,7 +434,14 @@ impl Peers {
             runtime,
             channels: Mutex::new(HashMap::new()),
             reads: Mutex::default(),
+            net: Net::default(),
         }
+    }
+
+    /// The same connections with map outputs going over `net`.
+    #[must_use]
+    pub(crate) fn with_net(self, net: Net) -> Self {
+        Self { net, ..self }
     }
 
     /// The bytes read from each worker since the last call, and how long the readers waited for them.
@@ -569,7 +644,9 @@ impl TaskExchange {
         if let Some(stream) = streams.get(&key(output)) {
             return Ok(Arc::clone(stream));
         }
-        let own = self.local.as_ref().map(|(worker, _)| *worker);
+        let own = (self.local.as_ref())
+            .filter(|_| !self.peers.net.stores())
+            .map(|(worker, _)| *worker);
         let mut groups: BTreeMap<StreamKey, (&Output, Vec<MapPart>)> = BTreeMap::new();
         for (&map, o) in maps.iter().filter(|(_, o)| Some(o.worker) != own) {
             let (_, parts) = groups.entry(key(o)).or_insert_with(|| (o, Vec::new()));
@@ -636,6 +713,7 @@ impl Exchange for TaskExchange {
         let output = maps.get(&map).ok_or_else(missing)?;
         if let Some((worker, shuffle)) = &self.local
             && *worker == output.worker
+            && !self.peers.net.stores()
         {
             let lost = LostOutput {
                 exchange: exchange.0,
@@ -697,7 +775,7 @@ impl ExchangeReader for LocalReader {
 /// The messages of one map partition that arrived while another partition's reader held the stream.
 #[derive(Default)]
 struct Queue {
-    bodies: VecDeque<Bytes>,
+    bodies: VecDeque<Body>,
     /// Rows messages that arrived, over every time the stream was opened.
     received: u64,
     /// How many of them the open stream will repeat.
@@ -705,6 +783,12 @@ struct Queue {
     taken: bool,
     ended: bool,
     abandoned: bool,
+}
+
+/// The rows of one frame as they came.
+struct Body {
+    compression: u8,
+    bytes: Bytes,
 }
 
 /// The state of a `DoGet`.
@@ -769,7 +853,7 @@ pub struct PeerStream {
 
 /// What a reader finds in its queue.
 enum Queued {
-    Body(Bytes),
+    Body(Body),
     End,
     Nothing,
 }
@@ -811,7 +895,7 @@ impl PeerStream {
         match lock(&self.queues).get_mut(&map) {
             Some(queue) => match queue.bodies.pop_front() {
                 Some(body) => {
-                    self.ahead.free(body.len());
+                    self.ahead.free(body.bytes.len());
                     Queued::Body(body)
                 }
                 None if queue.ended => Queued::End,
@@ -842,7 +926,7 @@ impl PeerStream {
                 }
             }
             return match found {
-                Queued::Body(body) => body_batch(&body)
+                Queued::Body(body) => codec::rows(body.compression, &body.bytes)
                     .map(Some)
                     .map_err(|e| self.unreadable(&e.to_string(), Some(map))),
                 Queued::End | Queued::Nothing => Ok(None),
@@ -885,8 +969,12 @@ impl PeerStream {
         let mut tries = 0;
         loop {
             match self.message(wire).await {
-                Ok((head, body)) => {
-                    if self.queue(&head, body) {
+                Ok((head, bodies)) => {
+                    let mut new = head.end && self.end(head.map);
+                    for body in bodies {
+                        new |= self.queue(head.map, body);
+                    }
+                    if new {
                         return Ok(());
                     }
                 }
@@ -903,21 +991,27 @@ impl PeerStream {
         }
     }
 
-    /// Queues a message; false when it repeats one that arrived before.
-    fn queue(&self, head: &FrameHead, body: Bytes) -> bool {
+    /// Notes the end of a map partition.
+    fn end(&self, map: u32) -> bool {
+        if let Some(queue) = lock(&self.queues).get_mut(&map) {
+            queue.ended = true;
+        }
+        true
+    }
+
+    /// Queues the rows of a frame; false when it repeats one that arrived before.
+    fn queue(&self, map: u32, body: Body) -> bool {
         let mut queues = lock(&self.queues);
-        let Some(queue) = queues.get_mut(&head.map) else {
+        let Some(queue) = queues.get_mut(&map) else {
             return true;
         };
-        if head.end {
-            queue.ended = true;
-        } else if queue.repeats > 0 {
+        if queue.repeats > 0 {
             queue.repeats -= 1;
             return false;
         } else {
             queue.received += 1;
             if !queue.abandoned {
-                self.ahead.add(body.len());
+                self.ahead.add(body.bytes.len());
                 queue.bodies.push_back(body);
             }
         }
@@ -946,7 +1040,11 @@ impl PeerStream {
         Ok(stream.into_inner())
     }
 
-    async fn message(&self, wire: &mut Wire) -> std::result::Result<(FrameHead, Bytes), Broken> {
+    /// The next message, with the rows it names read from the object store.
+    async fn message(
+        &self,
+        wire: &mut Wire,
+    ) -> std::result::Result<(FrameHead, Vec<Body>), Broken> {
         let start = Instant::now();
         let next = async {
             if matches!(wire, Wire::Unopened) {
@@ -974,14 +1072,59 @@ impl PeerStream {
         let head = FrameHead::decode(data.app_metadata.as_ref())
             .map_err(|e| Broken::new(format!("a message without its head: {e}")))?;
         version::readable("a row message", head.version).map_err(Broken::new)?;
+        let compression = u8::try_from(head.compression)
+            .map_err(|_| Broken::new(format!("a codec {}", head.compression)))?;
+        let mut bytes = data.data_body;
+        let mut bodies = Vec::new();
+        if let (Some(extent), Some(peers)) = (&head.extent, &self.peers) {
+            let get = tokio::time::timeout(FETCH_SILENCE, peers.net.get(extent));
+            bytes = get
+                .await
+                .map_err(|_| Broken::new(format!("{}: no answer for a minute", extent.key)))?
+                .map_err(|e| Broken::new(format!("{}: {e}", extent.key)))?;
+            bodies = frames(&bytes, head.map, self.ticket.reduce)
+                .map_err(|e| Broken::new(format!("{}: {e}", extent.key)))?;
+        } else if !head.end {
+            if let Some(peers) = &self.peers {
+                peers.net.receive(bytes.len()).await;
+            }
+            bodies.push(Body {
+                compression,
+                bytes: bytes.clone(),
+            });
+        }
         if let (Some((worker, _)), Some(peers)) = (&self.held_by, &self.peers) {
             let mut reads = lock(&peers.reads);
-            let (bytes, time) = reads.entry(*worker).or_default();
-            *bytes += data.data_body.len() as u64;
+            let (count, time) = reads.entry(*worker).or_default();
+            *count += bytes.len() as u64;
             *time += start.elapsed();
         }
-        Ok((head, data.data_body))
+        Ok((head, bodies))
     }
+}
+
+/// The bodies of the frames in `bytes`, which all are rows of `map` for `reduce`.
+fn frames(bytes: &Bytes, map: u32, reduce: u32) -> std::result::Result<Vec<Body>, String> {
+    let mut bodies = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let length = frame::body_len(&bytes[at..]).map_err(|e| e.to_string())?;
+        let end = at + HEADER_BYTES + length;
+        let whole = bytes.get(at..end).ok_or("a frame that is cut off")?;
+        let (header, _) = frame::decode(whole).map_err(|e| e.to_string())?;
+        if (header.map, header.reduce) != (map, reduce) {
+            return Err(format!(
+                "a frame of {}/{} instead of {map}/{reduce}",
+                header.map, header.reduce
+            ));
+        }
+        bodies.push(Body {
+            compression: header.compression,
+            bytes: bytes.slice(at + HEADER_BYTES..end),
+        });
+        at = end;
+    }
+    Ok(bodies)
 }
 
 /// A status as one line.
@@ -1010,7 +1153,7 @@ impl Drop for PeerReader {
     fn drop(&mut self) {
         if let Some(queue) = lock(&self.stream.queues).get_mut(&self.map) {
             queue.abandoned = true;
-            let held = queue.bodies.drain(..).map(|body| body.len()).sum();
+            let held = queue.bodies.drain(..).map(|body| body.bytes.len()).sum();
             self.stream.ahead.free(held);
         }
     }

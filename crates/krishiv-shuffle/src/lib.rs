@@ -9,13 +9,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod codec;
 pub mod frame;
 mod local;
 pub mod stream_flight;
 pub mod stream_remote;
 pub mod stream_wire;
 
-pub use local::LocalShuffle;
+pub use local::{LocalShuffle, RawFrame, RawReader, ShuffleBytes};
 
 #[cfg(test)]
 mod tests;

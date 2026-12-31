@@ -30,6 +30,8 @@ gRPC control calls and Arrow Flight reads. Loopback only; there is no authentica
   committed output, `--fault fail|die|slow:stage.partition[:ms]` acts in the first attempt of one task (tests)
 - `src/flight.rs` `DoGet` server, `TaskExchange` (reads from the recorded locations), `PeerStream` (one stream per
   peer and task)
+- `src/net.rs` how map outputs travel (E14): `--shuffle-codec`, `--link-gbit` (a limit per process and direction) and
+  `--shuffle-store` (one object per map output in an S3 store; readers ask the worker only for the place). `tests/experiments/e14.rs`
 - `src/store.rs` `MetaStore`, the fenced log and lease a leader needs, and `FileStore`, a stand-in on one file;
   `src/store_net.rs` the `store` mode and its client. No result about a store may be taken from the stand-in
 - `src/submit.rs` the client; `src/session.rs` tables and one process's engine; `src/task.rs` task descriptors

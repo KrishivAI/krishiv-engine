@@ -4852,6 +4852,7 @@ dependencies = [
  "arrow-cast 60.2.0",
  "arrow-flight",
  "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
  "bytes",
  "clap",
  "futures",
@@ -4867,6 +4868,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "object_store",
+ "parquet 60.2.0",
  "prost",
  "serde_json",
  "sha2 0.11.1",
@@ -5041,10 +5043,12 @@ dependencies = [
  "krishiv-exec",
  "krishiv-memory",
  "krishiv-types",
+ "lz4_flex 0.14.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tonic",
+ "zstd 0.14.3",
 ]
 
 [[package]]

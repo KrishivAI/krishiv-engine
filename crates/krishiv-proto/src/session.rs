@@ -39,6 +39,7 @@ use krishiv_plan::{Plan, SourceId};
 use krishiv_scheduler::{Stage, TableDealer, fragment, stage_tasks};
 use object_store::ObjectStoreExt as _;
 
+use crate::net::NetArgs;
 use crate::{Result, internal};
 
 /// The TPC-H tables, each one Parquet file `<table>.parquet` of the data directory.
@@ -179,6 +180,9 @@ pub struct HostArgs {
     /// The memory limit of the process's pool in bytes; none when absent.
     #[arg(long, env = "KRISHIV_PROTO_MEMORY")]
     pub memory: Option<usize>,
+    /// How map outputs travel.
+    #[command(flatten)]
+    pub net: NetArgs,
 }
 
 /// The spill scopes of one process.

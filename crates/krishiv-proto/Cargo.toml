@@ -27,7 +27,7 @@ krishiv-scheduler = { path = "../krishiv-scheduler" }
 krishiv-shuffle = { path = "../krishiv-shuffle" }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
-object_store = { workspace = true, features = ["fs"] }
+object_store = { workspace = true, features = ["aws", "fs"] }
 prost = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true
@@ -36,6 +36,8 @@ tonic = { workspace = true, features = ["channel", "codegen", "router", "server"
 tonic-prost.workspace = true
 
 [dev-dependencies]
+arrow-select.workspace = true
+parquet = { workspace = true, features = ["arrow", "snap", "zstd"] }
 tempfile.workspace = true
 
 [lints]

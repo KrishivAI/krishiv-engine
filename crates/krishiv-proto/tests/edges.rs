@@ -42,6 +42,7 @@ async fn the_edges_of_tpch_keep_the_rules() {
         dir: dir.path().to_owned(),
         slots: 1,
         memory: None,
+        net: krishiv_proto::net::NetArgs::default(),
     };
     let host = Host::open(&args).await.unwrap();
     let slots = setting("KRISHIV_PROTO_TEST_SLOTS", 8);

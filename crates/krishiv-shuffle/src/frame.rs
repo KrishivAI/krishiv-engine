@@ -11,7 +11,7 @@
 //! | 0..4 | magic `KXFR` |
 //! | 4..6 | format version (1) |
 //! | 6 | kind: 1 `Data`, 2 `End`, 3 `Value` (4 `Barrier` and 5 `Watermark` reserved for P4) |
-//! | 7 | body compression: 0 none (1 LZ4 and 2 ZSTD reserved) |
+//! | 7 | body compression: 0 none, 1 LZ4 block, 2 ZSTD ([`crate::codec`]) |
 //! | 8..16 | exchange id (or value id) |
 //! | 16..20 | stage attempt |
 //! | 20..24 | map partition |
@@ -83,6 +83,8 @@ pub struct FrameHeader {
     pub sequence: u32,
     /// The reduce partition.
     pub reduce: u32,
+    /// How the body is compressed: 0 none, 1 LZ4 block, 2 ZSTD.
+    pub compression: u8,
 }
 
 /// Why a frame could not be read.
@@ -136,7 +138,7 @@ pub fn header_bytes(header: &FrameHeader, body: &[u8]) -> Result<Vec<u8>, FrameE
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.push(header.kind.code());
-    out.push(0);
+    out.push(header.compression);
     out.extend_from_slice(&header.id.to_le_bytes());
     for v in [
         header.stage_attempt,
@@ -168,7 +170,7 @@ pub fn decode(frame: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
         return Err(FrameError::Version(version));
     }
     let kind = FrameKind::of(header[6]).ok_or(FrameError::Kind(header[6]))?;
-    if header[7] != 0 {
+    if header[7] > crate::codec::ZSTD {
         return Err(FrameError::Compression(header[7]));
     }
     let u32_at = |at: usize| {
@@ -198,6 +200,7 @@ pub fn decode(frame: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
             attempt: u32_at(24),
             sequence: u32_at(28),
             reduce: u32_at(32),
+            compression: header[7],
         },
         body,
     ))

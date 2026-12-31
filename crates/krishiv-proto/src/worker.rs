@@ -22,8 +22,8 @@ use krishiv_exec::values::{LocalValues, ValueService};
 use krishiv_exec::{BroadcastTables, ExecConfig, QueryContext};
 use krishiv_memory::MemoryPool;
 use krishiv_scheduler::produced;
-use krishiv_shuffle::LocalShuffle;
 use krishiv_shuffle::stream_flight::StreamInputs;
+use krishiv_shuffle::{LocalShuffle, ShuffleBytes};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
@@ -41,6 +41,7 @@ use crate::messages::{
     LostOutput, Node, PeerRead, Register, Registered, ReleaseQuery, RunStage, RunTasks, StagePipes,
     Task, TaskReport, TaskReports, Term, call,
 };
+use crate::net::{Net, Objects};
 use crate::pipe::{PipeExchange, PipeInput, PipeLimits, PipeOutput, PipeScope};
 use crate::session::{Host, HostArgs};
 use crate::task::{decode_task, encode_partials};
@@ -181,7 +182,7 @@ pub async fn run(args: WorkerArgs, stop: impl Future<Output = ()>) -> Result<()>
         host,
         term: Term::default(),
         id: Mutex::new(Identity::new()),
-        peers: Arc::new(Peers::new(Handle::current())),
+        peers: Arc::new(Peers::new(Handle::current()).with_net(Net::open(&args.host.net)?)),
         jobs: Mutex::default(),
         streams: StreamInputs::new(),
         reports,
@@ -324,6 +325,10 @@ type KnownStage = std::result::Result<Arc<StageRun>, String>;
 /// One query's state on this worker.
 struct Job {
     shuffle: Arc<LocalShuffle>,
+    /// What its tasks wrote.
+    bytes: Arc<ShuffleBytes>,
+    /// Its outputs in the object store.
+    objects: Objects,
     broadcasts: Mutex<Broadcasts>,
     /// The memory of the broadcast tables.
     pool: Arc<dyn MemoryPool>,
@@ -592,8 +597,15 @@ impl Worker {
             } else {
                 let name = format!("query-{}-broadcasts", message.query);
                 let pool = self.host.pool.child(&name, shared);
+                let bytes = Arc::<ShuffleBytes>::default();
                 let job = Arc::new(Job {
-                    shuffle: Arc::new(LocalShuffle::on_disk(self.host.scope()?)),
+                    shuffle: Arc::new(LocalShuffle::on_disk_with(
+                        self.host.scope()?,
+                        self.peers.net.codec,
+                        Arc::clone(&bytes),
+                    )),
+                    bytes,
+                    objects: Objects::default(),
                     broadcasts: Mutex::new(Broadcasts::new(&self.host, &pool)),
                     pool,
                     stages: Mutex::default(),
@@ -794,6 +806,12 @@ impl Worker {
             .get(&spec.partition)
             .copied()
             .ok_or_else(|| internal("the task ended without a committed output"))?;
+        if committed == spec.attempt {
+            let output = (exchange.0, spec.stage_attempt, spec.partition, committed);
+            job.objects
+                .put(&self.peers.net, &job.shuffle, query, output)
+                .await?;
+        }
         self.damage(query, exchange, &spec);
         Ok(Done {
             committed,
@@ -1008,12 +1026,25 @@ impl Node for Control {
                 let message: ReleaseQuery = envelope.open()?;
                 // Readers that still stream keep the files until they end.
                 let job = lock(&worker.jobs).remove(&message.query);
+                let mut written = [0; 4];
                 if let Some(job) = job {
                     job.end(message.query, &worker.streams);
+                    let bytes = &job.bytes;
+                    written = [&bytes.raw, &bytes.stored, &bytes.frames, &bytes.kept_raw]
+                        .map(|n| n.load(Ordering::Relaxed));
+                    let peers = Arc::clone(&worker.peers);
+                    tokio::spawn(async move { job.objects.delete(&peers.net).await });
                 }
+                let [raw, stored, frames, kept_raw] = written;
+                // Of the process since its last release, so only exact for queries that run one by one.
+                let [sent, received, gets] = worker.peers.net.take();
                 emit(
                     "released",
-                    json!({ "query": message.query, "term": worker.term.known() }),
+                    json!({
+                        "query": message.query, "term": worker.term.known(), "shuffle_raw": raw,
+                        "shuffle_stored": stored, "frames": frames, "frames_kept_raw": kept_raw,
+                        "sent": sent, "received": received, "gets": gets,
+                    }),
                 );
             }
             other => {
@@ -1035,9 +1066,12 @@ impl RowSource for Held {
     fn get(&self, ticket: RowTicket, tx: RowSender) -> BoxFuture<'static, ()> {
         let job = self.0.job(ticket.query);
         let delay = self.0.slow.map_or(Duration::ZERO, |s| s.read);
+        let peers = Arc::clone(&self.0.peers);
         Box::pin(async move {
             let sent = match job {
-                Some(job) => send_outputs(&job.shuffle, &ticket, &tx, delay).await,
+                Some(job) => {
+                    send_outputs(&job.shuffle, &job.objects, &peers.net, &ticket, &tx, delay).await
+                }
                 None => Err(Status::not_found(format!(
                     "query {} is not known here",
                     ticket.query
