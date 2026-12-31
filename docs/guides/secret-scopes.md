@@ -9,24 +9,34 @@ never contains its value, and the engine keeps the value out of its own output. 
 sent: a caller with `USAGE` on a scope can give its secrets to any endpoint the server lets them reach. Grant `USAGE`
 as you would hand out the credential itself.
 
-**Not working yet:** SQL cannot read a registered connector, and a file format refuses a secret, so no read resolves
-a reference today. This is the form the reference takes:
+A program that embeds the engine and registers a connector reads it with `option_secret`, which takes the option, the
+scope and the key:
 
-```sql
-SELECT * FROM my_connector.`orders`
-WITH ('user' = 'reader', 'password' = secret('warehouse', 'password'));
+```rust
+let orders = session
+    .read()
+    .format("my_connector")
+    .option("user", "reader")
+    .option_secret("password", "warehouse", "password")
+    .load(["orders"]);
 ```
 
-`my_connector` stands for a connector your program registers. The form is a Krishiv extension: Spark takes only constants
-in `WITH (...)`. `EXPLAIN`, the query log and the query history show `secret('warehouse', 'password')`, or only the
-option's name, and never the value.
+`option_secret` is a Krishiv extension. `EXPLAIN`, the query log and the query history show
+`secret('warehouse', 'password')`, or only the option's name, and never the value.
+
+**SQL cannot do this in 0.4:** no SQL statement reads a registered connector, so `WITH (...)` and `OPTIONS (...)` have
+nothing to give a secret to. A temporary view made from the DataFrame above can be queried from SQL.
+
+The Python `DataFrameReader` has the same `option_secret`, but a connector is registered from Rust, and the sources that
+a Python program can read (files, tables and Python data sources) refuse a reference.
 
 ## Where a reference works
 
 | Place | `secret(...)` |
 |---|---|
-| `FROM t WITH ('option' = secret('scope', 'key'))`, for a connector | Not yet: SQL cannot read a connector |
-| The same, for a file format | Refused: a secret is not allowed there |
+| `.option_secret("option", "scope", "key")` of a DataFrame reader, for a registered connector | Yes |
+| The same, for a file format, `jdbc`, a table or a Python data source | Refused with `KRISHIV_UNSUPPORTED_FEATURE` |
+| `FROM t WITH ('option' = secret('scope', 'key'))` | No: SQL cannot read a connector in 0.4, and a file format refuses a secret |
 | `WITH (...)` of the table an `INSERT`, `UPDATE`, `DELETE` or `MERGE` writes | Syntax error |
 | `OPTIONS (...)` of `CREATE TABLE`, `CREATE TEMPORARY VIEW` and `CACHE TABLE` | Refused with `KRISHIV_UNSUPPORTED_FEATURE`: these options are stored as text |
 | Credentials of an object store (`fs.s3a.*` and the like) | Refused. Use the server's settings or a [declared catalog](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
@@ -81,7 +91,7 @@ Every use needs `USAGE` on the scope, whoever wrote the query:
 |---|---|
 | `roles` | `admin`; also `operator` when the scope sets `minRole = operator` |
 | `external`, `roles+external` | your policy service (with `roles+external`, an administrator only); `minRole` is refused |
-| grants, in a [library session](access-control.md#grants-in-a-library-session) | `GRANT USAGE ON SECRET SCOPE warehouse TO ...` |
+| grants, in a [library session](../deploy/access-control.md#grants-in-a-library-session) | `GRANT USAGE ON SECRET SCOPE warehouse TO ...` |
 
 A server with secret scopes does not start without authentication.
 
@@ -120,5 +130,5 @@ The environment of a process does not change, so a value of the `env` provider n
 
 ## Related
 
-- [Access control](access-control.md)
-- [Securing a single-node server](single-node-server-security.md)
+- [Access control](../deploy/access-control.md)
+- [Securing a single-node server](../deploy/single-node-server-security.md)

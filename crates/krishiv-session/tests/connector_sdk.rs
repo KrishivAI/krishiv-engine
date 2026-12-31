@@ -20,7 +20,7 @@ use krishiv_connector_sdk::{
     ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::{
-    EngineRuntime, SecretProvider, SecretProviderFactory, SecretReadError, Session,
+    EngineRuntime, ExplainMode, SecretProvider, SecretProviderFactory, SecretReadError, Session,
 };
 
 const KEY: &str = "krishiv.experimental.connectorSdk";
@@ -1162,6 +1162,11 @@ fn a_stored_view_over_a_connector_is_refused_once_the_key_is_off() {
 }
 
 /// A provider a host registers, with one secret: `rows` = `6`.
+/// The secret `rows` of [`Vault`]: six, written as no plan or message writes it by chance.
+const ROWS: &str = "0000000006";
+/// The secret `words` of [`Vault`], which is no number.
+const WORDS: &str = "hunter-forty-two";
+
 #[derive(Debug)]
 struct Vault;
 
@@ -1184,19 +1189,17 @@ impl SecretProvider for Vault {
         key: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<SecretString, SecretReadError>> {
         Box::pin(async move {
-            if key == "rows" {
-                Ok(SecretString::new("6"))
-            } else {
-                Err(SecretReadError::NotFound)
+            match key {
+                "rows" => Ok(SecretString::new(ROWS)),
+                "words" => Ok(SecretString::new(WORDS)),
+                _ => Err(SecretReadError::NotFound),
             }
         })
     }
 }
 
-/// `secret('scope', 'key')` in the options of a read: the connector is opened with the value, the
-/// plan shows the reference, and an unknown key is an error of the query.
-#[test]
-fn an_option_of_a_read_takes_a_secret_reference() {
+/// A session whose scope `prod` is [`Vault`] and whose connector is [`Range`].
+fn with_vault() -> Session {
     let rt = EngineRuntime::builder()
         .secret_provider(Arc::new(Vault))
         .config("krishiv.secrets.prod.provider", "vault")
@@ -1205,20 +1208,50 @@ fn an_option_of_a_read_takes_a_secret_reference() {
     let s = Session::builder().runtime(rt).build().unwrap();
     s.with_connector(Range).unwrap();
     s.conf().set(KEY, "true").unwrap();
-    let from = |key: &str| format!("FROM range.`t` WITH ('n' = secret('prod', '{key}'))");
-    assert_eq!(scalar(&s, &format!("SELECT count(*) {}", from("rows"))), 6);
-    let err = block_on(async {
-        s.sql(&format!("SELECT * {}", from("none")))
-            .await?
-            .collect()
-            .await
-    })
-    .unwrap_err();
+    s
+}
+
+/// `option_secret` of a read: the connector is opened with the value, the plan and the query
+/// history show the reference at most, and an unknown key is an error of the query.
+#[test]
+fn an_option_of_a_read_takes_a_secret_reference() {
+    let s = with_vault();
+    let read = |key: &str| {
+        s.read()
+            .format("range")
+            .option("n", "3")
+            .option_secret("N", "prod", key)
+            .load(Vec::<String>::new())
+    };
+    let df = read("rows");
+    assert_eq!(block_on(df.count()).unwrap(), 6);
+    block_on(df.create_or_replace_temp_view("hidden")).unwrap();
+    assert_eq!(scalar(&s, "SELECT count(*) FROM hidden"), 6);
+
+    let mut seen = vec![format!("{df:?}")];
+    for mode in [
+        ExplainMode::Simple,
+        ExplainMode::Extended,
+        ExplainMode::Formatted,
+    ] {
+        seen.push(block_on(df.explain(mode)).unwrap());
+    }
+
+    let err = block_on(read("none").collect()).unwrap_err();
     assert_eq!(
         err.error_class(),
         ErrorClass::KrishivSecretNotFound,
         "{err}"
     );
+    seen.push(format!("{err} {err:?}"));
+    // The connector refuses the value.
+    let err = block_on(read("words").collect()).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivConnectorInvalidOption,
+        "{err}"
+    );
+    seen.push(format!("{err} {err:?}"));
     // A secret is no string value of a query.
     let err = block_on(async {
         s.sql("SELECT secret('prod', 'rows')")
@@ -1227,5 +1260,51 @@ fn an_option_of_a_read_takes_a_secret_reference() {
             .await
     })
     .unwrap_err();
-    assert!(!err.to_string().contains('6'), "{err}");
+    seen.push(format!("{err} {err:?}"));
+
+    let history = block_on(async {
+        s.sql("SELECT to_json(struct(*)) FROM system.queries")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    let rows: usize = history.iter().map(RecordBatch::num_rows).sum();
+    assert!(rows >= 2, "the reads are in the history: {rows}");
+    for batch in &history {
+        for i in 0..batch.num_rows() {
+            seen.push(arrow_cast::display::array_value_to_string(batch.column(0), i).unwrap());
+        }
+    }
+    for text in &seen {
+        assert!(!text.contains(ROWS) && !text.contains(WORDS), "{text}");
+    }
+}
+
+/// What follows no reference says so and names the option, never the scope's value; a later
+/// `option` of the same name replaces the reference.
+#[test]
+fn a_file_format_and_a_table_refuse_a_secret_reference() {
+    let s = with_vault();
+    let reader = || s.read().option_secret("password", "prod", "rows");
+    for (df, what) in [
+        (reader().format("csv").load(["/none"]), "the format `csv`"),
+        (reader().format("jdbc").load(["/none"]), "the format `jdbc`"),
+        (reader().table("t"), "a table"),
+    ] {
+        let err = block_on(df.collect()).unwrap_err();
+        assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!("the option `password` of {what}")),
+            "{text}"
+        );
+    }
+    let df = s
+        .read()
+        .format("range")
+        .option_secret("n", "prod", "rows")
+        .option("N", "3")
+        .load(Vec::<String>::new());
+    assert_eq!(block_on(df.count()).unwrap(), 3);
 }
