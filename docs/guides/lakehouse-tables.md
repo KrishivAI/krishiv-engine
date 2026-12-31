@@ -64,8 +64,8 @@ local directory or on an object store can also be opened [by its path](#open-an-
 point a declared one at an Iceberg REST catalog you run, or at [a SQLite catalog file PyIceberg
 wrote](#share-a-sqlite-catalog-with-pyiceberg). Reads cover position deletes, deletion vectors and equality deletes.
 
-Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
-table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are refused with Spark's
+Writing the Iceberg tables of a declared catalog needs `krishiv.catalog.<name>.option.write = true` (writes
+[by path](#open-an-iceberg-table-by-its-path) have their own setting); without it every table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are refused with Spark's
 `UNSUPPORTED_FEATURE.TABLE_OPERATION` (for an insert, a WARN line in the server log names the option). With it,
 `INSERT INTO`, `INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode
 `saveAsTable` write through the catalog, and `DELETE`, `UPDATE` and `MERGE INTO` rewrite the data files they touch

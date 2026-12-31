@@ -31,6 +31,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/admin_view.rs` `SessionInfo` / `QueryInfo`, the rows of `system.sessions` / `system.queries` as plain data with their owner
 - `src/action.rs` the cancellation of an action before its query exists
 - `src/history.rs` the runtime-wide `system.queries` rows, the public `QueryId` and `QueryOptions`
+- `src/iceberg_paths.rs` `DataFrame` reads of an Iceberg path become reads of the internal path catalog, before Bind
 - `src/events.rs` the query event stream: `QueryEvent` with a `UsageRecord` on the end events, `EventSink`, the runtime's `EventBus` and `JsonLinesSink`; `events/audit.rs` `AuditEvent`, the audit events; `events/uses.rs` `StatementUses`, what a statement read and wrote; `events/wrote.rs` the outcome of its writes; `events/openlineage.rs` the OpenLineage sink (`dataset.rs` names, `http.rs` transport); `catalog/identities.rs` which table version each scan reads
 - `src/iceberg_paths.rs` `DataFrame` reads of an Iceberg path become reads of the internal path catalog, before Bind
 - `src/events/http.rs` (feature `events-http`) the HTTP sender of the event file (EN-B1, experimental)
@@ -60,7 +61,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/delta.rs` Delta tables in the session: `spark.read.format("delta").load(p)`, `` delta.`p` ``; ALTER with column mapping (`tests/delta_schema_evolution.rs` against `SCHEMA-EVOLUTION.json`)
 - `src/jdbc_read.rs` (feature `jdbc`) `spark.read.format("jdbc")`: the server is asked for the columns, the scan reads it
 - `tests/jdbc_read_live.rs` (feature `jdbc`, ignored) that read from a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
-- `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`
+- `src/jdbc_write.rs` (feature `jdbc`) `df.write.format("jdbc")` and `DataFrameWriter::jdbc`: PostgreSQL, MySQL, SQL Server
 - `tests/jdbc_write_live.rs` (feature `jdbc`, ignored) that write into a running PostgreSQL server, `KRISHIV_TEST_POSTGRES_URL`
 - `tests/jdbc_write_secrets.rs` (feature `jdbc`) the password of a write is in no error, log, event or plan
 - `src/carrier.rs` decimals and calendar intervals at the session's edges

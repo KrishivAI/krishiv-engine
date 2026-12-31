@@ -491,20 +491,24 @@ fn metadata_protocol_and_app_id_winners() {
     metadata["metaData"]["description"] = json!("changed by the winner");
 
     // 2. Metadata: a winner that changes the metaData conflicts, with the winner's commitInfo.
-    let env = Env::new();
-    let s = env.snapshot();
-    env.write_commit(2, &[commit_info.clone(), metadata.clone()]);
-    let (c, m) = class(env.commit(
-        &s,
-        staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
-    ));
-    assert_eq!(c, ErrorClass::DeltaMetadataChanged, "{m}");
-    assert!(
-        m.contains("The metadata of the Delta table delta.`t` has been changed"),
-        "{m}"
-    );
-    assert!(m.contains("Conflicting commit: {"), "{m}");
-    assert!(m.contains("\"version\":2"), "{m}");
+    let mut configured = same.clone();
+    configured["metaData"]["configuration"]["krishiv.winner"] = json!("x");
+    for winner in [&metadata, &configured] {
+        let env = Env::new();
+        let s = env.snapshot();
+        env.write_commit(2, &[commit_info.clone(), winner.clone()]);
+        let (c, m) = class(env.commit(
+            &s,
+            staged("b", vec![add("b.parquet", Some("x"))], ReadSet::default()),
+        ));
+        assert_eq!(c, ErrorClass::DeltaMetadataChanged, "{m}");
+        assert!(
+            m.contains("The metadata of the Delta table delta.`t` has been changed"),
+            "{m}"
+        );
+        assert!(m.contains("Conflicting commit: {"), "{m}");
+        assert!(m.contains("\"version\":2"), "{m}");
+    }
 
     // 2. ... except one that writes the same metadata again: delta-spark 4.4.1
     // `attemptToResolveMetadataConflicts` finds no differing field.
@@ -790,6 +794,8 @@ fn delta_commit_response_lost() {
     assert_eq!(env.latest(), 3);
     let ours = env.log(2);
     assert!(ours.iter().any(|a| a["add"]["path"] == "w.parquet"));
+    // The recovered commit gets its version checksum, as an answered one does.
+    assert!(env.dir.join("_delta_log/00000000000000000002.crc").exists());
 }
 
 /// A put that fails before writing: the landed check finds nothing and the failure is raised.
@@ -1189,6 +1195,7 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
 }
 
+mod matrix;
 mod writer;
 
 #[test]

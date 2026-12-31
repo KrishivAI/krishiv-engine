@@ -54,8 +54,7 @@ pub(super) fn node_name(statement: &Statement) -> &'static str {
         Statement::Show(show) => show_node(&show.kind),
         Statement::Describe(describe) => match &describe.kind {
             DescribeKind::Table { column, .. } if column.is_empty() => "DescribeRelation",
-            // Spark reads `DESCRIBE HISTORY t` as the column `t` of a table `HISTORY`.
-            DescribeKind::Table { .. } | DescribeKind::History { .. } => "DescribeColumn",
+            DescribeKind::Table { .. } => "DescribeColumn",
             DescribeKind::Function { .. } => "DescribeFunction",
             DescribeKind::Namespace { .. } => "DescribeNamespace",
             DescribeKind::Query { .. } => "DescribeQueryCommand",

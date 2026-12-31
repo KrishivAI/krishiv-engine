@@ -67,7 +67,14 @@ fn iceberg_path_table_writes_are_off_by_default_and_set_by_the_cluster() {
     assert_eq!(get(&c), Some(false));
     c.set("krishiv.iceberg.pathTables.writes", "true").unwrap();
     assert_eq!(get(&c), Some(true));
-    assert!(c.set("krishiv.iceberg.pathTables.writes", "maybe").is_err());
+    let e = c
+        .set("krishiv.iceberg.pathTables.writes", "maybe")
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        crate::error::ErrorClass::KrishivInvalidConfigValue
+    );
+    assert_eq!(e.sql_state(), Some("22023"));
     assert_eq!(ICEBERG_PATH_TABLES_WRITES.scope, Scope::Cluster);
 }
 

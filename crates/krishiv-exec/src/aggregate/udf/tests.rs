@@ -8,7 +8,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, StringArray};
-use arrow_schema::{DataType, Field};
+use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::ErrorClass;
 use krishiv_types::batch::Weights;
 use krishiv_udf_sdk::{
@@ -17,6 +17,10 @@ use krishiv_udf_sdk::{
 };
 
 use super::*;
+use crate::aggregate::estimate::{AggregateInput, aggregate_estimate};
+use crate::aggregate::{
+    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, AggregateSpec, MomentRules,
+};
 
 /// What [`Probe`] does beyond counting the rows it is given per group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +30,7 @@ enum Mode {
     NullResult,
     Panic,
     Retract,
+    NoInstance,
     WideState,
     PanicVersion,
 }
@@ -73,6 +78,7 @@ impl AggregateUdf for Probe {
         _: &[ArgField],
         _: &InvokeContext,
     ) -> Result<Box<dyn GroupsAccumulator>, UdfError> {
+        assert!(self.mode != Mode::NoInstance, "accumulator constructed");
         Ok(Box::new(Rows {
             mode: self.mode,
             rows: Vec::new(),
@@ -333,4 +339,44 @@ fn the_projection_reserves_the_last_folds_growth() {
 fn udaf_states_merge_in_partition_order() {
     let f = crate::aggregate::AggregateFunction::Udf(Box::new(call(krishiv_types::DataType::Long)));
     assert!(crate::aggregate::is_order_sensitive(&f));
+}
+
+#[test]
+fn a_memory_estimate_constructs_no_accumulator() {
+    let call = call(krishiv_types::DataType::Long);
+    let spec = AggregateSpec {
+        input: Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, true),
+            Field::new("v0", DataType::Int64, true),
+            Field::new("v1", DataType::Int64, true),
+        ])),
+        group_by: vec![0],
+        aggregates: vec![AggregateExpr {
+            ansi: None,
+            function: AggregateFunction::Udf(Box::new(call)),
+            args: vec![1, 2],
+            input: AggInput::Raw,
+            arg_type: DataType::Int64,
+            name: "a".to_owned(),
+            mask: None,
+            element: None,
+        }],
+        output: AggregateOutput::Final,
+        ansi: true,
+        spill: None,
+        require_unit_weights: false,
+        moments: MomentRules::default(),
+        unsorted_map_keys_from: usize::MAX,
+        udafs: Some(env(Mode::NoInstance, NullHandling::Strict)),
+    };
+    let input = AggregateInput {
+        rows: 1_000,
+        groups: 10,
+        key_heap: 0,
+        arg_widths: vec![8],
+        distinct: Vec::new(),
+        drivers: 1,
+    };
+    let (_, lower) = aggregate_estimate(spec, &input).unwrap();
+    assert!(lower);
 }

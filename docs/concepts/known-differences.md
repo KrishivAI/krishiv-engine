@@ -595,6 +595,18 @@ pandas and Arrow ones. It refuses a `VARIANT`, also inside arrays, structs and m
 `KRISHIV_UNSUPPORTED_FEATURE` as the input of a UDTF, of a map, grouped, cogrouped, aggregate or window function and
 of a Python data source write. Pass `to_json(v)` to these and parse the text there.
 
+An `arrow_udf`, and any other scalar function handed `pyarrow` arrays, gets a `VARIANT` as a struct with the fields
+`metadata` then `value`; Spark's order is `value` then `metadata`. Read the fields by name, and build a result in the
+order the argument has. `VariantVal` arguments and results (plain and pandas UDFs) match Spark.
+
+## Dynamic partition pruning in cut plans
+
+Spark prunes partitions by dynamic partition pruning before it lists files, so a conjunct that may raise (a variant
+extraction with a cast, for example) is never evaluated on a pruned partition. Krishiv does the same when the join that
+builds the filter is in the scan's plan fragment. In a plan cut into fragments, a filter built in another fragment does
+not count as such pruning: the scan reads the partitions, so the query can raise where Spark returns rows. It never
+drops rows or returns different ones.
+
 ## Parquet `VARIANT` annotation settings
 
 Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
@@ -1256,7 +1268,7 @@ observed node has its own, so the count can exceed `n`.
 
 ## JDBC writes
 
-A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
+A source build with the `jdbc` feature writes to PostgreSQL, MySQL and SQL Server ([JDBC](../connectors/jdbc.md)). These parts differ from Spark:
 
 - **Partitions.** `numPartitions=1` is kept to; a higher number does not limit the connections (Spark coalesces to it). A number
   below `1` is refused before the table is touched, where Spark finds it after emptying or creating the table.
@@ -1264,7 +1276,13 @@ A source build with the `jdbc` feature writes to PostgreSQL ([JDBC](../connector
   cannot work leaves the old table in place.
 - **Commits.** Partitions are committed one after another when all rows have been sent; a commit whose outcome is unknown fails
   with `KRISHIV_WRITE_COMMIT_STATE_UNKNOWN` and is not retried.
-- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, `USING jdbc` and `saveAsTable`.
+- **MySQL encryption.** `sslMode=PREFERRED` (the default) and `REQUIRED` fail when the server has no TLS; Connector/J's `PREFERRED`
+  goes on without encryption. A password without TLS (`sslMode=DISABLED`) needs `allowPublicKeyRetrieval=true`.
+- **MySQL names and comments.** A backtick in a column name is doubled for every Spark version; Spark 4.0.0 does not double it and its
+  `CREATE TABLE` fails. A quote in `tableComment` is escaped for every version; before 4.2 Spark does not escape it, so MySQL refuses
+  the comment and Spark logs a warning.
+- **Refused.** `partitionBy` (Spark ignores it), `sslrootcert`, databases other than PostgreSQL, MySQL and SQL Server, connection
+  properties of a driver that change the result and are not followed, `USING jdbc` and `saveAsTable`.
 
 ## Delta Lake writes
 
@@ -1738,7 +1756,7 @@ Each line names what does not work and what to use instead.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
   available. Keep geometries as WKB in a `BINARY` column.
 
-## `UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)
+## `UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)
 
 Spark has no soft delete. Krishiv parses Databricks' forms (`UNDROP TABLE|SCHEMA|CATALOG { name | WITH ID 'id' }`,
 `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]`); only a catalog that keeps dropped objects
@@ -1746,12 +1764,6 @@ answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SH
 `name`, `kind`, `dropped_at` (a timestamp), `dropped_by`, not the columns Databricks documents (`catalogName`,
 `schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
 current schema, as Databricks does.
-
-`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. Krishiv refuses it on 0.3.2 and main (planned for 0.4), so no
-history is returned yet. The parser reads it as Delta does: when it is the whole statement, it names the table `name`:
-`DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
-(`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
-describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
 
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
@@ -1863,6 +1875,37 @@ what Spark 3.5.9, 4.0.0 and 4.1.0 return:
 
 Eleven of the nineteen functions tested differ this way. Return values that match the declared type give the same
 result on every version. Under the 4.2 profile, Krishiv matches Spark 4.2.0 in the cases tested. Declare the return type that the function really returns.
+
+## Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)
+
+In a build with Delta, Krishiv reads delta-spark's own statements as a Spark session with
+`spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension` does: delta-spark's grammar is tried first on every
+statement, and a statement it does not match to the end is Spark's (its result and error, position included). This is
+on while `spark.sql.extensions` is unset (Krishiv's default) or names that class, and off when the key is set to
+anything else, the empty string included; off, every statement is plain Spark's.
+
+With it on, two statements change meaning against plain Spark with the key unset: `DESCRIBE history c` and
+`DESC detail c` are Delta's history and detail of the table `c`, where plain Spark describes the column `c` of a table
+named `history` / `detail`. `DESCRIBE history`, `DESCRIBE history.t` and `DESCRIBE history c d` are still Spark's.
+`VACUUM` parses here and fails to parse in plain Spark; `DESCRIBE HISTORY t` is, in plain Spark, the column `t` of a
+table named `history`.
+
+A number delta-spark's visitor cannot convert (`VACUUM t RETAIN 10L HOURS`, `DESCRIBE HISTORY t LIMIT 99999999999`) is
+`PARSE_SYNTAX_ERROR` at the number here until a Spark run shows what delta-spark surfaces (a Java
+`NumberFormatException` there).
+
+`VACUUM` runs; `VACUUM ... USING INVENTORY`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL` are `KRISHIV_UNSUPPORTED_FEATURE`
+until a later release runs them (`DESCRIBE HISTORY` is refused on 0.3.2 too; planned for 0.4). Where `VACUUM` differs from delta-spark:
+
+- **Nested empty directories.** Directories go after the files, deepest first, so a directory that holds only an empty
+  directory goes in the same run. In delta-spark that depends on the order its rows happen to have. `numDeletedFiles` in
+  `VACUUM END` can be higher for it.
+- **Object stores.** They have no directories. A prefix whose objects are all in use or already gone can still be a row of
+  `DRY RUN` and is counted in `numFilesToDelete`, but no request is made for it and it is not counted as deleted.
+- **A live file in another store.** When the table's log names a live file outside the table's own store, `VACUUM` stops
+  before it deletes anything.
+- **Settings.** A `spark.databricks.delta.vacuum.*` or `retentionDurationCheck.enabled` value that is neither `true` nor
+  `false` fails the statement; delta-spark refuses it at `SET`.
 
 ## The native Postgres reader (not reachable yet)
 

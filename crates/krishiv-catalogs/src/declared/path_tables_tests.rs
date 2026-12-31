@@ -2,6 +2,7 @@
 //! Iceberg tables opened by their path: a read through a session, another writer's commit, what is refused, the
 //! privilege on the path asked before the table is looked for, and files outside the table's directory.
 
+use krishiv_common::secret::OptionValue;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -60,7 +61,7 @@ fn a_path_is_read_and_the_next_commit_is_seen() {
     let next = std::fs::read(location.strip_prefix("file://").unwrap_or(location)).unwrap();
     std::fs::write(meta.join("v2.metadata.json"), next).unwrap();
     std::fs::write(meta.join("version-hint.text"), "2").unwrap();
-    assert_ne!(count(&s, &path).unwrap(), 2);
+    assert_eq!(count(&s, &path).unwrap(), 3);
 }
 
 #[test]
@@ -350,7 +351,10 @@ fn the_policy_is_asked_about_one_path_for_every_spelling() {
         assert!(!paths.is_empty(), "{spelling}");
         asked.extend(paths.iter().cloned());
     }
-    assert_eq!(asked.len(), 1, "{asked:?}");
+    let canonical = std::fs::canonicalize(&path).unwrap();
+    let canonical = OptionValue::from_user("path", format!("file:{}", canonical.display()));
+    let expected = format!("{:?}", Securable::Path(canonical));
+    assert_eq!(asked, std::collections::BTreeSet::from([expected]));
 }
 
 /// A catalog the user declared as `default_iceberg` keeps its name: its tables are read by name, and a

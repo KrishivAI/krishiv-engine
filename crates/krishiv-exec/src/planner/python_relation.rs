@@ -608,6 +608,7 @@ impl Planner<'_> {
     /// ordering and arguments run below (Spark's `ExtractPythonUDFs`).
     pub(crate) fn python_window(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         exprs: &[Arc<Expr>],
         partition_by: &[Arc<Expr>],
@@ -737,7 +738,7 @@ impl Planner<'_> {
             };
             bounds.push(Some((end, width)));
         }
-        let sorted = self.window_with(planned, &[], &partition, &order, None, &counts)?;
+        let sorted = self.window_with(logical, planned, &[], &partition, &order, None, &counts)?;
         let keys: Vec<usize> = partition_attrs
             .iter()
             .map(|&a| sorted.column(a))

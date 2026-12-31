@@ -236,7 +236,7 @@ fn a_store_without_conditional_puts_is_not_written() {
     for create in [S3Create::Ignored, S3Create::Rejected, S3Create::Failed] {
         let t = remote();
         let before = t.s3.objects();
-        t.s3.on_create("", create.clone());
+        t.s3.on_create(PROBE, create.clone()); // data files are conditional creates too
         let s = t.writer();
         for _ in 0..2 {
             t.s3.clear_seen();
@@ -248,7 +248,11 @@ fn a_store_without_conditional_puts_is_not_written() {
         // The same session writes once the store does honour it.
         t.s3.honour_creates();
         save(&s, ROW, &t.url, "append").unwrap();
-        assert_eq!(t.rows().len(), 3, "{create:?}");
+        assert_eq!(
+            t.rows(),
+            pairs(&[(1, "a"), (2, "b"), (10, "x")]),
+            "{create:?}"
+        );
     }
 }
 
@@ -301,7 +305,9 @@ fn two_writers_on_one_url_both_land() {
         }
     });
     assert_eq!(t.versions().len(), 3);
-    assert_eq!(t.hint(), "3");
+    // The hint is not written conditionally, so the slower of the two may leave it one version behind.
+    let hint = t.hint();
+    assert!(hint == "2" || hint == "3", "{hint}");
     assert_eq!(t.rows(), pairs(&[(1, "a"), (2, "b"), (10, "w"), (11, "w")]));
 }
 
