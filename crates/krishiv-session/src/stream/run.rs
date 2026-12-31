@@ -319,6 +319,9 @@ pub(super) async fn start(
         // The run aborted its tasks, which end at their next await; work between two awaits looks
         // at the query.
         query.cancel();
+        // A connector's blocking job outlives the future that awaited it: a stopped query has
+        // ended, and can be restarted, only once no such job runs.
+        executor.io_handle().block_on(query.blocking_done());
         if let Some(temp) = temp
             && ended.is_err()
             && started.get()

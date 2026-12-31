@@ -724,14 +724,14 @@ impl Connector for Three {
         if let Ok(mut opened) = THREE_OPENED_WITH_SCHEMA.lock() {
             opened.push(req.user_schema.is_some());
         }
-        Box::pin(async { Ok(Arc::new(ThreeSource(cx)) as Arc<dyn StreamSource>) })
+        Box::pin(async { Ok(Arc::new(ThreeSource(cx, None)) as Arc<dyn StreamSource>) })
     }
 }
 
 /// Keeps the context it was opened with and uses it on each read, as a connector that connects
 /// on its first read does.
 #[derive(Debug)]
-struct ThreeSource(StreamContext);
+struct ThreeSource(StreamContext, Option<Arc<SlowJob>>);
 
 impl StreamSource for ThreeSource {
     fn schema(&self) -> SchemaRef {
@@ -770,7 +770,16 @@ impl StreamSource for ThreeSource {
         unit: ReadUnit,
     ) -> BoxFuture<'_, Result<Box<dyn SplitReader>, ConnectorError>> {
         Box::pin(async move {
-            self.0.spawn_blocking(|| ()).await?;
+            let job = self.1.clone();
+            self.0
+                .spawn_blocking(move || {
+                    if let Some(job) = job {
+                        job.started.store(true, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(500));
+                        job.ended.store(true, Ordering::SeqCst);
+                    }
+                })
+                .await?;
             let _lease = self.0.reserve(1)?;
             let from = i64::from(unit.descriptor.first().copied().unwrap_or(0));
             let ids = Int64Array::from_iter_values(from..3);
@@ -845,6 +854,71 @@ fn an_sdk_connector_is_a_stream_source_behind_the_sdk_key() {
     // At load and again at start.
     let opened = THREE_OPENED_WITH_SCHEMA.lock().unwrap();
     assert!(opened.len() >= 2 && opened.iter().all(|s| *s), "{opened:?}");
+}
+
+/// A blocking job of a connector that is still running when its query is stopped.
+#[derive(Debug, Default)]
+struct SlowJob {
+    started: AtomicBool,
+    ended: AtomicBool,
+}
+
+/// [`Three`] whose readers run a [`SlowJob`].
+#[derive(Debug)]
+struct Held(Arc<SlowJob>);
+
+impl Connector for Held {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("held")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::unsupported("batch reads")) })
+    }
+    fn open_stream<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+        cx: StreamContext,
+    ) -> BoxFuture<'a, Result<Arc<dyn StreamSource>, ConnectorError>> {
+        let job = Arc::clone(&self.0);
+        Box::pin(async { Ok(Arc::new(ThreeSource(cx, Some(job))) as Arc<dyn StreamSource>) })
+    }
+}
+
+#[test]
+fn a_stop_waits_for_a_connectors_blocking_job() {
+    let s = Session::new().unwrap();
+    let job = Arc::new(SlowJob::default());
+    s.with_connector(Held(Arc::clone(&job))).unwrap();
+    s.conf()
+        .set("krishiv.experimental.connectorSdk", "true")
+        .unwrap();
+    block_on(async {
+        let query = s
+            .read_stream()
+            .format("held")
+            .load()?
+            .write_stream()
+            .format("noop")
+            .start()
+            .await?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !job.started.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "no job");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        query.stop().await
+    })
+    .unwrap();
+    assert!(
+        job.ended.load(Ordering::SeqCst),
+        "stop returned under the job"
+    );
 }
 
 #[test]
