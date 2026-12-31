@@ -18,7 +18,13 @@ fn folders(sink: &Sink) -> Folders {
         n: 0,
     };
     let name = SinkId::parse("s1").unwrap();
-    Folders::new(sink.records.clone(), QueryId(5), &name, id)
+    Folders::new(
+        sink.records.clone(),
+        QueryId(5),
+        &name,
+        WriterId([0xab; 16]),
+        id,
+    )
 }
 
 fn table(name: &str, properties: &[(&str, &str)]) -> TableMetadata {
@@ -69,7 +75,8 @@ fn a_file_is_in_the_folder_of_its_epoch() {
         let table = table("t", properties);
         let to = folders.redirect(&table, 9).unwrap();
         let place = DataLocations::for_table(&to).unwrap().unpartitioned("f");
-        assert_eq!(place, format!("{data}/{PREFIX}g3/e9/f"));
+        let writer = "ab".repeat(16);
+        assert_eq!(place, format!("{data}/{PREFIX}g3-{writer}/e9/f"));
         assert_eq!(to.current_schema_id(), table.current_schema_id());
     }
 }

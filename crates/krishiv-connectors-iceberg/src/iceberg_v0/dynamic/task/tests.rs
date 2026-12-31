@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of one task of the dynamic sink, with real files and a catalog in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use iceberg::TableCreation;
 use iceberg::spec::{NestedField, TableMetadataBuilder, UnboundPartitionSpec};
 use krishiv_kernels::cast::FixedOffset;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_stream::checkpoint_file::WriterId;
 use krishiv_types::TypeGrammar;
 use krishiv_types::stream::{QueryId, SinkId};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -26,6 +27,7 @@ use super::super::records::tests::Sink;
 use super::super::resolve::Found;
 use super::*;
 
+const WRITER: WriterId = WriterId([0xab; 16]);
 const RULES: Rules = Rules {
     case_sensitive: false,
     max_columns: 100,
@@ -189,7 +191,7 @@ impl World {
             n: 0,
         };
         let sink = SinkId::parse("s1").unwrap();
-        Folders::new(self.sink.records.clone(), QueryId(5), &sink, id)
+        Folders::new(self.sink.records.clone(), QueryId(5), &sink, WRITER, id)
     }
 
     /// What a task gets, with the dead-letter table `db.dead` when asked.
@@ -492,7 +494,10 @@ fn recovery_finds_the_files_of_a_crashed_epoch_by_the_record() {
     let orphans = |bounds| {
         let prefixes = folders.iter().map(|f| f.prefix.as_str());
         let mut found: Vec<_> = prefixes
-            .flat_map(|p| orphans(bounds, p, files.iter().copied(), &Default::default()))
+            .flat_map(|p| {
+                let files = files.iter().copied();
+                orphans(bounds, p, files, &HashSet::new(), &BTreeSet::from([WRITER])).own
+            })
             .collect();
         found.sort_unstable();
         found

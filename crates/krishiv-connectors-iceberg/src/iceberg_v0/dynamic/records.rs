@@ -19,7 +19,7 @@ use super::defer::{self, DeferError, Deferred, Skipped};
 use super::intent::{self, IntentError, IntentId, TableIntent};
 
 /// Requests in flight for one call.
-const PARALLEL: usize = 64;
+pub(crate) const PARALLEL: usize = 64;
 
 /// How many numbers a record tries when its name is taken.
 const NUMBERS: u64 = 16;

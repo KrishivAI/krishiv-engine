@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+use krishiv_stream::checkpoint_file::WriterId;
 use serde::{Deserialize, Serialize};
 
 use super::intent::{IntentId, TableIntent, number};
@@ -23,7 +24,7 @@ pub(crate) struct Folder {
     /// The table's uuid.
     pub(crate) uuid: String,
     /// The sink's folder in the table, with its `/`. The files are below
-    /// `g<generation>/e<epoch>/` in it.
+    /// `g<generation>-<writer id>/e<epoch>/` in it.
     pub(crate) prefix: String,
     /// The table's namespace, for loading it and for messages.
     pub(crate) namespace: Vec<String>,
@@ -112,32 +113,56 @@ impl Bounds {
     }
 }
 
-/// The files of `listed` that can be deleted. `listed` are full paths, from a listing of
+/// The uncommitted files of older generations in a listing ([`orphans`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Orphans<'a> {
+    /// Files of this checkpoint root, which can be deleted.
+    pub(crate) own: Vec<&'a str>,
+    /// Files whose writer never started in this root. They stay: the root that they belong to may
+    /// commit them, or has done so.
+    pub(crate) foreign: Vec<&'a str>,
+}
+
+/// The files of `listed` that no transaction needs. `listed` are full paths, from a listing of
 /// `prefix`. `keep` are the paths in the open transactions and in the deferred records, spelled
-/// as in the listing. A path that the sink did not make is never returned.
+/// as in the listing. `writers` are the writers that started in this root. A path that the sink
+/// did not make is in neither list.
 pub(crate) fn orphans<'a>(
     bounds: Bounds,
     prefix: &str,
     listed: impl IntoIterator<Item = &'a str>,
     keep: &HashSet<String>,
-) -> Vec<&'a str> {
+    writers: &BTreeSet<WriterId>,
+) -> Orphans<'a> {
+    let mut found = Orphans::default();
     // Without its `/`, the prefix would also match the folder of a sink with a longer id.
     if prefix.len() < 2 || !prefix.ends_with('/') {
-        return Vec::new();
+        return found;
     }
-    let covered = |path: &str| {
+    let writers: HashSet<String> = writers.iter().map(|writer| writer.hex()).collect();
+    // The writer of a file that the bounds cover.
+    let covered = |path: &'a str| {
         let (generation, rest) = path
             .strip_prefix(prefix)?
             .strip_prefix('g')?
-            .split_once("/e")?;
+            .split_once('-')?;
+        let (writer, rest) = rest.split_once("/e")?;
         let (epoch, name) = rest.split_once('/')?;
-        (!name.is_empty()).then_some(())?;
-        Some(bounds.cover(number(generation)?, number(epoch)?))
+        let is_writer = writer.len() == 32 && writer.bytes().all(|b| b.is_ascii_hexdigit());
+        (is_writer && !name.is_empty()).then_some(())?;
+        bounds
+            .cover(number(generation)?, number(epoch)?)
+            .then_some(writer)
     };
-    listed
-        .into_iter()
-        .filter(|path| covered(path) == Some(true) && !keep.contains(*path))
-        .collect()
+    for path in listed {
+        match covered(path) {
+            Some(_) if keep.contains(path) => {}
+            Some(writer) if writers.contains(writer) => found.own.push(path),
+            Some(_) => found.foreign.push(path),
+            None => {}
+        }
+    }
+    found
 }
 
 /// What can happen to the intent records. The steps are done in the order of the fields: a crash

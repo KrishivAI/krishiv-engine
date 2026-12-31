@@ -23,10 +23,12 @@
 //! [`progress`] reports the deferred tables. [`folders`] says where the data files go.
 //! [`sink_writer`] is the engine's writer over the tasks,
 //! one from each checkpoint to the next, and [`prepared`] is what it hands to the commit.
+//! [`committer`] is that commit for all tables of the sink, and the cleaning after a crash.
 
 pub(crate) mod attempt;
 pub(crate) mod catalog;
 pub(crate) mod clean;
+pub(crate) mod committer;
 pub(crate) mod convert;
 pub(crate) mod create;
 pub(crate) mod dead_letter;

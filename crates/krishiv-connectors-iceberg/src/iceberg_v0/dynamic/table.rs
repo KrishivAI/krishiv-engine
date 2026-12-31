@@ -25,6 +25,7 @@ use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, re
 use super::super::data_file::data_file;
 use super::super::filter::widen_partition;
 use super::super::sink::{random_uuid, snapshot_id};
+use super::super::storage::delete_or_warn;
 use super::attempt::{History, Refused, Table};
 use super::decide::Node;
 use super::defer::Files;
@@ -152,7 +153,7 @@ pub(crate) fn records_failure(error: RecordsError) -> Failure<KrishivError> {
     }
 }
 
-fn shared_failure(error: Arc<RecordsError>) -> Failure<KrishivError> {
+pub(super) fn shared_failure(error: Arc<RecordsError>) -> Failure<KrishivError> {
     match Arc::try_unwrap(error) {
         Ok(error) => records_failure(error),
         // Other tables of the same intent file hold the error too.
@@ -289,7 +290,7 @@ async fn delete_attempt(io: &FileIO, new: &NewManifests, list: Option<&str>) {
         .chain(new.merged.iter().map(String::as_str))
         .chain(list)
     {
-        let _ = io.delete(path).await;
+        delete_or_warn(io, path).await;
     }
 }
 
@@ -400,7 +401,7 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
             Ok(new) => new,
             Err(e) => {
                 for path in &written {
-                    let _ = io.delete(path).await;
+                    delete_or_warn(io, path).await;
                 }
                 return Err(Refused::Failed(failure(e)));
             }
@@ -482,20 +483,33 @@ impl<S: IntentStore + Send> Table for SinkTable<'_, S> {
     }
 
     fn lost_mark(&self, epochs: &BTreeSet<u64>) -> KrishivError {
-        let list = |s: &BTreeSet<u64>| {
-            let all: Vec<String> = s.iter().map(u64::to_string).collect();
-            all.join(", ")
-        };
-        KrishivError::from(KrishivStreamCommitMarkLost {
-            table: self.catalog.name(),
-            query: self.sink.query_id.to_owned(),
-            sink: self.sink.sink_id.to_owned(),
-            group: list(epochs),
-            stored: "not found".to_owned(),
-            expected: list(epochs),
-        })
+        lost_mark(
+            self.catalog.name(),
+            self.sink.query_id,
+            self.sink.sink_id,
+            epochs,
+        )
     }
 }
 
+/// The error for epochs of which nothing says whether they are in the table.
+pub(super) fn lost_mark(
+    table: String,
+    query: &str,
+    sink: &str,
+    epochs: &BTreeSet<u64>,
+) -> KrishivError {
+    let epochs: Vec<String> = epochs.iter().map(u64::to_string).collect();
+    let epochs = epochs.join(", ");
+    KrishivError::from(KrishivStreamCommitMarkLost {
+        table,
+        query: query.to_owned(),
+        sink: sink.to_owned(),
+        group: epochs.clone(),
+        stored: "not found".to_owned(),
+        expected: epochs,
+    })
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

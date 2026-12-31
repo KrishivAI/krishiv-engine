@@ -19,7 +19,7 @@ use super::super::attempt::{OnLost, Order, TableState, commit_table};
 use super::*;
 
 /// How the catalog treats one request.
-enum Answer {
+pub(crate) enum Answer {
     Conflict,
     /// Applied, but the answer is lost.
     Applied,
@@ -32,7 +32,7 @@ enum Answer {
     },
 }
 
-struct Catalog {
+pub(crate) struct Catalog {
     metadata: Mutex<TableMetadata>,
     /// The answers to the next requests; a request without one is applied.
     answers: Mutex<VecDeque<Answer>>,
@@ -40,15 +40,15 @@ struct Catalog {
     loads: Mutex<Vec<bool>>,
     /// Loads fail after the next request.
     cut: AtomicBool,
-    down: AtomicBool,
+    pub(crate) down: AtomicBool,
 }
 
 impl Catalog {
-    fn now(&self) -> TableMetadata {
+    pub(crate) fn now(&self) -> TableMetadata {
         self.metadata.lock().unwrap().clone()
     }
 
-    fn script(&self, answers: impl IntoIterator<Item = Answer>) {
+    pub(crate) fn script(&self, answers: impl IntoIterator<Item = Answer>) {
         self.answers.lock().unwrap().extend(answers);
     }
 
@@ -57,7 +57,7 @@ impl Catalog {
     }
 
     /// The marks and row counts of the current branch, newest first.
-    fn history(&self) -> Vec<(Option<String>, String)> {
+    pub(crate) fn history(&self) -> Vec<(Option<String>, String)> {
         let metadata = self.now();
         let mut at = metadata.current_snapshot().cloned();
         let mut all = Vec::new();
@@ -182,7 +182,7 @@ impl IntentStore for Memory {
 }
 
 /// Every group below this one is closed.
-struct ClosedBelow(AtomicU64);
+pub(crate) struct ClosedBelow(pub(crate) AtomicU64);
 
 #[async_trait]
 impl ClosedGroups for ClosedBelow {
@@ -191,19 +191,19 @@ impl ClosedGroups for ClosedBelow {
     }
 }
 
-struct World {
-    env: Env,
+pub(crate) struct World {
+    pub(in crate::iceberg_v0) env: Env,
     io: FileIO,
-    storage: Registered,
+    pub(crate) storage: Registered,
     clock: TestClock,
-    catalog: Catalog,
+    pub(crate) catalog: Arc<Catalog>,
     closed: ClosedBelow,
     intents: IntentWriter<Memory>,
-    uuid: String,
+    pub(crate) uuid: String,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let env = env();
         let metadata = create(&env, 2).metadata().clone();
         Self {
@@ -215,13 +215,13 @@ impl World {
                 max_jitter: AtomicBool::new(false),
             },
             uuid: metadata.uuid().to_string(),
-            catalog: Catalog {
+            catalog: Arc::new(Catalog {
                 metadata: Mutex::new(metadata),
                 answers: Mutex::default(),
                 loads: Mutex::default(),
                 cut: AtomicBool::default(),
                 down: AtomicBool::default(),
-            },
+            }),
             closed: ClosedBelow(AtomicU64::new(0)),
             intents: IntentWriter::new(Memory::default(), 1),
             env,
@@ -247,17 +247,23 @@ impl World {
     fn table<'a>(&'a self, sink: &'a SinkContext<'a, Memory>) -> SinkTable<'a, Memory> {
         SinkTable {
             sink,
-            catalog: &self.catalog,
+            catalog: self.catalog.as_ref(),
             uuid: &self.uuid,
             branch: "main",
         }
     }
 
     /// Two files with 10 rows each, staged by `epoch`.
-    fn files(&self, epoch: u64) -> Files<StagedFile> {
+    pub(crate) fn files(&self, epoch: u64) -> Files<StagedFile> {
+        self.files_in("", epoch)
+    }
+
+    /// As [`World::files`], in `folder`, which is empty or ends in `/`.
+    pub(crate) fn files_in(&self, folder: &str, epoch: u64) -> Files<StagedFile> {
+        std::fs::create_dir_all(self.env.dir.path().join(folder)).unwrap();
         let metadata = self.catalog.now();
         let file = |x: i32| {
-            let name = format!("e{epoch}-{x}.parquet");
+            let name = format!("{folder}e{epoch}-{x}.parquet");
             std::fs::write(self.env.dir.path().join(&name), b"data").unwrap();
             let partition = partition_tuple(
                 metadata.default_partition_spec(),

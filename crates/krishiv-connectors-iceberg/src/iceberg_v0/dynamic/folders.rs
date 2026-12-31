@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Where the sink's data files go, and the record of it that recovery needs.
 //!
-//! The files of an epoch are at `<data path>/krishiv-stream/<query id>/<sink id>/g<generation>/
-//! e<epoch>/` in each table, below it in the partition's folder. They stay there when they are
-//! committed. A table with `write.object-storage.enabled` gets the same folders, without a hash in
-//! the path: recovery finds the files of a crashed epoch by listing one prefix.
+//! The files of an epoch are at `<data path>/krishiv-stream/<query id>/<sink id>/
+//! g<generation>-<writer id>/e<epoch>/` in each table, below it in the partition's folder. They
+//! stay there when they are committed. The writer id is new in every generation: a copied
+//! checkpoint root has the same query id and counts the same generations, and recovery in one root
+//! must not delete the files of the other. A table with `write.object-storage.enabled` gets the same
+//! folders, without a hash in the path: recovery finds the files of a crashed epoch by listing one
+//! prefix.
 //!
 //! A task calls [`Folders::enter`] before it opens the first file in a table. The
 //! [`Touched`] record that this writes tells a later generation where to look ([`super::clean`]).
@@ -17,6 +20,7 @@ use iceberg::writer::file_writer::location_generator::{
     DefaultLocationGenerator, LocationGenerator,
 };
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_stream::checkpoint_file::WriterId;
 use krishiv_types::stream::{QueryId, SinkId};
 
 use super::super::data_file::OBJECT_STORE_ENABLED;
@@ -34,6 +38,7 @@ pub(crate) struct Folders {
     records: Records,
     /// `krishiv-stream/<query id>/<sink id>/`.
     folder: String,
+    writer: WriterId,
     /// The place of the attempt's first record.
     id: TouchedId,
     entered: Mutex<Entered>,
@@ -48,11 +53,19 @@ struct Entered {
 }
 
 impl Folders {
-    /// `id` names the generation, the task and its attempt; its `n` is the first number to try.
-    pub(crate) fn new(records: Records, query: QueryId, sink: &SinkId, id: TouchedId) -> Self {
+    /// `writer` is the generation's. `id` names the generation, the task and its attempt; its `n`
+    /// is the first number to try.
+    pub(crate) fn new(
+        records: Records,
+        query: QueryId,
+        sink: &SinkId,
+        writer: WriterId,
+        id: TouchedId,
+    ) -> Self {
         Self {
             records,
             folder: format!("krishiv-stream/{query}/{sink}/"),
+            writer,
             id,
             entered: Mutex::new(Entered {
                 folders: HashSet::new(),
@@ -96,7 +109,8 @@ impl Folders {
 
     /// The table as its writer has to see it, to put the files into the folder of `epoch`.
     pub(crate) fn redirect(&self, metadata: &TableMetadata, epoch: u64) -> Result<TableMetadata> {
-        let path = format!("{}g{}/e{epoch}", self.prefix(metadata)?, self.id.generation);
+        let (generation, writer) = (self.id.generation, self.writer.hex());
+        let path = format!("{}g{generation}-{writer}/e{epoch}", self.prefix(metadata)?);
         let properties = [
             (DATA_PATH.to_owned(), path),
             (OBJECT_STORE_ENABLED.to_owned(), "false".to_owned()),

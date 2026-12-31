@@ -102,7 +102,7 @@ fn found(table: &IcebergTable, target: Option<u64>) -> Found<OpenTable> {
     }
 }
 
-fn read_only(name: &Target) -> KrishivError {
+pub(super) fn read_only(name: &Target) -> KrishivError {
     KrishivUnsupportedFeature {
         feature: format!(
             "a streaming write to {}: the catalog serves it read-only",

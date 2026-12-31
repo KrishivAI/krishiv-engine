@@ -92,22 +92,34 @@ fn a_touched_record_stays_until_all_its_folders_are_clean() {
 
 #[test]
 fn only_unnamed_files_of_older_generations_above_the_commit_are_orphans() {
-    let path = |below: &str| format!("{PREFIX}{below}");
-    let orphan = path("g1/e6/0-0.parquet");
-    let named = path("g1/e6/1-0.parquet");
+    let (a, b) = ("0a".repeat(16), "0b".repeat(16));
+    let path = |below: &str| format!("{PREFIX}{}", below.replace('A', &a).replace('B', &b));
+    let orphan = path("g1-A/e6/0-0.parquet");
+    let named = path("g1-A/e6/1-0.parquet");
+    // A copy of the checkpoint root counted the same generation.
+    let foreign = path("g1-B/e6/0-0.parquet");
+    let foreign_named = path("g1-B/e6/1-0.parquet");
     let listed = [
         orphan.clone(),
         named.clone(),
-        path("g1/e5/0-0.parquet"),
-        path("g2/e6/0-0.parquet"),
-        path("g3/e6/0-0.parquet"),
+        foreign.clone(),
+        foreign_named.clone(),
+        path("g1-A/e5/0-0.parquet"),
+        path("g2-A/e6/0-0.parquet"),
+        path("g3-A/e6/0-0.parquet"),
+        path("g1-B/e5/0-0.parquet"),
+        path("g2-B/e6/0-0.parquet"),
         // Not the sink's own names.
-        path("g1/e6"),
-        path("g1/e6/"),
-        path("g01/e6/x"),
-        path("g1/e+6/x"),
+        path("g1-A/e6"),
+        path("g1-A/e6/"),
+        path("g01-A/e6/x"),
+        path("g1-A/e+6/x"),
+        path("g1-A0/e6/x"),
+        path("g1-/e6/x"),
+        path("g1-x/A/e6/x"),
+        path("g1/e6/x"),
         path("e6/x"),
-        "s3://b/t/data/krishiv-stream/s10/g1/e6/x".into(),
+        format!("s3://b/t/data/krishiv-stream/s10/g1-{a}/e6/x"),
         "s3://b/t/data/part-0.parquet".into(),
     ];
     let listed = || listed.iter().map(String::as_str);
@@ -116,11 +128,15 @@ fn only_unnamed_files_of_older_generations_above_the_commit_are_orphans() {
         committed_through: Some(5),
         floor: None,
     };
-    let keep = HashSet::from([named]);
-    assert_eq!(orphans(bounds, PREFIX, listed(), &keep), [orphan.as_str()]);
+    let keep = HashSet::from([named, foreign_named]);
+    let writers = BTreeSet::from([WriterId([0x0a; 16])]);
+    let found = orphans(bounds, PREFIX, listed(), &keep, &writers);
+    assert_eq!(found.own, [orphan.as_str()]);
+    assert_eq!(found.foreign, [foreign.as_str()]);
     // Without its `/` a prefix matches too much.
     for prefix in ["", "/", PREFIX.trim_end_matches('/')] {
-        assert!(orphans(bounds, prefix, listed(), &keep).is_empty());
+        let found = orphans(bounds, prefix, listed(), &keep, &writers);
+        assert_eq!(found, Orphans::default());
     }
 }
 

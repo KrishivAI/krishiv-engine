@@ -277,9 +277,15 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
   `prepared.rs`: the payload of a task's prepared transaction, a JSON list of `Section`s with a format version: up to
   64 KiB in the manifest, else in `sinks/<sink id>/txns/`, written once. `volumes` sums it per table for `Spread::after`.
-  `folders.rs`: `Folders`, the place of the sink's data files (`<data path>/krishiv-stream/<query id>/<sink id>/g<generation>/e<first epoch of the
-  task>/`, then the partition's folder) also in a table with object-storage paths, because recovery lists that prefix. `enter` writes the `Touched`
+  `folders.rs`: `Folders`, the place of the sink's data files (`<data path>/krishiv-stream/<query id>/<sink id>/g<generation>-<writer id>/e<first epoch of the
+  task>/`, then the partition's folder; the writer id keeps the files of a copied checkpoint root apart, and `orphans` in
+  `clean.rs` gives files of a writer unknown to this root as `foreign`, never to delete) also in a table with object-storage paths, because recovery lists that prefix. `enter` writes the `Touched`
   record and must return before the first file is opened in a table. The writer gets a changed copy of the metadata; the original is what is committed.
+  `committer.rs`: `Committer`, the committing half that a `StreamSink` holds for one sink id. `commit` takes over the deferred
+  files and intents of earlier runs before its first group. `first_start` writes floor 0 and is only for a query without a
+  retained manifest of this sink: a floor written later would take a landed commit for a lost one. `OwnTable` opens its
+  table by name when its commit needs it and refuses another uuid. `recover` deletes only files of writers of this root, and
+  removes a `touched/` record only when all its folders are clean; `abort` is for transactions that never commit.
   `sink_writer.rs`: `SinkWriter`, the engine's `StreamSinkWriter`: one `Task` per checkpoint, opened by its first rows.
   `start_epoch` must be called before the rows of an epoch, and the engine has no call for it yet. An epoch number starts
   only once per writer, since file names contain it. After a failed call every further one is refused.
