@@ -517,7 +517,7 @@ impl Drop for SpillWriter {
 /// `StreamWriter::write`, `IpcDataGenerator::encode` copies the body into
 /// one `Vec` first, so `krishiv.spill.compression=none`, which has no codec
 /// state, writes through `StreamWriter` instead.
-fn write_stream<W: Write>(
+pub(super) fn write_stream<W: Write>(
     mut out: W,
     record: &RecordBatch,
     options: &IpcWriteOptions,
@@ -563,13 +563,13 @@ fn advisory(tmp: &Path, result: std::io::Result<()>) {
     }
 }
 
-fn encode_error(tmp: &Path, e: &ArrowError) -> SpillError {
+pub(super) fn encode_error(tmp: &Path, e: &ArrowError) -> SpillError {
     SpillError::io("encode a batch for", tmp, io::Error::other(e.to_string()))
 }
 
 /// An upper bound of the memory the decoded batch needs (the bytes of the
 /// rows written, weights included): what the reader reserves beyond the frame.
-fn decoded_bytes(batch: &Batch) -> u64 {
+pub(super) fn decoded_bytes(batch: &Batch) -> u64 {
     let columns: usize = batch.data().columns().iter().map(column_bytes).sum();
     columns.saturating_add(weight_bytes(batch)) as u64
 }
@@ -612,7 +612,7 @@ fn weight_bytes(batch: &Batch) -> usize {
 /// frame's bytes: a slice of a column whose buffers it shares with the rest
 /// of the batch (byte and list values, a dictionary's) writes its rows'
 /// share, not the whole buffer.
-fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
+pub(super) fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
     let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
     if !compressed {
         return decoded.saturating_mul(2).saturating_add(BUF_BYTES);
@@ -652,7 +652,7 @@ const BODY_BYTES_PER_BUFFER: usize = 8 + 63;
 const CODEC_SLACK_BYTES: usize = 1 << 10;
 
 /// Bytes compacting `batch`'s view columns copies (0: nothing to compact).
-fn copy_bytes(batch: &Batch) -> usize {
+pub(super) fn copy_bytes(batch: &Batch) -> usize {
     batch
         .data()
         .columns()
@@ -662,7 +662,7 @@ fn copy_bytes(batch: &Batch) -> usize {
 }
 
 /// `batch` with its view columns compacted (see [`compact`]).
-fn compact_batch(batch: &Batch) -> Result<Batch, ArrowError> {
+pub(super) fn compact_batch(batch: &Batch) -> Result<Batch, ArrowError> {
     let columns = batch
         .data()
         .columns()

@@ -383,44 +383,54 @@ impl SpillReader {
         Ok(batch)
     }
 
-    /// Decodes without copying: uncompressed buffers are slices of `payload`.
     fn decode(&self, header: &FrameHeader, payload: Vec<u8>) -> Result<Batch, SpillError> {
-        let err = |e: arrow_schema::ArrowError| self.corrupt(format!("undecodable batch: {e}"));
-        let mut buf = Buffer::from_vec(payload);
-        let mut decoder = StreamDecoder::new();
-        let mut decoded = None;
-        while !buf.is_empty() {
-            if let Some(batch) = decoder.decode(&mut buf).map_err(err)?
-                && decoded.replace(batch).is_some()
-            {
-                return Err(self.corrupt("frame holds more than one batch"));
-            }
-        }
-        decoder.finish().map_err(err)?;
-        let record = decoded.ok_or_else(|| self.corrupt("frame holds no batch"))?;
-        let (data, weights) = if header.kind == KIND_WEIGHTED {
-            let n = record
-                .num_columns()
-                .checked_sub(1)
-                .ok_or_else(|| self.corrupt("weighted frame without a weights column"))?;
-            let schema = record.schema();
-            let column = record
-                .column(n)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .filter(|_| schema.field(n).name() == WEIGHT_COLUMN)
-                .ok_or_else(|| self.corrupt("last column is not the Int64 weights column"))?
-                .clone();
-            let keep: Vec<usize> = (0..n).collect();
-            (record.project(&keep).map_err(err)?, Weights::Column(column))
-        } else {
-            (record, Weights::Const(header.constant))
-        };
-        if data.schema() != self.file.schema {
-            return Err(self.corrupt("batch schema differs from the file's"));
-        }
-        Batch::with_weights(data, weights).map_err(|e| self.corrupt(e.to_string()))
+        decode_frame(header, Buffer::from_vec(payload), &self.file.schema)
+            .map_err(|reason| self.corrupt(reason))
     }
+}
+
+/// The batch in the `payload` of a data frame, whose checksum was verified; the error is what is wrong with it.
+/// Decodes without copying: uncompressed buffers are slices of `payload`.
+pub(super) fn decode_frame(
+    header: &FrameHeader,
+    payload: Buffer,
+    expected: &SchemaRef,
+) -> Result<Batch, String> {
+    let err = |e: arrow_schema::ArrowError| format!("undecodable batch: {e}");
+    let mut buf = payload;
+    let mut decoder = StreamDecoder::new();
+    let mut decoded = None;
+    while !buf.is_empty() {
+        if let Some(batch) = decoder.decode(&mut buf).map_err(err)?
+            && decoded.replace(batch).is_some()
+        {
+            return Err("frame holds more than one batch".to_owned());
+        }
+    }
+    decoder.finish().map_err(err)?;
+    let record = decoded.ok_or("frame holds no batch")?;
+    let (data, weights) = if header.kind == KIND_WEIGHTED {
+        let n = record
+            .num_columns()
+            .checked_sub(1)
+            .ok_or("weighted frame without a weights column")?;
+        let schema = record.schema();
+        let column = record
+            .column(n)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .filter(|_| schema.field(n).name() == WEIGHT_COLUMN)
+            .ok_or("last column is not the Int64 weights column")?
+            .clone();
+        let keep: Vec<usize> = (0..n).collect();
+        (record.project(&keep).map_err(err)?, Weights::Column(column))
+    } else {
+        (record, Weights::Const(header.constant))
+    };
+    if data.schema() != *expected {
+        return Err("batch schema differs from the file's".to_owned());
+    }
+    Batch::with_weights(data, weights).map_err(|e| e.to_string())
 }
 
 impl Iterator for SpillReader {

@@ -57,6 +57,11 @@ mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
 mod char_write;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the upload and the cleanup that use it follow")
+)]
+mod checkpoint_objects;
 mod collation_defaults;
 mod column;
 mod column_stats;

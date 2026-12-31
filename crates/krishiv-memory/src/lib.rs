@@ -112,8 +112,8 @@ pub use resident::{
 };
 pub use spill::{OwnerId, SpillOwner, SpillService, SpillSignal, SpillTicket, Spillable};
 pub use spillfile::{
-    SpillCodec, SpillConfig, SpillError, SpillFile, SpillFrames, SpillManager, SpillReader,
-    SpillScope, SpillWriter, check_spill_root,
+    FrameEncoder, FrameIndex, FrameSpan, SpillCodec, SpillConfig, SpillError, SpillFile,
+    SpillFrames, SpillManager, SpillReader, SpillScope, SpillWriter, check_spill_root,
 };
 
 /// A boxed `Send` future (the same type as `futures::future::BoxFuture`).

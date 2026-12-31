@@ -82,6 +82,7 @@ mod compact;
 mod dir;
 mod error;
 mod format;
+mod frames;
 mod reader;
 mod writer;
 
@@ -91,6 +92,7 @@ mod tests;
 
 pub use dir::{SpillConfig, SpillManager, SpillScope, check_spill_root};
 pub use error::SpillError;
+pub use frames::{FrameEncoder, FrameIndex, FrameSpan};
 pub use reader::{SpillFile, SpillFrames, SpillReader};
 pub use writer::SpillWriter;
 
