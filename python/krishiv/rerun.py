@@ -6,8 +6,10 @@ Needs ``pip install rerun-sdk numpy pyarrow``. ``rerun-sdk`` has no build for fr
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
+import shutil
 import tempfile
 from typing import Any
 
@@ -52,7 +54,8 @@ def to_rrd(
     same way, and any other type as ``AnyValues``. A null is not logged.
 
     The recording is readable and writable by its owner only. An existing file at ``path`` is replaced once
-    the export succeeds; its permissions are not copied. ``path`` must not be a symbolic link.
+    the export succeeds; its permissions are not copied. ``path`` must not be a symbolic link. The recording is
+    first written in the system's temporary folder (``TMPDIR``), which needs room for it.
     """
     rr = _require("rerun", "rerun-sdk")
     pa = _require("pyarrow", "pyarrow")
@@ -76,11 +79,9 @@ def to_rrd(
     folder = os.path.realpath(os.path.dirname(given) or ".")
     target = os.path.join(folder, os.path.basename(given))
     rows = 0
-    # Written beside the target and renamed: a failed export leaves an existing recording as it was.
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".to_rrd-") as scratch:
+    # Rerun opens a path, so it gets one in a private folder: beside the target, others may be able to swap it.
+    with tempfile.TemporaryDirectory(prefix=".to_rrd-") as scratch:
         written = os.path.join(scratch, "recording.rrd")
-        # Created private, which Rerun keeps: copying an old file's permissions, group or ACL could widen access.
-        os.close(os.open(written, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         recording = rr.RecordingStream(application_id)
         recording.save(written)
         try:
@@ -96,8 +97,22 @@ def to_rrd(
             recording.flush()
         finally:
             recording.disconnect()
-        os.replace(written, target)
+        _move_into_place(written, target)
     return rows
+
+
+def _move_into_place(written: str, target: str) -> None:
+    """Replace ``target`` with a copy of ``written``; if there is nothing to copy, it stays as it was."""
+    with open(written, "rb") as source:
+        # A new file, readable by its owner only and written through its descriptor: no name to swap.
+        descriptor, staged = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".to_rrd-")
+        try:
+            with os.fdopen(descriptor, "wb") as out:
+                shutil.copyfileobj(source, out)
+            os.replace(staged, target)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(staged)
 
 
 def _parts(path: str) -> list[str]:

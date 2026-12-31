@@ -189,6 +189,18 @@ def test_the_recording_is_private_to_its_owner(tmp_path: Path, existing: str | N
     assert list(_chunks(out)) == ["/v"]
 
 
+def test_keeps_the_recording_when_rerun_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "out.rrd"
+    out.write_bytes(b"an older recording")
+    monkeypatch.setattr("rerun.RecordingStream.save", lambda *_, **__: None)
+    monkeypatch.setattr("rerun.RecordingStream.log", lambda *_, **__: None)
+    monkeypatch.setattr("rerun.RecordingStream.send_columns", lambda *_, **__: None)
+    with pytest.raises(FileNotFoundError):
+        to_rrd(pa.table({"v": pa.array([], pa.int64())}), out)
+    assert out.read_bytes() == b"an older recording"
+    assert list(tmp_path.iterdir()) == [out]
+
+
 @pytest.mark.parametrize(
     ("table", "options", "error", "message"),
     [

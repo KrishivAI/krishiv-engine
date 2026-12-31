@@ -37,4 +37,5 @@ strings as `TextLog`, a struct of `x, y, z` as `Points3D`, a struct of `position
 same way, and any other type as `AnyValues`. A null is not logged.
 
 The recording is readable and writable by its owner only. An existing file at `path` is replaced once
-the export succeeds; its permissions are not copied. `path` must not be a symbolic link.
+the export succeeds; its permissions are not copied. `path` must not be a symbolic link. The recording is
+first written in the system's temporary folder (`TMPDIR`), which needs room for it.
