@@ -270,7 +270,7 @@ fn memory_view(
     let table = session.source_table(
         "memory",
         Arc::clone(schema),
-        Arc::new(move || Ok(tables.rows(&rows))),
+        crate::partitioned_source::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
         None,
     )?;
     Ok((name, table))
