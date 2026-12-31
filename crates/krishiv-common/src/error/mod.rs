@@ -242,6 +242,24 @@ impl KrishivError {
         }
     }
 
+    /// An error of the class `class`, for one that arrived from another process of this engine.
+    /// Parameters that the class does not have are left out. `None` when the class is unknown or
+    /// one of its parameters is missing.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_class_name(class: &str, parameters: Vec<(String, String)>) -> Option<Self> {
+        let class = ErrorClass::from_name(class)?;
+        let names = class
+            .parameters_for(SparkRelease::V4_3)
+            .or_else(|| class.parameters_for(SparkRelease::V4_2))?;
+        let mut given: std::collections::HashMap<_, _> = parameters.into_iter().collect();
+        let known = names
+            .iter()
+            .map(|name| Some((*name, given.remove(*name)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from_parts(class, known))
+    }
+
     /// This error with its message worded as `release` words it (the default text is Spark
     /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
     /// parameters that release's message does not have. Unchanged when the class does not exist
@@ -254,6 +272,46 @@ impl KrishivError {
         ) {
             self.parameters.retain(|(name, _)| names.contains(name));
             self.message = template::render(template, &self.parameters);
+        }
+        self
+    }
+
+    /// This error with its `paramIndex` parameter as a number (`2`), as Spark 3.5 gives it where
+    /// 4.0 and later write the ordinal word (`second`). Unchanged without such a parameter.
+    #[must_use]
+    pub fn with_numeric_param_index(mut self) -> Self {
+        const ORDINALS: [&str; 10] = [
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+            "tenth",
+        ];
+        let number = self
+            .parameters
+            .iter_mut()
+            .find(|(name, _)| *name == "paramIndex")
+            .and_then(|(_, value)| {
+                let at = ORDINALS.iter().position(|word| word == value)?;
+                *value = (at + 1).to_string();
+                Some(())
+            });
+        if number.is_some() {
+            self.message = template::render(self.class.message_template(), &self.parameters);
+        }
+        self
+    }
+
+    /// This error as Spark before 4.2 words it: `TABLE_OR_VIEW_NOT_FOUND` names no search path
+    /// there. Every other class is unchanged.
+    #[must_use]
+    pub fn without_search_path(mut self) -> Self {
+        if self.class == ErrorClass::TableOrViewNotFound {
+            self.parameters.retain(|(name, _)| *name != "searchPath");
+            let template: Vec<&str> = self
+                .class
+                .message_template()
+                .lines()
+                .filter(|line| !line.contains("<searchPath>"))
+                .collect();
+            self.message = template::render(&template.join("\n"), &self.parameters);
         }
         self
     }

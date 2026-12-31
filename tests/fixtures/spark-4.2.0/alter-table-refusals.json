@@ -1,0 +1,563 @@
+{
+ "spark": "4.2.0",
+ "setup": [
+  "CREATE TABLE t (a INT, b STRING, s STRUCT<x: INT>) USING parquet",
+  "CREATE TEMP VIEW tv AS SELECT 1 a",
+  "CREATE VIEW pv AS SELECT 1 a"
+ ],
+ "cases": [
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": "0A000",
+   "parameters": {
+    "originType": "\"INT\"",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT c",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv ALTER COLUMN a TYPE BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`tv`",
+    "operation": "ALTER TABLE ... ALTER COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": null,
+   "error": "Py4JJavaError"
+  },
+  {
+   "sql": "ALTER TABLE tv DROP CONSTRAINT c",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`tv`",
+    "operation": "ALTER TABLE ... DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv ALTER COLUMN a TYPE BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`spark_catalog`.`default`.`pv`",
+    "operation": "ALTER TABLE ... ALTER COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": null,
+   "error": "Py4JJavaError"
+  },
+  {
+   "sql": "ALTER TABLE pv DROP CONSTRAINT c",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`spark_catalog`.`default`.`pv`",
+    "operation": "ALTER TABLE ... DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope ALTER COLUMN a TYPE BIGINT",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`session`, `spark_catalog`.`default`]"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope ADD CONSTRAINT c CHECK (a > 0)",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope DROP CONSTRAINT c",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`session`, `spark_catalog`.`default`]"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE INT",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE STRING",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": "0A000",
+   "parameters": {
+    "originType": "\"INT\"",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`",
+    "newType": "\"STRING\"",
+    "newName": "`a`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN zz TYPE BIGINT",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlstate": "42703",
+   "parameters": {
+    "objectName": "`zz`",
+    "proposal": "`a`, `b`, `s`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN s.x TYPE BIGINT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN with qualified column"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a FIRST",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... FIRST | AFTER"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a SET NOT NULL",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... SET NOT NULL"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a DROP NOT NULL",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... SET NOT NULL"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b TYPE INT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN in bulk"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": "0A000",
+   "parameters": {
+    "originType": "\"INT\"",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a TYPE BIGINT",
+   "error_class": "NOT_SUPPORTED_CHANGE_COLUMN",
+   "sqlstate": "0A000",
+   "parameters": {
+    "originType": "\"INT\"",
+    "originName": "`a`",
+    "table": "`spark_catalog`.`default`.`t`",
+    "newType": "\"BIGINT\"",
+    "newName": "`a`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT IF EXISTS c",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CHECK (a > 0)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c PRIMARY KEY (a)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c UNIQUE (a)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES t (a)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (zz > 0)",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) ENFORCED",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ADD CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED",
+   "error_class": "UNSUPPORTED_CONSTRAINT_CHARACTERISTIC",
+   "sqlstate": "0A000",
+   "parameters": {
+    "characteristic": "NOT ENFORCED",
+    "constraintType": "CHECK"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a INT",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE a a INT COMMENT 'x'",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a A INT",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a new_a INT",
+   "error_class": "_LEGACY_ERROR_TEMP_0034",
+   "sqlstate": null,
+   "parameters": {
+    "operation": "Renaming column",
+    "command": "ALTER COLUMN",
+    "msg": ", please run RENAME COLUMN instead"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a INT FIRST",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... FIRST | AFTER"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a INT AFTER b",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN ... FIRST | AFTER"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN s.x x BIGINT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN with qualified column"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN s.x s.x BIGINT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'.'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN zz zz INT",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlstate": "42703",
+   "parameters": {
+    "objectName": "`zz`",
+    "proposal": "`a`, `b`, `s`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a INT NOT NULL",
+   "error_class": "_LEGACY_ERROR_TEMP_0034",
+   "sqlstate": null,
+   "parameters": {
+    "operation": "NOT NULL",
+    "command": "ALTER COLUMN",
+    "msg": ", please run ALTER COLUMN ... SET/DROP NOT NULL instead"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a INT DEFAULT 3",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'DEFAULT'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a BIGINT, b b INT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "','",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a TYPE BIGINT, b TYPE INT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN in bulk"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a SET DEFAULT 1",
+   "rows": [],
+   "columns": []
+  },
+  {
+   "sql": "ALTER TABLE t CHANGE COLUMN a a",
+   "error_class": "_LEGACY_ERROR_TEMP_0034",
+   "sqlstate": null,
+   "parameters": {
+    "operation": "Renaming column",
+    "command": "ALTER COLUMN",
+    "msg": ", please run RENAME COLUMN instead"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a a BIGINT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "'a'",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a",
+   "error_class": "_LEGACY_ERROR_TEMP_0035",
+   "sqlstate": null,
+   "parameters": {
+    "message": "ALTER TABLE table ALTER COLUMN requires a TYPE, a SET/DROP, a COMMENT, or a FIRST/AFTER"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a COMMENT 'x', b COMMENT 'y'",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN in bulk"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a COMMENT 'x', a COMMENT 'y'",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "ALTER COLUMN in bulk"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ALTER COLUMN a TYPE BIGINT, zz TYPE INT",
+   "error_class": "UNRESOLVED_COLUMN.WITH_SUGGESTION",
+   "sqlstate": "42703",
+   "parameters": {
+    "objectName": "`zz`",
+    "proposal": "`a`, `b`, `s`"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT c RESTRICT",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT c CASCADE",
+   "error_class": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+   "sqlstate": "0A000",
+   "parameters": {
+    "tableName": "`spark_catalog`.`default`.`t`",
+    "operation": "DROP CONSTRAINT"
+   }
+  },
+  {
+   "sql": "ALTER TABLE t DROP CONSTRAINT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "end of input",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE t ADD CONSTRAINT",
+   "error_class": "PARSE_SYNTAX_ERROR",
+   "sqlstate": "42601",
+   "parameters": {
+    "error": "end of input",
+    "hint": ""
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv CHANGE COLUMN a a BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`tv`",
+    "operation": "ALTER TABLE ... CHANGE COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv CHANGE COLUMN a TYPE BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`tv`",
+    "operation": "ALTER TABLE ... CHANGE COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE tv ALTER COLUMN a COMMENT 'x', b COMMENT 'y'",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`tv`",
+    "operation": "ALTER TABLE ... ALTER COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv CHANGE COLUMN a a BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`spark_catalog`.`default`.`pv`",
+    "operation": "ALTER TABLE ... CHANGE COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv CHANGE COLUMN a TYPE BIGINT",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`spark_catalog`.`default`.`pv`",
+    "operation": "ALTER TABLE ... CHANGE COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE pv ALTER COLUMN a COMMENT 'x', b COMMENT 'y'",
+   "error_class": "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE",
+   "sqlstate": "42809",
+   "parameters": {
+    "viewName": "`spark_catalog`.`default`.`pv`",
+    "operation": "ALTER TABLE ... ALTER COLUMN"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope CHANGE COLUMN a a BIGINT",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`session`, `spark_catalog`.`default`]"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope CHANGE COLUMN a TYPE BIGINT",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`session`, `spark_catalog`.`default`]"
+   }
+  },
+  {
+   "sql": "ALTER TABLE nope ALTER COLUMN a COMMENT 'x', b COMMENT 'y'",
+   "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+   "sqlstate": "42P01",
+   "parameters": {
+    "relationName": "`nope`",
+    "searchPath": "[`system`.`session`, `spark_catalog`.`default`]"
+   }
+  }
+ ]
+}

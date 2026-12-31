@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Recording oracle for registering and resolving Python data sources, run against real Spark.
+
+Usage: python3 oracle.py classic|connect OUT_JSON
+
+Rows, schemas and errors are written as they came; nothing is transcribed.
+"""
+
+import contextlib
+import json
+import os
+import sys
+
+mode, out_path = sys.argv[1], sys.argv[2]
+
+if mode == "classic":
+    from pyspark.sql import SparkSession
+
+    spark = SparkSession.builder.master("local[2]").config("spark.ui.enabled", "false").getOrCreate()
+else:
+    from pyspark.sql.connect.session import SparkSession
+
+    spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+from pyspark.sql.datasource import DataSource, DataSourceReader  # noqa: E402
+from pyspark.sql.types import StructType  # noqa: E402
+
+RESULT = {"mode": mode, "spark_version": spark.version, "cases": {}}
+
+
+def attempt(fn):
+    try:
+        return {"ok": True, "value": fn()}
+    except Exception as e:
+        out = {"ok": False, "type": type(e).__name__}
+        for key, getter in (("condition", "getCondition"), ("sqlstate", "getSqlState")):
+            with contextlib.suppress(Exception):
+                out[key] = getattr(e, getter)()
+        lines = [x for x in str(e).splitlines() if x.strip()]
+        out["message_head"] = lines[:2]
+        out["message_python_errors"] = [x.strip() for x in lines if "Error:" in x][:4]
+        return out
+
+
+def case(name, **steps):
+    """Runs the steps in order; each is recorded alone, so a failure does not hide the next."""
+    RESULT["cases"][name] = {k: attempt(v) for k, v in steps.items()}
+
+
+def source(label, tag="v1", declared="tag string, opts string", schema_of=None, reader_of=None):
+    """A source with one row: its tag, and the options its constructor got."""
+
+    class Reader(DataSourceReader):
+        def __init__(self, schema, options):
+            self.width = len(schema.fields)
+            self.text = json.dumps(dict(sorted(options.items())))
+
+        def read(self, partition):
+            yield (tag, self.text, None)[: self.width]
+
+    class Source(DataSource):
+        @classmethod
+        def name(cls):
+            return label
+
+        def schema(self):
+            return schema_of(self) if schema_of else declared
+
+        def reader(self, schema):
+            return reader_of(self) if reader_of else Reader(schema, self.options)
+
+    return Source
+
+
+def register(cls, session=None):
+    def run():
+        (session or spark).dataSource.register(cls)
+
+    return run
+
+
+def rows(make):
+    return lambda: [list(r) for r in make().collect()]
+
+
+def schema_text(make):
+    return lambda: make().schema.simpleString()
+
+
+
+# 1. The name: case, replacing, names that are taken, unknown names.
+case(
+    "name_case",
+    register=register(source("RegCase")),
+    same=rows(lambda: spark.read.format("RegCase").load()),
+    lower=rows(lambda: spark.read.format("regcase").load()),
+    upper=rows(lambda: spark.read.format("REGCASE").load()),
+)
+case(
+    "register_twice",
+    first=register(source("reg_twice", "v1")),
+    read_first=rows(lambda: spark.read.format("reg_twice").load()),
+    second=register(source("REG_TWICE", "v2")),
+    read_second=rows(lambda: spark.read.format("reg_twice").load()),
+)
+held = {}
+
+
+def hold():
+    held["df"] = spark.read.format("reg_held").load()
+
+
+case(
+    "replaced_under_a_dataframe",
+    first=register(source("reg_held", "v1")),
+    load=hold,
+    second=register(source("reg_held", "v2")),
+    old_dataframe=rows(lambda: held["df"]),
+    new_dataframe=rows(lambda: spark.read.format("reg_held").load()),
+)
+for taken in ("parquet", "csv", "json", "jdbc", "rate", "noop"):
+    case(f"builtin_{taken}", register=register(source(taken)))
+case("unknown", load=schema_text(lambda: spark.read.format("reg_never_registered").load()))
+case(
+    "odd_names",
+    empty=register(source("")),
+    dotted=register(source("a.b")),
+    read_dotted=rows(lambda: spark.read.format("a.b").load()),
+    spaced=register(source("my source")),
+    read_spaced=rows(lambda: spark.read.format("my source").load()),
+)
+case(
+    "class_name_default",
+    register=register(type("PlainName", (DataSource,), {"schema": lambda self: "a int"})),
+    schema=schema_text(lambda: spark.read.format("PlainName").load()),
+)
+case("not_a_source", register=register(int))
+
+# 2. Options and paths.
+register(source("reg_opts"))()
+case(
+    "options",
+    none=rows(lambda: spark.read.format("reg_opts").load()),
+    mixed_case=rows(lambda: spark.read.format("reg_opts").option("MyKey", "A").option("mykey", "b").load()),
+    types=rows(lambda: spark.read.format("reg_opts").options(n=1, t=True, f=1.5, z=None).load()),
+    path=rows(lambda: spark.read.format("reg_opts").load("/tmp/x")),
+    paths=rows(lambda: spark.read.format("reg_opts").load(["/tmp/x", "/tmp/y"])),
+    path_option=rows(lambda: spark.read.format("reg_opts").option("path", "/tmp/z").load()),
+    path_and_option=rows(lambda: spark.read.format("reg_opts").option("path", "/tmp/z").load("/tmp/x")),
+)
+
+# 3. The schema: declared, given by the user, wrong.
+register(source("reg_struct", schema_of=lambda self: StructType().add("a", "string", False)))()
+case(
+    "schema",
+    declared=schema_text(lambda: spark.read.format("reg_opts").load()),
+    struct_not_null=schema_text(lambda: spark.read.format("reg_struct").load()),
+    user_ddl=schema_text(lambda: spark.read.format("reg_opts").schema("x string").load()),
+    user_ddl_rows=rows(lambda: spark.read.format("reg_opts").schema("x string").load()),
+)
+
+
+def boom(self):
+    raise ValueError("boom in schema")
+
+
+for label, how in {
+    "schema_raises": {"schema_of": boom},
+    "schema_bad_ddl": {"declared": "a notatype"},
+    "schema_wrong_type": {"schema_of": lambda self: 5},
+    "schema_not_implemented": {"schema_of": lambda self: DataSource.schema(self)},
+    "reader_not_implemented": {"reader_of": lambda self: DataSource.reader(self, None)},
+    "reader_wrong_type": {"reader_of": lambda self: 5},
+}.items():
+    case(
+        label,
+        register=register(source("reg_" + label, **how)),
+        load=schema_text(lambda label=label: spark.read.format("reg_" + label).load()),
+        load_with_user_schema=schema_text(lambda label=label: spark.read.format("reg_" + label).schema("a string").load()),
+        collect=rows(lambda label=label: spark.read.format("reg_" + label).schema("a string").load()),
+    )
+
+
+class InitFails(DataSource):
+    def __init__(self, options):
+        raise ValueError("boom in init")
+
+    @classmethod
+    def name(cls):
+        return "reg_init_fails"
+
+
+case("init_raises", register=register(InitFails), load=schema_text(lambda: spark.read.format("reg_init_fails").load()))
+
+# 4. SQL.
+case(
+    "sql",
+    temp_view=lambda: spark.sql("CREATE TEMPORARY VIEW reg_v USING reg_opts OPTIONS (Kk 'v1')").collect() and None,
+    read_view=rows(lambda: spark.sql("SELECT * FROM reg_v")),
+    table=lambda: spark.sql("CREATE TABLE reg_t USING reg_opts").collect() and None,
+    path_query=rows(lambda: spark.sql("SELECT * FROM reg_opts.`/tmp/x`")),
+)
+
+# 5. Another session does not see the source.
+other = spark.newSession() if hasattr(spark, "newSession") else None
+if mode == "connect":
+    other = SparkSession.builder.remote("sc://localhost:15002/;user_id=other").create()
+case(
+    "other_session",
+    unseen=schema_text(lambda: other.read.format("reg_opts").load()),
+    register=register(source("reg_opts", "other"), other),
+    read_other=rows(lambda: other.read.format("reg_opts").load()),
+    read_own=rows(lambda: spark.read.format("reg_opts").load()),
+)
+
+with open(out_path, "w") as f:
+    json.dump(RESULT, f, indent=1)
+    f.write("\n")
+print("done", len(RESULT["cases"]))
+os._exit(0)

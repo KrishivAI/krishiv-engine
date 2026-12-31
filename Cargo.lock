@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "addr2line"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59317f77929f0e679d39364702289274de2f0f0b22cbf50b2b8cff2169a0b27a"
+dependencies = [
+ "gimli",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -189,6 +198,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "anyerror"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048b0637d8284a32a368190259b060cf72ced34103b7ded49d233799f7a59272"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -265,6 +283,12 @@ checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
 dependencies = [
  "object",
 ]
+
+[[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "arc-swap"
@@ -1040,6 +1064,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "backoff-series"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82aaef27c80771248947706e00ad1b161700b4b9c150f8de177fd669c98440bb"
+
+[[package]]
 name = "backon"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1049,6 +1079,12 @@ dependencies = [
  "gloo-timers",
  "tokio",
 ]
+
+[[package]]
+name = "base2histogram"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ccfb7ad702381f5efc47ea5572dca0d00cf9b608fc4bf6bedf2c0c06cd7c3b5"
 
 [[package]]
 name = "base64"
@@ -1354,6 +1390,9 @@ name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+dependencies = [
+ "allocator-api2",
+]
 
 [[package]]
 name = "bytemuck"
@@ -1601,6 +1640,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "codepage"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1825,6 +1873,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "cpp_demangle"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0667304c32ea56cb4cd6d2d7c0cfe9a2f8041229db8c033af7f8d69492429def"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1847,6 +1904,152 @@ checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "cranelift-assembler-x64"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e47c69ebe7c131d863ea4c02108172896eda698e6c6860209d87bf99a2ab9b6"
+dependencies = [
+ "cranelift-assembler-x64-meta",
+]
+
+[[package]]
+name = "cranelift-assembler-x64-meta"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4454f050afe9e7ffed5e8ccd672fed5a5a1ed1b23276f0c67d24387321ad65d2"
+dependencies = [
+ "cranelift-srcgen",
+]
+
+[[package]]
+name = "cranelift-bforest"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc448af2ea4634a6e0d19ff215c4bc0b8d3aec00de085666b1ae0ee83337de29"
+dependencies = [
+ "cranelift-entity",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-bitset"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78d480b52a97ad8f60578acb36a9dcefad5c4210bd333ab19ab7dbff7b6867d7"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-codegen"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca5b89a8078de3fa58ec882dd8d4551e814dcc51bc39fe591632a0cf094a3e45"
+dependencies = [
+ "bumpalo",
+ "cranelift-assembler-x64",
+ "cranelift-bforest",
+ "cranelift-bitset",
+ "cranelift-codegen-meta",
+ "cranelift-codegen-shared",
+ "cranelift-control",
+ "cranelift-entity",
+ "cranelift-isle",
+ "gimli",
+ "hashbrown 0.17.1",
+ "libm",
+ "log",
+ "postcard",
+ "pulley-interpreter",
+ "regalloc2",
+ "rustc-hash",
+ "serde",
+ "serde_derive",
+ "sha2 0.10.9",
+ "smallvec",
+ "target-lexicon",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-codegen-meta"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc0def693bc925b30d4348b910cf9ed2004f5dfa70247d5304097bcd92f39a7e"
+dependencies = [
+ "cranelift-assembler-x64-meta",
+ "cranelift-codegen-shared",
+ "cranelift-srcgen",
+ "heck 0.5.0",
+ "pulley-interpreter",
+]
+
+[[package]]
+name = "cranelift-codegen-shared"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd40b8bc093a0e602e96007dfb922d667030a750244dbb090f9eb04016f5d476"
+
+[[package]]
+name = "cranelift-control"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f433530f5a1d466da7c142745460ca58730157b621d854e3b6e5362024b6961"
+dependencies = [
+ "arbitrary",
+]
+
+[[package]]
+name = "cranelift-entity"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b55458bd6a0f6d43089074f08414fd4e95db6c972e649827d14f2f080fb4a0b"
+dependencies = [
+ "cranelift-bitset",
+ "serde",
+ "serde_derive",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-frontend"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95b138b51457996134cb62ec8c13dd678e65a8d9e5d6ab537002356deddf2c6d"
+dependencies = [
+ "cranelift-codegen",
+ "hashbrown 0.17.1",
+ "log",
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
+name = "cranelift-isle"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "761b38e5b617b726eab7bd6227a284c001ace6c47f131acce135a3cf26810eac"
+
+[[package]]
+name = "cranelift-native"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e701ba99a01df8c36f594cd800487c508944f19607d20fd6f6c5049db6ca0e49"
+dependencies = [
+ "cranelift-codegen",
+ "libc",
+ "target-lexicon",
+]
+
+[[package]]
+name = "cranelift-srcgen"
+version = "0.135.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c69d2f8978c83c433dd156570a5511469bd0df0d70767fee51322c3a838c0b5"
 
 [[package]]
 name = "crc"
@@ -2331,6 +2534,7 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
+ "unicode-xid",
 ]
 
 [[package]]
@@ -2354,6 +2558,12 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
 ]
+
+[[package]]
+name = "display-more"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "034daeda877a020bd1c9a51d1897820e8193d5331593806996fb33155ff07d4d"
 
 [[package]]
 name = "displaydoc"
@@ -2435,6 +2645,18 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "encoding_rs"
@@ -2980,6 +3202,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gimli"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
+dependencies = [
+ "fnv",
+ "hashbrown 0.16.1",
+ "indexmap 2.14.2",
+ "stable_deref_trait",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3080,6 +3314,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3986,12 +4222,14 @@ dependencies = [
  "krishiv-server",
  "krishiv-session",
  "krishiv-types",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
 name = "krishiv-access-proto"
 version = "0.3.0"
 dependencies = [
+ "krishiv-workspace-hack",
  "prost",
 ]
 
@@ -4000,6 +4238,7 @@ name = "krishiv-alloc"
 version = "0.3.0"
 dependencies = [
  "krishiv-common",
+ "krishiv-workspace-hack",
  "libmimalloc-sys",
  "rustix",
 ]
@@ -4014,6 +4253,27 @@ dependencies = [
  "arrow-schema 58.4.2",
  "arrow-schema 60.2.0",
  "krishiv-common",
+ "krishiv-workspace-hack",
+]
+
+[[package]]
+name = "krishiv-assistant"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "futures",
+ "krishiv-common",
+ "krishiv-functions",
+ "krishiv-plan",
+ "krishiv-session",
+ "krishiv-sql",
+ "krishiv-workspace-hack",
+ "rustix",
+ "sarathi",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4021,6 +4281,7 @@ name = "krishiv-aws"
 version = "0.3.0"
 dependencies = [
  "bytes",
+ "krishiv-workspace-hack",
  "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
@@ -4040,6 +4301,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-session",
+ "krishiv-workspace-hack",
  "mimalloc",
  "parquet 60.2.0",
  "proptest",
@@ -4067,6 +4329,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "reqwest 0.13.5",
  "rusqlite",
  "serde_json",
@@ -4102,10 +4365,12 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-mcp",
  "krishiv-memory",
+ "krishiv-metadata",
  "krishiv-server",
  "krishiv-session",
  "krishiv-sql",
  "krishiv-udf-pool",
+ "krishiv-workspace-hack",
  "libmimalloc-sys",
  "mimalloc",
  "rcgen",
@@ -4138,6 +4403,7 @@ version = "0.3.0"
 dependencies = [
  "futures",
  "k8s-openapi",
+ "krishiv-workspace-hack",
  "kube",
  "schemars 1.2.3",
  "serde",
@@ -4154,6 +4420,7 @@ name = "krishiv-common"
 version = "0.3.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "krishiv-workspace-hack",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
@@ -4171,6 +4438,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -4209,6 +4477,7 @@ dependencies = [
  "krishiv-types",
  "krishiv-udf-pool",
  "krishiv-udf-sandbox",
+ "krishiv-workspace-hack",
  "object_store",
  "prost",
  "prost-types",
@@ -4233,6 +4502,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "futures",
  "futures-core",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
@@ -4250,6 +4520,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "mysql_common",
  "object_store",
  "postgres-protocol",
@@ -4290,6 +4561,7 @@ dependencies = [
  "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "serde",
  "serde_json",
@@ -4329,6 +4601,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "proptest",
@@ -4336,6 +4609,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "typetag",
@@ -4360,6 +4634,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "mysql_async",
  "object_store",
  "rcgen",
@@ -4389,6 +4664,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "serde_json",
  "tokio",
  "tracing",
@@ -4411,6 +4687,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "md-5",
  "prost",
  "reqwest 0.13.5",
@@ -4439,6 +4716,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "rustls",
  "rustls-native-certs",
  "serde_json",
@@ -4465,6 +4743,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "lz4_flex 0.14.0",
  "prost",
  "regex",
@@ -4495,6 +4774,7 @@ dependencies = [
  "krishiv-store",
  "krishiv-stream",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "redis",
  "rustls",
  "serde_json",
@@ -4531,6 +4811,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "loom",
  "object_store",
  "proptest",
@@ -4541,6 +4822,51 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "krishiv-ext-guest"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+]
+
+[[package]]
+name = "krishiv-ext-js"
+version = "0.3.0"
+dependencies = [
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "krishiv-common",
+ "krishiv-functions",
+ "krishiv-types",
+ "krishiv-workspace-hack",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "krishiv-ext-wasm"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-functions",
+ "krishiv-memory",
+ "krishiv-plan",
+ "krishiv-types",
+ "krishiv-workspace-hack",
+ "sha2 0.11.1",
+ "wasmtime",
+ "wat",
 ]
 
 [[package]]
@@ -4560,6 +4886,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "prost",
  "tempfile",
  "tokio",
@@ -4582,6 +4909,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-testkit",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "serde_json",
  "tokio",
@@ -4620,6 +4948,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "quick-xml 0.41.0",
  "regex-automata",
  "regex-syntax",
@@ -4653,6 +4982,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "loom",
  "lz4_flex 0.14.0",
  "mcap",
@@ -4680,6 +5010,7 @@ name = "krishiv-jose"
 version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
+ "krishiv-workspace-hack",
  "serde",
  "serde_json",
 ]
@@ -4698,9 +5029,11 @@ dependencies = [
  "icu_casemap",
  "icu_collator",
  "icu_locale_core",
+ "icu_normalizer",
  "jiff 1.1.1",
  "krishiv-common",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "libm",
  "md-5",
  "memchr",
@@ -4711,6 +5044,7 @@ dependencies = [
  "sha2 0.11.1",
  "simdutf8",
  "thiserror 2.0.21",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4730,6 +5064,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "rmcp",
  "serde_json",
  "tempfile",
@@ -4748,6 +5083,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "krishiv-common",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "libc",
  "loom",
  "proptest",
@@ -4761,6 +5097,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-metadata"
+version = "0.3.0"
+dependencies = [
+ "futures",
+ "getrandom 0.4.3",
+ "krishiv-plan-codec",
+ "krishiv-workspace-hack",
+ "openraft",
+ "prost",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "twox-hash",
+ "uuid",
+]
+
+[[package]]
 name = "krishiv-node"
 version = "0.3.0"
 dependencies = [
@@ -4771,6 +5124,7 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-session",
+ "krishiv-workspace-hack",
  "mimalloc",
  "napi",
  "napi-build",
@@ -4796,6 +5150,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
 ]
@@ -4815,6 +5170,7 @@ dependencies = [
  "krishiv-memory",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -4836,6 +5192,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "prost",
  "serde_json",
@@ -4888,6 +5245,7 @@ dependencies = [
  "krishiv-shuffle",
  "krishiv-sql",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "tempfile",
  "tokio",
@@ -4914,6 +5272,7 @@ dependencies = [
  "krishiv-session",
  "krishiv-sql",
  "krishiv-ui-assets",
+ "krishiv-workspace-hack",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -4954,6 +5313,8 @@ dependencies = [
  "krishiv-connectors-delta",
  "krishiv-connectors-jdbc",
  "krishiv-exec",
+ "krishiv-ext-js",
+ "krishiv-ext-wasm",
  "krishiv-format-vortex",
  "krishiv-functions",
  "krishiv-io",
@@ -4967,6 +5328,7 @@ dependencies = [
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "object_store",
  "opentelemetry",
  "opentelemetry-http",
@@ -4993,6 +5355,7 @@ dependencies = [
  "twox-hash",
  "url",
  "uuid",
+ "wat",
 ]
 
 [[package]]
@@ -5008,6 +5371,7 @@ dependencies = [
  "krishiv-exec",
  "krishiv-memory",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5025,6 +5389,7 @@ dependencies = [
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-kernels",
@@ -5037,8 +5402,10 @@ dependencies = [
  "krishiv-sql",
  "krishiv-state",
  "krishiv-stream",
+ "krishiv-testkit",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "prost",
@@ -5057,6 +5424,7 @@ dependencies = [
  "krishiv-kernels",
  "krishiv-plan",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -5067,6 +5435,7 @@ name = "krishiv-sql-wasm"
 version = "0.3.0"
 dependencies = [
  "krishiv-sql",
+ "krishiv-workspace-hack",
  "serde_json",
 ]
 
@@ -5088,6 +5457,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "mimalloc",
  "object_store",
  "proptest",
@@ -5109,6 +5479,7 @@ dependencies = [
  "http",
  "humantime",
  "krishiv-common",
+ "krishiv-workspace-hack",
  "object_store",
  "reqwest 0.13.5",
  "tokio",
@@ -5123,12 +5494,14 @@ dependencies = [
  "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-data 60.2.0",
+ "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "async-trait",
  "bytes",
  "futures",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-io",
  "krishiv-kernels",
@@ -5138,6 +5511,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-workspace-hack",
  "object_store",
  "proptest",
  "serde",
@@ -5164,6 +5538,7 @@ dependencies = [
  "insta",
  "jiff 1.1.1",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
@@ -5175,6 +5550,7 @@ dependencies = [
  "krishiv-sql",
  "krishiv-types",
  "krishiv-udf-sdk",
+ "krishiv-workspace-hack",
  "object_store",
  "parquet 60.2.0",
  "regex-lite",
@@ -5195,6 +5571,7 @@ dependencies = [
  "arrow-select 60.2.0",
  "codspeed-criterion-compat",
  "krishiv-common",
+ "krishiv-workspace-hack",
  "proptest",
  "serde_json",
 ]
@@ -5221,6 +5598,7 @@ dependencies = [
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sandbox",
+ "krishiv-workspace-hack",
  "prost",
  "rustix",
  "serde",
@@ -5235,6 +5613,7 @@ name = "krishiv-udf-sandbox"
 version = "0.3.0"
 dependencies = [
  "krishiv-common",
+ "krishiv-workspace-hack",
  "landlock",
  "libc",
  "rustix",
@@ -5249,13 +5628,185 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "krishiv-types",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
 name = "krishiv-ui-assets"
 version = "0.3.0"
 dependencies = [
+ "krishiv-workspace-hack",
  "rust-embed",
+]
+
+[[package]]
+name = "krishiv-workspace-hack"
+version = "0.3.0"
+dependencies = [
+ "ahash",
+ "allocator-api2",
+ "anstyle",
+ "arrow-array 60.2.0",
+ "arrow-data 60.2.0",
+ "arrow-flight",
+ "arrow-ipc 60.2.0",
+ "arrow-schema 60.2.0",
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "axum",
+ "base64 0.23.1",
+ "bitflags 2.13.2",
+ "block-buffer 0.12.1",
+ "bumpalo",
+ "bytes",
+ "cc",
+ "chrono",
+ "clap",
+ "clap_builder",
+ "concurrent-queue",
+ "cranelift-bitset",
+ "crc32fast",
+ "crypto-common 0.1.7",
+ "crypto-common 0.2.2",
+ "deranged",
+ "derive_more",
+ "derive_more-impl",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "either",
+ "errno",
+ "event-listener",
+ "event-listener-strategy",
+ "fastrand",
+ "flatbuffers",
+ "flate2",
+ "form_urlencoded",
+ "futures",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
+ "half",
+ "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
+ "httparse",
+ "hybrid-array",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_provider",
+ "indexmap 2.14.2",
+ "itertools 0.13.0",
+ "jiff 1.1.1",
+ "jiff-core 1.1.1",
+ "krafka",
+ "libc",
+ "libmimalloc-sys",
+ "linux-raw-sys",
+ "litemap",
+ "lock_api 0.4.14",
+ "log",
+ "lz4_flex 0.14.0",
+ "md-5",
+ "memchr",
+ "mimalloc",
+ "miniz_oxide 0.9.1",
+ "mio",
+ "moka",
+ "mysql_common",
+ "nix",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "objc2-core-foundation",
+ "object",
+ "object_store",
+ "once_cell",
+ "ouroboros",
+ "parking_lot 0.12.5",
+ "parking_lot_core 0.9.12",
+ "postgres-protocol",
+ "potential_utf",
+ "proc-macro2",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "pulley-interpreter",
+ "quick-xml 0.41.0",
+ "rand 0.10.3",
+ "rand_core 0.6.4",
+ "regex",
+ "regex-automata",
+ "regex-lite",
+ "regex-syntax",
+ "reqwest 0.13.5",
+ "rmcp",
+ "rust-embed-utils",
+ "rustc-hash",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "schemars 1.2.3",
+ "security-framework-sys",
+ "semver",
+ "serde",
+ "serde_bytes",
+ "serde_core",
+ "serde_json",
+ "sha2 0.10.9",
+ "sha2 0.11.1",
+ "simd-adler32",
+ "simdutf8",
+ "slab",
+ "smallvec",
+ "socket2 0.6.5",
+ "stable_deref_trait",
+ "strum 0.28.0",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.9",
+ "sync_wrapper",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tinystr",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-util",
+ "tonic",
+ "tower",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "twox-hash",
+ "url",
+ "uuid",
+ "wasmtime-internal-core",
+ "winapi",
+ "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
+ "winnow 0.7.15",
+ "writeable",
+ "yoke",
+ "zerocopy",
+ "zerofrom",
+ "zeroize",
+ "zerotrie",
+ "zerovec",
+ "zlib-rs",
+ "zstd 0.13.5",
+ "zstd 0.14.3",
+ "zstd-safe 7.4.1",
+ "zstd-safe 8.2.0",
+ "zstd-sys",
 ]
 
 [[package]]
@@ -5395,6 +5946,12 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "leb128fmt"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "lexical-core"
@@ -5626,6 +6183,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mach2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "maplit"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5674,6 +6243,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memfd"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "mimalloc"
@@ -6071,6 +6649,9 @@ version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
+ "crc32fast",
+ "hashbrown 0.17.1",
+ "indexmap 2.14.2",
  "memchr",
 ]
 
@@ -6158,6 +6739,69 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "openraft"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "868351338c7502549b10057f9c356ef994142d9b7b991a2cbd1340db31f4614a"
+dependencies = [
+ "anyerror",
+ "backoff-series",
+ "base2histogram",
+ "derive_more",
+ "display-more",
+ "futures-util",
+ "itertools 0.15.0",
+ "maplit",
+ "openraft-macros",
+ "openraft-rt",
+ "openraft-rt-tokio",
+ "peel-off",
+ "quorum-set",
+ "rand 0.10.3",
+ "smallvec",
+ "thiserror 2.0.21",
+ "tracing",
+ "validit",
+]
+
+[[package]]
+name = "openraft-macros"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb3c655ffe10e3d2fc763e2909ed831f2fbe7288a899643a35f50449ca69b9c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "semver",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "openraft-rt"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4d7ebb71e0978be54d0fa3b9ad3e3ac95541db656c5c0bd81651b927272492a"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "openraft-macros",
+ "pin-project-lite",
+ "rand 0.10.3",
+]
+
+[[package]]
+name = "openraft-rt-tokio"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9b59ac80d81a5cb8c48872e152a12be3e8468884e036f3f3709c91c81925eef"
+dependencies = [
+ "futures-util",
+ "openraft-rt",
+ "rand 0.10.3",
+ "tokio",
+]
 
 [[package]]
 name = "openssl-probe"
@@ -6467,6 +7111,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "peel-off"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3420ea4424090cbd75a688996f696a807c68d6744b4863591b86435dc3078e9"
+
+[[package]]
 name = "pem"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6657,6 +7307,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6830,6 +7492,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulley-interpreter"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d19ab9d89d196b3b1d827935fcfef565f8e010db15ebcb405da56808e3d44cc"
+dependencies = [
+ "cranelift-bitset",
+ "log",
+ "pulley-macros",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "pulley-macros"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acd57f6e57043853f0dc346bd15bc561eb08e0900e72f533a383871974328a34"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "pyo3"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6967,6 +7652,16 @@ dependencies = [
  "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "quorum-set"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb2d258d9ae363883cddb09272af10aa6e1a5404fc64551fea20f3dc02091132"
+dependencies = [
+ "sha2 0.10.9",
+ "validit",
 ]
 
 [[package]]
@@ -7214,6 +7909,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "regalloc2"
+version = "0.15.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
+dependencies = [
+ "allocator-api2",
+ "bumpalo",
+ "hashbrown 0.17.1",
+ "log",
+ "rustc-hash",
+ "serde",
+ "smallvec",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7439,6 +8149,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7583,6 +8299,102 @@ dependencies = [
 ]
 
 [[package]]
+name = "sarathi"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-context",
+ "sarathi-core",
+ "sarathi-log",
+ "sarathi-protocol",
+ "sarathi-provider",
+ "sarathi-tools",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-context"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-log",
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-core"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "bytes",
+ "sarathi-context",
+ "sarathi-log",
+ "sarathi-protocol",
+ "sarathi-provider",
+ "sarathi-tools",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sarathi-log"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "sarathi-protocol"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sarathi-provider"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "async-stream",
+ "bytes",
+ "futures",
+ "reqwest 0.13.5",
+ "rustls",
+ "sarathi-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sarathi-tools"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/sarathi?rev=10ef773c1145be7ac497f3f306ec25172f880ea0#10ef773c1145be7ac497f3f306ec25172f880ea0"
+dependencies = [
+ "sarathi-protocol",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "saturating"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7693,6 +8505,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "seq-macro"
@@ -8150,6 +8966,9 @@ name = "smallvec"
 version = "1.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "smol"
@@ -8418,6 +9237,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -9196,6 +10024,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "unicode-xid"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9301,6 +10135,15 @@ dependencies = [
  "rand 0.10.3",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "validit"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4417835826b78aa6265724624d424df2b1e6e71a33329227d8b04a88950780dc"
+dependencies = [
+ "anyerror",
 ]
 
 [[package]]
@@ -10147,6 +10990,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-encoder"
+version = "0.254.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebaca0b540bdb15d195ff34fb23074255948708b8916a11a339ba4513dc61906"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.254.2",
+]
+
+[[package]]
+name = "wasm-encoder"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.264.0",
+]
+
+[[package]]
 name = "wasm-streams"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10157,6 +11020,231 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.254.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5ff8685b587722894b6f25958fc608d315b93b8d23647bfb567664e7006d757"
+dependencies = [
+ "bitflags 2.13.2",
+ "hashbrown 0.17.1",
+ "indexmap 2.14.2",
+ "semver",
+ "serde",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap 2.14.2",
+]
+
+[[package]]
+name = "wasmprinter"
+version = "0.254.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b03c8f270f3f384f70f42869b5ff7f6253fe4f0aa8590f7edd332c1943e5f51"
+dependencies = [
+ "anyhow",
+ "termcolor",
+ "wasmparser 0.254.2",
+]
+
+[[package]]
+name = "wasmtime"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3899b4efc95957811d57dd6ea9ed6d8aec57d34d62bccefa2fd2bc9c80f4d3b"
+dependencies = [
+ "addr2line",
+ "async-trait",
+ "bitflags 2.13.2",
+ "bumpalo",
+ "cc",
+ "futures",
+ "libc",
+ "log",
+ "mach2",
+ "memfd",
+ "object",
+ "once_cell",
+ "postcard",
+ "pulley-interpreter",
+ "rustix",
+ "serde",
+ "serde_derive",
+ "smallvec",
+ "target-lexicon",
+ "wasmparser 0.254.2",
+ "wasmtime-environ",
+ "wasmtime-internal-core",
+ "wasmtime-internal-cranelift",
+ "wasmtime-internal-fiber",
+ "wasmtime-internal-jit-debug",
+ "wasmtime-internal-jit-icache-coherence",
+ "wasmtime-internal-unwinder",
+ "wasmtime-internal-versioned-export-macros",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wasmtime-environ"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83a724270b937068f2221b13de8d18af85a3d59768dba927658da8cb40431d04"
+dependencies = [
+ "anyhow",
+ "cpp_demangle",
+ "cranelift-bforest",
+ "cranelift-bitset",
+ "cranelift-entity",
+ "gimli",
+ "hashbrown 0.17.1",
+ "indexmap 2.14.2",
+ "log",
+ "object",
+ "postcard",
+ "rustc-demangle",
+ "semver",
+ "serde",
+ "serde_derive",
+ "sha2 0.10.9",
+ "smallvec",
+ "target-lexicon",
+ "wasm-encoder 0.254.2",
+ "wasmparser 0.254.2",
+ "wasmprinter",
+ "wasmtime-internal-component-util",
+ "wasmtime-internal-core",
+]
+
+[[package]]
+name = "wasmtime-internal-component-util"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "287afba6e43c1140bad83f1099105828b803c5a92582ffffe6729c1b38f6dd5b"
+
+[[package]]
+name = "wasmtime-internal-core"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2b1a3d30cbdf4f0a7acc07969f150d5d0a8e6bfe67a6a3e93a7f2fe40a33837"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
+ "serde",
+]
+
+[[package]]
+name = "wasmtime-internal-cranelift"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9d4685eeca89e64472be1933c63baa4b88a8d79b5d7a671de229217b8724e"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-control",
+ "cranelift-entity",
+ "cranelift-frontend",
+ "cranelift-native",
+ "gimli",
+ "itertools 0.14.0",
+ "log",
+ "object",
+ "pulley-interpreter",
+ "smallvec",
+ "target-lexicon",
+ "thiserror 2.0.21",
+ "wasmparser 0.254.2",
+ "wasmtime-environ",
+ "wasmtime-internal-core",
+ "wasmtime-internal-unwinder",
+ "wasmtime-internal-versioned-export-macros",
+]
+
+[[package]]
+name = "wasmtime-internal-fiber"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a9b7ecf55cefcc201634df0f614bf95675663f96ae7474ab94e6a2fe370e66b"
+dependencies = [
+ "cc",
+ "libc",
+ "rustix",
+ "wasmtime-environ",
+ "wasmtime-internal-versioned-export-macros",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wasmtime-internal-jit-debug"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a0483299eec1a5b65e5bbe5fda15686669cc04d2c10bfea58eda1a0f01138d4"
+dependencies = [
+ "cc",
+ "wasmtime-internal-versioned-export-macros",
+]
+
+[[package]]
+name = "wasmtime-internal-jit-icache-coherence"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c614317b1f7b479997e0218858f1e8d4eac06cd268e67ea8eca41e97a3e83bd"
+dependencies = [
+ "libc",
+ "wasmtime-internal-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wasmtime-internal-unwinder"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46f232a76e5517fc321ecc04732231ee15619c14e6a4b4d39af5bfb5d1527757"
+dependencies = [
+ "cranelift-codegen",
+ "log",
+ "object",
+ "wasmtime-environ",
+]
+
+[[package]]
+name = "wasmtime-internal-versioned-export-macros"
+version = "48.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a47e96ac563248b3e004bdcf3594e5d579833f34a8fc70f06e84e1749bef47cd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "wast"
+version = "264.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5"
+dependencies = [
+ "bumpalo",
+ "leb128fmt",
+ "memchr",
+ "unicode-width",
+ "wasm-encoder 0.264.0",
+]
+
+[[package]]
+name = "wat"
+version = "1.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
+dependencies = [
+ "wast",
 ]
 
 [[package]]

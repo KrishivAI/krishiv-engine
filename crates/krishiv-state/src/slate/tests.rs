@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -997,9 +997,10 @@ async fn grouped_delete_ranges_keep_their_place_among_puts() {
     assert_eq!(keys, vec![key(3, "new")]);
 }
 
-/// No compactor, so that only the test's own reads reach the store.
-fn no_compactor(s: &mut Settings) {
+/// No compactor and no poll of the manifest, so that only the test's own reads reach the store.
+fn no_background_reads(s: &mut Settings) {
     s.compactor_options = None;
+    s.manifest_poll_interval = std::time::Duration::from_secs(3_600);
 }
 
 fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
@@ -1008,7 +1009,7 @@ fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
-    .with_tuning(no_compactor)
+    .with_tuning(no_background_reads)
 }
 
 /// A backend with an empty block cache and a handle on it that holds eight rows of each of 40 key groups, large enough
@@ -1055,6 +1056,75 @@ async fn a_repeated_scan_reads_the_block_cache() {
     assert!(reads[0] > 0, "the first scan finds an empty cache");
     assert_eq!(reads[1], 0, "the second scan finds every block");
     h.close().await;
+}
+
+/// A cache with room for every block of the tests.
+fn roomy() -> Arc<StateCache> {
+    StateCache::new(64 << 20, None)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cache_counts_hits_and_misses() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let mut writer = over_store(&store)
+        .open(&ns(), 1, 0..64, &[])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    writer.put(key(1, "a"), Bytes::from_static(b"v"));
+    let snapshot = writer
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    writer.close().await;
+
+    let reader = over_store(&store).with_cache(roomy());
+    let h = reader
+        .open(&ns(), 1, 0..64, &[snapshot])
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(count(&*h, EpochId(1)).await, 1);
+    let first = reader.cache().stats();
+    assert!(first.block_misses > 0, "an empty cache misses: {first:?}");
+    assert_eq!(count(&*h, EpochId(1)).await, 1);
+    let second = reader.cache().stats();
+    assert_eq!(second.block_misses, first.block_misses, "{second:?}");
+    assert!(second.block_hits > first.block_hits, "{second:?}");
+    h.close().await;
+}
+
+/// Two queries' files have ids of their own instances; only the scope keeps equal ids apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn backends_that_share_a_cache_read_their_own_blocks() {
+    let cache = roomy();
+    let mut handles = Vec::new();
+    for value in ["one", "two"] {
+        let b = backend().with_cache(Arc::clone(&cache));
+        let mut h = b
+            .open(&ns(), 1, 0..64, &[])
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        h.put(key(1, "a"), Bytes::from(value));
+        h.commit_epoch(EpochId(1))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        handles.push((h, value));
+    }
+    for _ in 0..2 {
+        for (h, value) in &handles {
+            let rows: Vec<_> = h
+                .scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), EpochId(1))
+                .try_collect()
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].1, Bytes::from(*value));
+        }
+    }
+    let scopes = [cache.next_scope(), cache.next_scope()];
+    assert_eq!(scopes, [3, 4], "each instance took a scope of its own");
+    for (h, _) in handles {
+        h.close().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
