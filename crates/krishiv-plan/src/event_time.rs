@@ -157,6 +157,7 @@ impl EventTimes {
             | PlanNode::Offset { input, .. }
             | PlanNode::Tail { input, .. }
             | PlanNode::Distinct { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::Repartition { input, .. }
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::JoinHint { input, .. }

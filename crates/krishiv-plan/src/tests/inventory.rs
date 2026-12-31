@@ -53,6 +53,7 @@ fn kinds_of_node(plan: &LogicalPlan, out: &mut BTreeSet<&'static str>) {
         PlanNode::Repartition { .. } => "PlanNode::Repartition",
         PlanNode::CollectMetrics { .. } => "PlanNode::CollectMetrics",
         PlanNode::EventTimeWatermark { .. } => "PlanNode::EventTimeWatermark",
+        PlanNode::StreamDeduplicate { .. } => "PlanNode::StreamDeduplicate",
         PlanNode::MetricViewRead { .. } => "PlanNode::MetricViewRead",
         PlanNode::JoinHint { .. } => "PlanNode::JoinHint",
         PlanNode::SecurityBarrier { .. } => "PlanNode::SecurityBarrier",
@@ -275,6 +276,22 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
                 input: Arc::new(df(1)),
                 column: Arc::new(c("a")),
                 delay_ms: 10_000,
+            }),
+        ),
+        (
+            "dropDuplicates",
+            LogicalPlan::new(PlanNode::StreamDeduplicate {
+                input: Arc::new(df(1)),
+                keys: vec![Arc::new(c("a"))],
+                within_watermark: false,
+            }),
+        ),
+        (
+            "dropDuplicatesWithinWatermark",
+            LogicalPlan::new(PlanNode::StreamDeduplicate {
+                input: Arc::new(df(1)),
+                keys: vec![Arc::new(c("a"))],
+                within_watermark: true,
             }),
         ),
         (

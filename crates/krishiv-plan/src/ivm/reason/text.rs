@@ -10,7 +10,7 @@ use super::{NonIncrementalOp, RecomputeCause, RefreshReason};
 
 /// The operators with no [`NonIncrementalOp`] variant of their own that the classifier names:
 /// `(name, text, what to do instead)`.
-pub const OTHER_OPERATORS: [(&str, &str, &str); 9] = [
+pub const OTHER_OPERATORS: [(&str, &str, &str); 10] = [
     ("sample", "TABLESAMPLE", ACCEPT),
     ("table_function", "a table function", ACCEPT),
     ("collect_metrics", "a metrics collector (observe)", ACCEPT),
@@ -19,6 +19,7 @@ pub const OTHER_OPERATORS: [(&str, &str, &str); 9] = [
         "an event-time watermark (withWatermark)",
         ACCEPT,
     ),
+    ("stream_deduplicate", "dropDuplicates over a stream", ACCEPT),
     ("metric_view", "a read of a metric view", ACCEPT),
     ("lateral_join", "a lateral join", ACCEPT),
     (

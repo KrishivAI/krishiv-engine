@@ -9,6 +9,7 @@ mod barrier_widen;
 mod column_names;
 mod connector;
 mod dag;
+mod dedup;
 mod definer_sources;
 mod depth;
 mod display;

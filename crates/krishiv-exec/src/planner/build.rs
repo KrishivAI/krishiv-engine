@@ -568,6 +568,11 @@ impl<'a> Planner<'a> {
                 column,
                 delay_ms,
             } => self.event_time_watermark(input, column, *delay_ms),
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => self.stream_deduplicate(input, keys, *within_watermark),
             PlanNode::Offset { input, offset } => self.limit(input, limit_value(offset)?, u64::MAX),
             PlanNode::Tail { input, limit } => self.tail(input, limit_value(limit)?),
             PlanNode::Sort {

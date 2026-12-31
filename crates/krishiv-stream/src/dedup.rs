@@ -40,7 +40,7 @@ use krishiv_state::{
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochId, WatermarkView};
+use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
@@ -282,6 +282,20 @@ impl DedupTask {
     }
 }
 
+/// The name of the namespace of the entries of a deduplication of `kind` whose keys `encoder` writes.
+pub(crate) fn entries_name(encoder: &NormKeyEncoder, kind: DedupKind) -> String {
+    encoder.state_name(match kind {
+        DedupKind::Keys => "dedup_keys",
+        DedupKind::WithinWatermark { .. } => "dedup_expiry",
+    })
+}
+
+/// The name of the namespace of the expiry index of a deduplication within the watermark. A plan declares it
+/// next to the entries: a restart restores the declared states only.
+pub(crate) fn index_name(encoder: &NormKeyEncoder) -> String {
+    encoder.state_name("dedup_expiry_index")
+}
+
 impl StreamDedup {
     /// The operator of `spec`.
     ///
@@ -334,10 +348,7 @@ impl StreamDedup {
 
     /// The name of the entries' namespace; the key format is part of it.
     fn entries_name(&self) -> String {
-        self.encoder.state_name(match self.spec.kind {
-            DedupKind::Keys => "dedup_keys",
-            DedupKind::WithinWatermark { .. } => "dedup_expiry",
-        })
+        entries_name(&self.encoder, self.spec.kind)
     }
 
     async fn open(&self, ctx: &StreamTaskContext, name: String) -> Result<Table> {
@@ -364,8 +375,7 @@ impl StreamDedup {
         let index = match self.spec.kind {
             DedupKind::Keys => None,
             DedupKind::WithinWatermark { .. } => {
-                let name = self.encoder.state_name("dedup_expiry_index");
-                Some(self.open(ctx, name).await?)
+                Some(self.open(ctx, index_name(&self.encoder)).await?)
             }
         };
         Ok(DedupTask {
@@ -632,6 +642,12 @@ impl StreamDedup {
 impl StreamStateOp for StreamDedup {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.spec.schema)
+    }
+
+    /// Spark asks whenever the watermark moved, also when no entry can leave
+    /// (`BaseStreamingDeduplicateExec.shouldRunAnotherBatch`).
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        NoDataEpoch::OnWatermarkAdvance
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {

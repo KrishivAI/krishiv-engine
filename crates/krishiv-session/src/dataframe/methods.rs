@@ -60,6 +60,25 @@ impl DataFrame {
         self.column_names_op(ColumnNamesOp::Deduplicate { subset })
     }
 
+    /// [`DataFrame::drop_duplicates`] of a streaming frame, where a key is forgotten once the watermark passes the
+    /// event time of its first row by the watermark's delay (PySpark's `dropDuplicatesWithinWatermark`). An empty
+    /// `subset` compares whole rows. The frame needs [`DataFrame::with_watermark`]; a batch frame is refused.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.table("t").with_watermark("ts", "10 minutes")?.drop_duplicates_within_watermark(["id"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn drop_duplicates_within_watermark(
+        &self,
+        subset: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        let subset = names(subset);
+        let subset = (!subset.is_empty()).then_some(subset);
+        self.column_names_op(ColumnNamesOp::DeduplicateWithinWatermark { subset })
+    }
+
     /// Marks `event_time` as the event-time column of a streaming frame, with a watermark that trails the greatest
     /// value seen by `delay`, an interval such as `10 minutes` (PySpark's `withWatermark`). It decides which rows
     /// are late and when state is dropped; the rows stay the same. A batch frame ignores it.

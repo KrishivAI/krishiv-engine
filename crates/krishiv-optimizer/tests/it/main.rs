@@ -43,6 +43,7 @@ mod semi_through_join;
 mod share_literal;
 mod share_scan;
 mod share_subtree;
+mod stream_dedup;
 mod sum_rewrite;
 mod support;
 mod topn_below_project;

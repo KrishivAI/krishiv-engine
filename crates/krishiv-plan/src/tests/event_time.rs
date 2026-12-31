@@ -148,6 +148,10 @@ fn case(name: &str) -> Option<Built> {
     let ts = |p: LogicalPlan| p.project(vec![c("ts")]);
     Some(match name {
         "plain" => Ok(wm()),
+        "drop_duplicates_other" => {
+            let subset = vec!["k".to_owned()];
+            Ok(names(wm(), ColumnNamesOp::Deduplicate { subset }))
+        }
         "name_in_other_case" => column("TS"),
         "select" => Ok(wm().project(vec![c("ts"), c("k")])),
         "select_alias" => select(c("ts").alias("t2")),
@@ -289,10 +293,6 @@ const NOT_HERE: &[(&str, &str)] = &[
     (
         "backquoted",
         "the quotes are read by the API, before the plan",
-    ),
-    (
-        "drop_duplicates_other",
-        "not yet as in Spark: deduplication is an aggregate here, whose `first(ts)` loses the mark; needs its own streaming node (P4-T004)",
     ),
     ("empty_delay", "PySpark's client refuses it"),
     ("fillna", "covered by `filter`: every other column passes"),

@@ -20,6 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
 - `src/event_time.rs` the event time of a plan: `watermark_delay_ms`, `EventTimes`; `src/analyzer/event_time.rs` resolves `PlanNode::EventTimeWatermark`
+- `src/analyzer/dedup.rs` a stream's `dropDuplicates`, `dropDuplicatesWithinWatermark` and `distinct()` as `PlanNode::StreamDeduplicate`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`

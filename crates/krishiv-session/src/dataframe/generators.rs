@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use krishiv_plan::{Expr, Literal, Origin, PlanNode, SetOperation};
+use krishiv_plan::{ColumnNamesOp, Expr, Literal, Origin, PlanNode, SetOperation};
 
 use super::DataFrame;
 use crate::column::Column;
@@ -117,8 +117,10 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn distinct(&self) -> Self {
-        self.derive(PlanNode::Distinct {
+        // Not SQL's `DISTINCT`: over a stream Spark plans this one as `dropDuplicates`.
+        self.derive(PlanNode::ColumnNames {
             input: Arc::clone(&self.plan),
+            op: ColumnNamesOp::DeduplicateAll,
         })
     }
 

@@ -932,6 +932,7 @@ impl Resolver<'_> {
                 | PlanNode::Repartition { .. }
                 | PlanNode::Sample { .. }
                 | PlanNode::EventTimeWatermark { .. }
+                | PlanNode::StreamDeduplicate { .. }
                 | PlanNode::CollectMetrics { .. }
         );
         let plan = Arc::new(LogicalPlan::new(node).with_origin(origin));
@@ -1243,6 +1244,11 @@ impl Resolver<'_> {
             PlanNode::PipeOperator { input } => self.pipe_operator(input, env),
             PlanNode::ColumnNames { input, op } => self.column_names_node(p, input, op, env),
             PlanNode::Repartition { input, exprs } => self.repartition(p, input, exprs, env),
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => self.stream_deduplicate(p, input, keys, *within_watermark, env),
             PlanNode::EventTimeWatermark {
                 input,
                 column,
@@ -1512,6 +1518,7 @@ impl Resolver<'_> {
             | PlanNode::PipeOperator { .. }
             | PlanNode::Repartition { .. }
             | PlanNode::EventTimeWatermark { .. }
+            | PlanNode::StreamDeduplicate { .. }
             | PlanNode::CollectMetrics { .. }
             | PlanNode::MetricViewRead { .. }
             | PlanNode::Union { .. }

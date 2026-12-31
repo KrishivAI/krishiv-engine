@@ -375,6 +375,16 @@ impl PyDataFrame {
         self.derive(self.inner.distinct())
     }
 
+    /// One row per value of the columns `subset`, none empty.
+    fn drop_duplicates(&self, subset: Vec<String>) -> Self {
+        self.derive(self.inner.drop_duplicates(subset))
+    }
+
+    /// `dropDuplicatesWithinWatermark`; an empty `subset` compares whole rows.
+    fn drop_duplicates_within_watermark(&self, subset: Vec<String>) -> Self {
+        self.derive(self.inner.drop_duplicates_within_watermark(subset))
+    }
+
     fn union(&self, other: &Self) -> Self {
         self.derive_with(self.inner.union(&other.inner), other)
     }

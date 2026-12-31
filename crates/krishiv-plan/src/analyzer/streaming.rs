@@ -17,9 +17,6 @@
 //!
 //! - An outer or semi join of two streams is always refused, as Spark refuses it without `withWatermark`: the join
 //!   rules do not read the watermark yet.
-//! - `DataFrame.distinct()` and `dropDuplicates` are Spark's `Deduplicate`, which appends without a watermark. Here
-//!   they are [`PlanNode::Distinct`] or an aggregate, which follow the rules of SQL's `SELECT DISTINCT` until streaming
-//!   deduplication has its own node.
 
 use std::fmt;
 use std::sync::Arc;
@@ -114,7 +111,8 @@ impl Default for StreamingRules {
     }
 }
 
-/// Refuses a batch action (`collect`, `count`, `write`) on a plan that reads a stream.
+/// Refuses a batch action (`collect`, `count`, `write`) on a plan that reads a stream or that holds
+/// `dropDuplicatesWithinWatermark`.
 ///
 /// # Errors
 /// `_LEGACY_ERROR_TEMP_3102` with Spark's text.
@@ -126,7 +124,22 @@ pub fn check_batch(plan: &LogicalPlan) -> Result<(), AnalysisError> {
             plan.origin,
         ));
     }
-    Ok(())
+    let within = first(plan, &|p| {
+        matches!(
+            p.node,
+            PlanNode::StreamDeduplicate {
+                within_watermark: true,
+                ..
+            }
+        )
+    });
+    match within {
+        Some(p) => Err(refused(
+            "dropDuplicatesWithinWatermark is not supported with batch DataFrames/DataSets",
+            p.origin,
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Checks that the resolved `plan` can run as a streaming query in `mode`.
@@ -153,7 +166,7 @@ pub fn check_streaming(
     }
     for node in &facts.bottom_up {
         if rules.unsupported_operations {
-            facts.check_node(node, mode)?;
+            facts.check_node(plan, node, mode)?;
             check_row_ids(node)?;
         }
         facts.check_allowed(node)?;
@@ -286,6 +299,13 @@ impl<'a> Facts<'a> {
         match &p.node {
             PlanNode::Aggregate { .. } if self.streams(p) => Some("aggregation"),
             PlanNode::Distinct { .. } if self.streams(p) => Some("distinct"),
+            PlanNode::StreamDeduplicate {
+                within_watermark, ..
+            } if self.streams(p) => Some(if *within_watermark {
+                "dropDuplicatesWithinWatermark"
+            } else {
+                "dropDuplicates"
+            }),
             PlanNode::Join { left, right, .. } if self.streams(left) && self.streams(right) => {
                 Some("join")
             }
@@ -329,7 +349,12 @@ impl<'a> Facts<'a> {
     }
 
     /// Spark's rules for one relation.
-    fn check_node(&self, p: &LogicalPlan, mode: OutputMode) -> Result<(), AnalysisError> {
+    fn check_node(
+        &self,
+        root: &LogicalPlan,
+        p: &LogicalPlan,
+        mode: OutputMode,
+    ) -> Result<(), AnalysisError> {
         let msg = match &p.node {
             // Spark's grouping-sets rule never fires: its analyzer has replaced them by an `Expand` by now.
             PlanNode::Aggregate {
@@ -368,6 +393,13 @@ impl<'a> Facts<'a> {
                 op: SetOperation::Intersect,
                 ..
             } if self.streams(p) => "Intersect of streaming DataFrames/Datasets is not supported",
+            PlanNode::StreamDeduplicate {
+                input,
+                within_watermark: true,
+                ..
+            } if self.streams(p) && !has_event_time(root, input) => {
+                "dropDuplicatesWithinWatermark is not supported on streaming DataFrames/DataSets without watermark"
+            }
             PlanNode::Limit { .. } if self.streams(p) && mode == OutputMode::Update => {
                 "Limits are not supported on streaming DataFrames/Datasets in Update output mode"
             }
@@ -475,13 +507,18 @@ fn appends(root: &LogicalPlan, p: &LogicalPlan) -> bool {
             Grouping::GroupBy(keys) => keys.iter().any(|k| times.marks_expr(input, k)),
             Grouping::Rollup(_) | Grouping::Cube(_) | Grouping::GroupingSets { .. } => false,
         },
-        PlanNode::Distinct { input } => input
-            .resolved_output()
-            .unwrap_or_default()
-            .iter()
-            .any(|c| times.delay_ms(input, c.id).is_some()),
+        PlanNode::Distinct { input } => has_event_time(root, input),
         _ => false,
     }
+}
+
+/// Whether a column of `p`, a relation of `root`, carries a watermark.
+fn has_event_time(root: &LogicalPlan, p: &LogicalPlan) -> bool {
+    let times = EventTimes::of(root);
+    p.resolved_output()
+        .unwrap_or_default()
+        .iter()
+        .any(|c| times.delay_ms(p, c.id).is_some())
 }
 
 /// Spark's rules for a join, in Spark's order: the output mode of a join of two streams, then the join type.
@@ -830,6 +867,7 @@ fn allowed(p: &LogicalPlan, streams: impl Fn(&LogicalPlan) -> bool) -> bool {
         | PlanNode::PipeOperator { .. }
         | PlanNode::Repartition { .. }
         | PlanNode::EventTimeWatermark { .. }
+        | PlanNode::StreamDeduplicate { .. }
         | PlanNode::CollectMetrics { .. }
         | PlanNode::JoinHint { .. }
         | PlanNode::SecurityBarrier { .. }
