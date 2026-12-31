@@ -7,8 +7,9 @@
 //! the non-NULL count and, for SUM and AVG, the **exact** sum with `pos` (the sum of the positive inputs) and
 //! `neg` (of the negative ones). Every value is a signed 256-bit integer in memory (integral and ANSI interval
 //! inputs, at most 2^63 in magnitude, keep within `i128` while the count is an `i64`; decimal inputs within
-//! 10^38 · 2^63 < 2^255), and every add is checked: a failed one can only come from corrupt state and is
-//! `KRISHIV_IVM_STATE_CORRUPT`. The stored sum never carries the result type's check, so a retraction back
+//! 10^38 · 2^63 < 2^255), and every add is checked: a group whose row count leaves `i64` is
+//! `KRISHIV_IVM_WEIGHT_OVERFLOW`. A Δ is netted in wide integers first ([`GroupState::apply_delta`]), so only the
+//! group it leaves behind has to fit. The stored sum never carries the result type's check, so a retraction back
 //! into range gives Spark's batch answer.
 //!
 //! [`AggState::emit`] computes the output from that state only: no non-NULL input is NULL; otherwise SUM is
@@ -58,13 +59,16 @@ use arrow_array::types::{
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_buffer::i256;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
-use krishiv_common::error::{KrishivError, KrishivIvmLateRetraction, KrishivIvmStateCorrupt};
+use krishiv_common::error::{
+    KrishivError, KrishivIvmLateRetraction, KrishivIvmStateCorrupt, KrishivIvmWeightOverflow,
+};
 
 use crate::aggregate::{
     AggregateExpr, AggregateFunction, avg_decimal_wide, decimal_sum_overflow, interval_mean,
     interval_sum_overflow, long_overflow, out_of_range, unsupported,
 };
 use crate::error::{Result, internal};
+use crate::rows::norm_key::is_null_value;
 
 /// The first format byte: no representative (read only).
 pub const AGG_STATE_V1: u8 = 0x01;
@@ -89,7 +93,7 @@ pub enum AggStateError {
     /// sum beyond `i128`).
     #[error("aggregate state is corrupt: {0}")]
     Corrupt(&'static str),
-    /// A count or sum left its stored range: only possible from corrupt state.
+    /// An update takes a count or sum out of its stored range: more rows than `i64` counts.
     #[error("aggregate state overflows its {0}")]
     Overflow(&'static str),
     /// An update would break an invariant `decode` checks (a row or non-NULL count below zero, a non-NULL
@@ -116,12 +120,21 @@ impl AggStateError {
     ///   `krishiv.ivm.lateRetraction` value. `IncAggregateOp` cannot tell which input row was late, so under
     ///   `warn_drop` it acts as `full_refresh` (§3): the refresher, which sees only the class, reruns in full
     ///   on this class under `warn_drop` and `full_refresh` and fails the refresh under `error`.
-    /// - every other variant is a stored value that did not decode or an update that overflowed:
-    ///   `KRISHIV_IVM_STATE_CORRUPT` (SQLSTATE XX001), never a reason for a silent full refresh.
+    /// - [`Self::Overflow`] is an update past the stored range: `KRISHIV_IVM_WEIGHT_OVERFLOW`, as for every other
+    ///   operator's weights.
+    /// - every other variant is a stored value that did not decode: `KRISHIV_IVM_STATE_CORRUPT` (SQLSTATE XX001),
+    ///   never a reason for a silent full refresh.
     #[must_use]
     pub fn into_error(self, operator_id: u32, state_name: &str, key_group: u16) -> KrishivError {
         if matches!(self, Self::Invalid(_)) {
             return KrishivIvmLateRetraction {
+                operator_id: operator_id.to_string(),
+                state_name: state_name.to_owned(),
+            }
+            .into();
+        }
+        if matches!(self, Self::Overflow(_)) {
+            return KrishivIvmWeightOverflow {
                 operator_id: operator_id.to_string(),
                 state_name: state_name.to_owned(),
             }
@@ -248,7 +261,7 @@ impl IvmAggSpec {
     /// # Errors
     /// An internal error for a column of another type than the spec's argument.
     pub fn value_at(&self, column: &ArrayRef, row: usize) -> Result<Option<i128>> {
-        if column.is_null(row) {
+        if is_null_value(column.as_ref(), row) {
             return Ok(None);
         }
         let v = match (self.family, column.data_type()) {
@@ -350,39 +363,72 @@ impl Default for AggState {
     }
 }
 
+/// A stored count and its net change, when the result is a count again.
+fn add_count(held: i64, net: i128, what: &'static str) -> Result<i64, AggStateError> {
+    i128::from(held)
+        .checked_add(net)
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or(AggStateError::Overflow(what))
+}
+
+/// The net change of one call in one group. Its sums cannot leave `i256` before the count of rows behind them leaves
+/// `i64` many times over.
+#[derive(Clone, Copy, Debug)]
+struct NetCall {
+    count: i128,
+    pos: i256,
+    neg: i256,
+}
+
+impl Default for NetCall {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            pos: i256::ZERO,
+            neg: i256::ZERO,
+        }
+    }
+}
+
+impl NetCall {
+    fn add(&mut self, x: Option<i128>, w: i64) -> Result<(), AggStateError> {
+        let Some(x) = x else {
+            return Ok(());
+        };
+        let count = self.count.checked_add(w.into());
+        self.count = count.ok_or(AggStateError::Overflow("count"))?;
+        let d = i256::from_i128(x)
+            .checked_mul(i256::from_i128(w.into()))
+            .ok_or(AggStateError::Overflow("sum"))?;
+        let part = if x > 0 { &mut self.pos } else { &mut self.neg };
+        *part = part.checked_add(d).ok_or(AggStateError::Overflow("sum"))?;
+        Ok(())
+    }
+}
+
 impl AggState {
     /// Applies one input row of weight `w` (positive inserts, negative retracts): `x` is
     /// [`IvmAggSpec::value_at`]'s value, `None` for NULL (counted by nothing).
     ///
     /// # Errors
-    /// [`AggStateError::Overflow`] when the count or a sum leaves its stored range, which only corrupt state
-    /// or a corrupt weight can cause; [`AggStateError::Invalid`] when the result would have a negative count,
+    /// [`AggStateError::Overflow`] when the count or a sum leaves its stored range; [`AggStateError::Invalid`]
+    /// when the result would have a negative count,
     /// `pos < 0`, `neg > 0` or a nonzero `pos` / `neg` at a non-NULL count of zero (`+5` then `-3` into an
     /// empty group: a value [`GroupState::decode`] refuses). The state is left unchanged then.
     pub fn apply(&mut self, x: Option<i128>, w: i64) -> Result<(), AggStateError> {
-        let Some(x) = x else {
-            return Ok(());
-        };
-        let count = self
-            .count
-            .checked_add(w)
-            .ok_or(AggStateError::Overflow("count"))?;
-        let d = i256::from_i128(x)
-            .checked_mul(i256::from_i128(i128::from(w)))
-            .ok_or(AggStateError::Overflow("sum"))?;
-        let sum = self
-            .sum
-            .checked_add(d)
-            .ok_or(AggStateError::Overflow("sum"))?;
-        let (mut pos, mut neg) = (self.pos, self.neg);
-        if x > 0 {
-            pos = pos.checked_add(d).ok_or(AggStateError::Overflow("pos"))?;
-        } else {
-            neg = neg.checked_add(d).ok_or(AggStateError::Overflow("neg"))?;
-        }
+        let mut net = NetCall::default();
+        net.add(x, w)?;
+        self.apply_net(&net)
+    }
+
+    /// Applies a net change. All or nothing.
+    fn apply_net(&mut self, net: &NetCall) -> Result<(), AggStateError> {
+        let add = |a: i256, b: i256, what| a.checked_add(b).ok_or(AggStateError::Overflow(what));
+        let pos = add(self.pos, net.pos, "pos")?;
+        let neg = add(self.neg, net.neg, "neg")?;
         let next = Self {
-            count,
-            sum,
+            count: add_count(self.count, net.count, "count")?,
+            sum: add(add(self.sum, net.pos, "sum")?, net.neg, "sum")?,
             pos,
             neg,
         };
@@ -551,28 +597,45 @@ impl GroupState {
     }
 
     /// Applies one input row of weight `w`: `values[i]` is call `i`'s argument value
-    /// ([`IvmAggSpec::value_at`]). All or nothing: on an error the group is unchanged. Apply a Δ's insertions
-    /// before its retractions: every prefix then holds a superset of the retracted rows, while a retraction applied
-    /// first can break an invariant the whole Δ keeps (`-(3)` then `+(3)` into an empty group).
+    /// ([`IvmAggSpec::value_at`]). All or nothing: on an error the group is unchanged. A Δ of several rows goes
+    /// through [`Self::apply_delta`]: applied row by row, a retraction before its insertion breaks an invariant the
+    /// whole Δ keeps (`-(3)` then `+(3)` into an empty group).
     ///
     /// # Errors
-    /// [`AggStateError::Overflow`] (see [`AggState::apply`]); [`AggStateError::Calls`] when `values` does not
-    /// have one value per call; [`AggStateError::Invalid`] when the row count would go below zero or below a
-    /// call's non-NULL count.
+    /// As [`Self::apply_delta`].
     pub fn apply(&mut self, values: &[Option<i128>], w: i64) -> Result<(), AggStateError> {
-        if values.len() != self.calls.len() {
-            return Err(AggStateError::Calls {
-                expected: self.calls.len(),
-                found: values.len(),
-            });
+        self.apply_delta(&[(values, w)])
+    }
+
+    /// Applies one group's Δ (`(values, w)` per row, as [`Self::apply`]) as its net change, so the order of `rows`
+    /// does not matter and only the group the Δ leaves has to hold the invariants and fit the stored range (design
+    /// §3 r18, Δ order per group). All or nothing: on an error the group is unchanged.
+    ///
+    /// # Errors
+    /// [`AggStateError::Overflow`] when the row count or a call's state would leave its stored range;
+    /// [`AggStateError::Calls`] when a row does not have one value per call; [`AggStateError::Invalid`] when the row
+    /// count would go below zero or below a call's non-NULL count, or as [`AggState::apply`].
+    pub fn apply_delta(&mut self, rows: &[(&[Option<i128>], i64)]) -> Result<(), AggStateError> {
+        let mut net_rows = 0_i128;
+        let mut net = vec![NetCall::default(); self.calls.len()];
+        for &(values, w) in rows {
+            if values.len() != net.len() {
+                return Err(AggStateError::Calls {
+                    expected: net.len(),
+                    found: values.len(),
+                });
+            }
+            net_rows = net_rows
+                .checked_add(w.into())
+                .ok_or(AggStateError::Overflow("row count"))?;
+            for (call, &x) in net.iter_mut().zip(values) {
+                call.add(x, w)?;
+            }
         }
-        let rows = self
-            .rows
-            .checked_add(w)
-            .ok_or(AggStateError::Overflow("row count"))?;
+        let rows = add_count(self.rows, net_rows, "row count")?;
         let mut calls = self.calls.clone();
-        for (call, &x) in calls.iter_mut().zip(values) {
-            call.apply(x, w)?;
+        for (call, net) in calls.iter_mut().zip(&net) {
+            call.apply_net(net)?;
         }
         check_rows(rows, &calls).map_err(|e| match e {
             AggStateError::Corrupt(what) => AggStateError::Invalid(what),
@@ -580,25 +643,6 @@ impl GroupState {
         })?;
         self.rows = rows;
         self.calls = calls;
-        Ok(())
-    }
-
-    /// Applies one group's Δ (`(values, w)` per consolidated row, as [`Self::apply`]) with every insertion before
-    /// every retraction, whatever their order in `rows`, so a Δ that is a valid multiset change passes (design §3
-    /// r18, Δ order per group); a row of weight 0 is skipped. All or nothing: it applies to a copy of the group, so
-    /// on an error the group is unchanged (callers that already hold a decoded copy, as `IncAggregateOp` does for
-    /// its `-1` row, can apply to a fresh decode rather than paying a second copy).
-    ///
-    /// # Errors
-    /// As [`Self::apply`], for the first row that fails.
-    pub fn apply_delta(&mut self, rows: &[(&[Option<i128>], i64)]) -> Result<(), AggStateError> {
-        let mut next = self.clone();
-        let inserts = rows.iter().filter(|(_, w)| *w > 0);
-        let retracts = rows.iter().filter(|(_, w)| *w < 0);
-        for &(values, w) in inserts.chain(retracts) {
-            next.apply(values, w)?;
-        }
-        *self = next;
         Ok(())
     }
 

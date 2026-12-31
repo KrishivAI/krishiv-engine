@@ -359,6 +359,21 @@ fn merge(family: Family, a: &mut Row, b: &Row, v43: bool) {
     }
 }
 
+/// Buffer `s` as Spark before 4.3 finishes an aggregation: its final phase
+/// merges every group into an all-zero buffer, where the delta is the whole
+/// mean. That adds nothing, except that a delta whose square overflows makes
+/// `inf * 0`, so `variance` of two rows of `1e308` is NaN, not `0.0`. The
+/// means of `s` are kept, so merging twice changes no bit.
+fn into_empty(family: Family, s: &Row) -> Row {
+    let mut merged = [0.0; WIDTH];
+    merge(family, &mut merged, s, false);
+    merged[1] = s[1];
+    if matches!(family, Family::Pair { .. }) {
+        merged[2] = s[2];
+    }
+    merged
+}
+
 /// The value of `f` over buffer `s`: NULL for no rows; where Spark divides
 /// by zero, NULL, or NaN with `rules.legacy_nan` (`spark.sql.legacy.statisticalAggregate`).
 /// `corr` of several rows over a constant column is the exception: a
@@ -445,6 +460,8 @@ pub(super) struct Moments {
     rules: MomentRules,
     /// `corr` over a constant column is `DIVIDE_BY_ZERO`, not NULL.
     ansi: bool,
+    /// An aggregation, not a window frame: see [`into_empty`].
+    in_phases: bool,
     cols: Vec<Vec<f64>>,
 }
 
@@ -458,12 +475,17 @@ impl Moments {
             family,
             rules: MomentRules::default(),
             ansi,
+            in_phases: false,
             cols: vec![Vec::new(); family.width()],
         })
     }
 
     pub(super) fn rules(&mut self, rules: MomentRules) {
         self.rules = rules;
+    }
+
+    pub(super) fn in_phases(&mut self) {
+        self.in_phases = true;
     }
 
     /// The number of state columns.
@@ -586,7 +608,13 @@ impl Moments {
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
         let v = ids
             .iter()
-            .map(|&g| finish(&self.function, &self.load(g)?, self.rules, self.ansi))
+            .map(|&g| {
+                let mut row = self.load(g)?;
+                if self.in_phases && !self.rules.spark_4_3 {
+                    row = into_empty(self.family, &row);
+                }
+                finish(&self.function, &row, self.rules, self.ansi)
+            })
             .collect::<Result<Float64Array>>()?;
         Ok(std::sync::Arc::new(v))
     }

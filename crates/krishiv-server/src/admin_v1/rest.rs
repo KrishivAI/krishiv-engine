@@ -30,46 +30,45 @@ struct Rest {
     guard: Arc<dyn Guard>,
 }
 
+/// One RPC behind an axum path, and the `:verb` its last path segment ends with (empty for none).
+struct Target {
+    rpc: String,
+    privilege: Privilege,
+    suffix: String,
+}
+
 pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
     let state = Arc::new(Rest { core, guard });
-    // axum takes one handler for a path and method, so the custom methods that differ only in
-    // their `:verb` (`/pipelines/{pipeline}:pause` and `:resume`) share a route.
-    let mut table: BTreeMap<(String, &str), Vec<Verb>> = BTreeMap::new();
+    // Custom methods of one resource (`{id}:run`, `{id}:stop`) share an axum path, which takes one
+    // handler per HTTP method: a second one panics.
+    let mut paths: BTreeMap<(&str, String), Vec<Target>> = BTreeMap::new();
     for route in routes() {
         let (axum_path, suffix) = axum_path(&route.path);
-        table
-            .entry((axum_path, route.method.as_str()))
+        paths
+            .entry((route.method.as_str(), axum_path))
             .or_default()
-            .push(Verb {
-                suffix,
+            .push(Target {
                 rpc: route.rpc.clone(),
                 privilege: route.privilege,
+                suffix,
             });
     }
     let mut router = Router::new();
-    for ((axum_path, method), verbs) in table {
+    for ((method, axum_path), targets) in paths {
         let state = Arc::clone(&state);
-        let verbs: Arc<[Verb]> = verbs.into();
+        let targets: Arc<[Target]> = targets.into();
         let handler = move |params: RawPathParams, req: Request| {
             let state = Arc::clone(&state);
-            let verbs = Arc::clone(&verbs);
+            let targets = Arc::clone(&targets);
             let params: Vec<(String, String)> = params
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect();
             async move {
-                // A value with none of the verbs is refused by `run`, after authentication.
-                let verb = verbs
-                    .iter()
-                    .find(|verb| {
-                        !verb.suffix.is_empty()
-                            && params.iter().any(|(_, v)| v.ends_with(&verb.suffix))
-                    })
-                    .or_else(|| verbs.first());
-                match verb {
-                    Some(verb) => {
+                match target_of(&targets, &params) {
+                    Some(t) => {
                         state
-                            .call(&verb.rpc, verb.privilege, &verb.suffix, params, req)
+                            .call(&t.rpc, t.privilege, &t.suffix, params, req)
                             .await
                     }
                     None => StatusCode::NOT_FOUND.into_response(),
@@ -91,11 +90,16 @@ pub(super) fn router(core: Arc<Core>, guard: Arc<dyn Guard>) -> Router {
     router
 }
 
-/// One RPC served by a route: its `:verb` suffix is empty for a plain method.
-struct Verb {
-    suffix: String,
-    rpc: String,
-    privilege: Privilege,
+/// The RPC a request names: the one whose `:verb` ends the last path parameter, else the one
+/// without a verb. With neither, the first: its call authenticates the caller, then answers that
+/// there is no such route.
+fn target_of<'a>(targets: &'a [Target], params: &[(String, String)]) -> Option<&'a Target> {
+    let last = params.last().map_or("", |(_, value)| value.as_str());
+    targets
+        .iter()
+        .find(|t| !t.suffix.is_empty() && last.ends_with(&t.suffix))
+        .or_else(|| targets.iter().find(|t| t.suffix.is_empty()))
+        .or_else(|| targets.first())
 }
 
 /// The axum path of a documented path and the `:verb` suffix its last parameter carries: a custom

@@ -86,8 +86,9 @@ pub(crate) use instantiate::{
 };
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
-    WorkerContext, exchange_schemas, instantiate, instantiate_task, plan_schemas,
-    planned_exchange_schemas, stream_join_predicates, stream_operators,
+    WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
+    stream_operators,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -95,12 +96,13 @@ pub use splits::{
     files_of, partitions_of, plan_file_partitions,
 };
 pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDedupKey, StreamDedupKind,
-    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
-    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange,
-    StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamSourcePlan,
-    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
-    StreamWindowPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -873,6 +875,8 @@ pub enum PhysNode {
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
     StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
+    StreamMatchJoin(StreamMatchJoinPlan),
     /// An incremental aggregate of invertible accumulators (`ivm_v1`).
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).
@@ -889,6 +893,8 @@ pub enum PhysNode {
     StreamLimit(StreamLimitPlan),
     /// The top rows of each partition of a stream (`stream_topn_v1`).
     StreamTopN(StreamTopNPlan),
+    /// A processing-time join with a lookup source (`lookup_join_v1`, see [`StreamLookupJoinPlan`]).
+    StreamLookupJoin(Box<StreamLookupJoinPlan>),
     /// Window functions over the partitions of a stream (`stream_window_v1`).
     StreamWindow(StreamWindowPlan),
 }
