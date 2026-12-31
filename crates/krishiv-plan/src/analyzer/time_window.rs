@@ -620,9 +620,10 @@ fn qualify_over_project(p: &LogicalPlan) -> Option<(&Arc<LogicalPlan>, &Arc<Expr
 }
 
 /// Whether `e` calls `window_time` (renamed) outside any aggregate function (outside subqueries): inside
-/// `max(window_time(window))` the call reads the group's window, so it is no error.
+/// `max(window_time(window))` the call reads the group's window, so it is no error. Inside
+/// `window(window_time(w), ..)` it is the time of the window call, which is the grouping key itself.
 fn calls_window_time(e: &Arc<Expr>, seen: &mut Seen) -> bool {
-    if !seen.insert(Arc::as_ptr(e)) {
+    if !seen.insert(Arc::as_ptr(e)) || is_window_call(e) {
         return false;
     }
     if let ExprNode::Function(f) = &e.node

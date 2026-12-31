@@ -421,6 +421,35 @@ fn nested_windows_and_window_time() {
     assert_eq!(types(&r), vec![DataType::Timestamp]);
 }
 
+/// `groupBy(window(window_time(window), ..))` repeats its key in the output, and Spark runs it: the golden
+/// `multi_agg_windowed_chain_append` of the streaming aggregates.
+#[test]
+fn a_grouped_window_of_a_window_time_may_be_selected() {
+    let key = || {
+        let time = f("window_time", vec![c("window")]);
+        f("window", vec![time, s("20 minutes")])
+    };
+    let chain = |select: Vec<Expr>| {
+        run(LogicalPlan::table(["t"])
+            .aggregate(
+                vec![window("ts", &["10 minutes"])],
+                vec![c("window"), count_star().alias("c")],
+            )
+            .aggregate(vec![key()], select))
+    };
+    let r = chain(vec![key(), f("sum", vec![c("c")])]);
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+    assert!(
+        matches!(types(&r)[0], DataType::Struct(_)),
+        "{:?}",
+        types(&r)
+    );
+    assert_eq!(types(&r)[1], DataType::Long);
+    // The time beside the key is still neither a key nor an aggregate.
+    let beside = chain(vec![key(), f("window_time", vec![c("window")])]);
+    assert_eq!(class(&beside), "MISSING_AGGREGATION");
+}
+
 #[test]
 fn a_window_over_a_window_column_of_a_derived_table_reads_its_window_time() {
     // `SELECT window(inner_window, '5 minutes') AS w, sum(cnt) FROM (SELECT window(ts, '1 minute') AS
