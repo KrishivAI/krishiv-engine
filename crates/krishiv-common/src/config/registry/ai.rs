@@ -9,6 +9,17 @@ use std::borrow::Cow;
 
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &AI_CACHE,
+    &AI_BATCH_MAX_INPUTS,
+    &AI_MAX_IN_FLIGHT_PER_TASK,
+    &AI_MAX_IN_FLIGHT_PER_SESSION,
+    &AI_MAX_RETRIES,
+    &AI_QUERY_MAX_TOKENS,
+    &AI_QUERY_MAX_COST,
+];
+
 /// How long an answer of a model is kept for equal calls.
 pub static AI_CACHE: ConfigEntry = ConfigEntry {
     key: "krishiv.ai.cache",
