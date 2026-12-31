@@ -1,0 +1,87 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [channel#386 ASC NULLS FIRST, id#387 ASC NULLS FIRST]
++- Exchange SinglePartition
+   +- LocalTopN 100, [channel#386 ASC NULLS FIRST, id#387 ASC NULLS FIRST]
+      +- Project [channel#386, id#387, sum(state(sum#sum#1092, sum#nonempty#1093))#4611686018427388244 AS sales#383, sum(state(sum#sum#1094, sum#nonempty#1095))#4611686018427388245 AS returns_#384, sum(state(sum#sum#1096, sum#nonempty#1097))#4611686018427388246 AS profit#385]
+         +- HashAggregate keys=[channel#386, id#387, spark_grouping_id#382], functions=[sum(state(sum#sum#1092, sum#nonempty#1093)), sum(state(sum#sum#1094, sum#nonempty#1095)), sum(state(sum#sum#1096, sum#nonempty#1097))]
+            +- Exchange hashpartitioning(channel#386, id#387, spark_grouping_id#382)
+               +- PartialHashAggregate keys=[channel#386, id#387, spark_grouping_id#382], functions=[sum(state(sum#sum#1092, sum#nonempty#1093)), sum(state(sum#sum#1094, sum#nonempty#1095)), sum(state(sum#sum#1096, sum#nonempty#1097))]
+                  +- Expand 3 projections [channel, id, spark_grouping_id, sum#sum, sum#nonempty, sum#sum, sum#nonempty, sum#sum, sum#nonempty]
+                     +- PartialHashAggregate keys=[channel#363, id#364], functions=[sum(sales#359), sum(returns_#361), sum(profit#365)]
+                        +- Union channel#363, id#364, sales#359, returns_#361, profit#365
+                           :- Project channel#363, id#364, sales#359, returns_#361, profit#365
+                           :  +- Union channel#363, id#364, sales#359, returns_#361, profit#365
+                           :     :- Project channel#363, id#364, sales#359, returns_#361, profit#365
+                           :     :  +- Project ['store channel' AS channel#363, concat('store', s_store_id#472) AS id#364, sales#500 AS sales#359, returns_#502 AS returns_#361, (profit#501 - profit_loss#503) AS profit#365]
+                           :     :     +- Project [s_store_id#84, sum(sales_price#25)#4611686018427387992 AS sales#112, sum(profit#26)#4611686018427387993 AS profit#113, sum(return_amt#27)#4611686018427387994 AS returns_#114, sum(net_loss#28)#4611686018427387995 AS profit_loss#115] (ids +388)
+                           :     :        +- HashAggregate keys=[s_store_id#84], functions=[sum(sales_price#25), sum(profit#26), sum(return_amt#27), sum(net_loss#28)]
+                           :     :           +- Exchange hashpartitioning(s_store_id#84)
+                           :     :              +- PartialHashAggregate keys=[s_store_id#84], functions=[sum(sales_price#25), sum(profit#26), sum(return_amt#27), sum(net_loss#28)]
+                           :     :                 +- Project [sales_price#25, profit#26, return_amt#27, net_loss#28, s_store_id#84]
+                           :     :                    +- HashJoin Inner, [d_date_sk#55] = [date_sk#24], RuntimeFilter #3: d_date_sk#55 -> spark_catalog.default.date_dim.d_date_sk
+                           :     :                       :- Project [d_date_sk#55]
+                           :     :                       :  +- Scan spark_catalog.default.date_dim [d_date_sk#55, d_date#57], PushedFilters: [((isnotnull(d_date_sk#55) and (d_date#57 <= DATE '2000-09-06')) and (d_date#57 >= DATE '2000-08-23'))]
+                           :     :                       +- BroadcastExchange
+                           :     :                          +- Project [date_sk#24, sales_price#25, profit#26, return_amt#27, net_loss#28, s_store_id#84]
+                           :     :                             +- HashJoin Inner, [store_sk#23] = [s_store_sk#83], RuntimeFilter #1: store_sk#23 -> spark_catalog.default.store_sales.ss_store_sk (bloom), RuntimeFilter #2: store_sk#23 -> spark_catalog.default.store_returns.sr_store_sk (bloom)
+                           :     :                                :- Union store_sk#23, date_sk#24, sales_price#25, profit#26, return_amt#27, net_loss#28
+                           :     :                                :  :- Project store_sk#23, date_sk#24, sales_price#25, profit#26, return_amt#27, net_loss#28
+                           :     :                                :  :  +- Project [ss_store_sk#7 AS store_sk#23, ss_sold_date_sk#0 AS date_sk#24, ss_ext_sales_price#15 AS sales_price#25, ss_net_profit#22 AS profit#26, 0.00 AS return_amt#27, 0.00 AS net_loss#28]
+                           :     :                                :  :     +- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_store_sk#7, ss_ext_sales_price#15, ss_net_profit#22], PushedFilters: [(isnotnull(ss_sold_date_sk#0) and isnotnull(ss_store_sk#7))]
+                           :     :                                :  +- Project store_sk#49, date_sk#50, sales_price#51, profit#52, return_amt#53, net_loss#54
+                           :     :                                :     +- Project [sr_store_sk#36 AS store_sk#49, sr_returned_date_sk#29 AS date_sk#50, 0.00 AS sales_price#51, 0.00 AS profit#52, sr_return_amt#40 AS return_amt#53, sr_net_loss#48 AS net_loss#54]
+                           :     :                                :        +- Scan spark_catalog.default.store_returns [sr_returned_date_sk#29, sr_store_sk#36, sr_return_amt#40, sr_net_loss#48], PushedFilters: [(isnotnull(sr_returned_date_sk#29) and isnotnull(sr_store_sk#36))]
+                           :     :                                +- BroadcastExchange
+                           :     :                                   +- Scan spark_catalog.default.store [s_store_sk#83, s_store_id#84], PushedFilters: [isnotnull(s_store_sk#83)]
+                           :     +- Project channel#371, id#372, sales#367, returns_#369, profit#373
+                           :        +- Project ['catalog channel' AS channel#371, concat('catalog_page', cp_catalog_page_id#722) AS id#372, sales#730 AS sales#367, returns_#732 AS returns_#369, (profit#731 - profit_loss#733) AS profit#373]
+                           :           +- Project [cp_catalog_page_id#218, sum(sales_price#152)#4611686018427388090 AS sales#226, sum(profit#153)#4611686018427388091 AS profit#227, sum(return_amt#154)#4611686018427388092 AS returns_#228, sum(net_loss#155)#4611686018427388093 AS profit_loss#229] (ids +504)
+                           :              +- HashAggregate keys=[cp_catalog_page_id#218], functions=[sum(sales_price#152), sum(profit#153), sum(return_amt#154), sum(net_loss#155)]
+                           :                 +- Exchange hashpartitioning(cp_catalog_page_id#218)
+                           :                    +- PartialHashAggregate keys=[cp_catalog_page_id#218], functions=[sum(sales_price#152), sum(profit#153), sum(return_amt#154), sum(net_loss#155)]
+                           :                       +- Project [sales_price#152, profit#153, return_amt#154, net_loss#155, cp_catalog_page_id#218]
+                           :                          +- HashJoin Inner, [d_date_sk#189] = [date_sk#151], RuntimeFilter #6: d_date_sk#189 -> spark_catalog.default.date_dim.d_date_sk
+                           :                             :- Project [d_date_sk#189]
+                           :                             :  +- Scan spark_catalog.default.date_dim [d_date_sk#189, d_date#191], PushedFilters: [((isnotnull(d_date_sk#189) and (d_date#191 <= DATE '2000-09-06')) and (d_date#191 >= DATE '2000-08-23'))]
+                           :                             +- BroadcastExchange
+                           :                                +- Project [date_sk#151, sales_price#152, profit#153, return_amt#154, net_loss#155, cp_catalog_page_id#218]
+                           :                                   +- HashJoin Inner, [page_sk#150] = [cp_catalog_page_sk#217], RuntimeFilter #4: page_sk#150 -> spark_catalog.default.catalog_sales.cs_catalog_page_sk (bloom), RuntimeFilter #5: page_sk#150 -> spark_catalog.default.catalog_returns.cr_catalog_page_sk (bloom)
+                           :                                      :- Union page_sk#150, date_sk#151, sales_price#152, profit#153, return_amt#154, net_loss#155
+                           :                                      :  :- Project page_sk#150, date_sk#151, sales_price#152, profit#153, return_amt#154, net_loss#155
+                           :                                      :  :  +- Project [cs_catalog_page_sk#128 AS page_sk#150, cs_sold_date_sk#116 AS date_sk#151, cs_ext_sales_price#139 AS sales_price#152, cs_net_profit#149 AS profit#153, 0.00 AS return_amt#154, 0.00 AS net_loss#155]
+                           :                                      :  :     +- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#116, cs_catalog_page_sk#128, cs_ext_sales_price#139, cs_net_profit#149], PushedFilters: [(isnotnull(cs_sold_date_sk#116) and isnotnull(cs_catalog_page_sk#128))]
+                           :                                      :  +- Project page_sk#183, date_sk#184, sales_price#185, profit#186, return_amt#187, net_loss#188
+                           :                                      :     +- Project [cr_catalog_page_sk#168 AS page_sk#183, cr_returned_date_sk#156 AS date_sk#184, 0.00 AS sales_price#185, 0.00 AS profit#186, cr_return_amount#174 AS return_amt#187, cr_net_loss#182 AS net_loss#188]
+                           :                                      :        +- Scan spark_catalog.default.catalog_returns [cr_returned_date_sk#156, cr_catalog_page_sk#168, cr_return_amount#174, cr_net_loss#182], PushedFilters: [(isnotnull(cr_returned_date_sk#156) and isnotnull(cr_catalog_page_sk#168))]
+                           :                                      +- BroadcastExchange
+                           :                                         +- Scan spark_catalog.default.catalog_page [cp_catalog_page_sk#217, cp_catalog_page_id#218], PushedFilters: [isnotnull(cp_catalog_page_sk#217)]
+                           +- Project channel#379, id#380, sales#375, returns_#377, profit#381
+                              +- Project ['web channel' AS channel#379, concat('web_site', web_site_id#1063) AS id#380, sales#1088 AS sales#375, returns_#1090 AS returns_#377, (profit#1089 - profit_loss#1091) AS profit#381]
+                                 +- Project [web_site_id#329, sum(sales_price#266)#4611686018427388232 AS sales#354, sum(profit#267)#4611686018427388233 AS profit#355, sum(return_amt#268)#4611686018427388234 AS returns_#356, sum(net_loss#269)#4611686018427388235 AS profit_loss#357] (ids +734)
+                                    +- HashAggregate keys=[web_site_id#329], functions=[sum(sales_price#266), sum(profit#267), sum(return_amt#268), sum(net_loss#269)]
+                                       +- Exchange hashpartitioning(web_site_id#329)
+                                          +- PartialHashAggregate keys=[web_site_id#329], functions=[sum(sales_price#266), sum(profit#267), sum(return_amt#268), sum(net_loss#269)]
+                                             +- Project [sales_price#266, profit#267, return_amt#268, net_loss#269, web_site_id#329]
+                                                +- HashJoin Inner, [d_date_sk#300] = [date_sk#265], RuntimeFilter #11: d_date_sk#300 -> spark_catalog.default.date_dim.d_date_sk
+                                                   :- Project [d_date_sk#300]
+                                                   :  +- Scan spark_catalog.default.date_dim [d_date_sk#300, d_date#302], PushedFilters: [((isnotnull(d_date_sk#300) and (d_date#302 <= DATE '2000-09-06')) and (d_date#302 >= DATE '2000-08-23'))]
+                                                   +- BroadcastExchange
+                                                      +- Project [date_sk#265, sales_price#266, profit#267, return_amt#268, net_loss#269, web_site_id#329]
+                                                         +- HashJoin Inner, [wsr_web_site_sk#264] = [web_site_sk#328], RuntimeFilter #9: wsr_web_site_sk#264 -> spark_catalog.default.web_sales.ws_web_site_sk (bloom), RuntimeFilter #10: wsr_web_site_sk#264 -> spark_catalog.default.web_sales.ws_web_site_sk (bloom)
+                                                            :- Union wsr_web_site_sk#264, date_sk#265, sales_price#266, profit#267, return_amt#268, net_loss#269
+                                                            :  :- Project wsr_web_site_sk#264, date_sk#265, sales_price#266, profit#267, return_amt#268, net_loss#269
+                                                            :  :  +- Project [ws_web_site_sk#243 AS wsr_web_site_sk#264, ws_sold_date_sk#230 AS date_sk#265, ws_ext_sales_price#253 AS sales_price#266, ws_net_profit#263 AS profit#267, 0.00 AS return_amt#268, 0.00 AS net_loss#269]
+                                                            :  :     +- Scan spark_catalog.default.web_sales [ws_sold_date_sk#230, ws_web_site_sk#243, ws_ext_sales_price#253, ws_net_profit#263], PushedFilters: [(isnotnull(ws_sold_date_sk#230) and isnotnull(ws_web_site_sk#243))]
+                                                            :  +- Project wsr_web_site_sk#294, date_sk#295, sales_price#296, profit#297, return_amt#298, net_loss#299
+                                                            :     +- Project [ws_web_site_sk#243 AS wsr_web_site_sk#294, wr_returned_date_sk#270 AS date_sk#295, 0.00 AS sales_price#296, 0.00 AS profit#297, wr_return_amt#285 AS return_amt#298, wr_net_loss#293 AS net_loss#299]
+                                                            :        +- HashJoin Inner, [ws_item_sk#233, ws_order_number#247] = [wr_item_sk#272, wr_order_number#283], RuntimeFilter #7: ws_item_sk#233 -> spark_catalog.default.web_sales.ws_item_sk (bloom), RuntimeFilter #8: ws_order_number#247 -> spark_catalog.default.web_sales.ws_order_number (bloom)
+                                                            :           :- Exchange hashpartitioning(ws_item_sk#233, ws_order_number#247)
+                                                            :           :  +- Project [ws_item_sk#233, ws_web_site_sk#243, ws_order_number#247]
+                                                            :           :     +- Scan spark_catalog.default.web_sales [ws_item_sk#233, ws_web_site_sk#243, ws_order_number#247], PushedFilters: [((isnotnull(ws_web_site_sk#243) and isnotnull(ws_order_number#247)) and isnotnull(ws_item_sk#233))]
+                                                            :           +- Exchange hashpartitioning(wr_item_sk#272, wr_order_number#283)
+                                                            :              +- Scan spark_catalog.default.web_returns [wr_returned_date_sk#270, wr_item_sk#272, wr_order_number#283, wr_return_amt#285, wr_net_loss#293], PushedFilters: [((isnotnull(wr_order_number#283) and isnotnull(wr_item_sk#272)) and isnotnull(wr_returned_date_sk#270))]
+                                                            +- BroadcastExchange
+                                                               +- Scan spark_catalog.default.web_site [web_site_sk#328, web_site_id#329], PushedFilters: [isnotnull(web_site_sk#328)]
