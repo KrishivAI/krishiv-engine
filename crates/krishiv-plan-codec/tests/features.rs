@@ -4240,22 +4240,35 @@ fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
     assert_eq!(missing, vec![id]);
     assert_eq!(decode(&bytes).unwrap(), root);
 
-    let mut node = root.root().clone();
-    let PhysNode::TableWrite {
-        request: TableWriteRequest::RowLevel(r),
-        ..
-    } = &mut node
-    else {
-        panic!("{node:?}");
+    let conflict = |filtered: bool, columns: bool| {
+        let mut node = root.root().clone();
+        let PhysNode::TableWrite {
+            request: TableWriteRequest::RowLevel(r),
+            ..
+        } = &mut node
+        else {
+            panic!("{node:?}");
+        };
+        // The fields themselves: `with_conflict_filter` never leaves one without the other.
+        if !filtered {
+            r.conflict_filter = None;
+        }
+        if !columns {
+            r.conflict_columns.clear();
+        }
+        krishiv_exec::physical::PhysicalPlan::new(
+            node,
+            std::sync::Arc::clone(root.schema()),
+            root.explain().clone(),
+            root.env().clone(),
+        )
+        .with_warnings(root.warnings().to_vec())
     };
-    *r = r.clone().with_conflict_filter(None, Vec::new());
-    let root = krishiv_exec::physical::PhysicalPlan::new(
-        node,
-        std::sync::Arc::clone(root.schema()),
-        root.explain().clone(),
-        root.env().clone(),
-    )
-    .with_warnings(root.warnings().to_vec());
+    for (filtered, columns) in [(true, false), (false, true)] {
+        let err = encode(&conflict(filtered, columns)).unwrap_err();
+        assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+    }
+    let root = conflict(false, false);
     let masked = encode(&root).unwrap();
     assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
     assert_eq!(
