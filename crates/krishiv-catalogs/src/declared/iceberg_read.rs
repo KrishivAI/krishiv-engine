@@ -226,7 +226,7 @@ pub(super) fn describe(
         canonical: read.canonical,
         kind: TableKind::Table,
         file_metadata: FileMetadata::None,
-        restrictions: None,
+        restriction: None,
         column_comments,
     };
     Ok(Some((meta, scan, read.snapshot.schema_id)))
@@ -248,7 +248,7 @@ mod tests {
             canonical,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
-            restrictions: None,
+            restriction: None,
             column_comments: std::collections::BTreeMap::new(),
         }
     }

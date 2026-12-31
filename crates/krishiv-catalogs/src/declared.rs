@@ -460,7 +460,6 @@ mod iceberg_read;
 mod metastore;
 mod metric_views;
 mod rest_views;
-mod restrictions;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]
@@ -530,6 +529,8 @@ mod read_tests;
 mod register_tests;
 #[cfg(test)]
 mod restricted_read_tests;
+#[cfg(all(test, unix))]
+mod restriction_tests;
 #[cfg(test)]
 mod rewrite_curve_tests;
 #[cfg(test)]

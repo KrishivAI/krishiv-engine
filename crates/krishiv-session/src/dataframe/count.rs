@@ -64,6 +64,7 @@ impl DataFrame {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
+                began: a.began,
                 unrun: AtomicBool::new(a.unrun.swap(false, Ordering::AcqRel)),
                 ran: Arc::clone(&a.ran),
             })

@@ -12,9 +12,10 @@
 //!   exchanged token drops it and retries once.
 //! - **Locations.** `metadata-location`, the metadata's `location` and every storage credential's `prefix` pass
 //!   [`check_location`] before the table is returned.
-//! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_UNSUPPORTED_FEATURE`, T067
-//!   §4.1: Krishiv cannot apply them yet, and the spec says such a reader must fail), as is one whose `config` says
-//!   `scan-planning-mode=server`.
+//! - **Refusals.** A table whose `config` says `scan-planning-mode=server` is refused
+//!   (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`), as is one whose `read-restrictions` impose anything, by every public
+//!   load. Only this crate's declared catalog gets such a table: it applies [`LoadedTable::restrictions`]
+//!   (`restrictions.rs`) or refuses the read.
 //! - **Limits.** Each call has one `request_timeout`, the first call's config fetch and every page of a listing
 //!   included; listings
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
@@ -724,8 +725,8 @@ impl RestClient {
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` for a failed call;
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_UNSUPPORTED_FEATURE` for read
-    /// restrictions or server-side scan planning.
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_CATALOG_TABLE_UNSUPPORTED` for
+    /// read restrictions that impose anything (whoever calls this does not apply them) or server-side scan planning.
     pub fn load_table(
         &self,
         namespace: &[String],
@@ -773,7 +774,7 @@ impl RestClient {
         loaded: Option<LoadedTable>,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         match loaded {
-            Some(t) if t.restricted => Err(self.unsupported_table(
+            Some(t) if t.restrictions.is_some() => Err(self.unsupported_table(
                 &relation(namespace, Some(table)),
                 "Iceberg REST read restrictions",
             )),
@@ -793,8 +794,8 @@ impl RestClient {
     }
 
     /// [`load_table_snapshots_as`](Self::load_table_snapshots_as) for a caller that applies the answer's
-    /// [`LoadedTable::restrictions`], or that shows nothing of the table (a commit, a credential). Restrictions
-    /// Krishiv does not apply in full are refused here.
+    /// [`LoadedTable::restrictions`] or refuses the read, or that shows nothing of the table (a commit, a
+    /// credential).
     ///
     /// # Errors
     /// As [`load_table_as`](Self::load_table_as).
@@ -807,27 +808,6 @@ impl RestClient {
         snapshots: Option<Snapshots>,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, &mut None, namespace, table, snapshots)
-            .and_then(|loaded| self.understood(namespace, table, loaded))
-    }
-
-    /// `loaded`, unless its restrictions are not all understood.
-    #[cfg(feature = "session")]
-    fn understood(
-        &self,
-        namespace: &[String],
-        table: &str,
-        loaded: Option<LoadedTable>,
-    ) -> Result<Option<LoadedTable>, KrishivError> {
-        match &loaded {
-            Some(LoadedTable {
-                restrictions: Err(why),
-                ..
-            }) => Err(self.unsupported_table(
-                &relation(namespace, Some(table)),
-                &format!("Iceberg REST read restrictions ({why})"),
-            )),
-            _ => Ok(loaded),
-        }
     }
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
@@ -841,7 +821,6 @@ impl RestClient {
         table: &str,
     ) -> Result<Option<LoadedTable>, KrishivError> {
         self.load_table_with(caller, table_token, namespace, table, None)
-            .and_then(|loaded| self.understood(namespace, table, loaded))
     }
 
     /// The one `loadTable` request. It does not look at the read restrictions: each caller does.

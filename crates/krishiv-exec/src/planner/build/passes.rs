@@ -65,6 +65,9 @@ fn plan_once(
     decide: bool,
 ) -> Result<(PhysicalPlan, HashSet<Vec<AttrId>>, bool)> {
     let mut planner = Planner::new(cx, root);
+    if krishiv_plan::analyzer::needs_query_salt(root) {
+        planner.env.query_salt = Some(krishiv_functions::scalar::QuerySalt::random()?);
+    }
     planner.share_groups = share;
     planner.decide = decide && cx.decisions;
     let planned = planner.plan(root)?;

@@ -446,12 +446,30 @@ impl AccessPolicy for SystemOnlyPolicy {
     }
 }
 
-/// `seen` narrowed by `next`, in member order ([`RowColumnPolicy::narrowed`]).
+/// `seen` narrowed by `next`: filters combined with AND (in member order), masks merged; `None`
+/// when one column gets two different masks.
 fn combined(seen: Option<RowColumnPolicy>, next: RowColumnPolicy) -> Option<RowColumnPolicy> {
-    match seen {
-        Some(seen) => seen.narrowed(next),
-        None => Some(next),
+    let Some(mut seen) = seen else {
+        return Some(next);
+    };
+    seen.row_filter = match (seen.row_filter.take(), next.row_filter) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), Some(b)) => Some(Arc::new(krishiv_plan::Expr::function(
+            "and",
+            vec![(*a).clone(), (*b).clone()],
+        ))),
+        (a, b) => a.or(b),
+    };
+    for (column, mask) in next.column_masks {
+        match seen.column_masks.get(&column) {
+            Some(m) if *m != mask => return None,
+            Some(_) => {}
+            None => {
+                seen.column_masks.insert(column, mask);
+            }
+        }
     }
+    Some(seen)
 }
 
 /// The refusal of two members masking one column differently.

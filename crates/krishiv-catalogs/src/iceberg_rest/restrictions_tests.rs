@@ -1,247 +1,475 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The reader of `read-restrictions`: what it takes, and that it refuses everything else.
+//! [`super::parse`]: every action and predicate of the spec against every type, and each refusal.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{Action, Comparison, Constant, Predicate, ReadRestrictions, Refused, Test};
+use super::*;
 
-fn read(v: &Value) -> Result<ReadRestrictions, Refused> {
-    ReadRestrictions::from_json(Some(v))
-}
-
-fn filter(v: Value) -> Result<Option<Predicate>, Refused> {
-    read(&json!({ "required-row-filter": v })).map(|r| r.row_filter)
-}
-
-fn bare(value: Value) -> Constant {
-    Constant {
-        value,
-        data_type: None,
+fn field(id: i32, name: &str, ty: IcebergFieldType) -> IcebergField {
+    IcebergField {
+        id,
+        name: name.to_owned(),
+        required: false,
+        ty,
     }
 }
 
-fn not(p: Predicate) -> Predicate {
-    Predicate::Not(Box::new(p))
+fn fields() -> Vec<IcebergField> {
+    use IcebergFieldType as F;
+    let p = |id, name, t| field(id, name, F::Primitive(t));
+    let mut required = p(17, "req", IcebergType::Int);
+    required.required = true;
+    vec![
+        p(1, "b", IcebergType::Boolean),
+        p(2, "i", IcebergType::Int),
+        p(3, "l", IcebergType::Long),
+        p(4, "f", IcebergType::Float),
+        p(5, "d", IcebergType::Double),
+        p(
+            6,
+            "dec",
+            IcebergType::Decimal {
+                precision: 6,
+                scale: 2,
+            },
+        ),
+        p(7, "day", IcebergType::Date),
+        p(8, "ntz", IcebergType::Timestamp),
+        p(9, "ts", IcebergType::Timestamptz),
+        p(10, "s", IcebergType::String),
+        p(11, "u", IcebergType::Uuid),
+        p(12, "fx", IcebergType::Fixed(2)),
+        p(13, "bin", IcebergType::Binary),
+        field(14, "v", F::Variant),
+        field(
+            15,
+            "st",
+            F::Struct(vec![
+                p(20, "in", IcebergType::Uuid),
+                p(21, "n", IcebergType::Int),
+            ]),
+        ),
+        field(
+            16,
+            "m",
+            F::Map {
+                key: Box::new(p(22, "key", IcebergType::String)),
+                value: Box::new(p(23, "value", IcebergType::String)),
+            },
+        ),
+        required,
+        field(
+            18,
+            "arr",
+            F::List(Box::new(p(24, "element", IcebergType::Int))),
+        ),
+    ]
+}
+
+fn read(v: Value) -> Result<ReadRestriction, Refusal> {
+    parse(&RawRestrictions(v), &fields())
+}
+
+fn filter(v: Value) -> Result<Option<RowPredicate>, Refusal> {
+    read(json!({"required-row-filter": v})).map(|r| r.row_filter)
+}
+
+/// The constant `v` compared with column `id`.
+fn constant(id: i32, v: Value) -> Result<Literal, Refusal> {
+    let p = filter(json!({"type": "eq", "left": {"type": "reference", "id": id}, "right": v}))?;
+    match p {
+        Some(RowPredicate::Compare { value, .. }) => Ok(value),
+        _ => panic!("not a comparison"),
+    }
+}
+
+fn projection(id: i64, action: &str) -> Result<ReadRestriction, Refusal> {
+    read(json!({"required-column-projections": [{"field-id": id, "action": action}]}))
 }
 
 #[test]
-fn nothing_is_no_restriction() {
-    assert!(ReadRestrictions::from_json(None).unwrap().is_empty());
-    for none in [
-        json!(null),
-        json!({}),
-        json!({"required-column-projections": null, "required-row-filter": null}),
-        json!({"required-column-projections": []}),
-        json!({"required-row-filter": true}),
-        json!({"required-row-filter": {"type": "true"}}),
+fn an_action_takes_exactly_the_types_the_spec_lists() {
+    let hashed = [2, 3, 10, 13];
+    let days = [7, 8, 9];
+    for (action, ids) in [
+        ("mask-alphanum", &[10][..]),
+        ("show-first-4", &[10]),
+        ("show-last-4", &[10]),
+        ("truncate-to-year", &days),
+        ("truncate-to-month", &days),
+        ("sha-256-global", &hashed),
+        ("sha-256-query-local", &hashed),
     ] {
-        assert!(read(&none).unwrap().is_empty(), "{none}");
+        for f in fields() {
+            let got = projection(f.id.into(), action);
+            if ids.contains(&f.id) {
+                let mask = got.unwrap().masks.remove(&f.name);
+                let expected = MaskAction::parse(action).unwrap();
+                assert!(
+                    mask == Some(ColumnMask::Apply(expected)),
+                    "{action} {}",
+                    f.name
+                );
+            } else {
+                assert_eq!(got, Err(ACTION_TYPE), "{action} {}", f.name);
+            }
+        }
     }
-    assert!(filter(json!(false)).unwrap() == Some(Predicate::Always(false)));
-    assert!(filter(json!({"type": "false"})).unwrap() == Some(Predicate::Always(false)));
+    for f in fields() {
+        let null = projection(f.id.into(), "replace-with-null");
+        if f.required {
+            assert_eq!(null, Err(ACTION_TYPE));
+        } else {
+            assert!(null.unwrap().masks[&f.name] == ColumnMask::Null);
+        }
+    }
 }
 
 #[test]
-fn every_action_is_read_by_its_name() {
-    for action in Action::ALL {
-        let r = read(&json!({
-            "required-column-projections": [{"field-id": 7, "action": action.name()}]
-        }))
-        .unwrap();
-        assert!(r.projections.len() == 1 && r.projections.get(&7) == Some(&action));
-        assert!(!r.is_empty());
-    }
-}
-
-#[test]
-fn projections_that_are_not_understood_are_refused() {
-    for projections in [
-        json!({}),
-        json!("mask-alphanum"),
-        json!([1]),
-        json!([{"field-id": 1}]),
-        json!([{"action": "mask-alphanum"}]),
-        json!([{"field-id": 1, "action": "mask-everything"}]),
-        json!([{"field-id": 1, "action": "MASK-ALPHANUM"}]),
-        json!([{"field-id": 1, "type": "mask-alphanum"}]),
-        json!([{"field-id": "1", "action": "mask-alphanum"}]),
-        json!([{"field-id": 1.5, "action": "mask-alphanum"}]),
-        json!([{"field-id": -1, "action": "mask-alphanum"}]),
-        json!([{"field-id": 4_294_967_297_i64, "action": "mask-alphanum"}]),
-        json!([{"field-id": 1, "action": "mask-alphanum", "unless": "admin"}]),
-        json!([
-            {"field-id": 1, "action": "mask-alphanum"},
-            {"field-id": 1, "action": "mask-alphanum"},
-        ]),
+fn a_fixed_value_keeps_what_the_spark_type_loses() {
+    for (id, name, expected) in [
+        (10, "s", FixedShape::Default),
+        (11, "u", FixedShape::Uuid),
+        (12, "fx", FixedShape::Fixed(2)),
+        (14, "v", FixedShape::Variant),
+        (
+            15,
+            "st",
+            FixedShape::Struct(vec![FixedShape::Uuid, FixedShape::Default]),
+        ),
+        (16, "m", FixedShape::Default),
+        (18, "arr", FixedShape::Default),
     ] {
-        let v = json!({ "required-column-projections": projections });
-        assert!(read(&v).is_err(), "{v}");
-    }
-    for v in [json!("x"), json!([]), json!(true), json!({"new": null})] {
-        assert!(read(&v).is_err(), "{v}");
-    }
-}
-
-#[test]
-fn both_spellings_of_a_predicate_read_the_same() {
-    let c = json!({"type": "reference", "id": 3});
-    for (new, old, want) in [
-        (
-            json!({"type": "is-null", "child": c}),
-            json!({"type": "is-null", "term": c}),
-            Predicate::Test(Test::Null, 3),
-        ),
-        (
-            json!({"type": "not-nan", "child": c}),
-            json!({"type": "not-nan", "term": c}),
-            not(Predicate::Test(Test::Nan, 3)),
-        ),
-        (
-            json!({"type": "gt-eq", "left": c, "right": 5}),
-            json!({"type": "gt-eq", "term": c, "value": 5}),
-            Predicate::Compare(Comparison::GtEq, 3, bare(json!(5))),
-        ),
-        (
-            json!({"type": "not-in", "child": c, "values": ["a", "b"]}),
-            json!({"type": "not-in", "term": c, "values": ["a", "b"]}),
-            not(Predicate::In(3, vec![bare(json!("a")), bare(json!("b"))])),
-        ),
-    ] {
+        let r = projection(id, "mask-to-fixed-value").unwrap();
         assert!(
-            filter(new.clone()).unwrap().as_ref() == Some(&want),
-            "{new}"
-        );
-        assert!(filter(old.clone()).unwrap() == Some(want), "{old}");
-    }
-}
-
-#[test]
-fn a_constant_on_the_left_turns_the_comparison_around() {
-    let c = json!({"type": "reference", "id": 3});
-    for (name, want) in [
-        ("eq", Comparison::Eq),
-        ("lt", Comparison::Gt),
-        ("lt-eq", Comparison::GtEq),
-        ("gt", Comparison::Lt),
-        ("gt-eq", Comparison::LtEq),
-    ] {
-        let got = filter(json!({"type": name, "left": 5, "right": c})).unwrap();
-        assert!(
-            got == Some(Predicate::Compare(want, 3, bare(json!(5)))),
+            r.masks[name] == ColumnMask::Apply(MaskAction::FixedValue(expected)),
             "{name}"
         );
     }
-    assert!(filter(json!({"type": "starts-with", "left": "abc", "right": c})).is_err());
 }
 
 #[test]
-fn literals_keep_their_declared_type() {
-    let c = json!({"type": "reference", "id": 3});
-    let typed = |v: Value| Constant {
-        value: v,
-        data_type: Some("long".to_owned()),
+fn projections_that_cannot_be_applied_refuse() {
+    assert_eq!(projection(10, "redact"), Err(ACTION));
+    assert_eq!(projection(10, "MASK-ALPHANUM"), Err(ACTION));
+    for id in [99, 20, 22, 24, -1, i64::from(i32::MAX) + 11] {
+        assert_eq!(projection(id, "replace-with-null"), Err(FIELD), "{id}");
+    }
+    let two = |a: i64, b: i64| {
+        read(json!({"required-column-projections": [
+            {"field-id": a, "action": "replace-with-null"}, {"field-id": b, "action": "replace-with-null"}]}))
     };
-    assert!(
-        filter(json!({
-            "type": "eq",
-            "left": c,
-            "right": {"type": "literal", "value": 5, "data-type": "long"},
-        }))
-        .unwrap()
-            == Some(Predicate::Compare(Comparison::Eq, 3, typed(json!(5))))
-    );
-    assert!(
-        filter(json!({
-            "type": "in",
-            "child": c,
-            "values": {"type": "literals", "values": [1, 2], "data-type": "long"},
-        }))
-        .unwrap()
-            == Some(Predicate::In(3, vec![typed(json!(1)), typed(json!(2))]))
-    );
-}
-
-#[test]
-fn logic_nests() {
-    let p = |id: i32| json!({"type": "is-null", "child": {"type": "reference", "id": id}});
-    let got = filter(json!({
-        "type": "or",
-        "left": {"type": "and", "left": p(1), "right": p(2)},
-        "right": {"type": "not", "child": p(3)},
-    }))
-    .unwrap();
-    let t = |id| Box::new(Predicate::Test(Test::Null, id));
-    assert!(
-        got == Some(Predicate::Or(
-            Box::new(Predicate::And(t(1), t(2))),
-            Box::new(Predicate::Not(t(3))),
-        ))
-    );
-}
-
-#[test]
-fn filters_that_are_not_understood_are_refused() {
-    let c = json!({"type": "reference", "id": 3});
-    for v in [
-        json!("x > 1"),
-        json!(1),
+    assert_eq!(two(10, 10), Err(DUPLICATE));
+    assert_eq!(two(15, 20), Err(FIELD));
+    assert_eq!(two(2, 10).unwrap().masks.len(), 2);
+    for bad in [
+        json!("x"),
         json!([]),
-        json!({}),
-        json!({"type": "true", "note": 1}),
-        json!({"type": "xor", "left": true, "right": true}),
-        json!({"type": "and", "left": true}),
-        json!({"type": "and", "left": true, "right": true, "third": false}),
-        json!({"type": "not"}),
-        json!({"type": "not", "child": null}),
-        // Not a bound reference.
-        json!({"type": "is-null", "child": "c"}),
-        json!({"type": "is-null", "child": 3}),
-        json!({"type": "is-null", "child": {"type": "reference", "name": "c"}}),
-        json!({"type": "is-null", "child": {"type": "reference", "id": 3, "name": "c"}}),
-        json!({"type": "is-null", "child": {"type": "apply", "function": "f", "arguments": [c]}}),
-        json!({"type": "eq", "term": {"type": "transform", "transform": "day", "term": "c"}, "value": 1}),
-        // Operands missing, twice, or of the wrong sort.
-        json!({"type": "is-null"}),
-        json!({"type": "is-null", "child": c, "term": c}),
-        json!({"type": "eq", "left": c}),
-        json!({"type": "eq", "left": c, "term": c, "right": 1}),
-        json!({"type": "eq", "left": c, "right": c}),
-        json!({"type": "eq", "left": 1, "right": 1}),
-        json!({"type": "eq", "left": c, "right": null}),
-        json!({"type": "eq", "left": c, "right": [1]}),
-        json!({"type": "eq", "left": c, "right": {"type": "literal", "value": null}}),
-        json!({"type": "eq", "left": c, "right": {"type": "literal", "value": 1, "data-type": 1}}),
-        json!({"type": "eq", "left": c, "right": {"type": "literal", "value": 1, "unit": "s"}}),
-        json!({"type": "eq", "left": c, "right": 1, "case-sensitive": false}),
-        json!({"type": "in", "child": c}),
-        json!({"type": "in", "child": c, "values": 1}),
-        json!({"type": "in", "child": c, "values": [1, null]}),
-        json!({"type": "in", "child": c, "values": {"type": "literals", "values": [1]}}),
+        json!({"something-new": 1}),
+        json!({"required-column-projections": {}}),
+        json!({"required-column-projections": [1]}),
+        json!({"required-column-projections": [{"field-id": 10}]}),
+        json!({"required-column-projections": [{"field-id": 10, "type": "mask-alphanum"}]}),
+        json!({"required-column-projections": [{"field-id": "10", "action": "mask-alphanum"}]}),
+        json!({"required-column-projections": [{"field-id": 10, "action": "mask-alphanum", "keep": 2}]}),
     ] {
-        assert!(filter(v.clone()).is_err(), "{v}");
+        assert_eq!(read(bad.clone()), Err(SHAPE), "{bad}");
     }
 }
 
 #[test]
-fn a_filter_nested_too_deeply_is_refused() {
-    let nested = |n: usize| (0..n).fold(json!(false), |v, _| json!({"type": "not", "child": v}));
-    assert!(filter(nested(super::MAX_DEPTH - 1)).is_ok());
-    assert!(filter(nested(super::MAX_DEPTH)).is_err());
+fn an_absent_or_always_true_filter_restricts_nothing() {
+    for v in [json!(null), json!(true), json!({"type": "true"})] {
+        assert!(filter(v).unwrap().is_none());
+    }
+    assert!(filter(json!(false)).unwrap() == Some(RowPredicate::Always(false)));
+    assert!(filter(json!({"type": "false"})).unwrap() == Some(RowPredicate::Always(false)));
 }
 
 #[test]
-fn debug_and_errors_show_nothing_of_the_restrictions() {
-    let r = read(&json!({
-        "required-column-projections": [{"field-id": 4711, "action": "show-last-4"}],
-        "required-row-filter": {
-            "type": "eq", "left": {"type": "reference", "id": 4712}, "right": "hidden-region",
-        },
-    }))
-    .unwrap();
-    let shown = format!("{r:?}");
-    for part in ["471", "show-last-4", "ShowLast4", "hidden-region"] {
-        assert!(!shown.contains(part), "{shown}");
+fn predicates_parse_in_both_spellings() {
+    let s = json!({"type": "reference", "id": 10});
+    let i = json!({"type": "reference", "id": 2});
+    let not = |p| RowPredicate::Not(Box::new(p));
+    let compare = |op, n| RowPredicate::Compare {
+        op,
+        column: "i".to_owned(),
+        value: Literal::Integer(n),
+    };
+    let starts = RowPredicate::StartsWith {
+        column: "s".to_owned(),
+        prefix: "é".to_owned(),
+    };
+    let set = RowPredicate::In {
+        column: "i".to_owned(),
+        values: vec![Literal::Integer(1), Literal::Integer(2)],
+    };
+    for (v, expected) in [
+        (
+            json!({"type": "eq", "left": i, "right": 1}),
+            compare(PredicateOp::Eq, 1),
+        ),
+        (
+            json!({"type": "not-eq", "term": i, "value": 1}),
+            not(compare(PredicateOp::Eq, 1)),
+        ),
+        (
+            json!({"type": "lt", "left": i, "right": 1}),
+            compare(PredicateOp::Lt, 1),
+        ),
+        (
+            json!({"type": "lt", "left": 1, "right": i}),
+            compare(PredicateOp::Gt, 1),
+        ),
+        (
+            json!({"type": "lt-eq", "left": 1, "right": i}),
+            compare(PredicateOp::GtEq, 1),
+        ),
+        (
+            json!({"type": "gt", "left": 1, "right": i}),
+            compare(PredicateOp::Lt, 1),
+        ),
+        (
+            json!({"type": "gt-eq", "left": 1, "right": i}),
+            compare(PredicateOp::LtEq, 1),
+        ),
+        (
+            json!({"type": "gt-eq", "left": i, "right": {"type": "literal", "value": 1}}),
+            compare(PredicateOp::GtEq, 1),
+        ),
+        (
+            json!({"type": "starts-with", "left": s, "right": "é"}),
+            starts.clone(),
+        ),
+        (
+            json!({"type": "not-starts-with", "term": s, "value": "é"}),
+            not(starts),
+        ),
+        (
+            json!({"type": "in", "child": i, "values": [1, {"type": "literal", "value": 2}]}),
+            set.clone(),
+        ),
+        (
+            json!({"type": "not-in", "term": i,
+            "values": {"type": "literals", "values": [1, 2], "data-type": "int"}}),
+            not(set),
+        ),
+        (
+            json!({"type": "is-null", "child": s}),
+            RowPredicate::IsNull("s".to_owned()),
+        ),
+        (
+            json!({"type": "not-null", "term": s}),
+            not(RowPredicate::IsNull("s".to_owned())),
+        ),
+        (
+            json!({"type": "not-nan", "child": {"type": "reference", "id": 4}}),
+            not(RowPredicate::IsNan("f".to_owned())),
+        ),
+        (
+            json!({"type": "or", "left": {"type": "not", "child": false},
+            "right": {"type": "and", "left": true, "right": {"type": "is-nan", "child": {"type": "reference", "id": 5}}}}),
+            RowPredicate::Or(vec![
+                not(RowPredicate::Always(false)),
+                RowPredicate::And(vec![
+                    RowPredicate::Always(true),
+                    RowPredicate::IsNan("d".to_owned()),
+                ]),
+            ]),
+        ),
+    ] {
+        assert!(filter(v.clone()).unwrap() == Some(expected), "{v}");
     }
-    let e = read(&json!({"secret-rule": 1})).unwrap_err();
-    assert!(!format!("{e} {e:?}").contains("secret-rule"));
+}
+
+#[test]
+fn filters_that_cannot_be_applied_refuse() {
+    let i = json!({"type": "reference", "id": 2});
+    for (v, expected) in [
+        (json!("x"), FILTER),
+        (json!({"type": "xor", "left": true, "right": true}), FILTER),
+        (json!({"type": "and", "left": true}), FILTER),
+        (
+            json!({"type": "and", "left": true, "right": true, "third": false}),
+            FILTER,
+        ),
+        (json!({"type": "not"}), FILTER),
+        (json!({"type": "true", "unless": 1}), FILTER),
+        // By name, or through a function: the spec has a restriction bind by id.
+        (json!({"type": "eq", "term": "i", "value": 1}), FILTER),
+        (
+            json!({"type": "eq", "left": {"type": "reference", "name": "i"}, "right": 1}),
+            FILTER,
+        ),
+        (
+            json!({"type": "eq", "left": {"type": "reference", "id": 2, "name": "i"}, "right": 1}),
+            FILTER,
+        ),
+        (
+            json!({"type": "eq", "left": {"type": "apply", "function": "bucket", "arguments": [16, i]}, "right": 1}),
+            FILTER,
+        ),
+        (
+            json!({"type": "eq", "term": {"type": "transform", "transform": "day", "term": "i"}, "value": 1}),
+            FILTER,
+        ),
+        // Both spellings, and two columns or none.
+        (
+            json!({"type": "eq", "left": i, "term": i, "right": 1}),
+            FILTER,
+        ),
+        (
+            json!({"type": "eq", "left": i, "right": 1, "value": 2}),
+            FILTER,
+        ),
+        (json!({"type": "eq", "left": i, "right": i}), FILTER),
+        (json!({"type": "eq", "left": 1, "right": 1}), FILTER),
+        (
+            json!({"type": "eq", "left": i, "right": 1, "case-sensitive": false}),
+            FILTER,
+        ),
+        (json!({"type": "is-nan", "child": i}), FILTER),
+        (
+            json!({"type": "starts-with", "left": {"type": "reference", "id": 11}, "right": "ab"}),
+            FILTER,
+        ),
+        (
+            json!({"type": "starts-with", "left": "ab", "right": {"type": "reference", "id": 10}}),
+            FILTER,
+        ),
+        (json!({"type": "in", "child": i, "values": 1}), FILTER),
+        (
+            json!({"type": "in", "child": i, "values": {"type": "literals", "values": [1]}}),
+            FILTER,
+        ),
+        (
+            json!({"type": "eq", "left": {"type": "reference", "id": 20}, "right": "x"}),
+            FILTER_FIELD,
+        ),
+        (
+            json!({"type": "is-null", "child": {"type": "reference", "id": 99}}),
+            FILTER_FIELD,
+        ),
+        (
+            json!({"type": "eq", "left": i, "right": null}),
+            FILTER_VALUE,
+        ),
+        (
+            json!({"type": "in", "child": i, "values": [1, null]}),
+            FILTER_VALUE,
+        ),
+        (
+            json!({"type": "eq", "left": {"type": "reference", "id": 15}, "right": 1}),
+            FILTER_VALUE,
+        ),
+    ] {
+        assert_eq!(filter(v.clone()).err(), Some(expected), "{v}");
+    }
+    let mut deep = json!(true);
+    for _ in 0..200 {
+        deep = json!({"type": "not", "child": deep});
+    }
+    assert_eq!(filter(deep).err(), Some(FILTER));
+}
+
+#[test]
+fn constants_take_the_columns_type() {
+    let dec = |unscaled| Literal::Decimal {
+        unscaled,
+        data_type: DecimalType::try_new(6, 2).unwrap(),
+    };
+    let of = |v: Value, t: &str| json!({"type": "literal", "value": v, "data-type": t});
+    let uuid = "eb26bdb1-a1d8-4aa6-990e-da940875492c";
+    for (id, v, expected) in [
+        (1, json!(true), Literal::Boolean(true)),
+        (2, json!(-5), Literal::Integer(-5)),
+        (3, json!(i64::MIN), Literal::Long(i64::MIN)),
+        (3, of(json!(5), "int"), Literal::Long(5)),
+        (4, json!(0.1), Literal::Float(0.1)),
+        (4, json!(2), Literal::Float(2.0)),
+        (5, json!(0.1), Literal::Double(0.1)),
+        // A float constant keeps the float's value.
+        (
+            5,
+            of(json!(0.1), "float"),
+            Literal::Double(f64::from(0.1_f32)),
+        ),
+        (6, json!("123.4500"), dec(12_345)),
+        (6, json!("-0.05"), dec(-5)),
+        (6, json!("7"), dec(700)),
+        (6, json!("0.00"), dec(0)),
+        (6, of(json!("1.20"), "decimal(4, 2)"), dec(120)),
+        (7, json!("1970-01-01"), Literal::Date(0)),
+        (7, json!("2024-02-29"), Literal::Date(19_782)),
+        (7, json!("1969-12-31"), Literal::Date(-1)),
+        (7, json!("0001-01-01"), Literal::Date(-719_162)),
+        (
+            8,
+            json!("1970-01-02T00:00:01.5"),
+            Literal::TimestampNtz(86_401_500_000),
+        ),
+        (
+            9,
+            json!("1969-12-31T23:59:59.999999+00:00"),
+            Literal::Timestamp(-1),
+        ),
+        (10, json!("Ünï"), Literal::String("Ünï".to_owned())),
+        (
+            11,
+            json!(uuid.to_uppercase()),
+            Literal::String(uuid.to_owned()),
+        ),
+        (12, json!("787A"), Literal::Binary(vec![0x78, 0x7a])),
+        (
+            12,
+            of(json!("787a"), "fixed[2]"),
+            Literal::Binary(vec![0x78, 0x7a]),
+        ),
+        (13, json!(""), Literal::Binary(vec![])),
+    ] {
+        assert!(constant(id, v.clone()) == Ok(expected), "{id} {v}");
+    }
+    for (id, v) in [
+        (1, json!("true")),
+        (2, json!(2_147_483_648_i64)),
+        (2, json!(1.0)),
+        (2, json!("1")),
+        (2, of(json!(1), "long")),
+        (3, json!(u64::MAX)),
+        (3, of(json!(5), "integer")),
+        (4, json!(1e300)),
+        (4, of(json!(1.0), "double")),
+        (6, json!(1.5)),
+        (6, json!("1.234")),
+        (6, json!("12345.00")),
+        (6, json!("2E+2")),
+        (6, json!("+1")),
+        (6, json!("1.")),
+        (6, json!("")),
+        (6, of(json!("1.2"), "decimal(6,1)")),
+        (6, of(json!("1.20"), "decimal(7,2)")),
+        (7, json!("2023-02-29")),
+        (7, json!("2023-13-01")),
+        (7, json!("2023-1-01")),
+        (7, json!("2023-01-01-01")),
+        (8, json!("2023-01-01")),
+        (8, json!("2023-01-01T24:00:00")),
+        (8, json!("2023-01-01T00:00:00.1234567")),
+        (8, json!("2023-01-01T00:00:00+00:00")),
+        (9, json!("2023-01-01T00:00:00")),
+        (9, json!("2023-01-01T00:00:00+01:00")),
+        (10, json!(1)),
+        (10, of(json!("x"), "uuid")),
+        (11, json!("eb26bdb1a1d84aa6990eda940875492c")),
+        (12, json!("78")),
+        (12, json!("é")),
+        (13, json!("7")),
+        (13, json!("zz")),
+    ] {
+        assert_eq!(
+            constant(id, v.clone()).err(),
+            Some(FILTER_VALUE),
+            "{id} {v}"
+        );
+    }
 }

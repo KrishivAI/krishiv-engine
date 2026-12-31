@@ -194,7 +194,7 @@ fn a_restricted_table_is_not_rewritten() {
         "CALL lake.system.rewrite_data_files(table => 'db.t')",
     ] {
         let e = run(&s, sql).unwrap_err();
-        assert!(e.to_string().contains("restricts"), "{sql}: {e}");
+        assert!(e.to_string().contains("read restrictions"), "{sql}: {e}");
     }
     assert!(server.seen().iter().all(|r| r.method != "POST"));
 }

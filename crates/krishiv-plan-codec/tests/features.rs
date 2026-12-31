@@ -172,6 +172,9 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    for name in ["iceberg_column_mask", "iceberg_column_mask_salted"] {
+        assert_eq!(message(name).features, ["iceberg_column_masks"], "{name}");
+    }
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
@@ -872,6 +875,17 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["exception_time_parser".to_owned()]
         }
     );
+    // A reader without `iceberg_column_masks` must not run the plan.
+    for name in ["iceberg_column_mask", "iceberg_column_mask_salted"] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["iceberg_column_masks".to_owned()]
+            }
+        );
+    }
     // A 0.3.0 reader knows `legacy_time_parser` but would read a LEGACY JSON scan as CORRECTED.
     let bytes = encode(
         &cases()

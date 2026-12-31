@@ -262,12 +262,12 @@ impl SqliteCatalog {
             canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
-            restrictions: None,
             column_comments: row
                 .columns
                 .iter()
                 .filter_map(|c| Some((c.column.name.clone(), c.comment.clone()?)))
                 .collect(),
+            restriction: None,
         }
     }
 

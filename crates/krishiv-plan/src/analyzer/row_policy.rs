@@ -9,6 +9,11 @@
 //! type, a mask of a column the table does not have, or any failure to resolve them is a denial of
 //! the read (`INSUFFICIENT_PERMISSIONS`; the policy is told through `AccessPolicy::denied`), never
 //! a pass-through: the policy's text and the reason are not shown.
+//!
+//! A restriction the catalog returned with the table ([`super::restriction`]) goes below the same barrier, also
+//! where the policy answered nothing or was not asked (a definer view's text). Both row filters run on the stored
+//! values; the catalog's masks come next, so a policy's mask never reads a value the catalog hides. A column both
+//! mask is a denial.
 
 use std::sync::Arc;
 
@@ -16,10 +21,11 @@ use krishiv_common::PrincipalKey;
 use krishiv_types::DataType;
 
 use super::AnalysisError;
-use super::catalog::{RowColumnPolicy, TableRestrictions};
+use super::catalog::RowColumnPolicy;
 use super::exprs::Bound;
 use super::ops::col_expr;
 use super::resolve::{Env, Rel, Resolver};
+use super::restriction::ReadRestriction;
 use crate::barrier::PolicyRef;
 use crate::expr::{Expr, ExprNode, ResolvedExpr};
 use crate::function::FunctionId;
@@ -28,28 +34,28 @@ use crate::{BoundColumn, PlanNode};
 
 impl Resolver<'_> {
     /// `rel`, the read of [`super::bind::Bindings::securables`] entry `securable`, under its row
-    /// filter and column masks if the policy answered any, or the catalog did with the table
-    /// (`restrictions`); `rel` itself otherwise. With both, a row passes both filters, and a column
-    /// both mask differently is a denial.
+    /// filter and column masks if the policy answered any or the catalog returned a `restriction`;
+    /// `rel` itself otherwise.
     pub(super) fn guard(
         &mut self,
         origin: Origin,
         rel: Rel,
         securable: usize,
-        restrictions: Option<&TableRestrictions>,
+        restriction: Option<&ReadRestriction>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
-        let policy = match (self.b.policies.get(&securable), restrictions) {
-            (None, None) => return Ok(rel),
-            (Some(p), None) => Some((**p).clone()),
-            (None, Some(r)) => Some(r.policy().clone()),
-            (Some(p), Some(r)) => (**p).clone().narrowed(r.policy().clone()),
-        };
+        let policy = self.b.policies.get(&securable).cloned();
+        if policy.is_none() && restriction.is_none() {
+            return Ok(rel);
+        }
+        let policy = policy.unwrap_or_default();
         let (table, privilege) = self.b.securables[securable].clone();
         // Any failure, the expressions' own errors included, is the same refusal: an error
         // naming a column or a value of the policy would show its text to the reader.
-        let guarded =
-            policy.and_then(|policy| self.apply_policy(origin, &rel, &policy, env).ok().flatten());
+        let guarded = self
+            .apply_policy(origin, &rel, &policy, restriction, env)
+            .ok()
+            .flatten();
         let Some(inner) = guarded else {
             self.ctx
                 .policy
@@ -79,8 +85,12 @@ impl Resolver<'_> {
         &self,
         origin: Origin,
         securable: usize,
+        restricted: bool,
         options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
     ) -> Result<(), AnalysisError> {
+        if !restricted && !self.b.policies.contains_key(&securable) {
+            return Ok(());
+        }
         let feed = options.iter().any(|(k, v)| {
             (k.eq_ignore_ascii_case("readChangeFeed") || k.eq_ignore_ascii_case("readChangeData"))
                 && !v
@@ -106,6 +116,7 @@ impl Resolver<'_> {
         origin: Origin,
         rel: &Rel,
         policy: &RowColumnPolicy,
+        restriction: Option<&ReadRestriction>,
         env: &Arc<Env>,
     ) -> Result<Option<Rel>, AnalysisError> {
         if policy
@@ -116,6 +127,25 @@ impl Resolver<'_> {
             return Ok(None);
         }
         let mut cur = rel.clone();
+        if let Some(r) = restriction {
+            if r.masks.keys().any(|name| {
+                policy.column_masks.contains_key(name)
+                    || rel.out.iter().filter(|a| a.col.name == *name).count() != 1
+            }) {
+                return Ok(None);
+            }
+            if let Some(filter) = &r.row_filter {
+                let columns: Vec<&BoundColumn> = cur.out.iter().map(|a| &a.col).collect();
+                let Some(predicate) = super::restriction::predicate(filter, &columns) else {
+                    return Ok(None);
+                };
+                let node = PlanNode::Filter {
+                    input: Arc::clone(&cur.plan),
+                    predicate,
+                };
+                cur = self.make(origin, node, cur.out.to_vec(), &[&cur]);
+            }
+        }
         if let Some(filter) = &policy.row_filter {
             let b = self.policy_expr(filter, &cur, env)?;
             if !admissible(&b) || b.ty.data_type != Some(DataType::Boolean) {
@@ -126,6 +156,14 @@ impl Resolver<'_> {
                 predicate: b.expr,
             };
             cur = self.make(origin, node, cur.out.to_vec(), &[&cur]);
+        }
+        if let Some(r) = restriction
+            && !r.masks.is_empty()
+        {
+            let Some(masked) = self.restriction_masks(origin, &cur, r) else {
+                return Ok(None);
+            };
+            cur = masked;
         }
         if policy.column_masks.is_empty() {
             return Ok(Some(cur));
@@ -162,15 +200,34 @@ impl Resolver<'_> {
         Ok(Some(self.projection(origin, &cur, exprs, out)))
     }
 
-    /// The profile that says what `builtin` qualifies: the session's, but 4.2 at least inside a
-    /// policy expression, whose calls all carry the qualifier so that only a built-in answers.
-    /// Which built-ins there are is still the session's profile's to say.
-    pub(super) fn qualifier_profile(&self) -> super::SparkProfile {
-        if self.in_policy {
-            self.ctx.profile.max(super::SparkProfile::V4_2)
-        } else {
-            self.ctx.profile
+    /// `cur` with the catalog's masks, or `None` if one does not take its column.
+    fn restriction_masks(&mut self, origin: Origin, cur: &Rel, r: &ReadRestriction) -> Option<Rel> {
+        let mut exprs = Vec::with_capacity(cur.out.len());
+        let mut out = Vec::with_capacity(cur.out.len());
+        for a in cur.out.iter() {
+            let Some(mask) = r.masks.get(&a.col.name) else {
+                exprs.push(col_expr(&a.col, origin));
+                out.push(a.clone());
+                continue;
+            };
+            let (expr, nullable) = super::restriction::mask(mask, &a.col)?;
+            let col = BoundColumn {
+                id: self.fresh(),
+                nullable,
+                ..a.col.clone()
+            };
+            exprs.push(Arc::new(
+                Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
+                    expr,
+                    output: col.clone(),
+                }))
+                .with_origin(origin),
+            ));
+            let mut masked = a.clone();
+            masked.col = col;
+            out.push(masked);
         }
+        Some(self.projection(origin, cur, exprs, out))
     }
 
     /// `e` resolved over `rel`'s columns alone, every call a built-in's.
@@ -218,8 +275,8 @@ impl Resolver<'_> {
 /// `e` with every call qualified `system.builtin`, so no temporary, session or catalog
 /// function of the reader's session can answer a name the policy calls (a SQL function's body
 /// is inlined and would leave no call to refuse after resolution); `None` if a call names
-/// another qualifier or `e` holds a subquery. The qualifier reaches the built-ins on every profile
-/// here, also before Spark 4.2, where a query's does not ([`Resolver::qualifier_profile`]).
+/// another qualifier or `e` holds a subquery. On a profile before Spark 4.2 a qualified call
+/// does not resolve, so the read is refused (fail closed).
 fn builtin_calls_only(e: &Arc<Expr>) -> Option<Arc<Expr>> {
     Arc::clone(e)
         .transform_up(&mut |x: Arc<Expr>| match &x.node {

@@ -1,52 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a catalog restricts of a table (`TableMeta::restrictions`): applied to every read by the
-//! analyzer, with the session policy's answer, on every Spark profile, and never shown.
+//! What a catalog restricts of a table (`TableMeta::restriction`) on every read, on every Spark profile, and through
+//! the prefix cache. `analyzer/restriction/tests.rs` has the shape of the filter and masks, and their refusals.
 
 use super::*;
-use crate::analyzer::{Catalog, NameForm, TableIdent, TableMeta, TableRestrictions};
+use crate::analyzer::{ColumnMask, PredicateOp, ReadRestriction, RowPredicate};
 
-/// The fixture's tables, each under `policy`.
-struct Restricted(MemoryCatalog, RowColumnPolicy);
-
-impl Catalog for Restricted {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    fn epoch(&self) -> u64 {
-        self.0.epoch()
-    }
-
-    fn load_table<'a>(
-        &'a self,
-        ident: &'a TableIdent,
-        read: crate::TableRead,
-        form: NameForm,
-    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        Box::pin(async move {
-            let meta = self.0.load_table(ident, read, form).await?;
-            Ok(meta.map(|m| TableMeta {
-                restrictions: Some(TableRestrictions::new(self.1.clone())),
-                ..m
-            }))
-        })
+/// The rows with `a > n`, and `b` as NULL.
+fn above(n: i32) -> ReadRestriction {
+    ReadRestriction {
+        row_filter: Some(RowPredicate::Compare {
+            op: PredicateOp::Gt,
+            column: "a".to_owned(),
+            value: Literal::Integer(n),
+        }),
+        masks: [("b".to_owned(), ColumnMask::Null)].into(),
     }
 }
 
-fn policy(filter: Option<Expr>, masks: Vec<(&str, Expr)>) -> RowColumnPolicy {
-    RowColumnPolicy {
-        row_filter: filter.map(Arc::new),
-        column_masks: masks
-            .into_iter()
-            .map(|(c, e)| (c.to_owned(), Arc::new(e)))
-            .collect(),
-    }
-}
-
-/// `ctx` with the tables under `policy`.
-fn restrict(mut ctx: AnalysisContext, policy: RowColumnPolicy) -> AnalysisContext {
+/// `ctx` with the table `t` under `r`.
+fn restrict(mut ctx: AnalysisContext, r: ReadRestriction) -> AnalysisContext {
     ctx.catalogs = Arc::new(crate::analyzer::testing::OneCatalog(
-        Arc::new(Restricted(catalog(), policy)),
+        Arc::new(catalog().with_restriction(&["default"], "t", r)),
         vec!["default".to_owned()],
     ));
     ctx
@@ -71,16 +45,13 @@ fn operators(a: &AnalyzedPlan) -> Vec<&'static str> {
     out
 }
 
-const REFUSED: &str = "KRISHIV_INSUFFICIENT_PERMISSIONS";
-
 #[test]
-fn a_catalogs_restrictions_guard_every_read() {
-    let both = policy(Some(gt(c("a"), int(1))), vec![("b", s("hidden"))]);
-    let a = run(LogicalPlan::table(["t"]), &restrict(ctx(), both.clone())).unwrap();
+fn a_catalogs_restriction_guards_every_read() {
+    let ctx = restrict(ctx(), above(1));
+    let t = || LogicalPlan::table(["t"]);
+    let a = run(t(), &ctx).unwrap();
     assert_eq!(operators(&a), ["barrier", "project", "filter", "scan"]);
 
-    let ctx = restrict(ctx(), both);
-    let t = || LogicalPlan::table(["t"]);
     let joined = run(t().join(t(), JoinKind::Cross, JoinCondition::None), &ctx).unwrap();
     let ops = operators(&joined);
     let count = |what| ops.iter().filter(|o| **o == what).count();
@@ -88,15 +59,10 @@ fn a_catalogs_restrictions_guard_every_read() {
         count("barrier") >= 1 && count("barrier") == count("scan"),
         "{ops:?}"
     );
-
-    // Restrictions that hold nothing still put the barrier there: the catalog named this reader.
-    let empty = restrict(super::ctx(), RowColumnPolicy::default());
-    let a = run(LogicalPlan::table(["t"]), &empty).unwrap();
-    assert_eq!(operators(&a), ["barrier", "scan"]);
 }
 
 #[test]
-fn restrictions_apply_on_every_profile() {
+fn a_restriction_applies_on_every_profile() {
     for profile in [
         SparkProfile::V3_5,
         SparkProfile::V4_0,
@@ -104,10 +70,7 @@ fn restrictions_apply_on_every_profile() {
         SparkProfile::V4_2,
         SparkProfile::V4_3,
     ] {
-        let mut ctx = restrict(
-            ctx(),
-            policy(Some(f("isnotnull", vec![c("a")])), vec![("b", s("hidden"))]),
-        );
+        let mut ctx = restrict(ctx(), above(1));
         ctx.profile = profile;
         let a = run(LogicalPlan::table(["t"]), &ctx).unwrap();
         assert_eq!(
@@ -115,98 +78,27 @@ fn restrictions_apply_on_every_profile() {
             ["barrier", "project", "filter", "scan"],
             "{profile:?}"
         );
-        // A query's own `system.builtin` call resolves as it did.
-        let mut call = f("abs", vec![c("a")]);
-        if let ExprNode::Function(call) = &mut call.node {
-            call.qualifier = vec!["system".to_owned(), "builtin".to_owned()];
-        }
-        let r = run(LogicalPlan::table(["t"]).project(vec![call]), &ctx);
-        assert_eq!(r.is_ok(), profile >= SparkProfile::V4_2, "{profile:?}");
     }
 }
 
 #[test]
-fn the_catalog_and_the_session_policy_narrow_together() {
-    let theirs = policy(Some(gt(c("a"), int(1))), vec![("b", s("hidden"))]);
-    let with = |ours: RowColumnPolicy| {
-        let (ctx, _) = with_policy(Ok(AccessDecision::AllowWith(ours)));
-        run(LogicalPlan::table(["t"]), &restrict(ctx, theirs.clone()))
-    };
-    // One barrier over one filter that holds both conditions, and both masks.
-    let a = with(policy(Some(lt(c("a"), int(9))), vec![("a", int(0))])).unwrap();
-    assert_eq!(operators(&a), ["barrier", "project", "filter", "scan"]);
-    let mut literals = Vec::new();
-    let _ = visit_distinct(Node::Plan(a.plan.root()), |n| {
-        if let Node::Expr(e) = n
-            && matches!(e.node, ExprNode::Literal(_))
-        {
-            literals.push(e.to_string());
-        }
-        ControlFlow::Continue(())
-    });
-    for held in ["1", "9", "0", "hidden"] {
-        assert!(
-            literals.iter().any(|l| l.trim_matches('\'') == held),
-            "{held} not in {literals:?}"
-        );
-    }
-    // The same mask twice is one mask; two different ones refuse the read.
-    assert!(with(policy(None, vec![("b", s("hidden"))])).is_ok());
-    assert_eq!(class(&with(policy(None, vec![("b", s("other"))]))), REFUSED);
-}
-
-#[test]
-fn restrictions_that_cannot_be_applied_refuse_without_their_text() {
-    for (what, bad) in [
-        (
-            "no such column",
-            policy(None, vec![("nosuch", s("Canary"))]),
-        ),
-        ("another type", policy(None, vec![("a", s("Canary"))])),
-        ("not boolean", policy(Some(s("Canary")), vec![])),
-        (
-            "no such function",
-            policy(Some(f("Canary", vec![c("a")])), vec![]),
-        ),
-        (
-            "nondeterministic",
-            policy(Some(gt(f("rand", vec![]), int(0))), vec![]),
-        ),
-    ] {
-        let r = run(LogicalPlan::table(["t"]), &restrict(ctx(), bad));
-        assert_eq!(class(&r), REFUSED, "{what}");
-        let e = r.unwrap_err();
-        assert!(!format!("{e} {e:?}").contains("Canary"), "{what}: {e:?}");
-    }
-}
-
-#[test]
-fn a_scan_resolved_without_restrictions_is_refused_under_them() {
-    let open = run(LogicalPlan::table(["t"]), &ctx()).unwrap().plan;
-    let restricted = restrict(ctx(), policy(None, vec![("b", s("hidden"))]));
-    assert_eq!(
-        class(&block_on(DefaultAnalyzer.analyze(&open, &restricted))),
-        REFUSED
-    );
-}
-
-#[test]
-fn a_warm_prefix_does_not_outlive_a_change_of_the_restrictions() {
+fn a_warm_prefix_does_not_outlive_a_change_of_the_restriction() {
     let cache = crate::analyzer::CachingAnalyzer::new();
     let plan = Plan::try_new(LogicalPlan::table(["t"])).unwrap();
-    let under = |mask: &str| restrict(ctx(), policy(None, vec![("b", s(mask))]));
-    for ctx in [ctx(), under("one"), under("two"), ctx()] {
+    let mut seen = Vec::new();
+    for ctx in [
+        ctx(),
+        restrict(ctx(), above(1)),
+        restrict(ctx(), above(2)),
+        ctx(),
+    ] {
         let warm = block_on(cache.analyze(&plan, &ctx)).unwrap();
         let cold = block_on(DefaultAnalyzer.analyze(&plan, &ctx)).unwrap();
         assert!(warm.plan.structurally_eq(&cold.plan));
+        seen.push(warm.plan);
     }
-}
-
-#[test]
-fn debug_text_of_a_table_shows_no_restriction() {
-    let r = TableRestrictions::new(policy(
-        Some(eq(c("b"), s("Canary"))),
-        vec![("b", s("Canary"))],
-    ));
-    assert!(!format!("{r:?}").contains("Canary"));
+    // The three answers differ, so a stale one would have shown.
+    assert!(!seen[0].structurally_eq(&seen[1]));
+    assert!(!seen[1].structurally_eq(&seen[2]));
+    assert!(seen[0].structurally_eq(&seen[3]));
 }

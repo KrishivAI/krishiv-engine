@@ -51,4 +51,6 @@ pub use client::{ACT_AS_USER, CommitFailure, CommitReply, RestClient, Snapshots,
 pub use config::{ONELAKE_URI, RestAuth, RestConfig, RestLimits, TokenSource};
 pub use delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use error::{RestError, RestLimit};
-pub use types::{CatalogConfig, LoadedTable, LoadedView, StorageCredential, TableIdent};
+pub use types::{
+    CatalogConfig, LoadedTable, LoadedView, RawRestrictions, StorageCredential, TableIdent,
+};

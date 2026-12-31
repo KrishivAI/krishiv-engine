@@ -1086,6 +1086,7 @@ fn stored_keeps_hints_only_for_a_finished_entry() {
                 legacy_time_parser: false,
                 exception_time_parser: false,
                 no_second_offsets: false,
+                query_salt: None,
                 binary_output_style: None,
                 spark_version: None,
             },

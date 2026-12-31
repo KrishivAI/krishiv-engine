@@ -1147,12 +1147,12 @@ impl QueryCatalog {
             canonical: Canonical::Current,
             kind: TableKind::Table,
             file_metadata: file_metadata(&table.provider),
-            restrictions: None,
             column_comments: table
                 .columns
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
+            restriction: None,
         })
     }
 }
@@ -1231,8 +1231,8 @@ impl QueryCatalog {
                 canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
-                restrictions: None,
                 column_comments: BTreeMap::new(),
+                restriction: None,
             }));
         }
         // Temporary views resolve for unqualified names only: Spark
@@ -1317,8 +1317,8 @@ impl QueryCatalog {
             canonical: Canonical::Current,
             kind,
             file_metadata,
-            restrictions: None,
             column_comments: BTreeMap::new(),
+            restriction: None,
         }))
     }
 }

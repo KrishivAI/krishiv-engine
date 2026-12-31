@@ -67,6 +67,10 @@ impl CallerCatalog for ServerIdentity {
         self.0.epoch()
     }
 
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.0.answers_hold_for()
+    }
+
     fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
         self.0.base_table(id)
     }

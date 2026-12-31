@@ -36,14 +36,14 @@ pub(crate) fn refuse_guarded_write(
 }
 
 /// A write that replaces, changes or removes rows of `target` is refused when the catalog restricts what this
-/// principal reads of it (I7, `TableMeta::restrictions`): it would act on rows the principal does not see, or write
+/// principal reads of it (I7, `TableMeta::restriction`): it would act on rows the principal does not see, or write
 /// masked values back over the real ones. Audited as a `Modify` refusal on the table. A plain append is not asked
 /// here: it reads and replaces nothing.
 pub(crate) fn refuse_restricted_target(
     session: &Session,
     target: &TableMeta,
 ) -> Result<(), KrishivError> {
-    if target.restrictions.is_none() {
+    if target.restriction.is_none() {
         return Ok(());
     }
     let securable = Securable::Table(target.ident.clone());

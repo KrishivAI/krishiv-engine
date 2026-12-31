@@ -56,6 +56,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// The `read-restrictions` of every `loadTable` answer.
+    pub(super) restrictions: Option<serde_json::Value>,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -89,6 +91,7 @@ impl Lake {
             "metadata-location": self.location,
             "metadata": self.metadata,
             "config": {},
+            "read-restrictions": self.restrictions,
         })
         .to_string()
     }
@@ -141,6 +144,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        restrictions: None,
     })
 }
 
@@ -156,6 +160,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        restrictions: None,
     })
 }
 

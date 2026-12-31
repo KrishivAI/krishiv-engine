@@ -35,6 +35,7 @@ mod groups;
 mod hashing;
 mod hll;
 mod hof;
+mod iceberg_mask;
 mod json;
 mod kll;
 mod leakproof;
@@ -398,6 +399,10 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__collation_greatest" => "__collation_greatest",
         "__collation_least" => "__collation_least",
         "__collation_array_set" => "__collation_array_set",
+        // The column masks of an Iceberg REST catalog's read restrictions; the analyzer builds them and a query
+        // cannot call them.
+        "__iceberg_mask" => "__iceberg_mask",
+        "__iceberg_mask_salted" => "__iceberg_mask_salted",
         // `time + interval` and `time - time`: Spark's `TimeAddInterval` and `SubtractTimes`, which the analyzer
         // builds for the operators (the third argument of `__time_add_interval` is the interval's end field).
         "__time_add_interval" => "__time_add_interval",
@@ -442,6 +447,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
             | "__subtract_times"
             | "__collation_key"
             | "__collation_map_keys"
+            | "__iceberg_mask"
+            | "__iceberg_mask_salted"
             | "__contains_lcase"
             | "__startswith_lcase"
             | "__endswith_lcase"

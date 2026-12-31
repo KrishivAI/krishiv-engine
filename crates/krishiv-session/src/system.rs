@@ -1665,8 +1665,8 @@ impl Catalog for SystemCatalog {
                 canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
-                restrictions: None,
                 column_comments: Default::default(),
+                restriction: None,
             }))
         })
     }

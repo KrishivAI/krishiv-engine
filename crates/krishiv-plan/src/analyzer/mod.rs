@@ -138,6 +138,7 @@ mod reads;
 mod recursive;
 mod repartition;
 mod resolve;
+mod restriction;
 mod row_policy;
 mod setops;
 mod sqlfn;
@@ -190,7 +191,7 @@ pub use catalog::{
     Inputs, MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion, Principal, PrincipalKind,
     ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta, TableRestrictions, pin_without_time_travel,
+    TableMeta, pin_without_time_travel,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_views::{
@@ -204,6 +205,10 @@ pub use field_transform::{FieldTransform, TransformArg, WriteOrderField};
 pub use input_file::bind_input_files;
 pub use krishiv_common::access_control::{self, Privilege};
 pub use metric_view::{is_unplannable, refuse_unplannable};
+pub use restriction::{
+    ColumnMask, FixedShape, MASK, MaskAction, PredicateOp, ReadRestriction, RowPredicate,
+    SALTED_MASK, needs_query_salt,
+};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use streaming::{
     OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,

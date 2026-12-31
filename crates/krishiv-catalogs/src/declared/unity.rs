@@ -277,6 +277,10 @@ impl CallerCatalog for UnityDeclared {
             .wrapping_add(self.changes.load(Ordering::Acquire))
     }
 
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.iceberg.answers_hold_for()
+    }
+
     /// With `option.write = true` (UC-8): `CREATE`/`DROP SCHEMA`, `CREATE`/`DROP TABLE` of `EXTERNAL` tables.
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         self.writes.then_some(self)

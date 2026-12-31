@@ -355,6 +355,7 @@ pub(super) fn compile(
         .with_second_offsets(input.env.second_offsets)
         .with_binary_style(input.env.binary_style)
         .with_user(Arc::clone(&input.env.user))
+        .with_query_salt(input.env.query_salt.clone())
         .with_seed_salt(Arc::clone(&input.env.seed_salt));
     let args_constant = args.iter().all(|a| a.is_constant());
     let is_aes_encrypt = name.eq_ignore_ascii_case("aes_encrypt");

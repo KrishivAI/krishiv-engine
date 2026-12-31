@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
@@ -187,6 +188,9 @@ pub(crate) struct Analysis {
     /// ([`Session::analyze_in_keyed`]); a later action reuses the analysis only when the version
     /// it reads equals this one too.
     pub(crate) policy_version: u64,
+    /// When the analysis began: a catalog's answers may hold for a time only
+    /// (`Catalog::answers_hold_for`).
+    pub(crate) began: Instant,
     /// No run has used this analysis yet. The first run of a frame may use an analysis that
     /// listed files (made moments before by `sql` or the frame's last change), so a statement
     /// lists each path once; every later run analyzes again, listing them again.
@@ -210,7 +214,7 @@ impl Analysis {
             // the analysis' last call leaves them unequal, so no single later version matches both.
             && self.env.policy_version == env.policy_version
             && self.policy_version == env.policy_version
-            && env.catalogs_at(&self.analyzed.context.catalog_epochs)
+            && env.catalogs_at(&self.analyzed.context.catalog_epochs, self.began.elapsed())
     }
 }
 
@@ -1080,6 +1084,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            began,
             unrun: AtomicBool::new(!run),
             ran: Arc::default(),
         });
@@ -1122,6 +1127,7 @@ impl DataFrame {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
+                began: a.began,
                 unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
                 ran: Arc::clone(&a.ran),
             }));
@@ -1146,6 +1152,7 @@ impl DataFrame {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
+                began: a.began,
                 unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
                 ran: Arc::clone(&a.ran),
             }));

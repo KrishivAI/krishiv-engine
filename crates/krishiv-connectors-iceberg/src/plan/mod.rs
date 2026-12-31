@@ -54,7 +54,8 @@ pub use snapshot::{RefInfo, RefKind, TableSnapshot, VersionSpec};
 pub use theta_value::bench_estimate;
 pub use transform::apply as apply_transform;
 pub use types::{
-    IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
+    IcebergField, IcebergFieldType, IcebergType, PartitionFieldInfo, PartitionSpecInfo,
+    PartitionSpecs, SchemaField, Transform,
 };
 pub(crate) use version::choose_write_branch;
 pub use version::{ReadDialect, ReadRequest, RefOptions, Selector};

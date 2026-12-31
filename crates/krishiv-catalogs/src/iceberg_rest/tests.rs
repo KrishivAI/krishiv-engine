@@ -678,27 +678,45 @@ fn catalog_request_timeout() {
     }
 }
 
+/// A catalog whose table has `extra` beside the metadata.
+fn serving(extra: &str) -> Server {
+    let body =
+        format!(r#"{{"metadata": {{"format-version": 2, "location": "s3://b/t"}}, {extra}}}"#);
+    serve(move |r| match path(r) {
+        "/v1/config" => Reply::Json(200, CONFIG.into()),
+        _ => Reply::Json(200, body.clone()),
+    })
+}
+
 #[test]
-fn read_restrictions_and_server_side_planning_are_refused() {
-    for extra in [
+fn server_side_planning_is_refused() {
+    let server = serving(r#""config": {"scan-planning-mode": "server"}"#);
+    let e = client_with(config_for(&server))
+        .load_table(&ns(&["db"]), "t")
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogTableUnsupported);
+    assert!(e.to_string().contains("`db`.`t`"), "{e}");
+}
+
+/// A public load applies nothing, so it refuses; the load of the declared catalog returns them, and their debug form
+/// does not say what is hidden.
+#[test]
+fn read_restrictions_reach_only_the_caller_that_applies_them() {
+    let server = serving(
         r#""read-restrictions": {"required-column-projections": [{"field-id": 1, "action": "mask-alphanum"}]}"#,
-        r#""config": {"scan-planning-mode": "server"}"#,
-    ] {
-        let body =
-            format!(r#"{{"metadata": {{"format-version": 2, "location": "s3://b/t"}}, {extra}}}"#);
-        let server = serve(move |r| match path(r) {
-            "/v1/config" => Reply::Json(200, CONFIG.into()),
-            _ => Reply::Json(200, body.clone()),
-        });
-        let e = client_with(config_for(&server))
-            .load_table(&ns(&["db"]), "t")
-            .unwrap_err();
-        assert_eq!(
-            class(&e),
-            ErrorClass::KrishivCatalogTableUnsupported,
-            "{extra}"
-        );
-        assert!(e.to_string().contains("`db`.`t`"), "{e}");
+    );
+    let client = client_with(config_for(&server));
+    let e = client.load_table(&ns(&["db"]), "t").unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogTableUnsupported);
+    assert!(!e.to_string().contains("mask-alphanum"), "{e}");
+    #[cfg(feature = "session")]
+    {
+        let t = client
+            .load_restricted_table_as(&super::RestCaller::server(), &ns(&["db"]), "t", None)
+            .unwrap()
+            .unwrap();
+        assert!(t.restrictions.is_some());
+        assert!(!format!("{t:?}").contains("mask-alphanum"));
     }
 }
 

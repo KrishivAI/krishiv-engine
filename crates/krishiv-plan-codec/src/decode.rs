@@ -13,7 +13,7 @@ use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, NestedLoopPlan, PhysNode,
-    PhysicalPlan, ProjectItemPlan, PythonCallPlan, Residual, ScanId, SortMergeJoinPlan,
+    PhysicalPlan, ProjectItemPlan, PythonCallPlan, QuerySalt, Residual, ScanId, SortMergeJoinPlan,
     StreamExchangePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
@@ -324,6 +324,12 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     {
         return Err(corrupt("an unknown Spark version"));
     }
+    let query_salt = match env.query_salt.as_deref() {
+        Some(bytes) => Some(
+            QuerySalt::from_bytes(bytes).map_err(|_| corrupt("a query salt that is too short"))?,
+        ),
+        None => None,
+    };
     let env = ExprEnv {
         ansi: env.ansi,
         // The wire carries the flag for the `legacy_statistical_aggregate`
@@ -350,6 +356,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         }),
         binary_output_style: env.binary_output_style.as_deref().map(std::sync::Arc::from),
         spark_version: env.spark_version.as_deref().map(std::sync::Arc::from),
+        query_salt,
     };
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));

@@ -478,6 +478,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         None
     }
 
+    /// As `Catalog::answers_hold_for`.
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// As `Catalog::load_table`, for `caller`.
     fn load_table<'a>(
         &'a self,
@@ -1067,6 +1072,15 @@ impl Catalog for DeclaredCatalog {
             return None;
         }
         self.0.catalog().ok()?.base_table(id)
+    }
+
+    fn answers_hold_for(&self) -> Option<std::time::Duration> {
+        self.0
+            .built
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|c| c.answers_hold_for())
     }
 
     fn load_table<'a>(

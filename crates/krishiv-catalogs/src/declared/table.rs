@@ -6,8 +6,11 @@
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
 //!   the snapshot read becomes the version (the current snapshot, or the one an `AS OF` clause or a
 //!   name such as `t.branch_x` picks, `iceberg_read.rs`).
-//!   Read restrictions become the table's row filter and column masks (`declared/restrictions.rs`),
-//!   and one that is not understood refuses the table. Server-side planning is refused by the client.
+//!   Server-side planning is refused by the client before anything is returned.
+//! - **Read restrictions** (`iceberg_rest/restrictions.rs`) are checked against the schema each read uses and go
+//!   to the analyzer with the table's metadata ([`TableMeta::restriction`]), which puts them below a security
+//!   barrier; one that cannot be applied refuses the read. A restricted table takes no procedure and no
+//!   `ALTER TABLE`: both read or rewrite whole files.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
 //!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
@@ -61,9 +64,7 @@ use krishiv_connectors_iceberg::{
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableRead;
-use krishiv_plan::analyzer::{
-    BoxFuture, NameForm, StoredView, TableIdent, TableMeta, TableRestrictions, ViewDraft,
-};
+use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
@@ -78,17 +79,16 @@ use super::iceberg_read::{
     LastPart, base_table, describe, is_writable, metadata_table_refused, write_branch,
 };
 use super::rest_views::{self, RestViewWrite};
-use super::restrictions;
 use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
-use crate::iceberg_rest::restrictions::{ReadRestrictions, Refused};
+use crate::iceberg_rest::restrictions;
 use crate::iceberg_rest::signer::RestSigner;
 use crate::iceberg_rest::types::error_model;
 use crate::iceberg_rest::{
-    CommitFailure, CommitReply, LoadedTable, RestCaller, RestClient, RestError, RestLimits,
-    Snapshots,
+    CommitFailure, CommitReply, LoadedTable, RawRestrictions, RestCaller, RestClient, RestError,
+    RestLimits, Snapshots,
 };
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
@@ -134,9 +134,9 @@ fn unsupported(feature: String) -> KrishivError {
 #[derive(Debug)]
 struct Loaded {
     metadata: IcebergMetadata,
-    /// What the catalog restricts for the caller this was loaded for; `None` when nothing.
-    restrictions: Option<Restricted>,
     metadata_location: String,
+    /// What the caller may read of the table, as the catalog sent it: checked per read, by the schema it uses.
+    restrictions: Option<RawRestrictions>,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
     /// `s3.signer.uri` and `s3.signer.endpoint` of the answer, for a `signing` table.
@@ -148,47 +148,6 @@ struct Loaded {
     endpoint_warned: AtomicBool,
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
-}
-
-/// The read restrictions of a `loadTable` answer, with the part of its metadata that says which columns they mean.
-struct Restricted {
-    read: ReadRestrictions,
-    /// `schemas` (`schema` in format version 1) of the table metadata.
-    schemas: serde_json::Value,
-}
-
-impl std::fmt::Debug for Restricted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Restricted").finish_non_exhaustive()
-    }
-}
-
-impl Restricted {
-    /// The restrictions of `found`; `None` when there are none.
-    ///
-    /// # Errors
-    /// [`Refused`] for restrictions Krishiv does not apply in full.
-    fn of(found: &LoadedTable) -> Result<Option<Self>, Refused> {
-        let read = found.restrictions.clone()?;
-        if read.is_empty() {
-            // The two readings of the field must agree: never drop what one of them flags.
-            return if found.restricted {
-                Err(Refused("read restrictions that read as none"))
-            } else {
-                Ok(None)
-            };
-        }
-        let mut schemas = serde_json::Map::new();
-        for key in ["schemas", "schema"] {
-            if let Some(v) = found.metadata.get(key) {
-                schemas.insert(key.to_owned(), v.clone());
-            }
-        }
-        Ok(Some(Self {
-            read,
-            schemas: serde_json::Value::Object(schemas),
-        }))
-    }
 }
 
 mod create;
@@ -299,10 +258,11 @@ impl RestCatalog {
             return Ok(None);
         };
         let relation = self.relation(namespace, name);
-        if let Some(r) = &loaded.restrictions {
-            let policy = restrictions::bind(&r.read, &r.schemas, schema_id, &meta.columns)
-                .map_err(|why| self.refused_restrictions(namespace, name, why))?;
-            meta.restrictions = Some(TableRestrictions::new(policy));
+        if let Some(raw) = &loaded.restrictions {
+            // By the ids of the schema this read uses, which a time travel's is not the current one.
+            let r = restrictions::parse(raw, &loaded.metadata.fields(schema_id)?)
+                .map_err(|feature| self.not_supported(&relation, feature))?;
+            meta.restriction = (!r.is_empty()).then(|| Arc::new(r));
         }
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
@@ -338,6 +298,16 @@ impl RestCatalog {
             registrations: Mutex::new(Vec::new()),
         };
         Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
+    }
+
+    /// The refusal of `feature` for the table `relation`.
+    fn not_supported(&self, relation: &str, feature: &str) -> KrishivError {
+        KrishivCatalogTableUnsupported {
+            catalog: quoted(&self.name),
+            relation_name: relation.to_owned(),
+            feature: feature.to_owned(),
+        }
+        .into()
     }
 
     /// Runs the blocking client call `call` off the compute workers (on the blocking pool inside
@@ -431,8 +401,6 @@ impl RestCatalog {
         let Some(metadata_location) = found.metadata_location.clone() else {
             return Err(self.fault(&what, "a table without a metadata location (staged)"));
         };
-        let restrictions = Restricted::of(&found)
-            .map_err(|why| self.refused_restrictions(namespace, name, why))?;
         let signing = asks_for_signing(&found);
         let config = |key| found.config.get(key).map(|v| v.expose_secret().to_owned());
         let signer = (config("s3.signer.uri"), config("s3.signer.endpoint"));
@@ -447,8 +415,8 @@ impl RestCatalog {
             })?;
         Ok(Loaded {
             metadata,
-            restrictions,
             metadata_location,
+            restrictions: found.restrictions,
             signing,
             signer,
             store_endpoint,
@@ -526,16 +494,6 @@ impl RestCatalog {
             .map(quoted)
             .collect::<Vec<_>>()
             .join(".")
-    }
-
-    /// The refusal of `name`, whose restrictions are not applied in full; `why` is fixed text.
-    fn refused_restrictions(&self, namespace: &[String], name: &str, why: Refused) -> KrishivError {
-        KrishivCatalogTableUnsupported {
-            catalog: quoted(&self.name),
-            relation_name: self.relation(namespace, name),
-            feature: format!("Iceberg REST read restrictions ({why})"),
-        }
-        .into()
     }
 
     /// A catalog fault for `what`: `detail` is Krishiv's own fixed text, in the log and in the error's reason
@@ -749,6 +707,12 @@ impl CallerCatalog for RestCatalog {
         super::iceberg_read::base_ident(id)
     }
 
+    /// The catalog may change what a caller may read at any time, and tells no one: a frame kept longer than an
+    /// answer asks again.
+    fn answers_hold_for(&self) -> Option<Duration> {
+        Some(self.ttl)
+    }
+
     fn as_views(&self) -> Option<&dyn CallerViews> {
         self.client
             .keeps_metric_views()
@@ -926,11 +890,11 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
-        // A procedure or `ALTER TABLE` reads and rewrites rows and statistics the caller may not see.
         if loaded.restrictions.is_some() {
-            return Err(unsupported(format!(
-                "an Iceberg procedure or ALTER TABLE on the table {relation}, whose reads the catalog restricts"
-            )));
+            return Err(catalog.not_supported(
+                &relation,
+                "a procedure or ALTER TABLE on a table with Iceberg REST read restrictions",
+            ));
         }
         if loaded.signing {
             return Err(unsupported(format!(
@@ -1636,8 +1600,7 @@ mod endpoint_tests {
                 prefix: "s3://b/wh".to_owned(),
                 config: map(credentials),
             }],
-            restricted: false,
-            restrictions: Ok(crate::iceberg_rest::restrictions::ReadRestrictions::default()),
+            restrictions: None,
         }
     }
 

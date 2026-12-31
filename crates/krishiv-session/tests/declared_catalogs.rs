@@ -73,8 +73,8 @@ impl Catalog for OneTable {
                     canonical: pin.map_or(Canonical::Current, |(_, canonical)| canonical),
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
-                    restrictions: None,
                     column_comments: Default::default(),
+                    restriction: None,
                 }))
         })
     }

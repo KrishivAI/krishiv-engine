@@ -119,6 +119,8 @@ pub(super) const ALWAYS: &[&str] = &[
     "__contains_lcase",
     "__endswith_lcase",
     "__find_in_set_lcase",
+    "__iceberg_mask",
+    "__iceberg_mask_salted",
     "__icu_case",
     "__indeterminate_collation",
     "__json_table_exists",

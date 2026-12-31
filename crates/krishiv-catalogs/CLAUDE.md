@@ -17,6 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - HMS egress: `HmsConfig::egress` makes `HmsClient` dial only the resolved addresses the rule allows for the declared host
 - `src/hive/` the Hive metastore: `types.rs` the structs of `hive_metastore.thrift` by field id, `limits.rs` the budget of one call
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
+- `src/iceberg_rest/restrictions.rs` `read-restrictions` of `loadTable` to `TableMeta::restriction`; unknown parts refuse the read (`declared/restriction_tests.rs`)
 - `src/iceberg_rest/metric_views.rs`, `src/declared/metric_views.rs` metric views kept by the platform (`option.metricViewsUrl`)
 - `src/http/` and `src/auth/` the layer the REST catalogs share
 - `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
@@ -26,7 +27,6 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/unity/` the Unity Catalog read-only client for the OSS UC REST API
 - `src/sigv4.rs` AWS SigV4 signing for Glue and Iceberg REST
 - `src/glue/` the AWS Glue Data Catalog read-only client
-- `src/iceberg_rest/restrictions.rs` `ReadRestrictions`, a `loadTable` answer's `read-restrictions`; `src/declared/restrictions.rs` `bind`, from them to the row filter and masks of one read
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory

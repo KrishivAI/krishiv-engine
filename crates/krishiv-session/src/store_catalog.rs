@@ -201,12 +201,12 @@ impl StoreCatalog {
                 TableKind::Table
             },
             file_metadata: crate::catalog::file_metadata(&table.provider),
-            restrictions: None,
             column_comments: table
                 .columns
                 .iter()
                 .filter_map(|c| Some((c.name.clone(), c.comment.clone()?)))
                 .collect(),
+            restriction: None,
         }
     }
 

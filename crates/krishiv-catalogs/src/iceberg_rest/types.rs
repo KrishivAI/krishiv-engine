@@ -15,8 +15,6 @@ use krishiv_common::secret::SecretString;
 use serde_json::{Map, Value};
 
 use super::error::RestError;
-#[cfg(feature = "session")]
-use super::restrictions::{ReadRestrictions, Refused};
 
 fn protocol(what: &str) -> RestError {
     RestError::Protocol(what.to_owned())
@@ -266,12 +264,20 @@ pub struct LoadedTable {
     pub config: BTreeMap<String, SecretString>,
     /// `storage-credentials`.
     pub storage_credentials: Vec<StorageCredential>,
-    /// Whether `read-restrictions` is present and imposes something (a row filter, or column projections).
-    pub restricted: bool,
-    /// Those restrictions, or what in them Krishiv does not apply. `restricted` is the wider test: a table it does
-    /// not flag has none here.
-    #[cfg(feature = "session")]
-    pub(crate) restrictions: Result<ReadRestrictions, Refused>,
+    /// `read-restrictions`, when it imposes something (a row filter, or column projections): a read applies it or is
+    /// refused.
+    pub restrictions: Option<RawRestrictions>,
+}
+
+/// A `ReadRestrictions` value as the catalog sent it, not checked. `Debug` hides it: it is the catalog's rule, not
+/// the reader's to see.
+#[derive(Clone)]
+pub struct RawRestrictions(pub(crate) Value);
+
+impl std::fmt::Debug for RawRestrictions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawRestrictions(..)")
+    }
 }
 
 /// Whether a `ReadRestrictions` value imposes anything. Per the spec, a missing or empty object, no projections
@@ -295,9 +301,10 @@ fn restricts(v: Option<&Value>) -> bool {
 impl LoadedTable {
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
         let mut m = object(v, "the load-table result")?;
-        let restricted = restricts(m.get("read-restrictions"));
-        #[cfg(feature = "session")]
-        let restrictions = ReadRestrictions::from_json(m.get("read-restrictions"));
+        let restrictions = m
+            .remove("read-restrictions")
+            .filter(|v| restricts(Some(v)))
+            .map(RawRestrictions);
         let metadata = m
             .remove("metadata")
             .ok_or_else(|| protocol("the load-table result has no metadata"))?;
@@ -320,8 +327,6 @@ impl LoadedTable {
             config: secret_map(m.remove("config"), "the table config")?,
             storage_credentials: storage_credentials(m.remove("storage-credentials"))?,
             metadata,
-            restricted,
-            #[cfg(feature = "session")]
             restrictions,
         })
     }
@@ -457,7 +462,7 @@ mod tests {
             "SK"
         );
         assert!(!format!("{t:?}").contains("SK"));
-        assert!(!t.restricted);
+        assert!(t.restrictions.is_none());
         assert!(LoadedTable::from_json(json!({"metadata": {"format-version": 2}})).is_err());
         assert!(LoadedTable::from_json(json!({"metadata-location": "x"})).is_err());
     }
