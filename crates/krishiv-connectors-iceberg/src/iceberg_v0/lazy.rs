@@ -28,10 +28,9 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{FileSelections, GlobalState, LocalState, Source, TaskContext};
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    FieldMapping, FileRef, FilterId, FormatOptions, IoContext, MetadataPins, RowSelection,
-    VersionToken, WithoutFieldIds,
+    FieldMapping, FileFormat, FileRef, FilterId, FormatOptions, IoContext, MetadataPins,
+    RowSelection, VersionToken, WithoutFieldIds,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
@@ -79,6 +78,8 @@ pub(super) struct DeleteEnv {
     pub(super) mixed: Vec<SchemaField>,
     /// The data files' field mapping (the name mapping, if any).
     pub(super) mapping: FieldMapping,
+    /// The data files' format ([`super::read_format`]).
+    pub(super) format: Arc<dyn FileFormat>,
     pub(super) format_options: FormatOptions,
 }
 
@@ -398,7 +399,6 @@ async fn refuse_missing_mixed_identity(
     // One footer read per such file, one after another: only tables whose
     // specs disagree on a column pay it (rare; spec evolution after an
     // import).
-    let format = ParquetFormat;
     for t in tasks {
         let wanted: Vec<_> = env
             .mixed
@@ -410,7 +410,7 @@ async fn refuse_missing_mixed_identity(
         }
         let meta = io
             .read_metadata(
-                &format,
+                env.format.as_ref(),
                 &t.file,
                 krishiv_io::MetadataNeeds::default(),
                 &env.format_options,

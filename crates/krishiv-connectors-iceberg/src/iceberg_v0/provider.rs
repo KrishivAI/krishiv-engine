@@ -51,9 +51,9 @@ use krishiv_exec::{
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
-    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IoContext,
-    NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
-    WithoutFieldIds,
+    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IcebergFiles,
+    IoContext, NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest,
+    TakeStream, WithoutFieldIds,
 };
 use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
@@ -63,6 +63,7 @@ use super::lazy::{
     self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
 };
 use super::lineage::{self, LineageSource, LineageSplit};
+use super::read_format;
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
@@ -70,8 +71,8 @@ use super::types::scan_schema;
 use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan,
-    TableSnapshot, Transform, VersionSpec, WriterMetrics, decode,
+    DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
+    Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
@@ -684,8 +685,8 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
-    /// Every data file is Parquet, whose row groups declare their rows. With
-    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// Every format counts its rows without a column (row groups, stripes and
+    /// Avro blocks declare them). With a delete file the scan keeps a column, as it does when a file needs the
     /// mixed-spec check.
     fn reads_rows_without_columns(&self) -> bool {
         let s = &self.scan;
@@ -875,15 +876,12 @@ impl IcebergScan {
         let entries: Vec<Arc<DataFileEntry>> = plan.tasks.into_iter().map(|t| t.file).collect();
         let mut files = Vec::with_capacity(entries.len());
         let mut ordinals = HashMap::with_capacity(entries.len());
+        let mut kinds = Vec::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
-            if e.file.format != FileFormatKind::Parquet {
-                return Err(unsupported(format!(
-                    "reading Iceberg {:?} data files ({})",
-                    e.file.format, e.file.path
-                )));
-            }
+            let kind = read_format::kind_of(&e.file, "data files")?;
             let mut f = locate(&e.file.path)?;
             f.size = e.file.size;
+            kinds.push((f.store.clone(), f.path.clone(), kind));
             ordinals.insert(file_key(&f), i);
             files.push(f);
         }
@@ -923,7 +921,8 @@ impl IcebergScan {
             ordinal,
             lineage: false,
             io,
-            format_options: FormatOptions::defaults(ParquetFormat.options()),
+            format: IcebergFiles::each(kinds, Arc::new(ParquetFormat)),
+            format_options: read_format::read_options(),
             scan_options: ScanOptions::from_config(config),
             splits: SplitConfig::from_config(config, worker_slots),
         };
@@ -936,6 +935,7 @@ impl IcebergScan {
             files: files.len(),
             mixed,
             mapping: mapping.clone(),
+            format: Arc::clone(&parts.format),
             format_options: parts.format_options.clone(),
         };
         Ok(Self {
@@ -1038,6 +1038,8 @@ struct ScanParts {
     /// sequence number (after the ordinal in `constants`).
     lineage: bool,
     io: IoContext,
+    /// Parquet, or what reads each file as its manifest entry says.
+    format: Arc<dyn FileFormat>,
     format_options: FormatOptions,
     scan_options: ScanOptions,
     splits: SplitConfig,
@@ -1051,7 +1053,7 @@ impl ScanParts {
             read = lineage::with_inputs(&read);
         }
         let scan = FileScan::new(
-            Arc::new(ParquetFormat) as Arc<dyn FileFormat>,
+            Arc::clone(&self.format),
             self.io.clone(),
             read,
             files,
@@ -1339,7 +1341,7 @@ impl ScanPushdown for IcebergScan {
                 rows,
             );
             let stream = krishiv_io::take(
-                &ParquetFormat,
+                self.parts.format.as_ref(),
                 &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,
