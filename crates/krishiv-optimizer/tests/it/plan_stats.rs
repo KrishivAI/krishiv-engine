@@ -114,6 +114,7 @@ fn fixture() -> Fixture {
                 ColumnStats {
                     distinct: Some(50),
                     nulls: Some(0),
+                    avg_width: Some(12.5),
                     ..ColumnStats::default()
                 },
             ),
@@ -230,6 +231,15 @@ fn filter(sql: &str) -> Estimated {
 
 fn join(sql: &str) -> Estimated {
     Estimated::of(sql, |p| matches!(p.node, PlanNode::Join { .. }))
+}
+
+#[test]
+fn a_value_width_is_kept_through_filters_and_joins() {
+    let f = filter("SELECT s FROM t WHERE a < 50");
+    assert_eq!(f.col("s").avg_width, Some(12.5));
+    assert_eq!(f.col("a").avg_width, None);
+    let j = join("SELECT s, v FROM t JOIN u ON t.a = u.k");
+    assert_eq!(j.col("s").avg_width, Some(12.5));
 }
 
 #[test]

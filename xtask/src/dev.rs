@@ -327,7 +327,7 @@ fn toolchain_checks(root: &Path, checks: &mut Vec<Check>) {
         }
     }
     checks.push(cargo_tool("nextest", true, root));
-    for t in ["llvm-cov", "deny", "hack", "machete"] {
+    for t in ["llvm-cov", "deny", "hack", "hakari", "machete"] {
         checks.push(cargo_tool(t, false, root));
     }
 }

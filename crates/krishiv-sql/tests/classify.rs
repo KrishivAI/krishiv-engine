@@ -21,6 +21,7 @@ const AST: &str = concat!(
     include_str!("../src/ast.rs"),
     include_str!("../src/ast/ddl_nodes.rs"),
     include_str!("../src/ast/query_nodes.rs"),
+    include_str!("../src/ast/delta_nodes.rs"),
 );
 
 /// The sub-enums the classifier (or the read listing) branches on, by the
@@ -37,6 +38,7 @@ const BRANCHES: &[(&str, &str)] = &[
     ("AlterView", "AlterViewAction"),
     ("AlterNamespace", "AlterNamespaceAction"),
     ("Merge", "MergeSource"),
+    ("DeltaCommand", "DeltaCommand"),
 ];
 
 /// Flag branches: the label and the field that must be `true`.
@@ -109,6 +111,10 @@ fn has_branch(debug: &str, label: &str) -> bool {
     let Some(sub) = sub else {
         return true;
     };
+    // A Delta command's sub-kind is the variant inside it.
+    if top == "DeltaCommand" {
+        return debug.starts_with(&format!("{top}({sub}"));
+    }
     if FLAGS.contains(&label) {
         return debug.contains(&format!("{sub}: true"));
     }
@@ -145,10 +151,30 @@ fn goldens() -> Vec<(&'static str, StatementClass, &'static str)> {
 
 #[test]
 fn every_golden_has_its_branch_and_class() {
-    let options = ParserOptions::default();
+    let default = ParserOptions::default();
+    let spark_4_3 = ParserOptions {
+        spark_4_3_grammar: true,
+        ..ParserOptions::default()
+    };
     let mut failures = Vec::new();
     for (label, class, sql) in goldens() {
-        let statement = match parse_statement(sql, &options) {
+        // Auto CDC is Spark 4.3 syntax.
+        let options = if sql.contains("AUTO CDC") {
+            &spark_4_3
+        } else {
+            &default
+        };
+        // delta-spark's statements parse only with its grammar on.
+        let delta = ParserOptions {
+            delta_grammar: true,
+            ..*options
+        };
+        let opts = if label.starts_with("DeltaCommand") {
+            &delta
+        } else {
+            options
+        };
+        let statement = match parse_statement(sql, opts) {
             Ok(s) => s,
             Err(e) => {
                 failures.push(format!("{label}: {sql}: {}", e.error));
@@ -445,6 +471,62 @@ fn an_insert_select_default_reads_as_null() {
         select.projection[1].expr.kind,
         ExprKind::Literal(Literal::Null)
     ));
+}
+
+/// An Auto CDC flow reads its keys and every column its target keeps, not only the columns of its
+/// expressions: a grant on a few columns must not let a flow copy the others.
+#[test]
+fn an_auto_cdc_flow_reads_its_keys_and_the_columns_it_copies() {
+    use krishiv_sql::ast::{ExprKind, SetExprKind};
+    let options = ParserOptions {
+        spark_4_3_grammar: true,
+        ..ParserOptions::default()
+    };
+    for (clauses, expected) in [
+        ("SEQUENCE BY ts", "ts, id, *"),
+        (
+            "APPLY AS DELETE WHEN gone SEQUENCE BY ts COLUMNS (id, v)",
+            "gone, ts, id, id, v",
+        ),
+        (
+            "SEQUENCE BY ts COLUMNS * EXCEPT (w)",
+            "ts, id, * EXCEPT (w)",
+        ),
+        (
+            "SEQUENCE BY ts COLUMNS (id, v) STORED AS SCD TYPE 2 TRACK HISTORY ON (h)",
+            "ts, id, id, v, h",
+        ),
+    ] {
+        for head in [
+            "CREATE FLOW f AS AUTO CDC INTO t",
+            "CREATE STREAMING TABLE t FLOW AUTO CDC",
+        ] {
+            let sql = format!("{head} FROM STREAM src KEYS (id) {clauses}");
+            let statement = parse_statement(&sql, &options).expect(&sql);
+            let reads = statement_reads(&statement).expect("reads");
+            let [read] = reads.as_slice() else {
+                panic!("one read: {sql}");
+            };
+            let SetExprKind::Select(select) = &read.body.kind else {
+                panic!("a select: {sql}");
+            };
+            let items: Vec<String> = select
+                .projection
+                .iter()
+                .map(|item| match &item.expr.kind {
+                    ExprKind::Column(parts) => parts[0].value.clone(),
+                    ExprKind::Wildcard { except, .. } if except.is_empty() => "*".to_owned(),
+                    ExprKind::Wildcard { except, .. } => {
+                        let names: Vec<&str> =
+                            except.iter().map(|n| n.parts[0].value.as_str()).collect();
+                        format!("* EXCEPT ({})", names.join(", "))
+                    }
+                    other => panic!("{sql}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(items.join(", "), expected, "{sql}");
+        }
+    }
 }
 
 /// `MERGE WITH SCHEMA EVOLUTION INTO` parses, and only it sets the flag.

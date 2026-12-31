@@ -16,6 +16,14 @@ pub(crate) mod data_file;
 mod defaults;
 pub(crate) mod delete_write;
 pub(crate) mod deletes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ice-dynamic-sink-1: the sink's commit and writers use it next"
+    )
+)]
+pub(crate) mod dynamic;
 pub(crate) mod eq_deletes;
 pub(crate) mod filter;
 pub(crate) mod lazy;
@@ -24,6 +32,7 @@ pub(crate) mod maintenance;
 mod manifest_avro;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
+mod merge_schema;
 pub(crate) mod metadata_answer;
 pub(crate) mod metadata_files;
 mod metadata_position_deletes;
@@ -72,6 +81,8 @@ mod baseline_tests;
 #[cfg(test)]
 mod cherrypick_golden_tests;
 #[cfg(test)]
+mod commit_history_tests;
+#[cfg(test)]
 mod commit_tests;
 #[cfg(all(test, unix))]
 mod conformance_tests;
@@ -99,6 +110,8 @@ mod filter_tests;
 mod lineage_tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod merge_schema_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]

@@ -1,0 +1,12 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT * FROM t x JOIN t y ON x.a = y.a AND x.a = y.c
+---
+DeltaJoin #1: Join Inner, ((a#0 == a#3) and (CAST(a#0 AS BIGINT) == c#5))
+:- Arrange #2 [a#0, CAST(a#0 AS BIGINT)]: Filter isnotnull(a#0)
+:  +- Linear #3: Filter isnotnull(a#0)
+:     +- DeltaScan #4 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]
++- Arrange #5 [a#3, c#5]: Shift +3
+   +- Linear #6: Shift +3
+      +- Linear #7: Filter isnotnull(a#0)
+         +- DeltaScan #8 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]

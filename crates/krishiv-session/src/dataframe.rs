@@ -35,6 +35,7 @@ pub(crate) mod checkpoint;
 mod fill_stream;
 mod generators;
 mod geo_gate;
+mod keeping;
 mod observe;
 mod python_relations;
 mod refreshing;

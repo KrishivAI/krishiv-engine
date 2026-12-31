@@ -26,6 +26,7 @@ thiserror.workspace = true
 tonic = { workspace = true, features = ["channel", "codegen"] }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["executor", "std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
