@@ -828,7 +828,8 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `CHANGE [COLUMN] name ...` (the legacy column change).
+    /// `CHANGE [COLUMN] name ...` (the legacy column change), and the `TYPE`, `FIRST` and `AFTER` of
+    /// `ALTER [COLUMN]`.
     ChangeColumn {
         /// The column to change.
         name: ColumnName,
@@ -837,7 +838,7 @@ pub enum AlterTableAction {
         /// Source text.
         span: Span,
     },
-    /// `ALTER [COLUMN] name ...`.
+    /// `ALTER [COLUMN] name ...`, and the `SET DEFAULT` and `DROP DEFAULT` of `CHANGE [COLUMN]`.
     AlterColumn {
         /// The column to change.
         name: ColumnName,
@@ -948,11 +949,11 @@ pub enum AlterTableAction {
     AddConstraint(TableConstraint),
     /// `DROP CONSTRAINT [IF EXISTS] name [RESTRICT | CASCADE]` (Spark 4.1).
     DropConstraint {
-        /// The constraint.
+        /// The constraint's name.
         name: Ident,
-        /// `IF EXISTS` was written.
+        /// `IF EXISTS`.
         if_exists: bool,
-        /// Source range.
+        /// Source text.
         span: Span,
     },
 }

@@ -440,6 +440,9 @@ impl<'a> Planner<'a> {
                 self.demand = demand;
                 self.plan(input)
             }
+            // Under a `LIMIT 0` Spark has an empty relation: no shuffle
+            // evaluates its expressions, which a whole-batch input would.
+            PlanNode::Repartition { input, .. } if self.unobserved > 0 => self.plan(input),
             PlanNode::Repartition { input, exprs } => self.repartition(input, exprs),
             PlanNode::Shift { input, offset } => {
                 // Every id above is an id below plus `offset`.

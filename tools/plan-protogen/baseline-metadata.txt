@@ -1,0 +1,27 @@
+# The elements of krishiv.metadata.v1 that release 0.4 stores on disk. Never add a line: a
+# new element says its class in the schema (see src/classes.rs).
+Batch
+Batch.at
+Batch.id
+Batch.records
+Batch.term
+Blank
+Campaign
+Campaign.next_at
+Campaign.node_id
+Campaign.process_start
+Campaign.term
+LogEntry
+LogEntry.batch
+LogEntry.blank
+LogEntry.campaign
+LogEntry.membership
+Membership
+Membership.configs
+Membership.nodes
+Node
+Node.address
+Node.id
+Node.volume_id
+VoterSet
+VoterSet.node_ids
