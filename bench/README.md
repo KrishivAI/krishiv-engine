@@ -986,7 +986,8 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 ## File formats (`krishiv-io-bench`, BENCH-IO)
 
 Scan and write of Parquet, ORC, CSV, JSON, XML, text, Avro, Excel, protobuf and Vortex on `krishiv-connect`,
-`spark-connect`, `duckdb` and `polars`.
+`spark-connect`, `duckdb` and `polars`. Krishiv reads and writes Vortex only in a build with `--features vortex`
+(not a default feature, and not in `full`): without it the two Krishiv Vortex cases fail.
 
 ```bash
 export KRISHIV_BENCH_SERVER=<path to a dist build of krishiv>

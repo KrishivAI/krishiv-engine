@@ -18,6 +18,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,9 +53,17 @@ class Driver:
 
     def setup(self, root: Path) -> None:
         # Before the engine starts, so that a failure here leaves no server behind.
-        self.out = data_root() / "tmp" / f"io-bench-{os.getpid()}" / self.name
-        self.out.mkdir(parents=True, exist_ok=True)
-        self.engine.setup(Dataset("io-bench", 0, root, []))
+        tmp = data_root() / "tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        # A new directory, not one named by the process id: runs in other PID namespaces share the data root.
+        self.own = Path(tempfile.mkdtemp(prefix="io-bench-", dir=tmp))
+        self.out = self.own / self.name
+        self.out.mkdir()
+        try:
+            self.engine.setup(Dataset("io-bench", 0, root, []))
+        except BaseException:
+            shutil.rmtree(self.own, ignore_errors=True)
+            raise
 
     def load(self, fmt: str) -> None:
         """What ``fmt`` needs before its scan or write, outside the measured time."""
@@ -86,8 +95,10 @@ class Driver:
         raise Unsupported
 
     def teardown(self) -> None:
-        self.engine.teardown()
-        shutil.rmtree(self.out, ignore_errors=True)
+        try:
+            self.engine.teardown()
+        finally:
+            shutil.rmtree(self.own, ignore_errors=True)
 
 
 class SparkDriver(Driver):
@@ -96,7 +107,7 @@ class SparkDriver(Driver):
 
     def setup(self, root: Path) -> None:
         super().setup(root)
-        self.scratch = f"/tmp/krishiv-io-bench-{os.getpid()}" if self.engine.container else None
+        self.scratch = f"/tmp/krishiv-io-bench-{io_tables.RUN}-{self.name}" if self.engine.container else None
 
     def object_path(self, prefix: str) -> str:
         return f"s3a://{io_tables.BUCKET}/{prefix}"
@@ -434,12 +445,15 @@ def run_table_cases(
                     for done in samples[driver.name].values():
                         done.append({"status": "unsupported"})
                     continue
-                # a new table: Spark keeps a path table it has seen
-                if table == "delta":
-                    target, _ = driver.target(f"{table}-{i}")
-                else:
-                    target = f"{io_tables.NAMESPACE}.{driver.name.replace('-', '_')}_{io_tables.RUN}_{i}"
-                life = io_tables.lifecycle(driver, table, driver.source(source), target, want)
+                try:
+                    # a new table: Spark keeps a path table it has seen
+                    if table == "delta":
+                        target, _ = driver.target(f"{table}-{i}")
+                    else:
+                        target = f"{io_tables.NAMESPACE}.{driver.name.replace('-', '_')}_{io_tables.RUN}_{i}"
+                    life = io_tables.lifecycle(driver, table, driver.source(source), target, want)
+                except Exception as e:  # no target for the table: its steps fail, the run goes on
+                    life = dict.fromkeys(io_tables.STEPS, _failed(e))
                 for step, sample in life.items():
                     samples[driver.name][step].append(sample)
         step_rows = io_tables.step_rows(want, rows)
@@ -477,9 +491,9 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
         for driver in drivers[i % len(drivers) :] + drivers[: i % len(drivers)]:
             prefix = io_objects.prefix(driver.name, i)
             try:
-                io_objects.upload(parts, prefix)
                 failed: dict[str, Any] | None = None
                 try:
+                    io_objects.upload(parts, prefix)
                     driver.load_objects()
                 except Exception as e:
                     failed = _failed(e)
@@ -491,6 +505,8 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
                         answer, sample = _timed(driver, lambda d=driver, p=prefix: d.scan_objects(d.object_path(p)))
                         status = "ok" if answer == want else "wrong"
                         sample |= {"status": status, "answer": answer, "bytes": size}
+                        if status == "wrong":  # it may not have read every object, so the next is not warm
+                            failed = {"status": "failed", "error": f"not run: {step} was wrong"}
                     except Unsupported:
                         sample = {"status": "unsupported"}
                     except Exception as e:  # an engine's error is a result of the case
@@ -498,7 +514,10 @@ def run_object_cases(drivers: list[Driver], rows: int, files: int, iterations: i
                         failed = {"status": "failed", "error": f"not run: {step} failed"}
                     samples[driver.name][step].append(sample)
             finally:
-                io_objects.remove(prefix)
+                try:
+                    io_objects.remove(prefix)
+                except Exception as e:  # the results are worth more than the objects left behind
+                    print(f"could not remove {prefix}: {e}", file=sys.stderr)
     out = []
     for step in io_objects.STEPS:
         for driver in drivers:
@@ -516,13 +535,11 @@ def run_clickbench_cases(
     reference_sql = io_clickbench.queries("duckdb")
     want = io_clickbench.reference(path, reference_sql)
     out = []
-    for driver in drivers:
-        if not isinstance(driver, SparkDriver):
-            continue
-        sql = io_clickbench.queries(driver.name)
+    engines = [d for d in drivers if isinstance(d, SparkDriver)]
+    not_loaded: dict[str, dict[str, Any]] = {}
+    for driver in engines:
         spark = driver.engine.spark
         namespace = f"clickbench_{driver.name.replace('-', '_')}_{io_tables.RUN}"
-        loaded = None
         try:
             _, sample = _timed(driver, lambda s=spark, d=driver, n=namespace: io_clickbench.load(s, d.source(path), n))
             found = spark.sql("SELECT count(*) FROM hits").collect()[0][0]  # after the clock
@@ -530,26 +547,32 @@ def run_clickbench_cases(
                 raise ValueError(f"the table holds {found} rows, not {rows}")
             sample |= {"status": "ok", "bytes": path.stat().st_size, "answer": None}
         except Exception as e:  # an engine's error is a result of the case
-            sample = loaded = _failed(e)
+            sample = not_loaded[driver.name] = _failed(e)
         out.append({"format": "clickbench", "op": "load", "engine": driver.name, **combine([sample], rows, [])})
-        for q, text in sql.items():
-            samples = []
-            try:
-                if loaded:
-                    raise RuntimeError("not run: the table was not loaded")
-                statement = text.rstrip().rstrip(";")
-                for i in range(warmup + iterations):
+    texts = {d.name: io_clickbench.queries(d.name) for d in engines}
+    for q in reference_sql:
+        samples: dict[str, list[dict]] = {d.name: [] for d in engines}
+        for i in range(warmup + iterations):
+            for driver in engines[i % len(engines) :] + engines[: i % len(engines)]:
+                done = samples[driver.name]
+                if done and done[-1]["status"] != "ok":
+                    continue
+                if driver.name in not_loaded:
+                    done.append({"status": "failed", "error": "not run: the table was not loaded"})
+                    continue
+                text = texts[driver.name][q]
+                try:
+                    statement = text.rstrip().rstrip(";")
+                    spark = driver.engine.spark
                     table, sample = _timed(driver, lambda s=spark, t=statement: s.sql(t).toArrow())
                     whole = functools.partial(io_clickbench.uncut_rows, path, reference_sql[q])
                     ok, why = io_clickbench.check(io_clickbench.arrow_rows(table), want[q], text, whole)
-                    if not ok:
-                        samples = [{"status": "wrong", "answer": why}]
-                        break
-                    if i >= warmup:
-                        samples.append(sample | {"status": "ok", "bytes": None, "answer": None})
-            except Exception as e:  # an engine's error is a result of the case
-                samples = [_failed(e)]
-            result = combine(samples, rows, [])
+                    status = {"status": "ok", "answer": None} if ok else {"status": "wrong", "answer": why}
+                    done.append(sample | status | {"bytes": None})
+                except Exception as e:  # an engine's error is a result of the case
+                    done.append(_failed(e))
+        for driver in engines:
+            result = combine(samples[driver.name], rows, [], warmup)
             out.append({"format": "clickbench", "op": q, "engine": driver.name, **result})
             print(f"clickbench {q} {driver.name:16} {result['status']}", file=sys.stderr, flush=True)
     return out
@@ -624,6 +647,10 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
     if a.rows < 1 or a.iterations < 1 or a.warmup < 0 or a.object_files < 0 or a.clickbench_rows < 0:
         ap.error("--rows and --iterations must be at least 1, the other numbers at least 0")
+    if not a.engines:
+        ap.error("--engines names no engine")
+    if not ((a.formats and a.ops) or a.tables or a.object_files or a.clickbench_rows):
+        ap.error("nothing to run: give --formats and --ops, --tables, --object-files or --clickbench-rows")
     if a.clickbench_rows and not set(a.engines) & set(SPARK_ENGINES):
         ap.error(f"--clickbench-rows runs on {' and '.join(SPARK_ENGINES)} only: add one to --engines")
     hits = a.clickbench or io_clickbench.default_source()
@@ -663,7 +690,6 @@ def main(argv: list[str] | None = None) -> None:
         for driver in drivers:
             with contextlib.suppress(Exception):
                 driver.teardown()
-        shutil.rmtree(data_root() / "tmp" / f"io-bench-{os.getpid()}", ignore_errors=True)
     results_dir().mkdir(parents=True, exist_ok=True)
     stem = report_stem(a.rows)
     with Path("/proc/loadavg").open() as f:

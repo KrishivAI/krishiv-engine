@@ -3,6 +3,8 @@ import datetime
 import subprocess
 import sys
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pyarrow as pa
@@ -267,6 +269,290 @@ def test_every_line_of_a_text_output_counts(tmp_path, text, rows):
 
 @pytest.mark.parametrize("args", [["--engines", "duckdb,duckdb"], ["--engines", "duckdb", "--clickbench-rows", "5"]])
 def test_a_run_that_cannot_be_reported_is_an_argument_error(args):
+    with pytest.raises(SystemExit) as e:
+        io_bench.main(args)
+    assert e.value.code == 2
+
+
+class _Schema:
+    def __init__(self, spark):
+        self.spark, self.fields = spark, spark.fields
+
+    def __call__(self, ddl):
+        return self.spark
+
+
+class FakeSpark:
+    """The calls the benchmark makes on a Spark session. Every frame's summary is the one ``answer`` gives."""
+
+    def __init__(self, answer=lambda: (), rows=0, arrow=lambda text: None, fields=()):
+        self.answer, self.rows, self.arrow = answer, rows, arrow
+        self.statements: list[str] = []
+        self.writes = 0
+        self.fields = list(fields)
+
+    @property
+    def schema(self):  # both the reader's method and a frame's schema
+        return _Schema(self)
+
+    def __getattr__(self, name):  # read, format, options, schema, select, selectExpr, write, mode and so on
+        return lambda *args, **kwargs: self
+
+    read = write = property(lambda self: self)
+
+    def sql(self, text):
+        self.statements.append(text)
+        result = [self.answer()]
+        if text.startswith("SELECT count"):
+            result = [(self.rows,)]
+        elif text.startswith("OPTIMIZE"):
+            result = [{"metrics": {"numFilesRemoved": 1}}]
+        elif text.startswith("CALL"):
+            result = [{"rewritten_data_files_count": 1}]
+        return SimpleNamespace(collect=lambda: result, toArrow=lambda: self.arrow(text))
+
+    def collect(self):
+        return [self.answer()]
+
+    def save(self, *args):
+        self.writes += 1
+
+    append = save
+
+
+class FakeEngine:
+    def __init__(self, spark=None, container=None):
+        self.spark, self.container, self.cdata = spark, container, "/data"
+        self.conf: list = []
+        self.remote = None
+        self.closed = False
+
+    def setup(self, dataset):
+        pass
+
+    def teardown(self):
+        self.closed = True
+
+    def begin_measure(self):
+        pass
+
+    def end_measure(self):
+        return io_bench.Measure(1, 1)
+
+    def version(self):
+        return "fake"
+
+    def config(self):
+        return {}
+
+
+def spark_driver(monkeypatch, engine, name="krishiv-connect"):
+    monkeypatch.setattr(io_bench, "make_engine", lambda _: engine)
+    driver = io_bench.make_driver(name)
+    driver.setup(io_data.root_dir(20))
+    return driver
+
+
+@pytest.mark.parametrize("fmt", ["parquet", "csv", "excel", "protobuf", "text"])
+def test_the_spark_driver_reads_and_writes(monkeypatch, fmt):
+    from pyspark.sql import functions
+    from pyspark.sql.protobuf import functions as protobuf
+
+    for name in ("col", "struct"):
+        monkeypatch.setattr(functions, name, lambda *a: SimpleNamespace(cast=lambda t: column, alias=lambda n: column))
+    column = SimpleNamespace(alias=lambda n: column)
+    for name in ("from_protobuf", "to_protobuf"):
+        monkeypatch.setattr(protobuf, name, lambda *a, **k: column)
+    spark = FakeSpark(answer=lambda: (1,) * 9)
+    driver = spark_driver(monkeypatch, FakeEngine(spark))
+    assert driver.scan(fmt, "in") == io_data.normalise((1,) * 9)
+    assert driver.scan_objects("s3a://x") == io_data.normalise((1,) * 9)
+    if fmt == "excel":
+        with pytest.raises(io_bench.Unsupported):
+            driver.write(fmt, "in", "out")
+    else:
+        driver.write(fmt, "in", "out")
+    driver.teardown()
+    assert not driver.own.exists()
+
+
+def test_apache_spark_has_no_excel(monkeypatch):
+    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark()), "spark-connect")
+    with pytest.raises(io_bench.Unsupported):
+        driver.scan("excel", "in")
+    driver.teardown()
+
+
+def test_a_containers_spark_writes_to_a_directory_of_this_run(monkeypatch):
+    commands = []
+    monkeypatch.setattr(io_bench.subprocess, "run", lambda cmd, check: commands.append(cmd))
+    driver = spark_driver(monkeypatch, FakeEngine(container="spark"), "spark-connect")
+    path, host = driver.target("csv")
+    assert host is None
+    assert io_tables.RUN in path
+    assert driver.source(io_bench.data_root() / "a") == "/data/a"
+    assert driver.object_path("p").startswith("s3a://")
+    driver.teardown()
+    assert [c[3:5] for c in commands] == [["rm", "-rf"]] * 2
+
+
+def test_two_drivers_of_one_process_have_their_own_directories(monkeypatch):
+    first = spark_driver(monkeypatch, FakeEngine())
+    second = spark_driver(monkeypatch, FakeEngine())
+    assert first.own != second.own
+    first.teardown()
+    assert second.out.is_dir()
+    second.teardown()
+
+
+def test_a_driver_that_cannot_start_leaves_no_directory(monkeypatch):
+    engine = FakeEngine()
+
+    def broken(dataset):
+        raise OSError("no server")
+
+    monkeypatch.setattr(engine, "setup", broken)
+    with pytest.raises(OSError, match="no server"):
+        spark_driver(monkeypatch, engine)
+    assert not list((io_bench.data_root() / "tmp").iterdir())
+
+
+class FakeTable(FakeSpark):
+    """A table whose summary is the expected one of the last step run on it."""
+
+    def __init__(self, want):
+        super().__init__(answer=lambda: tuple(want[self.step()]))
+
+    def step(self):
+        for text in reversed(self.statements):
+            for prefix, step in (
+                ("OPTIMIZE", "compaction"),
+                ("CALL", "compaction"),
+                ("MERGE", "merge"),
+                ("DELETE", "delete"),
+                ("CREATE TABLE", ""),
+            ):
+                if text.startswith(prefix):
+                    return step or ("write" if self.writes == 1 else "append")
+        return "write"
+
+
+@pytest.mark.parametrize("table", io_tables.TABLES)
+def test_a_tables_life(monkeypatch, table):
+    io_data.generate(20, ["parquet"])
+    want = io_tables.expected(io_data.input_path(20, "parquet"))
+    spark = FakeTable(want)
+    create = io_tables.create
+
+    def fresh(*args):
+        spark.writes, spark.statements = 0, []
+        create(*args)
+
+    monkeypatch.setattr(io_tables, "create", fresh)
+    driver = spark_driver(monkeypatch, FakeEngine(spark))
+    cases = io_bench.run_table_cases([driver], 20, [table], 1)
+    assert [c["status"] for c in cases] == ["ok"] * len(io_tables.STEPS), cases
+    driver.teardown()
+
+
+def test_a_wrong_table_step_ends_its_life(monkeypatch):
+    io_data.generate(20, ["parquet"])
+    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark(answer=lambda: (0,) * 9)))
+    cases = io_bench.run_table_cases([driver], 20, ["delta"], 1)
+    assert [c["status"] for c in cases] == ["wrong"] + ["failed"] * 5
+    driver.teardown()
+
+
+def test_a_table_without_a_target_fails_without_ending_the_run(monkeypatch):
+    io_data.generate(20, ["parquet"])
+    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark()))
+
+    def broken(fmt):
+        raise OSError("docker is down")
+
+    monkeypatch.setattr(driver, "target", broken)
+    cases = io_bench.run_table_cases([driver], 20, ["delta"], 1)
+    assert {c["status"] for c in cases} == {"failed"}
+    driver.teardown()
+
+
+def test_a_wrong_cold_scan_has_no_warm_one_and_a_failed_cleanup_keeps_the_result(monkeypatch):
+    io_data.generate(20, ["parquet"])
+
+    def broken(prefix):
+        raise OSError("no store")
+
+    monkeypatch.setattr(io_objects, "upload", lambda parts, prefix: None)
+    monkeypatch.setattr(io_objects, "remove", broken)
+    driver = spark_driver(monkeypatch, FakeEngine(FakeSpark(answer=lambda: (0,) * 9)))
+    cases = io_bench.run_object_cases([driver], 20, 2, 1)
+    assert [c["status"] for c in cases] == ["wrong", "failed"]
+    driver.teardown()
+
+
+def clickbench_fakes(monkeypatch, tmp_path, rows):
+    hits = tmp_path / "hits.parquet"
+    papq.write_table(pa.table({"EventDate": pa.array([1, 2, 3], pa.uint16())}), hits)
+    queries = {"q01": "SELECT count(*) AS n FROM hits;", "q02": "SELECT max(EventDate) FROM hits;"}
+    monkeypatch.setattr(io_clickbench, "queries", lambda engine: queries)
+    fields = [SimpleNamespace(name="EventDate", dataType=SimpleNamespace(simpleString=lambda: "int"))]
+
+    def arrow(text):
+        return pa.table({"n": [rows]}) if "count" in text else pa.table({"n": pa.array([rows], pa.int32())})
+
+    return hits, FakeSpark(rows=rows, arrow=arrow, fields=fields)
+
+
+def test_clickbench_engines_take_turns(monkeypatch, tmp_path):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+    order = []
+
+    class Named(FakeEngine):
+        def __init__(self, name):
+            super().__init__(spark)
+            self.name = name
+
+        def begin_measure(self):
+            order.append(self.name)
+
+    drivers = [spark_driver(monkeypatch, Named(n), n) for n in io_bench.SPARK_ENGINES]
+    cases = io_bench.run_clickbench_cases(drivers, hits, 2, 2)
+    a, b = io_bench.SPARK_ENGINES
+    assert order == [a, b] + [a, b, b, a] * 2  # the two loads, then each query's two iterations
+    assert {c["status"] for c in cases} == {"ok"}, cases
+    for driver in drivers:
+        driver.teardown()
+
+
+def test_clickbench_queries_of_a_table_that_did_not_load_are_failed(monkeypatch, tmp_path):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+    spark.rows = 1
+    driver = spark_driver(monkeypatch, FakeEngine(spark))
+    cases = io_bench.run_clickbench_cases([driver], hits, 2, 1)
+    assert [c["status"] for c in cases] == ["failed"] * 3
+    driver.teardown()
+
+
+def test_a_run_writes_its_report(monkeypatch, tmp_path, capsys):
+    hits, spark = clickbench_fakes(monkeypatch, tmp_path, 2)
+    monkeypatch.setattr(io_tables, "make_bucket", lambda: None)
+    monkeypatch.setattr(io_objects, "upload", lambda parts, prefix: None)
+    monkeypatch.setattr(io_objects, "remove", lambda prefix: None)
+    io_data.generate(20, ["parquet"])
+    spark.answer = lambda: tuple(io_data.neutral_summary("parquet", io_data.input_path(20, "parquet")))
+    engine = FakeEngine(spark)
+    monkeypatch.setattr(io_bench, "make_engine", lambda _: engine)
+    args = ["--engines", "krishiv-connect", "--formats", "", "--rows", "20", "--iterations", "1"]
+    io_bench.main([*args, "--object-files", "2", "--clickbench-rows", "2", "--clickbench", str(hits)])
+    report = capsys.readouterr().out.split("report: ")[1].strip()
+    assert "clickbench" in Path(report).read_text()
+    assert engine.closed
+    assert engine.conf == io_tables.KRISHIV_ICEBERG_CONF
+    assert not list((io_bench.data_root() / "tmp").iterdir())
+
+
+@pytest.mark.parametrize("args", [["--engines", ""], ["--formats", ""], ["--ops", ""]])
+def test_an_empty_run_is_an_argument_error(args):
     with pytest.raises(SystemExit) as e:
         io_bench.main(args)
     assert e.value.code == 2
