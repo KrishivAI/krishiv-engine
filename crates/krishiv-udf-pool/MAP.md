@@ -20,7 +20,7 @@ Paths are relative to this crate.
   `KRISHIV_PYTHON_WORKER_EXITED`. Results are checked as a relation task's are; `change_schema` is that of the 208
   state changes
 - `src/wire.rs` control messages (JSON, `SCM_RIGHTS`), memfds (`sealed_memfd`, `read_untrusted`)
-- `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
+- `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; the session's DDL parser for the schemas of state variables (`with_schema_parser`; without one a stateful kind in a batch query is refused); a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
   runs on a pool call thread and is cancelled (worker killed, even one still starting) when its future is dropped
   (`with_worker`, shared with the relation tasks)
 - `src/relation.rs` the relation kinds (PR-26c-2: map 205/207, grouped map 201/209/215/216, cogrouped map 206/210,
@@ -36,6 +36,11 @@ Paths are relative to this crate.
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
 - `src/stateful/` stateful Python streaming (G19, P4-T033; design `0.4-T033-stateful-python.md` §5), Linux only.
+  `batch.rs` `transformWithState` of a batch query as a relation call (`RelationCallSpec::stateful`): a `BatchTask`
+  runs krishiv-stream's operator for one epoch over a state in memory. It opens with its first frame, joins frames to
+  about 8,192 rows in fresh buffers (`joined_frames`: the operator charges whole buffers), reads -1 as the watermark,
+  fires the timers up to the time of `prepare` once after the rows, and ends the worker in order (`Order::End`), so
+  that it is back in the pool; it needs `SessionUdfs::with_schema_parser` (PySpark sends state schemas as DDL).
   `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a worker: one worker and one relation
   slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
   hang the query); dropping the caller kills the worker. `protocol.rs` `StateProtocol`: answers PySpark's own

@@ -2,6 +2,7 @@
 //! The user's code of `transformWithState` and `applyInPandasWithState` in a worker, and the state server it talks
 //! to (G19, T033; design `design/0.4-T033-stateful-python.md` §5 in krishiv-internal).
 
+pub(crate) mod batch;
 pub(crate) mod caller;
 mod convert;
 mod pickle;

@@ -216,6 +216,8 @@ pub(crate) struct StateProtocol {
     cursors: HashMap<String, Option<Cursor>>,
     /// Iterators over `expired`: the next position.
     expired_cursors: BTreeMap<String, usize>,
+    /// The watermark the code sees in place of the operator's: a batch query has none.
+    watermark: Option<i64>,
 }
 
 impl StateProtocol {
@@ -236,7 +238,19 @@ impl StateProtocol {
             expired: Vec::new(),
             cursors: HashMap::new(),
             expired_cursors: BTreeMap::new(),
+            watermark: None,
         })
+    }
+
+    /// With `watermark` set, the watermark that the code sees.
+    pub(crate) fn with_watermark(mut self, watermark: Option<i64>) -> Self {
+        self.watermark = watermark;
+        self
+    }
+
+    /// Of the call's expired timers, only those due by `until` stay.
+    pub(crate) fn keep_expired(&mut self, until: i64) {
+        self.expired.retain(|(_, at)| *at <= until);
     }
 
     /// Starts a further epoch. As in Spark, each epoch has a new processor, which runs `init` again: it defines the
@@ -375,7 +389,9 @@ impl StateProtocol {
         match call.method {
             Some(Method::TimerValueRequest(request)) => match request.method {
                 Some(Clock::GetProcessingTimer(_)) => Ok(long(state.batch_timestamp_ms())),
-                Some(Clock::GetWatermark(_)) => Ok(long(state.watermark_ms())),
+                Some(Clock::GetWatermark(_)) => {
+                    Ok(long(self.watermark.unwrap_or_else(|| state.watermark_ms())))
+                }
                 None => Err(misuse("Invalid timer value method call")),
             },
             Some(Method::ExpiryTimerRequest(request)) => self.expired_timers(request.iterator_id),

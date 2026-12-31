@@ -29,6 +29,8 @@ krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-kernels = { path = "../krishiv-kernels", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
+# A stateful kind in a batch query keeps its state in memory for the query.
+krishiv-state = { path = "../krishiv-state", version = "=0.3.0", default-features = false }
 krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sandbox = { path = "../krishiv-udf-sandbox", version = "=0.3.0" }
@@ -51,6 +53,4 @@ flate2.workspace = true
 futures = { workspace = true, features = ["executor"] }
 # The window and iterator golden replay runs SQL on a session over the pool.
 krishiv-session = { path = "../krishiv-session" }
-# The state protocol tests run a stateful operator over the in-memory backend.
-krishiv-state = { path = "../krishiv-state", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

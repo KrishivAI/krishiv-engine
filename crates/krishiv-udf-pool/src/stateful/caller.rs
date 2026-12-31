@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int8Type, Int64Type};
-use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, RecordBatch};
+use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::channel::mpsc;
 use futures::executor::block_on;
@@ -26,7 +26,7 @@ use krishiv_common::error::{
 use krishiv_exec::python_relation::{Frame, RunnerConf};
 use krishiv_stream::stateful::{
     Call, CallStep, GroupStateChange, GroupStateTimeout, KeyRows, KeyedStateServer,
-    ProcessorCaller, ProcessorCallerFactory, ProcessorKind, ProcessorSpec, StateKey,
+    ProcessorCaller, ProcessorCallerFactory, ProcessorKind, ProcessorSpec, StateKey, TimeMode,
 };
 use krishiv_types::StructType;
 use serde_json::{Value, json};
@@ -51,6 +51,9 @@ const PAGE_BYTES: usize = 1 << 20;
 pub(crate) const GROUP_STATE_EVAL_TYPE: i32 = 208;
 /// `transformWithStateInPandas` (211), with an initial state (212), and `transformWithState` over rows (213, 214).
 const PROCESSOR_EVAL_TYPES: [i32; 4] = [211, 212, 213, 214];
+
+/// The watermark of a batch query, as Spark's state server answers without one.
+const BATCH_WATERMARK_MS: i64 = -1;
 
 /// A stateful operator's Python code and how to run it.
 #[derive(Clone)]
@@ -93,6 +96,8 @@ enum Order {
     },
     /// The answer to [`Event::States`].
     States(RecordBatch),
+    /// No more calls: the worker ends the task and goes back to the pool (a batch query's task).
+    End,
 }
 
 /// From the job to the operator.
@@ -102,6 +107,8 @@ enum Event {
     States(usize),
     Changes(RecordBatch),
     Finished,
+    /// The answer to [`Order::End`], sent once the worker is ready for the pool.
+    Ended,
 }
 
 type Failure = Arc<Mutex<Option<KrishivError>>>;
@@ -158,6 +165,14 @@ impl ProcessorCallerFactory for CallerFactory {
                 &self.owner,
             )
         })?;
+        Ok(Box::new(self.caller_in(slot, None)?))
+    }
+}
+
+impl CallerFactory {
+    /// A caller that holds `slot`. `batch` is the number of leading key columns of a batch query's rows, which the
+    /// user's code does not see; `None` for a stream, whose rows are the input's own columns.
+    pub(crate) fn caller_in(&self, slot: TaskSlot, batch: Option<usize>) -> Result<Caller> {
         let as_bytes = self
             .spec
             .conf
@@ -166,13 +181,12 @@ impl ProcessorCallerFactory for CallerFactory {
             .is_none_or(|v| v.eq_ignore_ascii_case("true"));
         let state = match &self.spec.state {
             Some(state) => StateAccess::Groups(RowCodec::new(state, as_bytes)?),
-            None => StateAccess::Processor(Box::new(StateProtocol::new(
-                &self.spec.key,
-                as_bytes,
-                Arc::clone(&self.spec.parse),
-            )?)),
+            None => StateAccess::Processor(Box::new(
+                StateProtocol::new(&self.spec.key, as_bytes, Arc::clone(&self.spec.parse))?
+                    .with_watermark(batch.map(|_| BATCH_WATERMARK_MS)),
+            )),
         };
-        Ok(Box::new(Caller {
+        Ok(Caller {
             running: None,
             pool: self.pool.clone(),
             owner: self.owner.clone(),
@@ -185,7 +199,8 @@ impl ProcessorCallerFactory for CallerFactory {
             pending: None,
             keys: 0,
             completed: false,
-        }))
+            batch,
+        })
     }
 }
 
@@ -228,6 +243,18 @@ impl Running {
         Err(self.ended())
     }
 
+    /// Ends the task after its last call and waits until its worker is back in the pool and its slot is free.
+    async fn finish(mut self) -> Result<()> {
+        // Nobody answers a state request from here on.
+        self.requests = None;
+        self.order(Order::End).await?;
+        let mut ended = false;
+        while let Some(event) = self.events.next().await {
+            ended |= matches!(event, Event::Ended);
+        }
+        if ended { Ok(()) } else { Err(self.ended()) }
+    }
+
     /// The state thread stopped: fine when the worker closed the socket, whose end the job reports.
     fn socket_closed(&mut self) -> Result<()> {
         self.requests = None;
@@ -250,7 +277,7 @@ enum Next {
     Request(Option<Request>),
 }
 
-struct Caller {
+pub(crate) struct Caller {
     /// Before the slot and everything else, so that the worker goes first.
     running: Option<Running>,
     pool: Pool,
@@ -268,6 +295,8 @@ struct Caller {
     keys: usize,
     /// The epoch's last call was made: the next one starts an epoch.
     completed: bool,
+    /// The leading key columns of a batch query's rows; `None` for a stream.
+    batch: Option<usize>,
 }
 
 /// A call as the worker gets it.
@@ -374,8 +403,10 @@ impl Caller {
                         drive(worker, &mut job, worker_end)
                     });
                 drop(slot);
-                if let Err(e) = outcome {
-                    report.set(e);
+                match outcome {
+                    // Last of all: the operator may start another task of the session now.
+                    Ok(()) => drop(block_on(job.events.send(Event::Ended))),
+                    Err(e) => report.set(e),
                 }
                 // Before the channels close, so that the operator finds the reason.
                 drop(report);
@@ -402,7 +433,14 @@ impl Caller {
                     .map(|k| count(k.rows.len()))
                     .collect::<Result<_>>()?,
                 sent: true,
-                rows: rows.chunks,
+                rows: match self.batch {
+                    None => rows.chunks,
+                    Some(keys) => rows
+                        .chunks
+                        .iter()
+                        .map(|chunk| without_leading(chunk, keys))
+                        .collect::<Result<_>>()?,
+                },
             })
         };
         let (prepared, keys, expiry) = match call {
@@ -449,6 +487,13 @@ impl Caller {
                 prepared.last.len(),
                 if expiry { &prepared.last } else { &[] },
             )?;
+            // The operator has no watermark below 0, and so takes a timer at 0 for due.
+            let kind = &processor.kind;
+            if self.batch.is_some()
+                && matches!(kind, ProcessorKind::TransformWithState(TimeMode::EventTime))
+            {
+                protocol.keep_expired(BATCH_WATERMARK_MS);
+            }
         }
         self.completed = prepared.mode == "complete";
         Ok(prepared)
@@ -465,7 +510,10 @@ impl Caller {
             "t": "call",
             "mode": call.mode,
             "batch_ms": server.batch_timestamp_ms(),
-            "watermark_ms": server.watermark_ms(),
+            "watermark_ms": match self.batch {
+                Some(_) => BATCH_WATERMARK_MS,
+                None => server.watermark_ms(),
+            },
             "watermark_present": self.spec.watermark_present,
         });
         Ok(Order::Call {
@@ -500,7 +548,19 @@ impl Caller {
                         protocol.end_call();
                     }
                     self.keys = 0;
+                    // A batch query's task has one epoch.
+                    if self.completed
+                        && self.batch.is_some()
+                        && let Some(running) = self.running.take()
+                    {
+                        running.finish().await?;
+                    }
                     return Ok(CallStep::Done);
+                }
+                Next::Event(Some(Event::Ended)) => {
+                    return Err(internal(
+                        "a stateful Python task ended before its last call",
+                    ));
                 }
                 Next::Event(Some(Event::States(from))) => {
                     let StateAccess::Groups(codec) = &self.state else {
@@ -677,6 +737,18 @@ fn expired_call(
     })
 }
 
+/// `rows` without its first `keys` columns.
+fn without_leading(rows: &RecordBatch, keys: usize) -> Result<RecordBatch> {
+    let schema = rows.schema();
+    let fields: Vec<_> = schema.fields().iter().skip(keys).cloned().collect();
+    RecordBatch::try_new_with_options(
+        Arc::new(Schema::new(fields)),
+        rows.columns().iter().skip(keys).cloned().collect(),
+        &RecordBatchOptions::new().with_row_count(Some(rows.num_rows())),
+    )
+    .map_err(|e| internal(format!("cannot take the keys off a group's rows: {e}")))
+}
+
 /// The keys of a call by position, and the column after them.
 fn keys_batch(mut columns: Vec<ArrayRef>, last: Vec<i64>) -> Result<RecordBatch> {
     columns.push(Arc::new(Int64Array::from(last)));
@@ -738,7 +810,7 @@ fn cancelled(worker: &mut Worker) -> KrishivError {
     OperationCanceled {}.into()
 }
 
-/// Runs the task on `worker` until the caller is dropped; `state` is the worker's end of the state socket.
+/// Runs the task on `worker` until the caller ends it ([`Order::End`]) or is dropped, which is an error; `state` is the worker's end of the state socket.
 fn drive(worker: &mut Worker, job: &mut Job, state: OwnedFd) -> Result<()> {
     worker.start_stateful(
         &StatefulStart {
@@ -756,14 +828,23 @@ fn drive(worker: &mut Worker, job: &mut Job, state: OwnedFd) -> Result<()> {
     loop {
         match worker.stateful_event(&job.output, job.max_result)? {
             StatefulEvent::Want => match &mut call {
-                None => {
-                    let Order::Call { header, keys, rows } = job.order(worker)? else {
+                None => match job.order(worker)? {
+                    Order::Call { header, keys, rows } => {
+                        worker.send_call(header, keys.as_ref())?;
+                        call = Some(Some(rows.into_iter()));
+                    }
+                    Order::End => {
+                        worker.send_frame(&Frame::End, false)?;
+                        return match worker.stateful_event(&job.output, job.max_result)? {
+                            StatefulEvent::Done => Ok(()),
+                            _ => Err(worker.broke("a message after the end of its task")),
+                        };
+                    }
+                    Order::States(_) => {
                         worker.abandon();
                         return Err(internal("group states between two calls"));
-                    };
-                    worker.send_call(header, keys.as_ref())?;
-                    call = Some(Some(rows.into_iter()));
-                }
+                    }
+                },
                 Some(None) => return Err(worker.broke("a request for rows after the last")),
                 Some(rows) => match rows.as_mut().and_then(Iterator::next) {
                     // Only the scalar kinds take a VARIANT.
