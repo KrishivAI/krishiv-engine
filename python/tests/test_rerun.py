@@ -7,7 +7,9 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -199,6 +201,25 @@ def test_keeps_the_recording_when_rerun_writes_nothing(tmp_path: Path, monkeypat
         to_rrd(pa.table({"v": pa.array([], pa.int64())}), out)
     assert out.read_bytes() == b"an older recording"
     assert list(tmp_path.iterdir()) == [out]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+def test_does_not_follow_a_folder_swapped_for_a_link_during_the_export(tmp_path: Path) -> None:
+    folder, other = tmp_path / "folder", tmp_path / "other"
+    folder.mkdir()
+    other.mkdir()
+    (other / "out.rrd").write_bytes(b"unrelated")
+
+    def batches() -> Iterator[Any]:
+        folder.rename(tmp_path / "moved")
+        folder.symlink_to(other)
+        yield pa.record_batch({"v": [1]})
+
+    reader = pa.RecordBatchReader.from_batches(pa.schema({"v": pa.int64()}), batches())
+    with pytest.raises(FileNotFoundError):
+        to_rrd(reader, folder / "out.rrd")
+    assert (other / "out.rrd").read_bytes() == b"unrelated"
+    assert list(other.iterdir()) == [other / "out.rrd"]
 
 
 @pytest.mark.parametrize(

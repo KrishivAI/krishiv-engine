@@ -79,40 +79,36 @@ def to_rrd(
     folder = os.path.realpath(os.path.dirname(given) or ".")
     target = os.path.join(folder, os.path.basename(given))
     rows = 0
-    # Rerun opens a path, so it gets one in a private folder: beside the target, others may be able to swap it.
-    with tempfile.TemporaryDirectory(prefix=".to_rrd-") as scratch:
-        written = os.path.join(scratch, "recording.rrd")
-        recording = rr.RecordingStream(application_id)
-        recording.save(written)
-        try:
-            for batch in reader:
-                times = writer.times(batch, time, rows)
-                rows += batch.num_rows
-                columns = [(n, _plain(pa, batch.column(i))) for i, n in enumerate(names) if n not in (time, by)]
-                for parts, picked in writer.split(batch, by):
-                    for name, column in columns:
-                        values = column if picked is None else column.take(picked)
-                        stamps = times[1] if picked is None else times[1][picked]
-                        writer.log(recording, [*parts, name], (times[0], stamps), values)
-            recording.flush()
-        finally:
-            recording.disconnect()
-        _move_into_place(written, target)
-    return rows
-
-
-def _move_into_place(written: str, target: str) -> None:
-    """Replace ``target`` with a copy of ``written``; if there is nothing to copy, it stays as it was."""
-    with open(written, "rb") as source:
-        # A new file, readable by its owner only and written through its descriptor: no name to swap.
-        descriptor, staged = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".to_rrd-")
-        try:
-            with os.fdopen(descriptor, "wb") as out:
+    # Made before any data is read: if the folder is swapped for a link meanwhile, this name is not found there.
+    # Readable by its owner only, and written through its descriptor.
+    descriptor, staged = tempfile.mkstemp(dir=folder, prefix=".to_rrd-")
+    try:
+        # Rerun opens a path, so it gets one in a private folder: beside the target, others may be able to swap it.
+        with os.fdopen(descriptor, "wb") as out, tempfile.TemporaryDirectory(prefix=".to_rrd-") as scratch:
+            written = os.path.join(scratch, "recording.rrd")
+            recording = rr.RecordingStream(application_id)
+            recording.save(written)
+            try:
+                for batch in reader:
+                    times = writer.times(batch, time, rows)
+                    rows += batch.num_rows
+                    columns = [(n, _plain(pa, batch.column(i))) for i, n in enumerate(names) if n not in (time, by)]
+                    for parts, picked in writer.split(batch, by):
+                        for name, column in columns:
+                            values = column if picked is None else column.take(picked)
+                            stamps = times[1] if picked is None else times[1][picked]
+                            writer.log(recording, [*parts, name], (times[0], stamps), values)
+                recording.flush()
+            finally:
+                recording.disconnect()
+            # If Rerun wrote nothing this raises, and an existing recording stays as it was.
+            with open(written, "rb") as source:
                 shutil.copyfileobj(source, out)
-            os.replace(staged, target)
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(staged)
+        os.replace(staged, target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged)
+    return rows
 
 
 def _parts(path: str) -> list[str]:
