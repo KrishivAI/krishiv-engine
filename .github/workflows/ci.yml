@@ -1269,7 +1269,7 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    # Nightly and release branches; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
