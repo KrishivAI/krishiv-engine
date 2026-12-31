@@ -176,14 +176,14 @@ fn an_order_no_refresh_can_run_leaves_the_written_one() {
 /// `regr_count` counts the rows with both arguments, also beside a sum of doubles.
 #[test]
 fn a_count_of_pairs_follows_its_source() {
-    let query =
-        "SELECT k, sum(CAST(v AS DOUBLE)) AS total, regr_count(v, k) AS pairs FROM s GROUP BY k";
+    let query = "SELECT k IS NULL AS no_key, count(*) AS n, regr_count(v, k) AS pairs FROM s GROUP BY k IS NULL";
     let w = World::new();
     w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
     w.create("INCREMENTAL AUTO", query);
-    w.ok("INSERT INTO s VALUES (1, NULL), (1, 12), (NULL, 5)");
+    w.ok("INSERT INTO s VALUES (1, NULL), (2, NULL), (1, 12), (NULL, 5)");
     assert_eq!(w.refresh(query), [""; 0]);
-    w.ok("DELETE FROM s WHERE v = 10");
+    // A whole partition, and only a part of the group's rows.
+    w.ok("DELETE FROM s WHERE k = 1");
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
