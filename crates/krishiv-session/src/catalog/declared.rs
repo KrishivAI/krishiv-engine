@@ -21,7 +21,7 @@ use krishiv_plan::{LogicalPlan, ReadSource, TableVersion, TableVersionSpec, Time
 use super::scans::collect_scans;
 use super::{CATALOG, QueryCatalog, run_on, unsupported};
 use crate::access::PathPrefixPolicy;
-use crate::catalog_registry::{DeclaredKey, ScanInputs};
+use crate::catalog_registry::{DeclaredKey, QueryInputs, ScanInputs};
 
 /// The rule a confined location breaks, as the error names it.
 const OUTSIDE: &str = "outside the allowed roots and prefixes";
@@ -138,17 +138,7 @@ impl QueryCatalog {
         let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
             return Ok(());
         };
-        let mut inputs: ScanInputs = query.inputs.clone();
-        if query.confine {
-            inputs.paths = Arc::new(ConfinedPaths::new(
-                Arc::clone(&inputs.paths),
-                PathPrefixPolicy::from_config(
-                    &inputs.config,
-                    Arc::new(krishiv_plan::analyzer::AllowAll),
-                )?,
-                name,
-            ));
-        }
+        let inputs = scan_inputs(query, name)?;
         let opened = if target || query.write {
             table.open_for_write(inputs)
         } else {
@@ -158,6 +148,42 @@ impl QueryCatalog {
         loads.put_opened(key, provider);
         Ok(())
     }
+
+    /// The declared table this query loaded as `name`, opened as the target of a streaming query;
+    /// `None` for a table that takes none.
+    ///
+    /// # Errors
+    /// As [`Self::open_write_target`].
+    #[cfg(feature = "streaming")]
+    pub(crate) async fn open_stream_target(
+        &self,
+        name: &[String],
+        version: Option<TableVersion>,
+    ) -> Result<Option<Arc<dyn crate::stream_target::StreamTarget>>, KrishivError> {
+        let loads = self.system.catalogs.loads();
+        let key = Self::declared_key(name, version);
+        let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
+            return Ok(None);
+        };
+        let opened = table.open_stream_target(scan_inputs(query, name)?);
+        run_on(&self.scans.runtime, opened).await
+    }
+}
+
+/// What the declared table `name` is opened with: `query`'s inputs, confined in server mode.
+fn scan_inputs(query: &QueryInputs, name: &[String]) -> Result<ScanInputs, KrishivError> {
+    let mut inputs = query.inputs.clone();
+    if query.confine {
+        inputs.paths = Arc::new(ConfinedPaths::new(
+            Arc::clone(&inputs.paths),
+            PathPrefixPolicy::from_config(
+                &inputs.config,
+                Arc::new(krishiv_plan::analyzer::AllowAll),
+            )?,
+            name,
+        ));
+    }
+    Ok(inputs)
 }
 
 /// Iceberg's read options that choose a snapshot other than the current one or an incremental

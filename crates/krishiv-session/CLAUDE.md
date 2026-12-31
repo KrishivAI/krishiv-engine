@@ -51,6 +51,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/function_commands.rs` `DROP [TEMPORARY] FUNCTION` and `REFRESH FUNCTION` with Spark's refusals
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
+- `src/stream/table_target.rs` the table `toTable` writes: access, column matching, the opened `StreamTarget`
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it

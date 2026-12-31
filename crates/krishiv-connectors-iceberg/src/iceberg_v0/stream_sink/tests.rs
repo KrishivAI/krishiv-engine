@@ -107,7 +107,7 @@ impl Fixture {
         let mut writer = sink.writer(&context(generation)).unwrap();
         self.env.rt.block_on(async {
             if from < to {
-                writer.write(&Batch::from(range(from, to))).await.unwrap();
+                writer.write(&Batch::new(range(from, to))).await.unwrap();
             }
             writer.prepare(EpochId(epoch)).await.unwrap()
         })
@@ -249,7 +249,7 @@ fn a_crash_before_the_checkpoint_deletes_the_files_and_the_epoch_runs_again() {
     ctx.released.raise(EpochId(0));
     let mut writer = first.writer(&ctx).unwrap();
     f.env.rt.block_on(async {
-        writer.write(&Batch::from(range(10, 20))).await.unwrap();
+        writer.write(&Batch::new(range(10, 20))).await.unwrap();
         writer.prepare(EpochId(1)).await.unwrap()
     });
     assert_eq!(f.files(), 2);
@@ -312,7 +312,10 @@ fn a_replaced_run_is_refused_and_its_files_stay_out() {
     f.commit(&new, 0, false, &[txn]).unwrap();
     let late = f.prepare(&old, 1, 1, (10, 20));
     let error = f.commit(&old, 1, false, &[late]).unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivSinkWriterFencedLowerToken
+    );
     assert_eq!(f.rows(), expected(0..10));
 }
 
@@ -329,7 +332,10 @@ fn a_run_without_a_token_is_refused_once_the_next_one_committed() {
     f.commit(&new, 1, false, &[second]).unwrap();
     let late = f.prepare(&old, 1, 2, (20, 30));
     let error = f.commit(&old, 2, false, &[late]).unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivSinkWriterFencedReplaced
+    );
     assert_eq!(f.rows(), expected(0..20));
 }
 
@@ -346,7 +352,10 @@ fn a_recovered_group_without_transactions_is_checked_by_its_token_only() {
     f.commit(&writer, 0, false, &[txn]).unwrap();
     f.commit(&run(2), 1, true, &[]).unwrap();
     let error = f.commit(&run(1), 1, true, &[]).unwrap_err();
-    assert_eq!(error.error_class(), ErrorClass::KrishivSinkWriterFenced);
+    assert_eq!(
+        error.error_class(),
+        ErrorClass::KrishivSinkWriterFencedLowerToken
+    );
 }
 
 #[test]

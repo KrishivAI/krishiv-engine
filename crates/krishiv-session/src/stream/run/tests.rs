@@ -103,7 +103,7 @@ fn starting(
             read_limit: None,
         },
         limit: ReadLimit::SourceDefault,
-        sink: Box::new(move |_| {
+        sink: Box::new(move |_, _| {
             Ok(Arc::new(ForeachBatchSink::new(
                 SinkId::default_single(),
                 Arc::new(move |batch, rows: &[RecordBatch]| {

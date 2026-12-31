@@ -13,6 +13,7 @@ mod payload;
 mod recover;
 mod writer;
 
+use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -74,6 +75,8 @@ impl StreamSinkOptions {
 pub struct IcebergStreamSink {
     target: Target,
     committer: Committer,
+    /// What lives as long as the sink ([`Self::holding`]).
+    held: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl fmt::Debug for IcebergStreamSink {
@@ -82,6 +85,7 @@ impl fmt::Debug for IcebergStreamSink {
             .field("table", &self.committer.table.name())
             .field("query", &self.target.query)
             .field("sink", &self.target.sink)
+            .field("holds", &self.held.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -139,11 +143,20 @@ impl IcebergTable {
                 query: options.query_id,
                 sink: options.sink_id,
             },
+            held: None,
         })
     }
 }
 
 impl IcebergStreamSink {
+    /// Keeps `held` for as long as the sink: the owner of the table's
+    /// [`StorageRegistration`](crate::StorageRegistration), without which a commit cannot load the table again.
+    #[must_use]
+    pub fn holding(mut self, held: Arc<dyn Any + Send + Sync>) -> Self {
+        self.held = Some(held);
+        self
+    }
+
     /// Refuses a call for another query or sink than the one this sink was made for.
     fn own(&self, query: QueryId, sink: &SinkId) -> Result<(), KrishivError> {
         if query == self.target.query && *sink == self.target.sink {

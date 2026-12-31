@@ -33,6 +33,8 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::table_target::{self, TableTarget};
+use crate::stream_target::StreamWrite;
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
@@ -44,7 +46,7 @@ pub(crate) enum Target {
     Noop,
     Foreach(ForeachFactory),
     ForeachBatch(BatchFunction),
-    /// `to_table`, refused before the start.
+    /// `to_table`, resolved when the query starts.
     Table(String),
 }
 
@@ -89,8 +91,18 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
     // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
     let rights = Rights::of(&session.state, recheck(&df, &reads));
+    let mut table = match &request.target {
+        Target::Table(name) => {
+            Some(table_target::open(&session, &df, name, &request.options).await?)
+        }
+        _ => None,
+    };
+    let df = table.as_ref().map_or(df, |table| table.rows.clone());
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
+    if let Some(table) = &mut table {
+        uses.append(&mut table.uses);
+    }
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
@@ -125,7 +137,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let _ = reads.set(uses);
     let (sink_name, sink_counts) = described_sink(&request.target);
     let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
-    let sink = sink(&session, &request, &schema, restoring)?;
+    // A replayed epoch finds its mark in the table; the other sinks write it again.
+    let guarantee = if table.is_some() {
+        DeliveryGuarantee::ExactlyOnce
+    } else {
+        DeliveryGuarantee::AtLeastOnce
+    };
+    let sink = match table {
+        Some(table) => table_sink(table),
+        None => sink(&session, &request, &schema, restoring)?,
+    };
     let query = run::start(
         &session.state,
         Starting {
@@ -134,7 +155,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             source: facts,
             limit: ReadLimit::SourceDefault,
             sink,
-            guarantee: DeliveryGuarantee::AtLeastOnce,
+            guarantee,
             trigger: request.trigger,
             plan: plan.to_string(),
             checkpoint,
@@ -372,7 +393,7 @@ fn sink(
                 OutputMode::Update => MemoryMode::Update,
                 OutputMode::Complete => MemoryMode::Complete,
             };
-            Box::new(move |_| {
+            Box::new(move |_, _| {
                 let sink = MemorySink::open(&tables, &name, id, mode, restoring.as_deref())?;
                 Ok(Arc::new(sink) as Arc<dyn StreamSink>)
             })
@@ -380,10 +401,10 @@ fn sink(
         Target::Console => {
             let options = plain(&request.options)?;
             let sink = ConsoleSink::try_new(id, &options, Arc::new(print))?;
-            Box::new(move |_| Ok(Arc::new(sink) as Arc<dyn StreamSink>))
+            Box::new(move |_, _| Ok(Arc::new(sink) as Arc<dyn StreamSink>))
         }
         Target::Noop => batches(id, Arc::new(|_, _| Ok(()))),
-        Target::Foreach(factory) => Box::new(move |launch| {
+        Target::Foreach(factory) => Box::new(move |launch, _| {
             let launch = launch.clone();
             let factory: ForeachFactory = Arc::new(move || {
                 let _working = launch.enter();
@@ -396,7 +417,7 @@ fn sink(
         }),
         Target::ForeachBatch(function) => {
             let call = batch_call(session, Arc::clone(schema), function);
-            Box::new(move |launch| {
+            Box::new(move |launch, _| {
                 let launch = launch.clone();
                 let function: ForeachBatchFn = Arc::new(move |epoch, rows| {
                     // Waits for this query inside the function are refused: they would never end.
@@ -407,10 +428,25 @@ fn sink(
             })
         }
         Target::Table(name) => {
-            return Err(crate::streaming::unsupported(format!(
-                "running a streaming query into the table `{name}`"
+            return Err(crate::partitions::internal(format!(
+                "the table `{name}` of a streaming query was not opened"
             )));
         }
+    })
+}
+
+/// The sink of an opened table, for the run that has its id and its writer token.
+fn table_sink(table: TableTarget) -> SinkFactory {
+    let TableTarget {
+        target, options, ..
+    } = table;
+    Box::new(move |_, run| {
+        let mut write = StreamWrite::new(run.query_id, SinkId::default_single());
+        write.token = run.token;
+        write.scope = run.scope;
+        write.on_lost_mark = options.on_lost_mark;
+        write.skip_incompatible = options.skip_incompatible;
+        target.sink(write)
     })
 }
 
@@ -472,7 +508,7 @@ fn batch_call(session: &Session, schema: SchemaRef, function: BatchFunction) -> 
 }
 
 fn batches(id: SinkId, function: ForeachBatchFn) -> SinkFactory {
-    Box::new(move |_| Ok(Arc::new(ForeachBatchSink::new(id, function)) as Arc<dyn StreamSink>))
+    Box::new(move |_, _| Ok(Arc::new(ForeachBatchSink::new(id, function)) as Arc<dyn StreamSink>))
 }
 
 /// The console sink's output. A closed standard output does not end the query.

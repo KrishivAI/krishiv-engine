@@ -360,7 +360,9 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
      checkpoint location stores the highest one it has seen: a start with a lower number is \
      refused, and an older run of the query stops at its next checkpoint. An equal number is a \
      restart of the same deployment. Once a location has a token, every start needs one. Unset, \
-     the later of two runs replaces the earlier one, as in Spark.",
+     the later of two runs replaces the earlier one, as in Spark. An Iceberg table the query \
+     writes (`toTable`) stores the number too, and refuses the commits of a run with a lower one \
+     under the same `krishiv.stream.writerScope`.",
     None,
 );
 

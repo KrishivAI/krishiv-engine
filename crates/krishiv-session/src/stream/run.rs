@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::config::{
     Config, ConfigEntry, ConfigValue, STREAM_RECOVERY_MAX_ANCESTORS,
     STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
-    STREAM_RECOVERY_VERIFY_STATE,
+    STREAM_RECOVERY_VERIFY_STATE, STREAM_WRITER_SCOPE, STREAM_WRITER_TOKEN,
 };
 use krishiv_common::error::KrishivError;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
@@ -50,7 +50,17 @@ const FORCE_DELETE_TEMP: &str = "spark.sql.streaming.forceDeleteTempCheckpointLo
 /// Makes the sink on the query's thread, where a `foreachBatch` function can be told whose thread
 /// it runs on ([`Launch::enter`]).
 pub(super) type SinkFactory =
-    Box<dyn FnOnce(&Launch) -> Result<Arc<dyn StreamSink>, KrishivError> + Send>;
+    Box<dyn FnOnce(&Launch, SinkRun) -> Result<Arc<dyn StreamSink>, KrishivError> + Send>;
+
+/// The run a sink is made for, as a lake table records it.
+pub(super) struct SinkRun {
+    /// The query's id from its checkpoint.
+    pub(super) query_id: krishiv_types::stream::QueryId,
+    /// `krishiv.stream.writerToken`, the one the checkpoint compares too.
+    pub(super) token: Option<u64>,
+    /// `krishiv.stream.writerScope`.
+    pub(super) scope: Option<String>,
+}
 
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
@@ -173,7 +183,13 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
         started_at_ms,
-        claim: WriterClaim::default(),
+        claim: WriterClaim {
+            token: config
+                .get(&STREAM_WRITER_TOKEN)
+                .and_then(ConfigValue::as_int)
+                .and_then(|n| u64::try_from(n).ok()),
+            ..WriterClaim::default()
+        },
     }
 }
 
@@ -242,6 +258,14 @@ pub(super) async fn start(
         .value(FORCE_DELETE_TEMP)
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let start = start_config(&config, started_at_ms);
+    let sink_run = SinkRun {
+        query_id: metadata.query_id,
+        token: start.claim.token,
+        scope: config
+            .get(&STREAM_WRITER_SCOPE)
+            .and_then(ConfigValue::as_str)
+            .map(ToOwned::to_owned),
+    };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
@@ -268,7 +292,7 @@ pub(super) async fn start(
         });
         let run = QueryRun {
             lowered,
-            sink: sink(&launch)?,
+            sink: sink(&launch, sink_run)?,
             sink_id: SinkId::default_single(),
             trigger,
             source,
