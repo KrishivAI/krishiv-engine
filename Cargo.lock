@@ -4059,6 +4059,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
+ "krishiv-workspace-hack",
  "rustix",
  "sarathi",
  "serde_json",

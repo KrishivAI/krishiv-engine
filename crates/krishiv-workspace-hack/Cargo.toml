@@ -110,7 +110,7 @@ schemars = { version = "1", features = ["chrono04"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_bytes = { version = "0.11" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 sha2 = { version = "0.11" }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 simdutf8 = { version = "0.1" }
@@ -165,7 +165,7 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 rust-embed-utils = { version = "8", default-features = false, features = ["debug-embed"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 sha2 = { version = "0.11" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
