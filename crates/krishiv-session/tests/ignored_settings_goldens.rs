@@ -81,7 +81,7 @@ const PENDING: [(&str, &str, &str); 9] = [
     ),
 ];
 /// As [`PENDING`], for the 3.5 profile.
-const PENDING_3_5: [(&str, &str, &str); 13] = [
+const PENDING_3_5: [(&str, &str, &str); 11] = [
     (
         "spark.sql.crossJoin.enabled=false/lateral_literal",
         "_LEGACY_ERROR_TEMP_1211",
@@ -96,16 +96,6 @@ const PENDING_3_5: [(&str, &str, &str); 13] = [
         "spark.sql.allowNamedFunctionArguments=true/nested_outer_first",
         "`upper`",
         NESTED,
-    ),
-    (
-        "spark.sql.chunkBase64String.enabled=<unset>/to_char",
-        "\"paramIndex\":\"first\"",
-        PARAM_INDEX,
-    ),
-    (
-        "spark.sql.chunkBase64String.enabled=true/to_char",
-        "\"paramIndex\":\"first\"",
-        PARAM_INDEX,
     ),
     (
         "spark.sql.debug.maxToStringFields=<unset>/error_text",
@@ -152,7 +142,6 @@ const LATERAL: &str = "Spark turns a one-row LATERAL projection into columns, no
 const NESTED: &str = "Spark names the inner function of two that take no named arguments";
 const RANGE: &str = "table functions take no named arguments";
 const STRUCT_TEXT: &str = "Spark 3.5 does not write NOT NULL in the text of a struct type";
-const PARAM_INDEX: &str = "Spark 3.5 numbers the parameter (`1`), later versions name it (`first`)";
 const EXPLAIN: &str = "EXPLAIN has its own text";
 
 fn fixture(version: &str) -> Value {

@@ -208,7 +208,9 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
         }
         ConnectorErrorKind::NotFound => KrishivConnectorNotFound { connector, message }.into(),
         ConnectorErrorKind::Cancelled => KrishivConnectorCancelled { connector }.into(),
-        ConnectorErrorKind::Other => {
+        // `Io` too: a source's own store failure is `Io` so that the source can tell it from a file
+        // it cannot decode, and it keeps the class it came with.
+        ConnectorErrorKind::Other | ConnectorErrorKind::Io => {
             let parameters: Vec<(String, String)> = error
                 .parameters
                 .iter()
@@ -218,7 +220,7 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
                 // A class the registry does not have: the text carries the detail.
                 .unwrap_or_else(|| KrishivConnectorIo { connector, message }.into())
         }
-        // `Io`, and any kind the SDK adds later.
+        // Any kind the SDK adds later.
         _ => KrishivConnectorIo { connector, message }.into(),
     }
 }

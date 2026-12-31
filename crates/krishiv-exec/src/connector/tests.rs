@@ -211,6 +211,12 @@ fn an_error_of_a_registered_class_keeps_the_class_and_hides_secrets() {
     assert_eq!(class(&back), ErrorClass::InvalidConfValueTimeZone);
     assert_eq!(back.to_string(), time_zone.to_string());
 
+    // A source marks its store's failure `Io`; the class it came with is kept.
+    let mut marked = super::sdk_error(&time_zone);
+    marked.kind = krishiv_connector_sdk::ConnectorErrorKind::Io;
+    let back = krishiv_error("range", &o, &marked);
+    assert_eq!(class(&back), ErrorClass::InvalidConfValueTimeZone);
+
     // A parameter too many: the class's message cannot be built, so the text goes out as I/O.
     let wrong = krishiv_error("range", &o, &sdk.with_parameter("more", "y"));
     assert_eq!(class(&wrong), ErrorClass::KrishivConnectorIo);

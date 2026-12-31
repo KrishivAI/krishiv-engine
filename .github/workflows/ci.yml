@@ -230,7 +230,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|metadata|plan-codec|server|access-proto)/|crates/krishiv-udf-pool/src/stateful/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
             # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
             grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-cdc|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox|jose|ext-package)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`) and public-api.txt: public items and their docs, the page text, the snapshots, the generator.
@@ -1018,8 +1018,9 @@ jobs:
 
   # `krishiv.admin.v1` (design P3-T066 section 6.3): the generated code is current, the snapshots are
   # what the sources generate, and against the PR's base the surface only grew (a removed or
-  # renumbered field, a changed path or privilege fails). Before the first release that ships it,
-  # the label `admin-api-breaking` allows a non-additive change.
+  # renumbered field, a changed path or privilege fails). The label `admin-api-breaking` allows a
+  # non-additive change of shapes that the newest release tag does not have (fetch-depth 0 brings the
+  # tags).
   admin-protos:
     needs: changes
     # CI split (tier B): only when a proto, its generator or the generated code can change (`changes.protos`).
