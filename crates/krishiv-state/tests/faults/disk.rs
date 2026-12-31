@@ -37,6 +37,8 @@ struct Durable {
     /// Syncs until one fails.
     fail_in: Option<u64>,
     failed: bool,
+    /// All syncs asked for since the last power loss.
+    syncs: u64,
     /// Syncs until the power fails.
     cut_in: Option<u64>,
     /// No power: nothing reaches the disk any more.
@@ -138,8 +140,14 @@ impl Disk {
         Arc::clone(&self.power)
     }
 
+    /// The syncs asked for since the last power loss.
+    pub(crate) fn syncs(&self) -> u64 {
+        self.lock().syncs
+    }
+
     fn seen(&self, file: &File) -> io::Result<()> {
         let mut durable = self.lock();
+        durable.syncs += 1;
         if let Some(left) = &mut durable.cut_in {
             *left -= 1;
             if *left == 0 {

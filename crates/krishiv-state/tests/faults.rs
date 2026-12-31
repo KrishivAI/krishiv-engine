@@ -29,7 +29,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_common::error::KrishivError;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{MIN_WRITE_BUFFER_BYTES, NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
     StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
@@ -54,17 +57,47 @@ struct Store {
     names_a_full_disk: bool,
 }
 
-/// The one place that names the stores. The shared store joins here once it can restore.
+/// The one place that names the stores.
 fn stores() -> Vec<Store> {
-    vec![Store {
-        name: "slatedb",
-        backend: slatedb,
-        // Unflushed writes, and the output of compactions that is being uploaded.
-        in_flight_per_handle: (8 + 16) << 20,
-        // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so the
-        // commit waits, says nothing, and goes on when there is space.
-        names_a_full_disk: false,
-    }]
+    vec![
+        Store {
+            name: "slatedb",
+            backend: slatedb,
+            // Unflushed writes, and the output of compactions that is being uploaded.
+            in_flight_per_handle: (8 + 16) << 20,
+            // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so
+            // the commit waits, says nothing, and goes on when there is space.
+            names_a_full_disk: false,
+        },
+        Store {
+            name: "native",
+            backend: native,
+            // Both handles share the write buffer, and the 32 MiB that merges work in.
+            in_flight_per_handle: (MIN_WRITE_BUFFER_BYTES + (32 << 20)) / PARTS.len(),
+            names_a_full_disk: true,
+        },
+    ]
+}
+
+fn store(name: &str) -> Store {
+    let found = stores().into_iter().find(|s| s.name == name);
+    found.unwrap_or_else(|| panic!("no store {name}"))
+}
+
+fn native(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
+    let objects = StateStore::for_tests(Arc::new(store.clone()));
+    let files = PlainFiles::new(objects, Path::from("q"));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let options = NativeOptions {
+        write_buffer_bytes: MIN_WRITE_BUFFER_BYTES,
+        cache_bytes: 1 << 20,
+    };
+    let backend = NativeBackend::new(Arc::new(files), pool, options);
+    let backend = backend.unwrap_or_else(|e| panic!("{e}"));
+    let next = AtomicU64::new(0);
+    let high = u128::from(generation) << 64;
+    let ids = move || high | u128::from(next.fetch_add(1, Ordering::Relaxed));
+    Arc::new(backend.with_store_ids(ids))
 }
 
 fn slatedb(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
@@ -83,20 +116,6 @@ fn slatedb(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
     .with_instance_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
     .with_simulation(u64::from(generation), start);
     Arc::new(backend)
-}
-
-/// Makes the checkpoint of `epoch` durable. A store that shares files between handles does it in one step here, with
-/// `StateBackend::seal`; SlateDB's snapshots are durable already.
-#[expect(
-    clippy::unused_async,
-    reason = "the shared store's seal is awaited here"
-)]
-async fn seal(
-    _backend: &dyn StateBackend,
-    _epoch: EpochId,
-    snapshots: Vec<StateSnapshot>,
-) -> Result<Vec<StateSnapshot>, KrishivError> {
-    Ok(snapshots)
 }
 
 // ---- the query ----
@@ -226,7 +245,7 @@ impl Started {
         for handle in &mut self.handles {
             snapshots.push(handle.commit_epoch(EpochId(epoch)).await?);
         }
-        seal(&*self.backend, EpochId(epoch), snapshots).await
+        self.backend.seal(EpochId(epoch), snapshots).await
     }
 }
 
@@ -337,10 +356,10 @@ impl Query {
         let done = timeout(limit, self.run_to(last)).await;
         assert!(
             done.is_ok(),
-            "{}: no checkpoint of epoch {last} within {limit:?}; at epoch {}, errors {:?}, seen {:?}",
+            "{}: no checkpoint of epoch {last} within {limit:?}; at epoch {}, {}, seen {:?}",
             self.store.name,
             self.epoch,
-            self.errors,
+            brief(&self.errors),
             self.objects.seen()
         );
     }
@@ -387,6 +406,15 @@ fn paused<T>(work: impl Future<Output = T>) -> T {
     out
 }
 
+/// How many errors there were, with the first and the last: a query may restart thousands of times.
+fn brief(errors: &[String]) -> String {
+    let (first, last) = (errors.first(), errors.last());
+    format!(
+        "{} errors, the first {first:?}, the last {last:?}",
+        errors.len()
+    )
+}
+
 /// Epochs with a second between them, so that compactions run too.
 async fn run_paced(query: &mut Query, epochs: u64) {
     for _ in 0..epochs {
@@ -398,53 +426,57 @@ async fn run_paced(query: &mut Query, epochs: u64) {
 
 // ---- T8: no space left ----
 
-#[test]
-fn a_full_store_fails_the_epoch_with_a_clear_error_and_goes_on_once_there_is_space() {
-    for store in stores() {
-        let mut failed = BTreeMap::<String, u64>::new();
-        // The store fills up at each write of a run in which every kind of write occurs.
-        let mut at = 1;
-        loop {
-            let hit = paused(async {
-                let mut query = Query::new(store, at);
-                run_paced(&mut query, 3).await;
-                query.objects.set(Mode::FullFrom(at));
-                let before = query.epoch;
-                let _ = timeout(5 * MINUTE, run_paced(&mut query, 10)).await;
-                let seen = query.objects.seen();
-                if seen.faults == 0 {
-                    return false;
-                }
-                for (dir, n) in seen.failed_writes {
-                    *failed.entry(dir).or_default() += n;
-                }
-                // The disk is still full: the last checkpoint is whole, and the user has been told why it stopped.
-                query.checkpoint_is_whole().await;
-                let named = query.errors.iter().any(|e| e.contains("no storage space"));
-                assert_eq!(
-                    named, store.names_a_full_disk,
-                    "{}: full from write {at} on, epoch {before} to {}: an error that names the full disk within \
-                     five minutes? Errors: {:?}",
-                    store.name, query.epoch, query.errors
-                );
-                query.objects.set(Mode::Healthy);
-                let next = query.epoch + 3;
-                query.run_within(next, 2 * MINUTE).await;
-                query.finish().await;
-                true
-            });
-            if !hit {
-                break;
+#[expect(
+    clippy::print_stdout,
+    reason = "how many faults a run met belongs in the test's output"
+)]
+fn a_full_store_fails_the_epoch_with_a_clear_error_and_goes_on_once_there_is_space(store: Store) {
+    let mut failed = BTreeMap::<String, u64>::new();
+    // The store fills up at each write of a run in which every kind of write occurs.
+    let mut at = 1;
+    loop {
+        let hit = paused(async {
+            let mut query = Query::new(store, at);
+            run_paced(&mut query, 3).await;
+            query.objects.set(Mode::FullFrom(at));
+            let before = query.epoch;
+            let _ = timeout(5 * MINUTE, run_paced(&mut query, 10)).await;
+            let seen = query.objects.seen();
+            if seen.faults == 0 {
+                return false;
             }
-            at += 1;
+            for (dir, n) in seen.failed_writes {
+                *failed.entry(dir).or_default() += n;
+            }
+            // The disk is still full: the last checkpoint is whole, and the user has been told why it stopped.
+            query.checkpoint_is_whole().await;
+            let named = query.errors.iter().any(|e| e.contains("no storage space"));
+            assert_eq!(
+                named,
+                store.names_a_full_disk,
+                "{}: full from write {at} on, epoch {before} to {}: an error that names the full disk within \
+                 five minutes? {}",
+                store.name,
+                query.epoch,
+                brief(&query.errors)
+            );
+            query.objects.set(Mode::Healthy);
+            let next = query.epoch + 3;
+            query.run_within(next, 2 * MINUTE).await;
+            query.finish().await;
+            true
+        });
+        if !hit {
+            break;
         }
-        assert!(at > 20, "{}: only {at} writes tried", store.name);
-        println!(
-            "{}: {at} writes, failed by directory: {failed:?}",
-            store.name
-        );
-        assert!(failed.len() >= 2, "{}: kinds {failed:?}", store.name);
+        at += 1;
     }
+    assert!(at > 20, "{}: only {at} writes tried", store.name);
+    println!(
+        "{}: {at} writes, failed by directory: {failed:?}",
+        store.name
+    );
+    assert!(failed.len() >= 2, "{}: kinds {failed:?}", store.name);
 }
 
 // ---- T9: a slow store ----
@@ -542,21 +574,33 @@ fn large_epochs_on_a_slow_store_keep_the_waiting_bytes_bounded() {
 
 // ---- T10: a failing store ----
 
-#[test]
-fn requests_that_fail_at_random_never_lose_an_epoch() {
-    for store in stores() {
-        for (per_mille, seeds) in [(10, 8), (200, 8)] {
-            for seed in 0..seeds {
-                paused(async {
-                    let mut query = Query::new(store, mix(seed));
-                    query.objects.set(Mode::Errors(per_mille));
-                    run_paced(&mut query, 25).await;
-                    assert!(query.objects.seen().faults > 0, "{}: no fault", store.name);
-                    query.finish().await;
-                });
-            }
-        }
+#[expect(
+    clippy::print_stdout,
+    reason = "how many faults a run met belongs in the test's output"
+)]
+fn fails_at_random(store: Store, per_mille: u64) {
+    let seeds = 8;
+    let mut faults = 0;
+    for seed in 0..seeds {
+        paused(async {
+            let mut query = Query::new(store, mix(seed));
+            query.objects.set(Mode::Errors(per_mille));
+            run_paced(&mut query, 25).await;
+            faults += query.objects.seen().faults;
+            query.finish().await;
+        });
     }
+    println!("{}: {faults} faults at {per_mille} in 1,000", store.name);
+    // The shared store makes so few requests that a single run may see none.
+    assert!(faults >= seeds / 2, "{}: only {faults} faults", store.name);
+}
+
+fn one_failed_request_in_100_never_loses_an_epoch(store: Store) {
+    fails_at_random(store, 10);
+}
+
+fn one_failed_request_in_5_never_loses_an_epoch(store: Store) {
+    fails_at_random(store, 200);
 }
 
 #[test]
@@ -623,8 +667,27 @@ fn a_write_that_took_effect_but_answered_an_error_is_harmless_wherever_it_falls(
             }
             at += 1;
         }
-        assert!(at > 40, "{}: only {at} writes tried", store.name);
+        // Each of the 12 epochs writes at least a data file and a manifest.
+        assert!(at > 24, "{}: only {at} writes tried", store.name);
         println!("{}: {at} writes, lost by directory: {lost:?}", store.name);
         assert!(lost.len() >= 2, "{}: kinds {lost:?}", store.name);
     }
 }
+
+/// The slowest tests, one for each store, so that the stores run at the same time and each has its own result.
+macro_rules! for_each_store {
+    ($($test:ident),* $(,)?) => {
+        mod on_slatedb {
+            $(#[test] fn $test() { super::$test(super::store("slatedb")); })*
+        }
+        mod on_native {
+            $(#[test] fn $test() { super::$test(super::store("native")); })*
+        }
+    };
+}
+
+for_each_store!(
+    a_full_store_fails_the_epoch_with_a_clear_error_and_goes_on_once_there_is_space,
+    one_failed_request_in_100_never_loses_an_epoch,
+    one_failed_request_in_5_never_loses_an_epoch,
+);

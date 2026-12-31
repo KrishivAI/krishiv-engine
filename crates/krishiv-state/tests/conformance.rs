@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory` and `SlateDb`.
+//! The state backend conformance suite (P4-T010 acceptance): every case runs over `Memory`, `SlateDb` and `Native`.
 //! SlateDB's fencing and durability tests are in `src/slate/tests.rs` (they need crate-private access).
+//! With `KRISHIV_TEST_S3_ENDPOINT` set, the two durable stores keep their files on that S3 server (own store design,
+//! T11; needs `--features krishiv-store/cloud`).
 
 #![cfg(feature = "test-store")]
 #![expect(
@@ -14,6 +16,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, Restore, SlateDbBackend, SlateDbOptions, StateBackend,
     StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
@@ -24,6 +29,9 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _};
 use proptest::prelude::*;
+
+#[path = "faults/s3.rs"]
+mod s3;
 
 type Handle = Box<dyn StateHandle>;
 
@@ -66,8 +74,7 @@ fn b(s: &str) -> Bytes {
     Bytes::copy_from_slice(s.as_bytes())
 }
 
-fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
-    let store: Arc<dyn ObjectStore> = Arc::clone(store) as Arc<dyn ObjectStore>;
+fn slate(store: Arc<dyn ObjectStore>, root: &str) -> SlateDbBackend {
     SlateDbBackend::new(
         StateStore::for_tests(store),
         Path::from(root),
@@ -75,11 +82,29 @@ fn slate(store: &Arc<InMemory>, root: &str) -> SlateDbBackend {
     )
 }
 
+fn native(store: Arc<dyn ObjectStore>, root: &str) -> NativeBackend {
+    let store = StateStore::for_tests(store);
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let files = PlainFiles::new(store, Path::from(root));
+    NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// An empty place for one backend: a store in memory, or a root of its own on the S3 server, which all runs share.
+fn place() -> (Arc<dyn ObjectStore>, String) {
+    match s3::connect() {
+        Some(server) => (server, format!("conformance/{}", uuid::Uuid::new_v4())),
+        None => (Arc::new(InMemory::new()), "q1".to_owned()),
+    }
+}
+
 /// The backends under test, by name.
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
+    let ((slate_store, slate_root), (native_store, native_root)) = (place(), place());
     vec![
         ("memory", Arc::new(MemoryBackend::new())),
-        ("slatedb", Arc::new(slate(&Arc::new(InMemory::new()), "q1"))),
+        ("slatedb", Arc::new(slate(slate_store, &slate_root))),
+        ("native", Arc::new(native(native_store, &native_root))),
     ]
 }
 
@@ -108,6 +133,21 @@ async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
     h.commit_epoch(EpochId(epoch))
         .await
         .unwrap_or_else(|e| panic!("commit: {e}"))
+}
+
+/// Seals checkpoint `epoch` over `snapshots`.
+async fn seal(be: &dyn StateBackend, epoch: u64, snaps: Vec<StateSnapshot>) -> Vec<StateSnapshot> {
+    be.seal(EpochId(epoch), snaps)
+        .await
+        .unwrap_or_else(|e| panic!("seal: {e}"))
+}
+
+/// Commits `epoch` on the only handle and seals the checkpoint. A store may refuse to open a snapshot before that.
+async fn checkpoint(be: &dyn StateBackend, h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
+    let given = commit(h, epoch).await;
+    let mut sealed = seal(be, epoch, vec![given]).await;
+    assert_eq!(sealed.len(), 1);
+    sealed.remove(0)
 }
 
 async fn scan(h: &dyn StateHandle, from: &[u8], to: &[u8], at: u64) -> Vec<(Bytes, Bytes)> {
@@ -149,10 +189,10 @@ async fn restore_returns_to_the_snapshot_epoch() {
         let mut h = open(&*be, 0..16, None).await;
         let (k1, k2) = (encode_key(g(1), b"a"), encode_key(g(9), b"b"));
         h.put(k1.clone(), b("1"));
-        let s1 = commit(&mut *h, 1).await;
+        let s1 = checkpoint(&*be, &mut *h, 1).await;
         h.put(k2.clone(), b("2"));
         h.delete(k1.clone());
-        commit(&mut *h, 2).await;
+        checkpoint(&*be, &mut *h, 2).await;
         drop(h);
         let r = open(&*be, 0..16, Some(&s1)).await;
         assert_eq!(all(&*r, 1).await, vec![(k1.clone(), b("1"))], "{name}");
@@ -170,7 +210,7 @@ async fn restore_returns_to_the_snapshot_epoch() {
 async fn a_copied_checkpoint_root_restores_from_its_new_place() {
     // Memory snapshots name process memory, not files: relocation is the durable backend's.
     let store = Arc::new(InMemory::new());
-    let be = slate(&store, "old/root");
+    let be = slate(Arc::clone(&store) as _, "old/root");
     let mut h = open(&be, 0..16, None).await;
     let k = encode_key(g(2), b"k");
     h.put(k.clone(), b("v"));
@@ -193,7 +233,7 @@ async fn a_copied_checkpoint_root_restores_from_its_new_place() {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
     }
-    let moved = slate(&store, "new/place");
+    let moved = slate(Arc::clone(&store) as _, "new/place");
     let r = open(&moved, 0..16, Some(&s)).await;
     assert_eq!(get(&*r, &k, 1).await, Some(b("v")));
 }
@@ -227,7 +267,7 @@ async fn a_failed_epoch_leaves_no_visible_write() {
         let mut h = open(&*be, 0..16, None).await;
         let k = encode_key(g(1), b"k");
         h.put(k.clone(), b("committed"));
-        let s1 = commit(&mut *h, 1).await;
+        let s1 = checkpoint(&*be, &mut *h, 1).await;
         h.put(k.clone(), b("lost"));
         h.put(encode_key(g(2), b"new"), b("lost"));
         h.flush().await.unwrap_or_else(|e| panic!("{e}"));
@@ -238,7 +278,7 @@ async fn a_failed_epoch_leaves_no_visible_write() {
             vec![(k.clone(), b("committed"))],
             "{name}"
         );
-        commit(&mut *r, 2).await;
+        checkpoint(&*be, &mut *r, 2).await;
         assert_eq!(
             all(&*r, 2).await,
             vec![(k.clone(), b("committed"))],
@@ -252,7 +292,7 @@ async fn a_damaged_or_foreign_snapshot_is_a_hard_error() {
     for (name, be) in backends() {
         let mut h = open(&*be, 0..16, None).await;
         h.put(encode_key(g(1), b"k"), b("v"));
-        let s = commit(&mut *h, 1).await;
+        let s = checkpoint(&*be, &mut *h, 1).await;
         let mut bad = s.clone();
         bad.checksum ^= 1;
         assert!(
@@ -389,7 +429,7 @@ async fn rescale(
         out.push(commit(&mut *h, epoch).await);
         assert_eq!(all(&*h, epoch).await, part(model), "{what}: committed");
     }
-    out
+    seal(be, epoch, out).await
 }
 
 /// Two keys in every key group, written by `parts` tasks and committed as epoch 1.
@@ -406,7 +446,7 @@ async fn seeded(be: &dyn StateBackend, parts: u32) -> (Vec<StateSnapshot>, Model
         }
         snaps.push(commit(&mut *h, 1).await);
     }
-    (snaps, model)
+    (seal(be, 1, snaps).await, model)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -447,6 +487,7 @@ async fn a_rescale_of_empty_state() {
                 }
                 snaps.push(commit(&mut *h, epoch).await);
             }
+            let snaps = seal(&*be, epoch, snaps).await;
             let mut h = open_many(&*be, 0..64, &snaps).await;
             let mut want: Vec<_> = filled.map(|k| (mkey(k, 0), b("v"))).into_iter().collect();
             assert_eq!(all(&*h, epoch).await, want, "{name}");
@@ -462,16 +503,21 @@ async fn a_rescale_of_empty_state() {
 async fn snapshots_that_do_not_fit_together_are_refused() {
     for (name, be) in backends() {
         let mut snap = BTreeMap::new();
-        for (r, epoch) in [
-            (0..16, 1),
-            (16..32, 1),
-            (32..64, 1),
-            (8..32, 1),
-            (16..64, 2),
+        // Each line is one checkpoint.
+        for (ranges, epoch) in [
+            (vec![0..16, 16..32, 32..64], 1),
+            (std::iter::once(8..32).collect(), 1),
+            (std::iter::once(16..64).collect(), 2),
         ] {
-            let mut h = open(&*be, r.clone(), None).await;
-            h.put(mkey(r.start, 0), b("v"));
-            snap.insert((r.start, r.end), commit(&mut *h, epoch).await);
+            let mut given = Vec::new();
+            for r in ranges {
+                let mut h = open(&*be, r.clone(), None).await;
+                h.put(mkey(r.start, 0), b("v"));
+                given.push(commit(&mut *h, epoch).await);
+            }
+            for s in seal(&*be, epoch, given).await {
+                snap.insert((s.groups.start, s.groups.end), s);
+            }
         }
         let pick = |rs: &[(u32, u32)]| rs.iter().map(|r| snap[r].clone()).collect::<Vec<_>>();
         for (groups, from, why) in [
@@ -526,9 +572,16 @@ async fn a_rescale_reads_the_older_snapshots_of_idle_ranges() {
                 }
                 snaps.push(commit(&mut **h, epoch).await);
             }
+            snaps = seal(&*be, epoch, snaps).await;
         }
         let epochs: Vec<u64> = snaps.iter().map(|s| s.epoch.0).collect();
-        assert_eq!(epochs, [5, 1, 5, 1, 5, 1, 5, 1], "{name}");
+        // The shared store has one manifest for all ranges.
+        let want = if name == "native" {
+            [5; 8]
+        } else {
+            [5, 1, 5, 1, 5, 1, 5, 1]
+        };
+        assert_eq!(epochs, want, "{name}");
         drop(handles);
         for parts in [8, 3, 16] {
             for r in split(parts) {
@@ -549,20 +602,20 @@ async fn a_rescale_reads_the_older_snapshots_of_idle_ranges() {
 async fn an_idle_epoch_reports_the_last_snapshot_again() {
     for (name, be) in backends() {
         let mut h = open(&*be, 0..16, None).await;
-        let empty = commit(&mut *h, 1).await;
+        let empty = checkpoint(&*be, &mut *h, 1).await;
         assert_eq!(
-            commit(&mut *h, 2).await,
+            checkpoint(&*be, &mut *h, 2).await,
             empty,
             "{name}: nothing written yet"
         );
         h.put(mkey(1, 0), b("a"));
-        let third = commit(&mut *h, 3).await;
+        let third = checkpoint(&*be, &mut *h, 3).await;
         assert_eq!(third.epoch, EpochId(3), "{name}");
         // A flush alone and a range delete that finds no key change nothing.
         h.flush().await.unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(commit(&mut *h, 4).await, third, "{name}");
+        assert_eq!(checkpoint(&*be, &mut *h, 4).await, third, "{name}");
         h.delete_range(KeyRef(&mkey(2, 0)), KeyRef(&mkey(2, 1)));
-        assert_eq!(commit(&mut *h, 5).await, third, "{name}");
+        assert_eq!(checkpoint(&*be, &mut *h, 5).await, third, "{name}");
         assert!(h.commit_epoch(EpochId(5)).await.is_err(), "{name}: twice");
     }
 }
@@ -572,10 +625,10 @@ async fn an_idle_epoch_reports_the_last_snapshot_again() {
 async fn a_flushed_write_is_a_change() {
     for (name, be) in backends() {
         let mut h = open(&*be, 0..16, None).await;
-        commit(&mut *h, 1).await;
+        checkpoint(&*be, &mut *h, 1).await;
         h.put(mkey(1, 0), b("a"));
         h.flush().await.unwrap_or_else(|e| panic!("{e}"));
-        let second = commit(&mut *h, 2).await;
+        let second = checkpoint(&*be, &mut *h, 2).await;
         assert_eq!(second.epoch, EpochId(2), "{name}");
         drop(h);
         let r = open(&*be, 0..16, Some(&second)).await;
@@ -593,7 +646,7 @@ async fn the_last_epochs_are_readable_when_some_are_idle() {
                 h.put(mkey(1, 0), b(&epoch.to_string()));
                 seen.push(epoch);
             }
-            commit(&mut *h, epoch).await;
+            checkpoint(&*be, &mut *h, epoch).await;
             for back in epoch.saturating_sub(3).max(1)..=epoch {
                 let want = seen
                     .iter()
@@ -609,7 +662,7 @@ async fn the_last_epochs_are_readable_when_some_are_idle() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thousand_idle_epochs_write_no_object() {
     let store = Arc::new(InMemory::new());
-    let be = slate(&store, "q1");
+    let be = slate(Arc::clone(&store) as _, "q1");
     let mut h = open(&be, 0..16, None).await;
     for k in 0..4 {
         h.put(mkey(k, 0), b("v"));
@@ -659,7 +712,7 @@ async fn run_model(be: &dyn StateBackend, steps: &[Step]) -> Result<(), String> 
             Step::Flush => h.flush().await.map_err(|e| e.to_string())?,
             Step::Commit => {
                 epoch += 1;
-                let snap = commit(&mut *h, epoch).await;
+                let snap = checkpoint(be, &mut *h, epoch).await;
                 committed.push((epoch, snap, working.clone()));
                 let got: Model = all(&*h, epoch).await.into_iter().collect();
                 if got != working {

@@ -163,6 +163,11 @@ impl Faulty {
         self.lock().seen.clone()
     }
 
+    /// Requests since the mode was set.
+    pub(crate) fn requests(&self) -> u64 {
+        self.lock().requests
+    }
+
     /// Counts a request; the directory is that of a write. Returns its delay and its fault.
     fn count(&self, write_to: Option<&Path>) -> (Duration, Option<Fault>) {
         let mut guard = self.lock();

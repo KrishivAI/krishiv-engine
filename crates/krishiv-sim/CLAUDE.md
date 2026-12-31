@@ -23,6 +23,9 @@ Paths are relative to this crate.
 - `tests/stream_backpressure.rs` (0.4 S3) a `krishiv_stream::task::StreamTask` source sending to a slow sink host: the source runs at the sink's pace and its time is backpressured, the rows held between the tasks stay within the receiver's credit plus one frame, the source's unsent batch is charged to its in-flight reservation, cancelling a stalled source ends it and the sink frees its memory
 - `tests/state_crash_sweep.rs` (0.4 DS-1) SlateDB state killed at every await and before and after every object-store
   request: a new process restores every published epoch and nothing later; each process is one paused tokio runtime; the seed is `STATE_CRASH_SEED` (nightly: the date)
+- `tests/native_crash_sweep.rs` the same for the shared store `native` (own store, T2): several operators, one an epoch
+  ahead of the seal, one ended, small buffers that spill, merges, releases and a sweep, every restart a rescale; at the
+  end every file left is one the last checkpoint needs. `tests/crash/mod.rs` is the process that dies, for both
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;

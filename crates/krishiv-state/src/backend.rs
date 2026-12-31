@@ -56,6 +56,12 @@ impl StateSlots {
         &self.retired
     }
 
+    /// The live and the retired slots.
+    #[cfg(feature = "native")]
+    pub(crate) fn all(&self) -> impl Iterator<Item = StateSlot> + '_ {
+        self.live.iter().chain(&self.retired).copied()
+    }
+
     /// Refuses a slot named twice: two states would share their keys, or an open would delete a
     /// live state's rows.
     pub(crate) fn check(&self, ns: &StateNamespace) -> Result<()> {
@@ -108,6 +114,23 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         depth: VerifyDepth,
     ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
+    /// Makes the state of checkpoint `epoch` durable in one step for all handles of the query, and returns the
+    /// snapshots the checkpoint names, in the order of `snapshots`. Those are what the checkpoint's tasks returned
+    /// from [`StateHandle::commit_epoch`], one for each handle, with the last one of every task that has ended. Call it
+    /// once for each checkpoint, in epoch order, and store only what it returns: `open` and `verify` may refuse the
+    /// snapshots that went in.
+    ///
+    /// A backend whose snapshots are durable when `commit_epoch` returns gives them back as they are (the default).
+    /// After an error the run must end and go on from the last checkpoint.
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>>> {
+        let _ = epoch;
+        Box::pin(std::future::ready(Ok(snapshots)))
+    }
+
     /// Removes the durable state of generations below `generation` that none of `retained` (the
     /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
     /// `generation` has a durable checkpoint, and never when a retained manifest could not be read.
@@ -128,7 +151,11 @@ pub struct SweepReport {
     pub pinned: u64,
     /// Files left in the pinned instances.
     pub files_left: u64,
-    /// Instances the sweep failed on; the next sweep tries them again.
+    /// Single files removed, by a backend whose files hold the rows of many handles.
+    pub files_deleted: u64,
+    /// Single files kept because this process still reads them.
+    pub files_pinned: u64,
+    /// Instances or single files the sweep failed on; the next sweep tries them again.
     pub failed: u64,
     /// The first failure.
     pub first_failure: Option<String>,
@@ -169,7 +196,8 @@ pub trait StateHandle: Send + Sync {
     /// visibility still comes only with `commit_epoch`.
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
-    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable. `epoch` is
+    /// Commits the epoch's writes. What the snapshot names is durable once [`StateBackend::seal`] has returned it, not
+    /// always before. `epoch` is
     /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
     ///
     /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
@@ -189,6 +217,13 @@ pub trait StateHandle: Send + Sync {
         drop(self);
         Box::pin(std::future::ready(()))
     }
+}
+
+/// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub(crate) fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    KrishivError::from(krishiv_common::error::CannotLoadStateStoreUncategorized {})
+        .with_cause(internal(format!("{what}: {why}")))
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.
